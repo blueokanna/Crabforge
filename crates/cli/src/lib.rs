@@ -1119,8 +1119,14 @@ async fn dispatch(args: Args) -> Result<()> {
                     );
                 }
                 if sync {
-                    let catalog =
-                        crabforge_core::catalog::discover_catalog(&p.endpoints, &p.key_env).await?;
+                    let catalog = crabforge_core::catalog::discover_with_key(
+                        &dir,
+                        &p.endpoints,
+                        &p.key_env,
+                        p.remote_gateway,
+                        None,
+                    )
+                    .await?;
                     p.models.clone_from(&catalog.models);
                     p.model_directory = None;
                     p.free_models = catalog.free_models;

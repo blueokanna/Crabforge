@@ -1,0 +1,490 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'integration_icon.dart';
+import 'language.dart';
+import 'material_symbols.dart';
+import 'src/rust/api.dart' as api;
+
+const localClients = [
+  (
+    id: 'codex',
+    name: 'Codex',
+    preset: 'openai',
+    profile: '.codex',
+    launch: 'codex',
+  ),
+  (
+    id: 'claude',
+    name: 'Claude Code',
+    preset: 'anthropic',
+    profile: '.claude',
+    launch: 'claude',
+  ),
+  (
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    preset: 'deepseek',
+    profile: '.dsh',
+    launch: null,
+  ),
+  (
+    id: 'agy',
+    name: 'Antigravity CLI',
+    preset: 'google',
+    profile: '.antigravity',
+    launch: 'antigravity',
+  ),
+];
+
+typedef ClientLocation = ({String? executable, bool profile});
+
+Future<Map<String, ClientLocation>> detectLocalClients() async {
+  final env = Platform.environment;
+  final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+  final directories = {
+    ...?env['PATH']?.split(Platform.isWindows ? ';' : ':'),
+    if (home != null) ...[
+      '$home/.local/bin',
+      '$home/.antigravity/bin',
+      '$home/.gemini/antigravity/bin',
+      '$home/.cargo/bin',
+    ],
+    if (env['APPDATA'] case final appData?) '$appData/npm',
+    if (env['LOCALAPPDATA'] case final local?) '$local/agy/bin',
+  };
+  final harness = Platform.isWindows
+      ? _findHarnessDesktop()
+      : Future<String?>.value();
+  return Map.fromEntries(
+    await Future.wait(
+      localClients.map((client) async {
+        final executable =
+            await _findExecutable(client.id, directories) ??
+            (client.id == 'dsh' ? await harness : null);
+        final profilePath =
+            env[switch (client.id) {
+              'codex' => 'CODEX_HOME',
+              'claude' => 'CLAUDE_CONFIG_DIR',
+              'dsh' => 'DSH_HOME',
+              _ => 'ANTIGRAVITY_HOME',
+            }];
+        final profiles = [
+          if (profilePath != null && profilePath.isNotEmpty) profilePath,
+          if (home != null) '$home/${client.profile}',
+          if (home != null && client.id == 'agy') '$home/.gemini/antigravity',
+        ];
+        final profile = (await Future.wait(
+          profiles.map((path) => Directory(path).exists()),
+        )).any((found) => found);
+        return MapEntry(client.id, (executable: executable, profile: profile));
+      }),
+    ),
+  );
+}
+
+Future<String?> _findHarnessDesktop() async {
+  final systemRoot = Platform.environment['SystemRoot'];
+  if (systemRoot == null) return null;
+  try {
+    final result = await Process.run(
+      '$systemRoot/System32/WindowsPowerShell/v1.0/powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        r'''
+$paths = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Get-ItemProperty $paths -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like 'DeepSeek Harness*' } |
+  Select-Object -ExpandProperty DisplayIcon
+''',
+      ],
+      stdoutEncoding: utf8,
+    ).timeout(const Duration(seconds: 5));
+    for (final line in const LineSplitter().convert(result.stdout as String)) {
+      final path = line
+          .trim()
+          .replaceFirst(RegExp(r',\s*\d+$'), '')
+          .replaceAll('"', '');
+      if (path.toLowerCase().endsWith('.exe') && await File(path).exists()) {
+        return path;
+      }
+    }
+  } on Exception {
+    return null;
+  }
+  return null;
+}
+
+Future<String?> _findExecutable(String binary, Set<String> paths) async {
+  for (final directory in paths) {
+    final path = directory.replaceAll('"', '');
+    if (!(Platform.isWindows
+        ? RegExp(r'^(?:[A-Za-z]:[/\\]|\\\\)').hasMatch(path)
+        : path.startsWith('/'))) {
+      continue;
+    }
+    for (final suffix in Platform.isWindows ? ['.exe', '.cmd'] : ['']) {
+      final file = File('$path/$binary$suffix');
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.file &&
+          (Platform.isWindows || stat.mode & 0x49 != 0)) {
+        return file.path;
+      }
+    }
+  }
+  return null;
+}
+
+class QuickClientSetup extends StatefulWidget {
+  const QuickClientSetup({
+    super.key,
+    required this.providers,
+    required this.models,
+    required this.root,
+    required this.canAdd,
+    required this.running,
+  });
+
+  final Map<String, String> providers;
+  final List<String> models;
+  final String? root;
+  final bool canAdd;
+  final bool running;
+
+  @override
+  State<QuickClientSetup> createState() => _QuickClientSetupState();
+}
+
+class _QuickClientSetupState extends State<QuickClientSetup> {
+  late final locations = detectLocalClients();
+  String? selectedModel;
+
+  String _quote(String value) => Platform.isWindows
+      ? "'${value.replaceAll("'", "''")}'"
+      : "'${value.replaceAll("'", "'\\''")}'";
+
+  String _command(String executable, String client, String model) {
+    final suffix = Platform.isWindows ? '.exe' : '';
+    final bin = File(Platform.resolvedExecutable).parent;
+    final bundled = [bin, bin.parent]
+        .map((dir) => File('${dir.path}/crabforge-cli$suffix'))
+        .where((file) => file.existsSync())
+        .firstOrNull;
+    final launcher = bundled == null
+        ? 'crabforge-cli'
+        : '${Platform.isWindows ? '& ' : ''}${_quote(bundled.absolute.path)}';
+    final command = '$launcher agent $client ${_quote(model)}';
+    final directory = File(executable).parent.path;
+    final onPath =
+        Platform.environment['PATH']?.split(Platform.isWindows ? ';' : ':').any(
+          (entry) {
+            final clean = entry
+                .replaceAll('"', '')
+                .replaceAll('\\', '/')
+                .replaceFirst(RegExp(r'/+$'), '');
+            final executableDir = directory.replaceAll('\\', '/');
+            return Platform.isWindows
+                ? clean.toLowerCase() == executableDir.toLowerCase()
+                : clean == executableDir;
+          },
+        ) ??
+        false;
+    if (onPath) return command;
+    return Platform.isWindows
+        ? '\$env:Path = ${_quote('$directory;')} + \$env:Path\n$command'
+        : 'PATH=${_quote('$directory:')}"\$PATH" $command';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final model = selectedModel ?? widget.models.firstOrNull;
+    return AlertDialog(
+      title: Text(strings.quickClientSetup),
+      scrollable: true,
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(strings.quickClientSetupHelp),
+            if (widget.models.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              DropdownMenu<String>(
+                expandedInsets: EdgeInsets.zero,
+                initialSelection: model,
+                enableFilter: true,
+                label: Text(strings.models),
+                dropdownMenuEntries: [
+                  for (final id in widget.models)
+                    DropdownMenuEntry(value: id, label: id),
+                ],
+                onSelected: (model) => setState(() => selectedModel = model),
+              ),
+              const SizedBox(height: 8),
+              Text(strings.clientLaunchHelp),
+            ],
+            const SizedBox(height: 12),
+            FutureBuilder<Map<String, ClientLocation>>(
+              future: locations,
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) {
+                  return snapshot.hasError
+                      ? Text(strings.clientNotDetected)
+                      : const LinearProgressIndicator();
+                }
+                final found = snapshot.requireData;
+                return Column(
+                  children: [
+                    for (final client in localClients)
+                      Card.filled(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ListTile(
+                                leading: IntegrationIcon.client(client.id),
+                                title: Text(client.name),
+                                subtitle: Text(switch (found[client.id]) {
+                                  (executable: final String path, profile: _)
+                                      when path.toLowerCase().endsWith(
+                                        'deepseek harness.exe',
+                                      ) =>
+                                    strings.clientAppReady,
+                                  (executable: final String _, profile: _) =>
+                                    strings.clientCliReady,
+                                  (executable: null, profile: true) =>
+                                    strings.clientProfileFound,
+                                  _ => strings.clientNotDetected,
+                                }),
+                              ),
+                              Wrap(
+                                children: [
+                                  if (widget.providers[client.preset]
+                                      case final name? when widget.canAdd)
+                                    TextButton.icon(
+                                      onPressed: () =>
+                                          Navigator.pop(context, client.preset),
+                                      icon: const Icon(CrabforgeSymbols.add),
+                                      label: Text(
+                                        strings.configureProvider(name),
+                                      ),
+                                    ),
+                                  if (model != null &&
+                                      client.launch != null &&
+                                      found[client.id]?.executable != null)
+                                    TextButton.icon(
+                                      onPressed: () => _copy(
+                                        context,
+                                        _command(
+                                          found[client.id]!.executable!,
+                                          client.launch!,
+                                          model,
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        CrabforgeSymbols.contentCopy,
+                                      ),
+                                      label: Text(strings.copyLaunchCommand),
+                                    ),
+                                  if (widget.root case final root?
+                                      when client.id == 'dsh' && model != null)
+                                    TextButton.icon(
+                                      onPressed: () => _harnessSettings(
+                                        context,
+                                        root,
+                                        model,
+                                      ),
+                                      icon: const Icon(CrabforgeSymbols.link),
+                                      label: Text(
+                                        strings.clientConnectionSettings,
+                                      ),
+                                    )
+                                  else if (widget.root case final root?)
+                                    TextButton(
+                                      onPressed: () => _copy(
+                                        context,
+                                        '$root/agent/${client.id}',
+                                      ),
+                                      child: Text(strings.copyRoot),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _copy(BuildContext context, String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.strings.rootCopied)));
+    }
+  }
+
+  Future<void> _harnessSettings(
+    BuildContext context,
+    String root,
+    String model,
+  ) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('DeepSeek Harness'),
+      scrollable: true,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(context.strings.harnessSetupHelp),
+          const SizedBox(height: 12),
+          SelectableText(
+            'crabforge\n$root/agent/dsh/v1\nopenai-completions\n$model',
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: widget.running
+                ? () async {
+                    final key = await api.gatewayKey();
+                    if (context.mounted) await _copy(context, key);
+                  }
+                : null,
+            icon: const Icon(CrabforgeSymbols.contentCopy),
+            label: Text(context.strings.copyKey),
+          ),
+          if (!widget.running) Text(context.strings.harnessGatewayHelp),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      ],
+    ),
+  );
+}
+
+class AntigravityQuota extends StatefulWidget {
+  const AntigravityQuota({super.key});
+
+  @override
+  State<AntigravityQuota> createState() => _AntigravityQuotaState();
+}
+
+class _AntigravityQuotaState extends State<AntigravityQuota> {
+  late final _executable = detectLocalClients().then(
+    (clients) => clients['agy']?.executable,
+  );
+  bool _launching = false;
+  bool _failed = false;
+
+  Future<void> _launch(String executable) async {
+    setState(() {
+      _launching = true;
+      _failed = false;
+    });
+    try {
+      final system = Platform.environment['SystemRoot'];
+      if (Platform.isWindows && system != null) {
+        final outcome = await Process.run(
+          '$system/System32/WindowsPowerShell/v1.0/powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'''
+$ErrorActionPreference = 'Stop'
+Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USERPROFILE
+''',
+          ],
+          environment: {'CRABFORGE_AGY_EXECUTABLE': executable},
+        ).timeout(const Duration(seconds: 10));
+        if (outcome.exitCode != 0) throw const ProcessException('agy', []);
+      } else if (Platform.isLinux) {
+        await Process.start(
+          'x-terminal-emulator',
+          ['-e', executable],
+          mode: ProcessStartMode.detached,
+          workingDirectory: Platform.environment['HOME'],
+        );
+      } else if (Platform.isMacOS) {
+        final outcome = await Process.run('/usr/bin/osascript', [
+          '-e',
+          '''
+on run argv
+  tell application "Terminal"
+    activate
+    do script quoted form of (item 1 of argv)
+  end tell
+end run
+''',
+          executable,
+        ]).timeout(const Duration(seconds: 10));
+        if (outcome.exitCode != 0) throw const ProcessException('agy', []);
+      }
+    } on Exception {
+      _failed = true;
+    } finally {
+      if (mounted) setState(() => _launching = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+    future: _executable,
+    builder: (context, snapshot) => AlertDialog(
+      title: Text('Antigravity CLI · ${context.strings.subscriptionUsage}'),
+      scrollable: true,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (snapshot.connectionState != ConnectionState.done)
+            const LinearProgressIndicator(),
+          if (snapshot.connectionState == ConnectionState.done &&
+              !snapshot.hasData)
+            Text(context.strings.clientNotDetected),
+          Text(context.strings.agyUsageHelp),
+          if (_failed) Text(context.strings.agyLaunchFailed),
+          const SizedBox(height: 12),
+          const SelectableText('/usage'),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+        if (snapshot.data case final executable?)
+          FilledButton(
+            onPressed: _launching ? null : () => _launch(executable),
+            child: Text(context.strings.agyOpenCli),
+          ),
+      ],
+    ),
+  );
+}

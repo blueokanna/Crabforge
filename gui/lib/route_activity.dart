@@ -29,6 +29,18 @@ class RouteAttempt {
   bool get pending => status == 0 && reason.isEmpty;
   bool get cancelled => status == 0 && !pending;
 
+  String clientId(Map<String, String> clients) =>
+      clients.entries.where((entry) => entry.value == agent).firstOrNull?.key ??
+      agent ??
+      '';
+
+  IntegrationIcon providerIcon(Map<String, Map<String, dynamic>> providers) {
+    final configuration = providers[provider];
+    return configuration == null
+        ? IntegrationIcon.provider(provider)
+        : IntegrationIcon.configuredProvider(configuration);
+  }
+
   Color color(ColorScheme scheme) => switch (status) {
     0 when pending => scheme.primary,
     0 => scheme.onSurfaceVariant,
@@ -59,12 +71,14 @@ class RouteActivity extends StatefulWidget {
     super.key,
     required this.attempts,
     required this.clients,
+    this.providers = const {},
     required this.onSelected,
     required this.selected,
   });
 
   final List<RouteAttempt> attempts;
   final Map<String, String> clients;
+  final Map<String, Map<String, dynamic>> providers;
   final ValueChanged<int> onSelected;
   final int? selected;
 
@@ -162,8 +176,8 @@ class _RouteActivityState extends State<RouteActivity>
                   selected: widget.selected == attempt.id,
                   color: attempt.color(colors),
                   icon: caller
-                      ? IntegrationIcon.client(client ?? '')
-                      : IntegrationIcon.provider(attempt.provider),
+                      ? IntegrationIcon.client(attempt.clientId(widget.clients))
+                      : attempt.providerIcon(widget.providers),
                   title: caller
                       ? widget.clients[client] ??
                             client ??

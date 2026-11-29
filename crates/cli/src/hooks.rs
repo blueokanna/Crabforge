@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use crabforge_core::hooks::{self, Edit, ProjectAssignment};
 use std::{
@@ -42,6 +42,8 @@ pub(super) enum Command {
     },
     /// Retry the native assignments.
     Sync,
+    /// Block a prompt containing recognized sensitive text in a native prompt hook.
+    PrivacyGuard,
     /// Assign a shared hook to project clients. Omit --agent to withdraw it.
     Assign {
         name: String,
@@ -87,6 +89,7 @@ pub(super) fn run(dir: &Path, project: Option<&Path>, command: Command) -> Resul
         Command::Restore { id } => Edit::Restore { id },
         Command::Remove { name, revision } => Edit::Remove { name, revision },
         Command::Sync => Edit::Sync,
+        Command::PrivacyGuard => return privacy_guard(),
         Command::Assign {
             name,
             revision,
@@ -102,5 +105,28 @@ pub(super) fn run(dir: &Path, project: Option<&Path>, command: Command) -> Resul
         None => hooks::edit(dir, edit),
     }?;
     println!("{result}");
+    Ok(())
+}
+
+fn privacy_guard() -> Result<()> {
+    const LIMIT: usize = 1024 * 1024;
+    let mut input = Vec::new();
+    io::stdin().take(LIMIT as u64 + 1).read_to_end(&mut input)?;
+    ensure!(input.len() <= LIMIT, "prompt hook input exceeds 1 MiB");
+    let event: nextjson::Value =
+        nextjson::from_slice(&input).map_err(|_| anyhow::anyhow!("invalid prompt hook JSON"))?;
+    let prompt = event
+        .get("prompt")
+        .and_then(nextjson::Value::as_str)
+        .context("expected the prompt hook's prompt field")?;
+    if crabforge_core::redaction::contains_sensitive_text(prompt) {
+        println!(
+            "{}",
+            nextjson::json!({
+                "decision": "block",
+                "reason": "Crabforge detected sensitive text. Remove it from the prompt before submitting."
+            })
+        );
+    }
     Ok(())
 }

@@ -6,6 +6,7 @@ type Quota = (Option<String>, Vec<Window>);
 
 pub(super) fn parse(plan: Plan, response: &Value) -> Result<Quota> {
     match plan {
+        Plan::DeepSeek => Ok((Some("DeepSeek API".into()), deepseek(response)?)),
         Plan::OpenCodeGo => Ok((Some("OpenCode Go".into()), opencode(response)?)),
         Plan::Zhipu => zhipu(response),
         Plan::Kimi => Ok((Some("Kimi Code".into()), kimi(response)?)),
@@ -14,6 +15,29 @@ pub(super) fn parse(plan: Plan, response: &Value) -> Result<Quota> {
         Plan::Ollama => Ok((None, ollama(response))),
         Plan::Mistral => unreachable!("Mistral requires the identified key type"),
     }
+}
+
+fn deepseek(response: &Value) -> Result<Vec<Window>> {
+    let rows = response
+        .get("balance_infos")
+        .and_then(Value::as_array)
+        .context("DeepSeek did not return balances")?;
+    rows.iter()
+        .map(|row| {
+            let currency = row
+                .get("currency")
+                .and_then(Value::as_str)
+                .filter(|currency| matches!(*currency, "USD" | "CNY"))
+                .context("DeepSeek returned an unknown balance currency")?;
+            let balance = number(row.get("total_balance"))
+                .context("DeepSeek did not return a numeric balance")?;
+            Ok(Window {
+                aside: false,
+                balance: Some(balance),
+                ..Window::balance("API balance", balance, currency)
+            })
+        })
+        .collect()
 }
 
 fn text(value: Option<&Value>) -> Option<String> {

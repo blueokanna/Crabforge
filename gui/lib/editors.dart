@@ -9,6 +9,7 @@ import 'language.dart';
 import 'src/rust/api.dart' as api;
 
 typedef JsonMap = Map<String, dynamic>;
+typedef ProviderSelection = ({JsonMap configuration, String key});
 
 class SharedGroupImport extends StatefulWidget {
   const SharedGroupImport({super.key, required this.configuration});
@@ -104,9 +105,15 @@ const protocolLabels = {
 };
 
 class ProviderEditor extends StatefulWidget {
-  const ProviderEditor({super.key, required this.presets, this.provider});
+  const ProviderEditor({
+    super.key,
+    required this.presets,
+    this.provider,
+    this.initialPreset,
+  });
   final List<JsonMap> presets;
   final JsonMap? provider;
+  final JsonMap? initialPreset;
   @override
   State<ProviderEditor> createState() => _ProviderEditorState();
 }
@@ -116,6 +123,9 @@ class _ProviderEditorState extends State<ProviderEditor> {
   final patience = GlobalKey<FormFieldState<String>>();
   bool loading = false;
   String? discoveryMessage;
+  bool advanced = false;
+  String protocol = 'chat';
+  JsonMap? selectedPreset;
   String presetModelText = '';
   late String authHeader = widget.provider?['endpoints']?['auth_header'] ?? '';
   JsonMap? resource;
@@ -164,6 +174,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
 
   Future<void> discover() async {
     final bases = jsonEncode(endpoints), key = keyEnv.text.trim();
+    final inlineKey = apiKey.text.trim();
     final remote = remoteGateway;
     setState(() {
       loading = true;
@@ -175,12 +186,14 @@ class _ProviderEditorState extends State<ProviderEditor> {
           endpoints: bases,
           keyEnv: key,
           remoteGateway: remote,
+          inlineKey: inlineKey.isEmpty ? null : inlineKey,
         ),
       ) as JsonMap;
       final ids = List<String>.from(result['models']);
       if (!mounted) return;
       if (bases != jsonEncode(endpoints) ||
           key != keyEnv.text.trim() ||
+          inlineKey != apiKey.text.trim() ||
           remote != remoteGateway) {
         discoveryMessage = context.strings.changed;
       } else {
@@ -226,6 +239,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
   );
   late bool allowFallback = widget.provider?['no_stand_in'] != true;
   late final keyEnv = TextEditingController(text: widget.provider?['key_env']);
+  final apiKey = TextEditingController();
   late final catalog = TextEditingController(text: widget.provider?['catalog']);
   late final modelsUrl = TextEditingController(
     text: widget.provider?['endpoints']['models_url'],
@@ -234,6 +248,17 @@ class _ProviderEditorState extends State<ProviderEditor> {
     for (final p in protocolLabels.keys)
       p: TextEditingController(text: widget.provider?['endpoints'][p]),
   };
+  late bool custom = widget.provider == null && widget.initialPreset == null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPreset case final preset?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) select(preset);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -244,6 +269,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
       autoInclude,
       fallback,
       keyEnv,
+      apiKey,
       catalog,
       modelsUrl,
       resourceUrl,
@@ -263,6 +289,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
     if (p == null) return;
     freeModels.clear();
     modelProtocols.clear();
+    reasoningLevels.clear();
+    apiKey.clear();
     id.text = p['id'];
     catalog.text = p['catalog'] ?? '';
     modelsUrl.text = p['endpoints']['models_url'] ?? '';
@@ -272,6 +300,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
     presetModelText = presetModels.join('\n');
     if (usePresetModels) models.text = presetModelText;
     setState(() {
+      selectedPreset = p;
+      custom = false;
       resource = p['resource'];
       remoteGateway = p['remote_gateway'] == true;
       authHeader = p['endpoints']['auth_header'] ?? '';
@@ -317,6 +347,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
                     CrabforgeSymbols.arrowDropUp,
                   ),
                   label: Text(context.strings.searchPresets),
+                  initialSelection: widget.initialPreset,
                   leadingIcon: const Icon(CrabforgeSymbols.search),
                   expandedInsets: EdgeInsets.zero,
                   enableFilter: true,
@@ -336,18 +367,28 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   ],
                   onSelected: select,
                 ),
-              field(
-                context,
-                id,
-                context.strings.providerId,
-                enabled: widget.provider == null,
-                required: true,
-              ),
-              field(
-                context,
-                keyEnv,
-                context.strings.keyEnv,
-                hint: context.strings.keyHint,
+              if (widget.provider != null || selectedPreset == null || advanced)
+                field(
+                  context,
+                  id,
+                  context.strings.providerId,
+                  enabled: widget.provider == null,
+                  required: true,
+                ),
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: TextFormField(
+                  controller: apiKey,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: context.strings.providerApiKey,
+                    helperText: context.strings.providerApiKeyHelp,
+                    helperMaxLines: 2,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
               ),
               if (vertexPreset)
                 SwitchListTile(
@@ -408,108 +449,164 @@ class _ProviderEditorState extends State<ProviderEditor> {
                     },
                   ),
                 ),
-              field(context, models, context.strings.modelIds, lines: 3),
-              field(
-                context,
-                refreshEvery,
-                context.strings.catalogRefreshInterval,
-                hint: remoteGateway ? '10m' : '10m, 6h, 1d, off',
-              ),
-              field(
-                context,
-                autoInclude,
-                context.strings.catalogAutoInclude,
-                hint: 'gpt-*\nre:claude-.*',
-                lines: 2,
-              ),
-              if (!vertexProject)
-                for (final e in urls.entries)
-                  field(
-                    context,
-                    e.value,
-                    context.strings.protocolBase(protocolLabels[e.key]!),
+              if (custom && !advanced) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: DropdownMenu<String>(
+                    label: Text(context.strings.providerProtocol),
+                    initialSelection: protocol,
+                    expandedInsets: EdgeInsets.zero,
+                    dropdownMenuEntries: [
+                      for (final entry in protocolLabels.entries)
+                        DropdownMenuEntry(value: entry.key, label: entry.value),
+                    ],
+                    onSelected: (value) =>
+                        setState(() => protocol = value ?? 'chat'),
                   ),
-              if (!vertexProject && !remoteGateway)
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: urls['anthropic']!,
-                  builder: (context, url, _) => url.text.trim().isEmpty
-                      ? const SizedBox.shrink()
-                      : Padding(
-                          padding: const EdgeInsets.only(top: 14),
-                          child: DropdownMenu<String>(
-                            trailingIcon: const Icon(
-                              CrabforgeSymbols.arrowDropDown,
-                            ),
-                            selectedTrailingIcon: const Icon(
-                              CrabforgeSymbols.arrowDropUp,
-                            ),
-                            key: ValueKey(authHeader),
-                            label: Text(context.strings.anthropicAuthHeader),
-                            initialSelection: authHeader,
-                            expandedInsets: EdgeInsets.zero,
-                            dropdownMenuEntries: [
-                              DropdownMenuEntry(
-                                value: '',
-                                label: context.strings.automaticAuthHeader,
-                              ),
-                              const DropdownMenuEntry(
-                                value: 'x-api-key',
-                                label: 'x-api-key',
-                              ),
-                              const DropdownMenuEntry(
-                                value: 'bearer',
-                                label: 'Authorization: Bearer',
-                              ),
-                            ],
-                            onSelected: (value) {
-                              if (value != null) {
-                                setState(() => authHeader = value);
-                              }
-                            },
-                          ),
-                        ),
                 ),
-              field(
-                context,
-                modelsUrl,
-                context.strings.catalogUrl,
-                hint: context.strings.catalogHint,
-              ),
-              field(
-                context,
-                catalog,
-                context.strings.providerCatalogs,
-                hint: 'kimi-code-plan-global, vercel',
-              ),
-              TextButton.icon(
-                onPressed: loading ? null : discover,
-                icon: const Icon(CrabforgeSymbols.sync),
-                label: Text(
-                  loading
-                      ? context.strings.readingModels
-                      : context.strings.readModels,
+                field(
+                  context,
+                  urls[protocol]!,
+                  context.strings.protocolBase(protocolLabels[protocol]!),
+                  required: true,
+                ),
+              ],
+              field(context, models, context.strings.modelIds, lines: 3),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: loading ? null : discover,
+                  icon: const Icon(CrabforgeSymbols.sync),
+                  label: Text(
+                    loading
+                        ? context.strings.readingModels
+                        : context.strings.readModels,
+                  ),
                 ),
               ),
-              if (discoveryMessage != null) SelectableText(discoveryMessage!),
-              field(
-                context,
-                fallback,
-                context.strings.providerFallback,
-                hint: 'provider/model\ngroup/backup',
-                lines: 2,
-              ),
-              _SecondsField(
-                fieldKey: patience,
-                seconds: widget.provider?['patience'] ?? -1,
-                label: context.strings.groupPatienceSeconds,
-                invalid: context.strings.invalidGroupPatience,
-                maximum: 240,
-                hint: context.strings.defaultGroupPatienceHelp,
-              ),
+              if (discoveryMessage != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SelectableText(discoveryMessage!),
+                  ),
+                ),
               SwitchListTile(
-                title: Text(context.strings.allowProviderFallback),
-                value: allowFallback,
-                onChanged: (value) => setState(() => allowFallback = value),
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.providerAdvanced),
+                value: advanced,
+                onChanged: (value) => setState(() => advanced = value),
+              ),
+              Visibility(
+                visible: advanced,
+                maintainState: true,
+                child: Column(
+                  children: [
+                    field(
+                      context,
+                      keyEnv,
+                      context.strings.keyEnv,
+                      hint: context.strings.keyHint,
+                    ),
+                    field(
+                      context,
+                      refreshEvery,
+                      context.strings.catalogRefreshInterval,
+                      hint: remoteGateway ? '10m' : '10m, 6h, 1d, off',
+                    ),
+                    field(
+                      context,
+                      autoInclude,
+                      context.strings.catalogAutoInclude,
+                      hint: 'gpt-*\nre:claude-.*',
+                      lines: 2,
+                    ),
+                    if (!vertexProject)
+                      for (final e in urls.entries)
+                        field(
+                          context,
+                          e.value,
+                          context.strings.protocolBase(protocolLabels[e.key]!),
+                        ),
+                    if (!vertexProject && !remoteGateway)
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: urls['anthropic']!,
+                        builder: (context, url, _) => url.text.trim().isEmpty
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: DropdownMenu<String>(
+                                  trailingIcon: const Icon(
+                                    CrabforgeSymbols.arrowDropDown,
+                                  ),
+                                  selectedTrailingIcon: const Icon(
+                                    CrabforgeSymbols.arrowDropUp,
+                                  ),
+                                  key: ValueKey(authHeader),
+                                  label: Text(
+                                    context.strings.anthropicAuthHeader,
+                                  ),
+                                  initialSelection: authHeader,
+                                  expandedInsets: EdgeInsets.zero,
+                                  dropdownMenuEntries: [
+                                    DropdownMenuEntry(
+                                      value: '',
+                                      label:
+                                          context.strings.automaticAuthHeader,
+                                    ),
+                                    const DropdownMenuEntry(
+                                      value: 'x-api-key',
+                                      label: 'x-api-key',
+                                    ),
+                                    const DropdownMenuEntry(
+                                      value: 'bearer',
+                                      label: 'Authorization: Bearer',
+                                    ),
+                                  ],
+                                  onSelected: (value) {
+                                    if (value != null) {
+                                      setState(() => authHeader = value);
+                                    }
+                                  },
+                                ),
+                              ),
+                      ),
+                    field(
+                      context,
+                      modelsUrl,
+                      context.strings.catalogUrl,
+                      hint: context.strings.catalogHint,
+                    ),
+                    field(
+                      context,
+                      catalog,
+                      context.strings.providerCatalogs,
+                      hint: 'kimi-code-plan-global, vercel',
+                    ),
+                    field(
+                      context,
+                      fallback,
+                      context.strings.providerFallback,
+                      hint: 'provider/model\ngroup/backup',
+                      lines: 2,
+                    ),
+                    _SecondsField(
+                      fieldKey: patience,
+                      seconds: widget.provider?['patience'] ?? -1,
+                      label: context.strings.groupPatienceSeconds,
+                      invalid: context.strings.invalidGroupPatience,
+                      maximum: 240,
+                      hint: context.strings.defaultGroupPatienceHelp,
+                    ),
+                    SwitchListTile(
+                      title: Text(context.strings.allowProviderFallback),
+                      value: allowFallback,
+                      onChanged: (value) =>
+                          setState(() => allowFallback = value),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -524,44 +621,49 @@ class _ProviderEditorState extends State<ProviderEditor> {
       FilledButton(
         onPressed: () {
           if (form.currentState!.validate()) {
-            final wait = int.parse(patience.currentState!.value!.trim());
-            Navigator.pop(context, <String, dynamic>{
-              'id': id.text.trim(),
-              'key_env': keyEnv.text.trim(),
-              if (catalog.text.trim().isNotEmpty)
-                'catalog': catalog.text.trim(),
-              'models': linesOf(models.text),
-              if (refreshEvery.text.trim().isNotEmpty)
-                'refresh_every': refreshEvery.text.trim(),
-              if (autoInclude.text.trim().isNotEmpty)
-                'auto_include': linesOf(autoInclude.text),
-              if (remoteGateway) 'remote_gateway': true,
-              if (widget.provider?['model_directory']
-                  case final JsonMap directory)
-                'model_directory': directory,
-              if (fallback.text.trim().isNotEmpty)
-                'fallback': linesOf(fallback.text),
-              if (wait != -1) 'patience': wait,
-              if (!allowFallback) 'no_stand_in': true,
-              if (modelProtocols.isNotEmpty)
-                'model_protocols': {
-                  for (final id in directoryMetadataIds)
-                    if (modelProtocols.containsKey(id)) id: modelProtocols[id],
-                },
-              if (reasoningLevels.isNotEmpty)
-                'model_reasoning_levels': {
-                  for (final id in directoryMetadataIds)
-                    if (reasoningLevels.containsKey(id))
-                      id: reasoningLevels[id],
-                },
-              if (widget.provider?['contexts'] case final JsonMap contexts)
-                'contexts': contexts,
-              if (freeModels.isNotEmpty)
-                'free_models': directoryMetadataIds
-                    .where(freeModels.contains)
-                    .toList(),
-              'endpoints': endpoints,
-            });
+            final wait =
+                int.tryParse(patience.currentState?.value?.trim() ?? '') ?? -1;
+            Navigator.pop(context, (
+              key: apiKey.text.trim(),
+              configuration: <String, dynamic>{
+                'id': id.text.trim(),
+                'key_env': keyEnv.text.trim(),
+                if (catalog.text.trim().isNotEmpty)
+                  'catalog': catalog.text.trim(),
+                'models': linesOf(models.text),
+                if (refreshEvery.text.trim().isNotEmpty)
+                  'refresh_every': refreshEvery.text.trim(),
+                if (autoInclude.text.trim().isNotEmpty)
+                  'auto_include': linesOf(autoInclude.text),
+                if (remoteGateway) 'remote_gateway': true,
+                if (widget.provider?['model_directory']
+                    case final JsonMap directory)
+                  'model_directory': directory,
+                if (fallback.text.trim().isNotEmpty)
+                  'fallback': linesOf(fallback.text),
+                if (wait != -1) 'patience': wait,
+                if (!allowFallback) 'no_stand_in': true,
+                if (modelProtocols.isNotEmpty)
+                  'model_protocols': {
+                    for (final id in directoryMetadataIds)
+                      if (modelProtocols.containsKey(id))
+                        id: modelProtocols[id],
+                  },
+                if (reasoningLevels.isNotEmpty)
+                  'model_reasoning_levels': {
+                    for (final id in directoryMetadataIds)
+                      if (reasoningLevels.containsKey(id))
+                        id: reasoningLevels[id],
+                  },
+                if (widget.provider?['contexts'] case final JsonMap contexts)
+                  'contexts': contexts,
+                if (freeModels.isNotEmpty)
+                  'free_models': directoryMetadataIds
+                      .where(freeModels.contains)
+                      .toList(),
+                'endpoints': endpoints,
+              },
+            ));
           }
         },
         child: Text(context.strings.save),

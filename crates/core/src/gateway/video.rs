@@ -182,13 +182,10 @@ pub(super) async fn retrieve(
     let key = if provider.key_env.is_empty() {
         None
     } else {
-        let Some(key) = std::env::var(&provider.key_env)
-            .ok()
-            .filter(|key| !key.is_empty())
-        else {
+        let Ok(Some(key)) = crate::config::provider_key(&gateway.root, &provider.key_env) else {
             return failure(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "provider key environment variable is missing or empty",
+                "provider API key is unavailable",
             );
         };
         Some(Zeroizing::new(key))

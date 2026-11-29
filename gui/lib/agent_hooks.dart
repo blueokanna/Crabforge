@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -95,7 +96,7 @@ class _AgentHooksState extends State<AgentHooks> {
     }
   }
 
-  Future<void> _edit({_Json? saved, _Json? found}) async {
+  Future<void> _edit({_Json? saved, _Json? found, _Json? template}) async {
     final result = await showDialog<String>(
       context: context,
       barrierDismissible: false,
@@ -103,6 +104,7 @@ class _AgentHooksState extends State<AgentHooks> {
         events: (_view['events'] as _Json?) ?? const {},
         saved: saved,
         found: found,
+        template: template,
       ),
     );
     if (mounted && result != null) {
@@ -315,6 +317,26 @@ class _AgentHooksState extends State<AgentHooks> {
                       onPressed: _busy ? null : () => _edit(),
                       icon: const Icon(CrabforgeSymbols.add),
                       label: Text(strings.addHook),
+                    ),
+                  if (project == null &&
+                      (Platform.isWindows ||
+                          Platform.isLinux ||
+                          Platform.isMacOS))
+                    TextButton.icon(
+                      onPressed:
+                          _busy || names.contains('crabforge-privacy-guard')
+                          ? null
+                          : () => _edit(
+                              template: {
+                                'name': 'crabforge-privacy-guard',
+                                'description': strings.privacyGuardHelp,
+                                'event': 'prompt',
+                                'command': 'crabforge-cli hooks privacy-guard',
+                                'timeout': 5,
+                              },
+                            ),
+                      icon: const Icon(CrabforgeSymbols.lock),
+                      label: Text(strings.privacyGuard),
                     ),
                   TextButton.icon(
                     onPressed: _busy ? null : () => _load(_sync),
@@ -576,10 +598,15 @@ Widget _close(BuildContext context) => TextButton(
 );
 
 class _HookEditor extends StatefulWidget {
-  const _HookEditor({required this.events, this.saved, this.found});
+  const _HookEditor({
+    required this.events,
+    this.saved,
+    this.found,
+    this.template,
+  });
 
   final _Json events;
-  final _Json? saved, found;
+  final _Json? saved, found, template;
 
   @override
   State<_HookEditor> createState() => _HookEditorState();
@@ -587,7 +614,9 @@ class _HookEditor extends StatefulWidget {
 
 class _HookEditorState extends State<_HookEditor> {
   late final _Json _hook =
-      (widget.saved ?? widget.found)?['hook'] as _Json? ?? const {};
+      (widget.saved ?? widget.found)?['hook'] as _Json? ??
+      widget.template ??
+      const {};
   late final _name = TextEditingController(
     text: widget.found == null ? _hook['name'] as String? : null,
   );
@@ -665,7 +694,7 @@ class _HookEditorState extends State<_HookEditor> {
                     : int.parse(_timeout.text.trim()),
                 'agents': _agentsSelected.toList(),
               }),
-              old: _hook['name'] as String?,
+              old: widget.saved == null ? null : _hook['name'] as String?,
               revision: widget.saved?['revision'] as String?,
             );
       if (mounted) Navigator.pop(context, result);

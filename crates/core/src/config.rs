@@ -122,6 +122,8 @@ pub struct Config {
     pub listen: SocketAddr,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub cors_origins: BTreeSet<String>,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub redact_requests: bool,
     pub providers: Vec<Provider>,
     /// Previous provider IDs accepted by saved client conversations.
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
@@ -196,6 +198,7 @@ impl Default for Config {
         Self {
             listen: ([127, 0, 0, 1], 3425).into(),
             cors_origins: BTreeSet::new(),
+            redact_requests: false,
             providers: vec![],
             former_providers: BTreeMap::new(),
             groups: BTreeMap::new(),
@@ -1013,6 +1016,27 @@ pub(crate) fn settings_lock(dir: &Path) -> Result<File> {
 }
 
 pub fn save(dir: &Path, previous: &str, text: &str) -> Result<()> {
+    save_configuration(dir, previous, text, None)
+}
+
+pub fn save_with_provider_key(
+    dir: &Path,
+    previous: &str,
+    text: &str,
+    provider: &str,
+    key: &str,
+) -> Result<()> {
+    ensure!(!key.is_empty(), "provider API key is empty");
+    validate_provider_key(key)?;
+    save_configuration(dir, previous, text, Some((provider, key)))
+}
+
+fn save_configuration(
+    dir: &Path,
+    previous: &str,
+    text: &str,
+    credential: Option<(&str, &str)>,
+) -> Result<()> {
     let mut cfg = Config::parse(text)?;
     let _lock = settings_lock(dir)?;
     let current = load(dir)?;
@@ -1022,9 +1046,62 @@ pub fn save(dir: &Path, previous: &str, text: &str) -> Result<()> {
             || current.providers.iter().any(|p| p.id == "auto"),
         "provider ID auto is reserved for automatic model groups"
     );
+    // Give a new credential its own reference so a failed settings write leaves
+    // the previously active provider and credential untouched.
+    let key_file = if let Some((provider, _)) = credential {
+        let p = cfg
+            .providers
+            .iter_mut()
+            .find(|p| p.id == provider)
+            .context("provider not found")?;
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("OS randomness: {error}"))?;
+        p.key_env = format!("CRABFORGE_KEY_{}", hex::encode_upper(random));
+        Some(dir.join(&p.key_env))
+    } else {
+        None
+    };
     crate::catalog::on_save(&current, &mut cfg)?;
     cfg.validate()?;
-    write_settings(dir, &cfg)
+    if let (Some((_, key)), Some(path)) = (credential, &key_file) {
+        replace_contents(path, key.as_bytes(), None)?;
+    }
+    if let Err(error) = write_settings(dir, &cfg) {
+        if let Some(path) = key_file {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn validate_provider_key(key: &str) -> Result<()> {
+    ensure!(
+        key.len() <= 4096 && key.bytes().all(|byte| byte.is_ascii_graphic()),
+        "API key must contain at most 4096 printable ASCII characters without spaces"
+    );
+    Ok(())
+}
+
+pub fn provider_key(dir: &Path, name: &str) -> Result<Option<String>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.strip_prefix("CRABFORGE_KEY_").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        match read_limited(&dir.join(name), 4096) {
+            Ok(bytes) => {
+                let value =
+                    String::from_utf8(bytes).context("invalid local provider credential")?;
+                validate_provider_key(&value)?;
+                return Ok((!value.is_empty()).then_some(value));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("read local provider credential"),
+        }
+    }
+    Ok(env::var(name).ok().filter(|key| !key.is_empty()))
 }
 
 pub(crate) fn write_settings(dir: &Path, cfg: &Config) -> Result<()> {

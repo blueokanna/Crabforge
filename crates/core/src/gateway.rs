@@ -954,12 +954,18 @@ async fn forward(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let upload = if ollama.is_none()
+    let multipart = ollama.is_none()
         && content_type
             .split(';')
             .next()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("multipart/form-data"))
-    {
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("multipart/form-data"));
+    if multipart && gw.config.redact_requests {
+        return failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "request redaction requires a JSON body; multipart uploads are disabled",
+        );
+    }
+    let upload = if multipart {
         if !matches!(
             api,
             Api::Chat(
@@ -978,7 +984,8 @@ async fn forward(
     } else {
         None
     };
-    let (asked, range) = match (path_model, &upload) {
+    // Check model selection before redaction can normalize the request JSON.
+    let (asked, mut range) = match (path_model, &upload) {
         (_, Some(form)) => (form.model.clone(), None),
         (Some(m), _) => (m.to_owned(), None),
         _ => match selection(&bytes) {
@@ -990,6 +997,28 @@ async fn forward(
                 );
             }
         },
+    };
+    let bytes = if gw.config.redact_requests {
+        match crate::redaction::apply(&bytes) {
+            Ok(Some(body)) => {
+                if range.is_some() {
+                    let Ok((_, updated)) = selection(&body) else {
+                        return failure(StatusCode::BAD_REQUEST, "invalid redacted model field");
+                    };
+                    range = Some(updated);
+                }
+                body
+            }
+            Ok(None) => bytes,
+            Err(_) => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "request redaction requires valid JSON",
+                );
+            }
+        }
+    } else {
+        bytes
     };
     let Some((route_id, route)) = gw.resolve(&asked) else {
         return failure(StatusCode::NOT_FOUND, "unknown model");
@@ -1350,14 +1379,14 @@ async fn forward(
         let key = if p.key_env.is_empty() {
             offline_key
         } else {
-            let Some(key) = std::env::var(&p.key_env).ok().filter(|s| !s.is_empty()) else {
+            let Ok(Some(key)) = crate::config::provider_key(&gw.root, &p.key_env) else {
                 record(503);
                 if candidates.advance().await {
                     continue;
                 }
                 return failure(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "provider key environment variable is missing or empty",
+                    "provider API key is unavailable",
                 );
             };
             Some(key)

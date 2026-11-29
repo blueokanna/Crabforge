@@ -23,6 +23,8 @@ pub struct Report {
     pub provider: String,
     pub plan: Option<String>,
     pub windows: Vec<Window>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub api_available: Option<bool>,
 }
 
 #[derive(NsonSerialize)]
@@ -72,6 +74,7 @@ impl Window {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
+    DeepSeek,
     OpenCodeGo,
     Zhipu,
     Kimi,
@@ -96,6 +99,7 @@ fn source(p: &config::Provider) -> Option<(Plan, Url)> {
     .find_map(|mut url| {
         let host = url.host_str()?;
         let (plan, path) = match host {
+            "api.deepseek.com" => (Plan::DeepSeek, "/user/balance"),
             "opencode.ai" if Console::at(&url) == Some(Console::Go) => {
                 (Plan::OpenCodeGo, "/zen/go/v1/usage")
             }
@@ -114,6 +118,8 @@ fn source(p: &config::Provider) -> Option<(Plan, Url)> {
             _ => return None,
         };
         url.set_path(path);
+        url.set_query(None);
+        url.set_fragment(None);
         Some((plan, url))
     })
 }
@@ -128,13 +134,10 @@ pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
     source(provider).context("provider has no supported subscription usage endpoint")?;
     ensure!(
         !provider.key_env.is_empty(),
-        "provider key environment variable is missing or empty"
+        "provider API key is unavailable"
     );
     let key = Zeroizing::new(
-        std::env::var(&provider.key_env)
-            .ok()
-            .filter(|key| !key.is_empty())
-            .context("provider key environment variable is missing or empty")?,
+        config::provider_key(dir, &provider.key_env)?.context("provider API key is unavailable")?,
     );
     report(provider, &ForwardClient::new(), &key).await
 }
@@ -146,6 +149,7 @@ pub(crate) async fn report(
 ) -> Result<Report> {
     let (plan, url) =
         source(provider).context("provider has no supported subscription usage endpoint")?;
+    let mut api_available = None;
     let (plan, windows) = if plan == Plan::Mistral {
         let who = fetch(
             client,
@@ -173,12 +177,21 @@ pub(crate) async fn report(
         }
     } else {
         let value = fetch(client, &url, key, plan != Plan::Zhipu).await?;
+        if plan == Plan::DeepSeek {
+            api_available = Some(
+                value
+                    .get("is_available")
+                    .and_then(Value::as_bool)
+                    .context("DeepSeek did not report API availability")?,
+            );
+        }
         plans::parse(plan, &value)?
     };
     Ok(Report {
         provider: provider.id.clone(),
         plan,
         windows,
+        api_available,
     })
 }
 

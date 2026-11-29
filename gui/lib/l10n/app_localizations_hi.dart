@@ -13,6 +13,105 @@ class AppLocalizationsHi extends AppLocalizations {
   String get subscriptionUsage => 'सदस्यता का उपयोग';
 
   @override
+  String get providerAdvanced => 'Advanced settings';
+
+  @override
+  String get providerProtocol => 'API protocol';
+
+  @override
+  String get providerApiKey => 'API key (optional)';
+
+  @override
+  String get providerApiKeyHelp =>
+      'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
+
+  @override
+  String get quickClientSetup => 'Quick client setup';
+
+  @override
+  String get quickClientSetupHelp =>
+      'Choose a detected client to see a recommended provider and connect it to this gateway.';
+
+  @override
+  String get clientCliReady => 'CLI found';
+
+  @override
+  String get clientAppReady => 'Desktop app found';
+
+  @override
+  String get clientProfileFound => 'Local profile found';
+
+  @override
+  String get clientNotDetected => 'CLI not detected';
+
+  @override
+  String configureProvider(String name) {
+    return 'Configure $name';
+  }
+
+  @override
+  String get copyLaunchCommand => 'Copy launch command';
+
+  @override
+  String get clientLaunchHelp =>
+      'Run this command in your project with Crabforge configured on a fixed port.';
+
+  @override
+  String get clientConnectionSettings => 'Connection settings';
+
+  @override
+  String get harnessSetupHelp =>
+      'In DeepSeek Harness, open Settings, Models, then Add a custom provider. Use the provider ID, base URL, protocol and model ID below, then paste the Crabforge client key.';
+
+  @override
+  String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
+
+  @override
+  String get accountUsage => 'Accounts and balances';
+
+  @override
+  String get agyUsageHelp =>
+      'Run /usage in the signed-in Antigravity CLI to see the current model quotas and reset times reported by Google.';
+
+  @override
+  String get agyOpenCli => 'Open Antigravity CLI';
+
+  @override
+  String get agyLaunchFailed =>
+      'Could not open a terminal. Run agy in your terminal, then enter /usage.';
+
+  @override
+  String get usageRefresh => 'Refresh usage';
+
+  @override
+  String get usageApiBlocked =>
+      'The provider reported insufficient balance for API requests.';
+
+  @override
+  String get usageApiBalance => 'API balance';
+
+  @override
+  String get extensions => 'Extensions';
+
+  @override
+  String get privacyGuard => 'Rust privacy hook';
+
+  @override
+  String get privacyGuardHelp =>
+      'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
+
+  @override
+  String get requestRedaction => 'Redact outgoing requests';
+
+  @override
+  String get requestRedactionHelp =>
+      'Mask common API keys, bearer tokens, private keys and email addresses in JSON before forwarding. Multipart uploads are disabled while redaction is on.';
+
+  @override
+  String get requestRedactionRunning =>
+      'Stop the gateway to change redaction settings.';
+
+  @override
   String get noSubscriptionUsage =>
       'इस कुंजी के लिए उपयोग की कोई अवधि नहीं बताई गई।';
 

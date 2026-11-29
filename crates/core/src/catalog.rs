@@ -7,6 +7,7 @@ use courierust::{
 use nextjson::NsonDeserialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    path::Path,
     time::Duration,
 };
 use url::Url;
@@ -336,8 +337,24 @@ pub async fn discover_directory(
     key_env: &str,
     remote: bool,
 ) -> Result<ModelCatalog> {
+    discover_with_key(&crate::config::data_dir()?, bases, key_env, remote, None).await
+}
+
+pub async fn discover_with_key(
+    dir: &Path,
+    bases: &Endpoints,
+    key_env: &str,
+    remote: bool,
+    inline_key: Option<&str>,
+) -> Result<ModelCatalog> {
+    if let Some(key) = inline_key {
+        crate::config::validate_provider_key(key)?;
+    }
     if let Some(v) = &bases.vertex {
-        v.validate(!key_env.is_empty(), &bases.models_url)?;
+        v.validate(
+            inline_key.is_some() || !key_env.is_empty(),
+            &bases.models_url,
+        )?;
     }
     if let Some(ids) = fixed_models(bases) {
         return Ok(ModelCatalog {
@@ -384,16 +401,17 @@ pub async fn discover_directory(
     } else {
         sources(bases)?
     };
-    let key = if key_env.is_empty() {
+    let key = if let Some(key) = inline_key {
+        Some(key.to_owned())
+    } else if key_env.is_empty() {
         None
     } else {
         Some(
-            std::env::var(key_env)
-                .ok()
-                .filter(|k| !k.is_empty())
-                .context("provider key environment variable is missing or empty")?,
+            crate::config::provider_key(dir, key_env)?
+                .context("provider API key is unavailable")?,
         )
-    };
+    }
+    .map(zeroize::Zeroizing::new);
     let mut errors = Vec::new();
     let mut catalog = ModelCatalog::default();
     let mut seen = HashSet::new();
@@ -406,7 +424,7 @@ pub async fn discover_directory(
         _ => None,
     };
     let mut auth = CatalogAuth {
-        key: key.as_deref(),
+        key: key.as_ref().map(|key| key.as_str()),
         bearer: bearer.as_deref(),
         mode: bases.auth_header,
         learned: None,
@@ -459,10 +477,12 @@ pub async fn discover_provider(
     dir: &std::path::Path,
     provider: &crate::config::Provider,
 ) -> Result<Vec<String>> {
-    let catalog = discover_directory(
+    let catalog = discover_with_key(
+        dir,
         &provider.endpoints,
         &provider.key_env,
         provider.remote_gateway,
+        None,
     )
     .await?;
     if let Some(mode) = catalog.learned_auth {

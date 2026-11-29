@@ -143,23 +143,36 @@ unsafe fn run(instance: HINSTANCE) -> i32 {
         ..Default::default()
     };
     unsafe {
-        let class = WNDCLASSW {
+        let app_icon = 101 as *const u16;
+        let load_icon = |width, height| {
+            LoadImageW(
+                instance,
+                app_icon,
+                IMAGE_ICON,
+                GetSystemMetrics(width),
+                GetSystemMetrics(height),
+                LR_SHARED,
+            )
+        };
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             hInstance: instance,
             lpszClassName: w!("FLUTTER_RUNNER_WIN32_WINDOW"),
             lpfnWndProc: Some(window_proc),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hIcon: LoadIconW(instance, 101 as *const u16),
+            hIcon: load_icon(SM_CXICON, SM_CYICON),
+            hIconSm: load_icon(SM_CXSMICON, SM_CYSMICON),
             style: CS_HREDRAW | CS_VREDRAW,
             ..Default::default()
         };
-        if RegisterClassW(&class) == 0 {
+        if RegisterClassExW(&class) == 0 {
             return 1;
         }
         let dpi = GetDpiForSystem() as i32;
         let hwnd = CreateWindowExW(
             0,
             class.lpszClassName,
-            w!("crabforge"),
+            w!("Crabforge"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

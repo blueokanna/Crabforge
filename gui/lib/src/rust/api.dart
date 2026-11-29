@@ -754,10 +754,12 @@ Future<String> discoverModelCatalog({
   required String endpoints,
   required String keyEnv,
   required bool remoteGateway,
+  String? inlineKey,
 }) => RustLib.instance.api.crateApiDiscoverModelCatalog(
   endpoints: endpoints,
   keyEnv: keyEnv,
   remoteGateway: remoteGateway,
+  inlineKey: inlineKey,
 );
 
 Future<void> refreshProviderCatalog({required String id}) =>
@@ -785,6 +787,18 @@ Future<void> saveConfiguration({
 }) => RustLib.instance.api.crateApiSaveConfiguration(
   previous: previous,
   text: text,
+);
+
+Future<void> saveConfigurationWithProviderKey({
+  required String previous,
+  required String text,
+  required String provider,
+  required String key,
+}) => RustLib.instance.api.crateApiSaveConfigurationWithProviderKey(
+  previous: previous,
+  text: text,
+  provider: provider,
+  key: key,
 );
 
 Future<void> setRunning({required bool on_}) =>

@@ -21,6 +21,7 @@ import 'collection_view.dart';
 import 'editors.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'local_clients.dart';
 import 'omp_settings.dart';
 import 'project_instructions.dart';
 import 'project_mcp.dart';
@@ -519,20 +520,70 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       ) ??
       false;
 
-  Future<void> provider([JsonMap? old]) async {
-    final p = await showDialog<JsonMap>(
+  Future<void> provider([JsonMap? old, JsonMap? initialPreset]) async {
+    final selection = await showDialog<ProviderSelection>(
       context: context,
-      builder: (_) => ProviderEditor(presets: presets, provider: old),
+      builder: (_) => ProviderEditor(
+        presets: presets,
+        provider: old,
+        initialPreset: initialPreset,
+      ),
     );
-    if (p == null || !mounted) return;
+    if (selection == null || !mounted) return;
+    final p = selection.configuration;
     final items = [...providers];
     if (old == null) {
       items.add(p);
     } else {
       items[items.indexOf(old)] = p;
     }
-    await save({...settings, 'providers': items});
+    final updated = {...settings, 'providers': items};
+    if (selection.key.isEmpty) {
+      await save(updated);
+    } else {
+      await act(() async {
+        await api.saveConfigurationWithProviderKey(
+          previous: snapshot!,
+          text: jsonEncode(updated),
+          provider: p['id'],
+          key: selection.key,
+        );
+        await reloadConfiguration();
+      });
+    }
   }
+
+  Future<void> quickClientSetup() async {
+    final selection = await showDialog<String>(
+      context: context,
+      builder: (_) => QuickClientSetup(
+        providers: {
+          for (final preset in presets)
+            if (!providers.any((p) => p['id'] == preset['id']))
+              preset['id'] as String: preset['name'] as String,
+        },
+        models: {
+          ...catalogGroupRefs.values,
+          for (final p in providers)
+            for (final model in availableModels(p)) '${p['id']}/$model',
+        }.toList(),
+        root: clientOrigin?.toString(),
+        canAdd: !busy && !running,
+        running: running,
+      ),
+    );
+    if (!mounted || selection == null || running) return;
+    final preset = presets.where((item) => item['id'] == selection).firstOrNull;
+    if (preset != null) await provider(null, preset);
+  }
+
+  Future<void> showUsage(String id) => showDialog<void>(
+    context: context,
+    builder: (_) => SubscriptionUsageDialog(
+      provider: id,
+      read: () => api.providerSubscriptionUsage(id: id),
+    ),
+  );
 
   Future<void> renameProvider(String id) async {
     final previous = snapshot!;
@@ -1125,6 +1176,20 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     ),
   );
   List<Widget> providerPage() => [
+    if (desktop)
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: busy ? null : quickClientSetup,
+              icon: const Icon(CrabforgeSymbols.devices),
+              label: Text(context.strings.quickClientSetup),
+            ),
+          ),
+        ),
+      ),
     if (providers.isEmpty)
       SliverToBoxAdapter(
         child: note(context.strings.providerHelp, CrabforgeSymbols.link),
@@ -1144,11 +1209,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          leading: IntegrationIcon.provider(
-            p['web_site'] ?? p['id'],
-            web: p['web_site'] != null,
-            remote: p['remote_gateway'] == true,
-          ),
+          leading: IntegrationIcon.configuredProvider(p),
           onTap:
               busy ||
                   running ||
@@ -1162,16 +1223,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               IconButton(
                 tooltip: context.strings.subscriptionUsage,
                 icon: const Icon(CrabforgeSymbols.timeline),
-                onPressed: busy
-                    ? null
-                    : () => showDialog<void>(
-                        context: context,
-                        builder: (_) => SubscriptionUsageDialog(
-                          provider: p['id'],
-                          read: () =>
-                              api.providerSubscriptionUsage(id: p['id']),
-                        ),
-                      ),
+                onPressed: busy ? null : () => showUsage(p['id']),
               ),
             if (managesModelDirectory(p))
               IconButton(
@@ -1210,6 +1262,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (desktop)
       SliverList.list(
         children: [
+          const SizedBox(height: 16),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: OutlinedButton.icon(
@@ -1244,6 +1297,26 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 ),
             ],
           ),
+          const SizedBox(height: 16),
+          clientActionGroup(context.strings.accountUsage, [
+            OutlinedButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const AntigravityQuota(),
+              ),
+              icon: const IntegrationIcon.client('agy', size: 18),
+              label: const Text('Antigravity CLI'),
+            ),
+            for (final id in subscriptionProviders)
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => showUsage(id),
+                icon: IntegrationIcon.configuredProvider(
+                  providers.firstWhere((p) => p['id'] == id),
+                  size: 18,
+                ),
+                label: Text(id),
+              ),
+          ]),
         ],
       ),
   ];
@@ -1543,6 +1616,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   List<Widget> routesPage() {
     final strings = context.strings;
+    final routeProviders = {
+      for (final provider in providers) provider['id'] as String: provider,
+    };
     final all = [
       for (final key in ['pending', 'attempts'])
         for (final attempt in (status[key] as List? ?? []).cast<JsonMap>())
@@ -1600,6 +1676,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 clients: Map.fromEntries(
                   agents.map((agent) => MapEntry(agent.$1, agent.$2)),
                 ),
+                providers: routeProviders,
                 selected: selected?.id,
                 onSelected: select,
               ),
@@ -1617,12 +1694,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           return CollectionTile(
             grid: grid,
             onTap: () => select(attempt.id),
-            leading: Icon(switch (attempt.status) {
-              0 when attempt.cancelled => CrabforgeSymbols.close,
-              0 => CrabforgeSymbols.timeline,
-              >= 400 => CrabforgeSymbols.error,
-              _ => CrabforgeSymbols.checkCircle,
-            }, color: attempt.color(colors)),
+            leading: attempt.providerIcon(routeProviders),
             title: collectionTitle(
               [
                 attempt.model,
@@ -1797,6 +1869,22 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               onTap: () => navigate(5),
             ),
           ),
+          Card.filled(
+            child: SwitchListTile(
+              secondary: const Icon(CrabforgeSymbols.lock),
+              title: Text(context.strings.requestRedaction),
+              subtitle: Text(
+                running
+                    ? context.strings.requestRedactionRunning
+                    : context.strings.requestRedactionHelp,
+              ),
+              value: settings['redact_requests'] == true,
+              onChanged: running || busy
+                  ? null
+                  : (enabled) =>
+                        save({...settings, 'redact_requests': enabled}),
+            ),
+          ),
           gatewayTunnel(),
         ],
       ),
@@ -1877,6 +1965,35 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     );
     final selectedActions = selectedClientActions();
     return [
+      if (desktop)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: clientActionGroup(strings.extensions, [
+              OutlinedButton.icon(
+                onPressed: quickClientSetup,
+                icon: const Icon(CrabforgeSymbols.devices),
+                label: Text(strings.quickClientSetup),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const AgentHooks(),
+                ),
+                icon: const Icon(CrabforgeSymbols.bolt),
+                label: Text(strings.agentHooks),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const PluginBundles(),
+                ),
+                icon: const Icon(CrabforgeSymbols.inventory2),
+                label: Text(strings.pluginBundles),
+              ),
+            ]),
+          ),
+        ),
       SliverToBoxAdapter(
         child: LayoutBuilder(
           builder: (context, bounds) {
@@ -1941,14 +2058,15 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               icon: const Icon(CrabforgeSymbols.terminal),
               label: Text(context.strings.agentEnvironment),
             ),
-            TextButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) => const AgentHooks(),
+            if (!desktop)
+              TextButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const AgentHooks(),
+                ),
+                icon: const Icon(CrabforgeSymbols.bolt),
+                label: Text(context.strings.agentHooks),
               ),
-              icon: const Icon(CrabforgeSymbols.bolt),
-              label: Text(context.strings.agentHooks),
-            ),
             TextButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,
@@ -1957,14 +2075,15 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               icon: const IntegrationIcon.client('claude', size: 18),
               label: Text(context.strings.claudePlugins),
             ),
-            TextButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) => const PluginBundles(),
+            if (!desktop)
+              TextButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const PluginBundles(),
+                ),
+                icon: const Icon(CrabforgeSymbols.inventory2),
+                label: Text(context.strings.pluginBundles),
               ),
-              icon: const Icon(CrabforgeSymbols.inventory2),
-              label: Text(context.strings.pluginBundles),
-            ),
             TextButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,
@@ -2216,6 +2335,7 @@ class ModelCatalog extends StatefulWidget {
 typedef _CatalogEntry = ({
   String id,
   String search,
+  String? model,
   JsonMap? provider,
   String? group,
 });
@@ -2244,15 +2364,29 @@ class _ModelCatalogState extends State<ModelCatalog> {
     entries = [
       for (final provider in widget.providers)
         for (final model in availableModels(provider))
-          catalogEntry('${provider['id']}/$model', provider: provider),
+          catalogEntry(
+            '${provider['id']}/$model',
+            model: model,
+            provider: provider,
+          ),
       for (final group in widget.groupRefs.entries)
         catalogEntry(group.value, group: group.key),
     ];
     filterModels();
   }
 
-  _CatalogEntry catalogEntry(String id, {JsonMap? provider, String? group}) =>
-      (id: id, search: id.toLowerCase(), provider: provider, group: group);
+  _CatalogEntry catalogEntry(
+    String id, {
+    String? model,
+    JsonMap? provider,
+    String? group,
+  }) => (
+    id: id,
+    search: id.toLowerCase(),
+    model: model,
+    provider: provider,
+    group: group,
+  );
 
   void filterModels() {
     rows = filter.isEmpty
@@ -2309,10 +2443,9 @@ class _ModelCatalogState extends State<ModelCatalog> {
                       ? const Icon(CrabforgeSymbols.accountTree)
                       : provider == null
                       ? const Icon(CrabforgeSymbols.memory)
-                      : IntegrationIcon.provider(
-                          provider['web_site'] ?? provider['id'],
-                          web: provider['web_site'] != null,
-                          remote: provider['remote_gateway'] == true,
+                      : IntegrationIcon.configuredProvider(
+                          provider,
+                          model: row.model,
                         );
                   final actions = [
                     if (group != null ||

@@ -23,9 +23,9 @@ class SubscriptionUsageDialog extends StatefulWidget {
 }
 
 class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
-  late final Future<JsonMap> report = widget.read().then(
-    (text) => jsonDecode(text) as JsonMap,
-  );
+  late Future<JsonMap> report = _read();
+
+  Future<JsonMap> _read() async => jsonDecode(await widget.read()) as JsonMap;
 
   @override
   Widget build(BuildContext context) => Dialog(
@@ -46,6 +46,9 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
               child: FutureBuilder<JsonMap>(
                 future: report,
                 builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
                   if (snapshot.hasError) {
                     return SingleChildScrollView(
                       child: SelectableText('${snapshot.error}'),
@@ -62,6 +65,10 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
                     children: [
                       Text([widget.provider, ?plan].join(' · ')),
                       const SizedBox(height: 12),
+                      if (data['api_available'] == false) ...[
+                        Text(context.strings.usageApiBlocked),
+                        const SizedBox(height: 8),
+                      ],
                       if (windows.isEmpty)
                         Text(context.strings.noSubscriptionUsage)
                       else
@@ -78,12 +85,26 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
                 },
               ),
             ),
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(MaterialLocalizations.of(context).closeButtonLabel),
-              ),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              children: [
+                FutureBuilder<JsonMap>(
+                  future: report,
+                  builder: (context, snapshot) => TextButton(
+                    onPressed: snapshot.connectionState == ConnectionState.done
+                        ? () => setState(() => report = _read())
+                        : null,
+                    child: Text(context.strings.usageRefresh),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(
+                    MaterialLocalizations.of(context).closeButtonLabel,
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -99,6 +120,7 @@ class _QuotaWindow extends StatelessWidget {
 
   String title(BuildContext context, NumberFormat decimal) {
     final parts = (data['name'] as String).split(' · ');
+    if (parts.last == 'API balance') return context.strings.usageApiBalance;
     final kind = switch (parts.last) {
       'Allowance' => 'allowance',
       'Month' => 'month',

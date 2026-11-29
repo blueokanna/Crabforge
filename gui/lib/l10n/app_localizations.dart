@@ -118,6 +118,180 @@ abstract class AppLocalizations {
   /// **'Subscription usage'**
   String get subscriptionUsage;
 
+  /// No description provided for @providerAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced settings'**
+  String get providerAdvanced;
+
+  /// No description provided for @providerProtocol.
+  ///
+  /// In en, this message translates to:
+  /// **'API protocol'**
+  String get providerProtocol;
+
+  /// No description provided for @providerApiKey.
+  ///
+  /// In en, this message translates to:
+  /// **'API key (optional)'**
+  String get providerApiKey;
+
+  /// No description provided for @providerApiKeyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.'**
+  String get providerApiKeyHelp;
+
+  /// No description provided for @quickClientSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick client setup'**
+  String get quickClientSetup;
+
+  /// No description provided for @quickClientSetupHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a detected client to see a recommended provider and connect it to this gateway.'**
+  String get quickClientSetupHelp;
+
+  /// No description provided for @clientCliReady.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI found'**
+  String get clientCliReady;
+
+  /// No description provided for @clientAppReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop app found'**
+  String get clientAppReady;
+
+  /// No description provided for @clientProfileFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Local profile found'**
+  String get clientProfileFound;
+
+  /// No description provided for @clientNotDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI not detected'**
+  String get clientNotDetected;
+
+  /// No description provided for @configureProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure {name}'**
+  String configureProvider(String name);
+
+  /// No description provided for @copyLaunchCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy launch command'**
+  String get copyLaunchCommand;
+
+  /// No description provided for @clientLaunchHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Run this command in your project with Crabforge configured on a fixed port.'**
+  String get clientLaunchHelp;
+
+  /// No description provided for @clientConnectionSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection settings'**
+  String get clientConnectionSettings;
+
+  /// No description provided for @harnessSetupHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'In DeepSeek Harness, open Settings, Models, then Add a custom provider. Use the provider ID, base URL, protocol and model ID below, then paste the Crabforge client key.'**
+  String get harnessSetupHelp;
+
+  /// No description provided for @harnessGatewayHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Start the gateway to copy its client key.'**
+  String get harnessGatewayHelp;
+
+  /// No description provided for @accountUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts and balances'**
+  String get accountUsage;
+
+  /// No description provided for @agyUsageHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Run /usage in the signed-in Antigravity CLI to see the current model quotas and reset times reported by Google.'**
+  String get agyUsageHelp;
+
+  /// No description provided for @agyOpenCli.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Antigravity CLI'**
+  String get agyOpenCli;
+
+  /// No description provided for @agyLaunchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open a terminal. Run agy in your terminal, then enter /usage.'**
+  String get agyLaunchFailed;
+
+  /// No description provided for @usageRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh usage'**
+  String get usageRefresh;
+
+  /// No description provided for @usageApiBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'The provider reported insufficient balance for API requests.'**
+  String get usageApiBlocked;
+
+  /// No description provided for @usageApiBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'API balance'**
+  String get usageApiBalance;
+
+  /// No description provided for @extensions.
+  ///
+  /// In en, this message translates to:
+  /// **'Extensions'**
+  String get extensions;
+
+  /// No description provided for @privacyGuard.
+  ///
+  /// In en, this message translates to:
+  /// **'Rust privacy hook'**
+  String get privacyGuard;
+
+  /// No description provided for @privacyGuardHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.'**
+  String get privacyGuardHelp;
+
+  /// No description provided for @requestRedaction.
+  ///
+  /// In en, this message translates to:
+  /// **'Redact outgoing requests'**
+  String get requestRedaction;
+
+  /// No description provided for @requestRedactionHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Mask common API keys, bearer tokens, private keys and email addresses in JSON before forwarding. Multipart uploads are disabled while redaction is on.'**
+  String get requestRedactionHelp;
+
+  /// No description provided for @requestRedactionRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop the gateway to change redaction settings.'**
+  String get requestRedactionRunning;
+
   /// No description provided for @noSubscriptionUsage.
   ///
   /// In en, this message translates to:

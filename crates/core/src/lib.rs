@@ -53,6 +53,7 @@ pub mod peer;
 pub mod plugin_bundles;
 pub mod project_instructions;
 pub mod project_mcp;
+pub mod redaction;
 pub mod rules;
 pub mod service;
 pub mod sessions;

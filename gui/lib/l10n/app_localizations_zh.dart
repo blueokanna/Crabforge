@@ -13,6 +13,99 @@ class AppLocalizationsZh extends AppLocalizations {
   String get subscriptionUsage => '订阅用量';
 
   @override
+  String get providerAdvanced => '高级设置';
+
+  @override
+  String get providerProtocol => 'API 协议';
+
+  @override
+  String get providerApiKey => 'API 密钥（可选）';
+
+  @override
+  String get providerApiKeyHelp => '密钥保存在 Crabforge 本机数据目录。留空会保留现有凭据。';
+
+  @override
+  String get quickClientSetup => '快速连接客户端';
+
+  @override
+  String get quickClientSetupHelp => '选择检测到的客户端，查看推荐供应商并连接到本机网关。';
+
+  @override
+  String get clientCliReady => '已检测到 CLI';
+
+  @override
+  String get clientAppReady => '已检测到桌面应用';
+
+  @override
+  String get clientProfileFound => '已检测到本机配置';
+
+  @override
+  String get clientNotDetected => '未检测到 CLI';
+
+  @override
+  String configureProvider(String name) {
+    return '配置 $name';
+  }
+
+  @override
+  String get copyLaunchCommand => '复制启动命令';
+
+  @override
+  String get clientLaunchHelp => '为 Crabforge 设置固定网关端口后，在你的项目目录中运行此命令。';
+
+  @override
+  String get clientConnectionSettings => '连接参数';
+
+  @override
+  String get harnessSetupHelp =>
+      '在 DeepSeek Harness 打开「设置 → 模型 → 添加自定义供应商」。填入下方的供应商 ID、基础地址、协议和模型 ID，再粘贴 Crabforge 客户端密钥。';
+
+  @override
+  String get harnessGatewayHelp => '启动网关后即可复制客户端密钥。';
+
+  @override
+  String get accountUsage => '账号与余额';
+
+  @override
+  String get agyUsageHelp =>
+      '在已登录的 Antigravity CLI 中运行 /usage，查看 Google 返回的模型额度和重置时间。';
+
+  @override
+  String get agyOpenCli => '打开 Antigravity CLI';
+
+  @override
+  String get agyLaunchFailed => '无法打开终端。请在你的终端运行 agy，再输入 /usage。';
+
+  @override
+  String get usageRefresh => '刷新用量';
+
+  @override
+  String get usageApiBlocked => '供应商返回余额不足，当前无法调用 API。';
+
+  @override
+  String get usageApiBalance => 'API 余额';
+
+  @override
+  String get extensions => '扩展';
+
+  @override
+  String get privacyGuard => 'Rust 隐私钩子';
+
+  @override
+  String get privacyGuardHelp =>
+      '阻止提交含有已识别密钥或邮箱地址的提示词。客户端的 PATH 中须有 crabforge-cli。';
+
+  @override
+  String get requestRedaction => '发往上游前脱敏';
+
+  @override
+  String get requestRedactionHelp =>
+      '转发前遮盖 JSON 中常见的 API 密钥、Bearer 令牌、私钥和电子邮件地址。开启后暂停表单文件上传。';
+
+  @override
+  String get requestRedactionRunning => '停止网关后可以修改脱敏设置。';
+
+  @override
   String get noSubscriptionUsage => '供应商未返回此密钥的用量窗口。';
 
   @override

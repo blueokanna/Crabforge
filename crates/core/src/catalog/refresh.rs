@@ -1,4 +1,4 @@
-use super::{ModelCatalog, discover_directory};
+use super::{ModelCatalog, discover_with_key};
 use crate::{
     config::{self, Config, Provider},
     gateway::Gateway,
@@ -304,10 +304,12 @@ async fn refresh(root: &Path, provider: &Provider) -> Result<RefreshedModels> {
     );
     let fetched = tokio::time::timeout(
         FETCH_TIMEOUT,
-        discover_directory(
+        discover_with_key(
+            root,
             &provider.endpoints,
             &provider.key_env,
             provider.remote_gateway,
+            None,
         ),
     )
     .await

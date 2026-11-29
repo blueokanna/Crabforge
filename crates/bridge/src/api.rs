@@ -1209,10 +1209,16 @@ pub async fn discover_model_catalog(
     endpoints: String,
     key_env: String,
     remote_gateway: bool,
+    inline_key: Option<String>,
 ) -> Result<String> {
-    let catalog =
-        crabforge_core::catalog::discover_directory(&decode(&endpoints)?, &key_env, remote_gateway)
-            .await?;
+    let catalog = crabforge_core::catalog::discover_with_key(
+        &config::data_dir()?,
+        &decode(&endpoints)?,
+        &key_env,
+        remote_gateway,
+        inline_key.as_deref(),
+    )
+    .await?;
     encode(&catalog)
 }
 
@@ -1262,6 +1268,20 @@ pub async fn save_configuration(previous: String, text: String) -> Result<()> {
         );
     }
     config::save(&config::data_dir()?, &previous, &text)
+}
+
+pub async fn save_configuration_with_provider_key(
+    previous: String,
+    text: String,
+    provider: String,
+    key: String,
+) -> Result<()> {
+    let guard = SERVER.lock().await;
+    ensure!(
+        guard.as_ref().is_none_or(|service| !service.running()),
+        "stop the gateway before editing provider credentials"
+    );
+    config::save_with_provider_key(&config::data_dir()?, &previous, &text, &provider, &key)
 }
 
 pub async fn set_running(on: bool) -> Result<()> {

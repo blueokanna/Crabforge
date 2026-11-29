@@ -8,7 +8,9 @@ class IntegrationIcon extends StatelessWidget {
   const IntegrationIcon.client(this.id, {super.key, this.size = 22})
     : _client = true,
       web = false,
-      remote = false;
+      remote = false,
+      offline = false,
+      model = null;
 
   const IntegrationIcon.provider(
     this.id, {
@@ -16,12 +18,28 @@ class IntegrationIcon extends StatelessWidget {
     this.size = 22,
     this.web = false,
     this.remote = false,
+    this.offline = false,
+    this.model,
   }) : _client = false;
+
+  factory IntegrationIcon.configuredProvider(
+    Map<String, dynamic> provider, {
+    String? model,
+    double size = 22,
+  }) => IntegrationIcon.provider(
+    provider['web_site'] ?? provider['id'],
+    web: provider['web_site'] != null,
+    remote: provider['remote_gateway'] == true,
+    offline: provider['offline_gguf'] != null,
+    model: model,
+    size: size,
+  );
 
   final String id;
   final double size;
   final bool _client;
-  final bool web, remote;
+  final bool web, remote, offline;
+  final String? model;
 
   static const _clients = {
     'agy': 'antigravity-color.svg',
@@ -30,6 +48,7 @@ class IntegrationIcon extends StatelessWidget {
     'air-ide': 'air.svg',
     'alma': 'alma.png',
     'antigravity': 'antigravity-color.svg',
+    'antigravity-cli': 'antigravity-color.svg',
     'aside': 'aside.svg',
     'astrbot': 'astrbot.svg',
     'atomcode': 'atomcode.png',
@@ -37,6 +56,7 @@ class IntegrationIcon extends StatelessWidget {
     'cherrystudio': 'cherrystudio-color.svg',
     'cindy': 'cindy.png',
     'claude': 'claudecode-color.svg',
+    'claude-code': 'claudecode-color.svg',
     'claude-desktop': 'claude-color.svg',
     'claude-science': 'claude-color.svg',
     'cline': 'cline.svg',
@@ -55,6 +75,7 @@ class IntegrationIcon extends StatelessWidget {
     'droid': 'factory.svg',
     'ds-bot': 'deepseek-color.svg',
     'dsh': 'deepseek-color.svg',
+    'deepseek-harness': 'deepseek-color.svg',
     'empryo': 'empryo-color.svg',
     'fx': 'fx.svg',
     'goose': 'goose.svg',
@@ -120,7 +141,7 @@ class IntegrationIcon extends StatelessWidget {
     'baidu': 'baiducloud-color.svg',
     'bailian': 'bailian-color.svg',
     'bedrock': 'bedrock-color.svg',
-    'chatglm': 'zhipu-color.svg',
+    'chatglm': 'chatglm.png',
     'cherryin': 'cherryin-color.svg',
     'clinepass': 'cline.svg',
     'commandcode': 'commandcode.svg',
@@ -147,6 +168,7 @@ class IntegrationIcon extends StatelessWidget {
     'openai': 'openai.svg',
     'opencode': 'opencode.svg',
     'openrouter': 'openrouter.svg',
+    'perplexity': 'perplexity-color.svg',
     'pipellm': 'pipellm-color.svg',
     'qwen': 'qwen-color.svg',
     'qwencloud': 'qwen-color.svg',
@@ -170,11 +192,51 @@ class IntegrationIcon extends StatelessWidget {
     'qwenpaw.svg',
   };
 
+  // Match the family at the start of the upstream model name, after an
+  // optional repository namespace or Bedrock region. Version numbers may
+  // immediately follow the family (Qwen3, GLM4, Llama3).
+  static final _modelFamily = RegExp(
+    r'^(?:global\.|us\.|eu\.|apac\.|jp\.|au\.)?'
+    r'(o[134](?=$|[-_.:\s])|[a-z]+)(?=$|[0-9_.:\s-])',
+  );
+
+  static String? _modelArtwork(String model) {
+    final name = model.trim().toLowerCase().split('/').last;
+    return switch (_modelFamily.firstMatch(name)?.group(1)) {
+      'anthropic' || 'claude' => 'claude-color.svg',
+      'chatglm' => 'chatglm.png',
+      'deepseek' => 'deepseek-color.svg',
+      'doubao' => 'doubao-color.svg',
+      'gemini' => 'gemini-color.svg',
+      'gemma' => 'gemma-color.svg',
+      'glm' || 'zhipu' => 'zhipu-color.svg',
+      'gpt' || 'openai' || 'o1' || 'o3' || 'o4' => 'openai.svg',
+      'grok' || 'xai' => 'grok.svg',
+      'hunyuan' => 'hunyuan-color.svg',
+      'kimi' || 'moonshot' || 'moonshotai' => 'kimi.svg',
+      'llama' || 'meta' => 'meta-color.svg',
+      'longcat' => 'longcat.svg',
+      'mimo' => 'xiaomimimo.svg',
+      'minimax' => 'minimax-color.svg',
+      'mistral' ||
+      'mixtral' ||
+      'codestral' ||
+      'devstral' => 'mistral-color.svg',
+      'perplexity' || 'sonar' => 'perplexity-color.svg',
+      'qwen' || 'qwq' || 'qvq' => 'qwen-color.svg',
+      'step' || 'stepfun' => 'stepfun-color.svg',
+      'zai' => 'zai.svg',
+      _ => null,
+    };
+  }
+
   String? get _artwork {
-    if (_client) return _clients[id];
-    if (remote) return null;
-    if (id == 'google-vertex') return 'vertexai-color.svg';
-    return _providerFamilies[id.split('-').first];
+    if (_client) return _clients[id.trim().toLowerCase().replaceAll(' ', '-')];
+    if (model case final name? when !web) return _modelArtwork(name);
+    if (remote || offline) return null;
+    final provider = id.toLowerCase();
+    if (provider == 'google-vertex') return 'vertexai-color.svg';
+    return _providerFamilies[provider.split('-').first];
   }
 
   Widget _fallback() {
@@ -188,14 +250,13 @@ class IntegrationIcon extends StatelessWidget {
         _ => CrabforgeSymbols.terminal,
       }, size: size);
     }
-    return Icon(
-      remote || id == 'remote-gateway'
-          ? CrabforgeSymbols.settingsEthernet
-          : web
-          ? CrabforgeSymbols.language
-          : CrabforgeSymbols.dns,
-      size: size,
-    );
+    return Icon(switch (id) {
+      _ when web => CrabforgeSymbols.language,
+      _ when offline || model != null => CrabforgeSymbols.memory,
+      _ when remote || id == 'remote-gateway' =>
+        CrabforgeSymbols.settingsEthernet,
+      _ => CrabforgeSymbols.dns,
+    }, size: size);
   }
 
   @override
