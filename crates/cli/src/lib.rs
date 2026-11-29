@@ -257,9 +257,9 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3426")]
         listen: SocketAddr,
     },
-    /// Open DeepSeek, ChatGLM, or Perplexity in the browser.
+    /// Open DeepSeek, ChatGLM, Perplexity, or ChatGPT in the browser.
     Web {
-        #[arg(value_parser=["deepseek","chatglm","perplexity"])]
+        #[arg(value_parser=["deepseek","chatglm","perplexity","chatgpt"])]
         site: String,
         /// Sign in to the browser profile used by the site's gateway provider.
         #[arg(long)]
@@ -1402,12 +1402,7 @@ async fn dispatch(args: Args) -> Result<()> {
         }
         Command::Web { site, login: false } => config::open_web(&site)?,
         Command::Web { site, login: true } => {
-            let site = match site.as_str() {
-                "deepseek" => Site::DeepSeek,
-                "chatglm" => Site::ChatGLM,
-                "perplexity" => Site::Perplexity,
-                _ => anyhow::bail!("unknown web chat site"),
-            };
+            let site = Site::from_name(&site)?;
             let browser = Browser::open(&dir, site).await?;
             let result = async {
                 browser.visit().await?;
@@ -1417,7 +1412,7 @@ async fn dispatch(args: Args) -> Result<()> {
                     std::io::stdin().read_line(&mut line)? > 0,
                     "sign-in was cancelled"
                 );
-                browser.verify_login().await
+                browser.sync_login(&dir).await
             }
             .await;
             browser.close().await;

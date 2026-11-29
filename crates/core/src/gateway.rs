@@ -133,7 +133,18 @@ fn gemini_model(id: &str) -> nextjson::Value {
 }
 
 impl Gateway {
-    pub(crate) fn replace_catalog(&self, config: Config) -> Result<()> {
+    pub(crate) fn update_catalog(
+        &self,
+        update: impl FnOnce(&Config) -> Result<Option<Config>>,
+    ) -> Result<()> {
+        let mut snapshot = self
+            .refreshed
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous = snapshot.as_deref().unwrap_or(self);
+        let Some(config) = update(&previous.config)? else {
+            return Ok(());
+        };
         let mut next = router_with_client(
             config,
             self.token.clone(),
@@ -149,11 +160,6 @@ impl Gateway {
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
         state.classifier_cache = self.classifier_cache.clone();
-        let mut snapshot = self
-            .refreshed
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        let previous = snapshot.as_deref().unwrap_or(self);
         for (id, round) in &mut state.rounds {
             let name = &id["group/".len()..];
             if let Some(saved) = previous.rounds.get(id)
@@ -286,9 +292,7 @@ fn router_with_client(
             routes.insert(id, Route::Disabled);
             continue;
         }
-        let tools = config.groups[group]
-            .iter()
-            .any(|m| routes[m].tools(&config));
+        let tools = config.groups[group].iter().any(|m| routes[m].tools());
         let protocols = NativeProtocols::group(
             config.groups[group]
                 .iter()
@@ -414,7 +418,7 @@ enum Api<'a> {
 #[derive(Clone)]
 enum Destination<'a> {
     Upstream(Url, Api<'a>, Option<(Format, Format)>),
-    Browser(Site),
+    Browser(Site, Format),
     Offline(Option<(Format, Format)>),
 }
 
@@ -436,8 +440,9 @@ impl<'a> Api<'a> {
             });
         }
         if let Some(site) = p.web_site {
-            return matches!(self, Self::Chat("chat/completions"))
-                .then_some(Destination::Browser(site));
+            return self
+                .format()
+                .map(|format| Destination::Browser(site, format));
         }
         if matches!(self, Self::Chat(video::CREATE)) {
             return media::video::route(p, model)
@@ -683,6 +688,19 @@ pub(crate) fn failure(code: StatusCode, message: &str) -> Response {
     )
 }
 
+fn unknown_model(id: &str) -> Response {
+    let name: String = id.chars().take(128).collect();
+    json_response(
+        StatusCode::NOT_FOUND,
+        &json!({"error": {
+            "type": "invalid_request_error",
+            "code": "model_not_found",
+            "param": "model",
+            "message": format!("Model {name:?} is not configured. Use an exact model ID from GET /v1/models or the Models page.")
+        }}),
+    )
+}
+
 fn unavailable(id: &str) -> Response {
     let message = if id.starts_with("group/") || id.starts_with("auto/") {
         "route group is switched off"
@@ -839,7 +857,7 @@ async fn serve_http(
                 Some((route, Route::Disabled)) => {
                     return unavailable(route);
                 }
-                None => return failure(StatusCode::NOT_FOUND, "unknown model"),
+                None => return unknown_model(id),
                 Some((_, route)) => route,
             };
             return if is_gemini {
@@ -1021,7 +1039,7 @@ async fn forward(
         bytes
     };
     let Some((route_id, route)) = gw.resolve(&asked) else {
-        return failure(StatusCode::NOT_FOUND, "unknown model");
+        return unknown_model(&asked);
     };
     if matches!(route, Route::Disabled) {
         return unavailable(route_id);
@@ -1103,15 +1121,43 @@ async fn forward(
                     }
                 }
             }
-            Destination::Browser(site) => {
-                let prompt = match WebPrompt::parse(&bytes) {
+            Destination::Browser(site, format) => {
+                let converted;
+                let body = if format == Format::Chat {
+                    bytes.as_ref()
+                } else {
+                    converted = match translate::convert_request(
+                        format,
+                        Format::Chat,
+                        &bytes,
+                        &asked,
+                        matches!(api, Api::Gemini("streamGenerateContent")),
+                        |_, _| Ok(()),
+                    ) {
+                        Ok(body) => body,
+                        Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
+                    };
+                    &converted.body
+                };
+                let prompt = match WebPrompt::parse(body) {
                     Ok(prompt) => prompt,
                     Err(e) => {
                         record(400);
                         return failure(StatusCode::BAD_REQUEST, &e.to_string());
                     }
                 };
-                let response = match prompt.answer(&gw.root, site, permit.clone()).await {
+                let stream = prompt.stream();
+                let response = match prompt.answer(&gw.root, site, model, permit.clone()).await {
+                    Ok(resp) if format != Format::Chat => translate::convert_reply(
+                        resp,
+                        Format::Chat,
+                        format,
+                        &asked,
+                        stream,
+                        permit.clone(),
+                    )
+                    .await
+                    .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
                     Ok(resp) => match ollama {
                         Some(out) => out
                             .convert(resp)

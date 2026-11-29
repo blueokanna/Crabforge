@@ -20,15 +20,15 @@ Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」
 
 ## 快速开始
 
-1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 完整解压 ZIP 后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本可安装同时支持 `arm64-v8a` 和 `x86_64` 的 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
+1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 可直接运行便携 EXE，或使用 MSI 和安装 EXE。使用 v0.1.2 的 Windows ZIP 时，完整解压后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本可安装同时支持 `arm64-v8a` 和 `x86_64` 的 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
 2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，可将密钥粘贴到「API 密钥（可选）」，或在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
-3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入默认地址 `http://127.0.0.1:3425/v1`、复制的客户端密钥，以及「模型」页中的模型 ID。
+3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入网关的 API 基址（默认 `http://127.0.0.1:3330/v1`）、复制的客户端密钥，以及「模型」页中的完整 ID。已有配置继续使用保存的端口。
 
-ZIP 根目录包含 `crabforge-cli.exe` 和 `carbforge-cli.exe`，两者提供相同的命令。也可以在能读取上游凭据的终端中运行 `./crabforge-cli.exe serve`。随后在解压目录另开一个 PowerShell 窗口，向默认地址的网关查询模型列表。
+Windows 软件包包含 `crabforge-cli.exe` 及其旧名称 `carbforge-cli.exe`。在安装或解压目录打开能读取上游凭据的终端，运行 `./crabforge-cli.exe serve`。在相同目录另开一个 PowerShell 窗口查询网关的模型列表。v0.1.2 的默认配置使用 `3425`。
 
 ```powershell
 $gatewayKey = (./crabforge-cli.exe key).Trim()
-Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
+Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
   -Headers @{ Authorization = "Bearer $gatewayKey" } |
   Select-Object -ExpandProperty data |
   Select-Object -ExpandProperty id
@@ -49,7 +49,11 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
 
 ### 网页会话与离线模型
 
-在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。向 `/v1/chat/completions` 发送 `model` 和内容为字符串的 `messages`，可选 `stream`。每次请求开启新对话并带上请求中的历史消息。成功的流以 `[DONE]` 结束，上游在开始流式返回后失败时会收到 SSE 错误事件。Windows 测试使用三个站点的真实登录会话，验证了分段答复、完成、取消，以及关闭供应商标签页后返回的 SSE 错误。各段内容的返回时间取决于网页何时显示稳定的答复文本。
+在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版，再打开供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。Perplexity 登录后会读取当前账号可选的模型。权限变化时，在供应商卡片上点击「读取模型」。ChatGPT 网页版使用其浏览器配置中当前选中的模型。
+
+在 OpenCode 中，将 API 基址设为 `http://127.0.0.1:3330/agent/opencode/`，从「模型」页复制 ID。例如，账号可以使用 GPT-6.2 Sol 时，填入 `perplexity-web/gpt-6.2-sol`。网页请求会携带文本历史开启新对话。客户端执行模型请求的函数并回传结果。函数调用在网页回复完成后返回，模型可能拒绝调用或返回无效格式。使用 Chat Completions 时，成功的流以 `[DONE]` 结束，流开始后发生的错误会以 SSE 错误事件返回。
+
+安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode perplexity-web/gpt-6.2-sol` 启动已配置的会话。请求账号模型目录中缺少的 ID 时，网关返回 `model_not_found`。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
 
 将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过点对点隧道连接桌面网关来使用这些模型。[llama.cpp](https://github.com/ggml-org/llama.cpp) · [点对点隧道配置](CRABFORGE.md#p2p)
 
@@ -93,6 +97,6 @@ flutter build windows --release --no-pub
 
 在相应构建主机的 `gui` 目录先运行 `flutter pub get --enforce-lockfile`，再运行 `flutter build linux --release`、`flutter build macos --release` 或 `flutter build apk --release --target-platform=android-arm64,android-x64`。Android 使用 JDK 17、NDK `28.2.13676358`、`cargo-ndk` `4.1.2`，以及 `aarch64-linux-android` 和 `x86_64-linux-android` 两个 Rust 目标。[平台 CI](.github/workflows/platform-build.yml)
 
-发行前须通过四个平台的原生检查。四个软件包均附带 SHA-256 校验文件和 GitHub 构建来源证明，Windows 压缩包另含 `SHA256SUMS` 清单，Android APK 由发布者签名。Windows 是否包含 Authenticode 签名取决于发布签名配置。[发布工作流](.github/workflows/windows-release.yml)
+发行前须通过四个平台的原生检查。软件包均附带 SHA-256 校验文件和 GitHub 构建来源证明。Windows 包内含 `SHA256SUMS` 清单，发行时也会单独提供该清单。Android APK 带有配置的发布者签名。Windows 是否包含 Authenticode 签名取决于发布签名配置。[发布工作流](.github/workflows/windows-release.yml)
 
 Crabforge 源码采用 PolyForm Perimeter License 1.0.0。第三方组件与资源适用各自的许可条款。[项目许可证](LICENSE) · [第三方许可证](licenses/)

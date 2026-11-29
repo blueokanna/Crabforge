@@ -1,0 +1,22 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Crabforge" Manufacturer="Crabforge" Version="$(Version)"
+           UpgradeCode="D7007EC2-49C1-4D86-9C16-C6DD10CEDC6D" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Crabforge is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="CrabforgeIcon" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="CrabforgeIcon" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Crabforge">
+        <Files Include="$(Payload)\**" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="CrabforgeShortcut" Name="Crabforge" Icon="CrabforgeIcon"
+                  Target="[INSTALLFOLDER]desktop\crabforge.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKMU" Key="Software\Crabforge\Installer" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>

@@ -2,19 +2,19 @@
 
 [简体中文](windows-release.md)
 
-The Windows build workflow checks Rust and Flutter and stages the portable distribution as `crabforge-windows-x64-ci`. The release workflow rebuilds the release commit and requires native checks on Windows, Linux, macOS, and Android. Windows packages include an internal `SHA256SUMS` manifest. The publish job verifies each artifact’s `.sha256` sidecar and GitHub build provenance, checks the uploaded asset digests, and publishes the draft. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
+The release workflow builds the release commit and requires native checks on Windows, Linux, macOS, and Android. Windows stages the desktop, CLI, and app-local Visual C++ runtime for the portable EXE, MSI, and setup EXE. The publish job verifies SHA-256 sidecars and GitHub build provenance, then checks uploaded asset digests before publishing. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
 
 ## Verify and run
 
-Download the ZIP and its `.sha256` sidecar from the same release. Install GitHub CLI and sign in with `gh auth login` before running the checks. The example uses `v0.1.1`. Set `$archive` and `$tag` to the ZIP filename and release tag you downloaded. The provenance check verifies that GitHub hosted the build and that the source matches the commit behind the tag. [GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
+Download the package and its `.sha256` sidecar from the same release. Install GitHub CLI and sign in with `gh auth login`. Enter the release tag and package path when prompted. The provenance check applies to the new packages and the ZIP from v0.1.2 and earlier. [GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
 
 ```powershell
 $repo = 'blueokanna/Crabforge'
-$tag = 'v0.1.1'
-$archive = '.\crabforge-0.1.1-windows-x64.zip'
+$tag = Read-Host 'Release tag'
+$archive = Read-Host 'Path to downloaded package'
 $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-    throw 'Archive SHA-256 mismatch'
+    throw 'Package SHA-256 mismatch'
 }
 $commit = gh api "repos/$repo/commits/$tag" --jq .sha
 if ($LASTEXITCODE -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve release commit' }
@@ -22,7 +22,12 @@ gh attestation verify $archive --repo $repo --signer-workflow "$repo/.github/wor
 if ($LASTEXITCODE) { throw 'Build provenance verification failed' }
 ```
 
-Extract the verified archive into a new directory. Run the following commands from that directory to check each packaged file against `SHA256SUMS`.
+- **Portable EXE** opens Crabforge directly. On first launch it extracts the runtime under `%LOCALAPPDATA%\Crabforge\Portable`. The version-specific directory contains the CLI and manifest.
+- **MSI** installs Crabforge for all users and creates a Start menu shortcut.
+- **Setup EXE** installs Crabforge for the current user and creates a Start menu shortcut.
+- **Legacy ZIP** requires full extraction. Run `desktop\crabforge.exe` from the extracted directory.
+
+From the installed or extracted directory, compare every packaged file to the included `SHA256SUMS`. New Windows releases also publish a copy of this manifest.
 
 ```powershell
 foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -ErrorAction Stop) {
@@ -35,9 +40,7 @@ foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -Error
 }
 ```
 
-Run `desktop\crabforge.exe` with the adjacent DLLs and `data` directory in place. The CLI binaries are at the archive root. Install the Microsoft Visual C++ x64 Redistributable if the PC lacks the runtime. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-
-For builds with Authenticode, use `Get-AuthenticodeSignature` on the EXEs and DLLs to inspect the publisher and timestamp. GitHub build provenance applies to the entire ZIP and is required for every release.
+The CLI binaries are in the package root. The new packages include the Visual C++ runtime. Legacy ZIP releases may require the Microsoft Visual C++ x64 Redistributable. For signed builds, use `Get-AuthenticodeSignature` on the MSI, EXEs, and DLLs to inspect the publisher and timestamp. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
 ## Publish a release
 
@@ -45,7 +48,7 @@ Keep the versions in `Cargo.toml`, `gui/pubspec.yaml`, and `assets/pubspec.yaml`
 
 Configure the `android-release` GitHub environment with `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as secrets. Use the same publisher key for subsequent APK updates. The release job aligns the dual-ABI APK, signs it, and verifies the signature and alignment before attestation. The environment variable `ANDROID_SIGNING_CERT_SHA256` pins the publisher certificate when set.
 
-To enable Authenticode, configure these settings in the `windows-release` GitHub environment. SignTool applies SHA-256 Authenticode signatures and RFC 3161 timestamps to EXE and DLL files and verifies them before packaging. If any signing setting is supplied, the full certificate configuration is required.
+To enable Authenticode, configure these settings in the `windows-release` GitHub environment. The package job signs the packaged EXEs and DLLs, portable launcher, both installers, and setup EXE uninstaller with SHA-256 and RFC 3161 timestamps. If any signing setting is supplied, the full certificate configuration is required.
 
 | Setting | Scope | Value |
 | --- | --- | --- |

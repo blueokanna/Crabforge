@@ -34,10 +34,10 @@ impl Route {
             Self::Group { protocols, .. } => Some(protocols),
         }
     }
-    pub(super) fn tools(self, config: &Config) -> bool {
+    pub(super) fn tools(self) -> bool {
         match self {
             Self::Disabled => false,
-            Self::Model(t) => config.providers[t.provider].web_site.is_none(),
+            Self::Model(_) => true,
             Self::Group { tools, .. } => tools,
         }
     }

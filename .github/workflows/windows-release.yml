@@ -82,6 +82,14 @@ jobs:
         with:
           name: crabforge-windows-x64-ci
           path: ${{ runner.temp }}/crabforge-unsigned
+      - name: Install pinned Windows packaging tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
+          'RUSTUP_TOOLCHAIN=1.99.1-x86_64-pc-windows-msvc' >> $env:GITHUB_ENV
+          ./.github/scripts/install-windows-packaging-tools.ps1 -Tools (Join-Path $env:RUNNER_TEMP 'crabforge-packaging-tools')
       - name: Package the Windows build
         id: package
         shell: pwsh
@@ -96,9 +104,14 @@ jobs:
             $env:WINDOWS_SIGNING_PFX_PASSWORD -or $env:WINDOWS_SIGNING_CERT_THUMBPRINT
           $authenticode = $hasSigningMaterial -or ($env:WINDOWS_SIGNING_REQUIRED -eq 'true')
           ./.github/scripts/sign-windows.ps1 `
-            -Package (Join-Path $env:RUNNER_TEMP 'crabforge-unsigned') `
-            -Output (Join-Path $env:RUNNER_TEMP 'crabforge-release') `
-            -Tag $env:RELEASE_TAG -Authenticode:$authenticode
+             -Package (Join-Path $env:RUNNER_TEMP 'crabforge-unsigned') `
+             -Output (Join-Path $env:RUNNER_TEMP 'crabforge-release') `
+             -Tag $env:RELEASE_TAG -Authenticode:$authenticode `
+             -Tools (Join-Path $env:RUNNER_TEMP 'crabforge-packaging-tools')
+          ./.github/scripts/test-windows-packages.ps1 `
+             -Packages (Join-Path $env:RUNNER_TEMP 'crabforge-release') `
+             -Scratch (Join-Path $env:RUNNER_TEMP 'crabforge-package-test') `
+             -Tag $env:RELEASE_TAG -PublisherThumbprint $env:WINDOWS_SIGNING_CERT_THUMBPRINT -InstallMsi
           "authenticode=$($authenticode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -198,7 +211,9 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/crabforge-release/crabforge-*.zip
+            ${{ runner.temp }}/crabforge-release/crabforge-*.exe
+            ${{ runner.temp }}/crabforge-release/crabforge-*.msi
+            ${{ runner.temp }}/crabforge-release/crabforge-*-SHA256SUMS
             ${{ runner.temp }}/crabforge-release/crabforge-*.tar.gz
             ${{ runner.temp }}/crabforge-release/crabforge-*.apk
 
@@ -238,7 +253,9 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          archives=("crabforge-$version-windows-x64.zip" "crabforge-$version-linux-x64.tar.gz" \
+          archives=("crabforge-$version-windows-x64-portable.exe" "crabforge-$version-windows-x64.msi" \
+            "crabforge-$version-windows-x64-setup.exe" "crabforge-$version-windows-x64-SHA256SUMS" \
+            "crabforge-$version-linux-x64.tar.gz" \
             "crabforge-$version-macos-arm64.tar.gz" "crabforge-$version-android.apk")
           files=()
           for archive in "${archives[@]}"; do

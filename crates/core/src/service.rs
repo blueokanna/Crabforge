@@ -5,7 +5,12 @@ use crate::{
     peer::{self, PeerServer},
 };
 use anyhow::Result;
-use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
@@ -36,6 +41,7 @@ pub struct Service {
     pub addr: SocketAddr,
     pub peer: Option<PeerServer>,
     pub history: History,
+    root: PathBuf,
     app: Arc<Gateway>,
     http: JoinHandle<std::io::Result<()>>,
     memory: JoinHandle<()>,
@@ -86,6 +92,7 @@ impl Service {
             addr,
             peer,
             history,
+            root: dir.to_owned(),
             app,
             http,
             memory,
@@ -99,6 +106,10 @@ impl Service {
 
     pub fn attempts(&self) -> (Vec<Attempt>, Vec<Attempt>) {
         self.app.attempts()
+    }
+
+    pub fn reload_model_catalog(&self) -> Result<()> {
+        catalog::publish_catalog(&self.root, &self.app)
     }
 
     pub async fn wait(&mut self) -> Result<()> {

@@ -8,7 +8,7 @@ Windows 桌面版本的入口是 `gui/build/windows/x64/runner/Release/crabforge
 
 1. 在启动 Crabforge 的环境中设置供应商密钥，例如 `DEEPSEEK_API_KEY`。
 2. 在「供应商」页选择预设或填写 API 基址，填入密钥的环境变量名，获取或手动填写模型 ID，然后保存。
-3. 在「网关」页启动服务，复制客户端密钥与 API 基址。客户端请求使用此密钥，模型可填写 `供应商ID/模型ID`。默认基址为 `http://127.0.0.1:3425/v1`。
+3. 在「网关」页启动服务，复制客户端密钥与 API 基址。客户端请求使用此密钥，模型可填写 `供应商ID/模型ID`。新配置的默认基址为 `http://127.0.0.1:3330/v1`，已有配置继续使用保存的端口。
 4. 在「路由组」页添加模型或子组，选择按列表顺序、轮询或加权轮询，让客户端请求 `group/组名`。父组把每个子组算作一个成员，子组按自己的策略选择模型。加权轮询只计算支持当前协议的成员。权重默认是 1，最大为 1000。加权首选成员返回可重试错误时，网关按列表顺序尝试其余成员。在「路由」页可查看每次尝试的子组路径、供应商、状态和 Agent。
 
 至少两家供应商配置同一模型时，「路由组」页默认按供应商配置顺序生成路由组。例如 `vendor/claude-opus-5.5@1m` 和 `claude-opus-5-5` 可以通过 `auto/claude-opus-5.5` 或 `group/auto-claude-opus-5-5` 调用。如果供应商 ID 本身为 `auto`，其模型继续占用 `auto/` 前缀。编辑自动组会保存为自定义组，关闭自动分组后仍可使用。可以在配置中用 `"auto_group_skip":["供应商ID"]` 排除供应商，用 `"model_same_as":{"供应商ID/别名":"模型ID"}` 指定两个名称指向同一模型。
@@ -27,7 +27,7 @@ Google Vertex AI 预设可使用 Express API key。要使用 Google Cloud 项目
 
 使用 Gemini 原生接口的中转时，把服务地址填入 `endpoints.gemini`。可以填写 `https://relay.example.com`、带中转前缀的 `https://relay.example.com/relay/v1beta`，或完整的 `…/models/模型:generateContent` 方法地址。网关保留中转前缀，按页读取目录。目录明确列出支持的方法时，只收录支持 `generateContent` 的模型。
 
-Ollama 客户端使用网关根地址（默认 `http://127.0.0.1:3425`）及 `Authorization: Bearer <网关密钥>`。可通过 `/api/version`、`/api/tags` 和 `/api/show` 查询版本与模型，通过 `/api/chat` 或 `/api/generate` 对话。默认逐行返回 NDJSON，设置 `"stream": false` 可获取单个 JSON 回复。支持 `group/组名` 和 `:latest`。模型详情中未知的上下文窗口按 32768 展示。
+Ollama 客户端使用网关根地址（默认 `http://127.0.0.1:3330`）及 `Authorization: Bearer <网关密钥>`。可通过 `/api/version`、`/api/tags` 和 `/api/show` 查询版本与模型，通过 `/api/chat` 或 `/api/generate` 对话。默认逐行返回 NDJSON，设置 `"stream": false` 可获取单个 JSON 回复。支持 `group/组名` 和 `:latest`。模型详情中未知的上下文窗口按 32768 展示。
 
 ### 命令行
 
@@ -162,7 +162,7 @@ Windows 数据目录默认为 `%LOCALAPPDATA%\com.blue.crabforge`。可通过绝
 
 ```json
 {
-  "listen": "127.0.0.1:3425",
+  "listen": "127.0.0.1:3330",
   "providers": [{
     "id": "local",
     "endpoints": {"chat": "http://127.0.0.1:11434/v1"},

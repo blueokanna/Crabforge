@@ -1072,7 +1072,7 @@ mod tests {
         let preview = nextjson::to_value(&preview).unwrap();
         assert_eq!(
             preview,
-            json!({"providers":[], "groups":[], "settings":{"port":3425,
+            json!({"providers":[], "groups":[], "settings":{"port":3330,
                  "corsOrigins":["https://example.org"], "modelSameAs":{"lab/vendor/m":"canonical"}, "groupFirstToken":25,"groupPatience":0,
                 "skipped_fields":["lan","lanKey"]}, "other_sections":["groups","providers"],
                 "applied":false})
@@ -1081,7 +1081,7 @@ mod tests {
         assert!(restore(true)?.applied);
         let stored = fs::read_to_string(&settings)?;
         let cfg = Config::parse(&stored)?;
-        assert_eq!(cfg.listen.to_string(), "[::1]:3425");
+        assert_eq!(cfg.listen.to_string(), "[::1]:3330");
         assert_eq!(
             cfg.cors_origins,
             BTreeSet::from(["https://example.org".into()])

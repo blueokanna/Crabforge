@@ -2,19 +2,19 @@
 
 [English](windows-release.en.md)
 
-Windows 构建工作流检查 Rust 与 Flutter，并将便携发行包暂存为 `crabforge-windows-x64-ci`。发行工作流从发行提交重新构建，要求 Windows、Linux、macOS 和 Android 的原生检查全部通过。Windows 包内含 `SHA256SUMS` 清单。发布任务验证每个软件包的 `.sha256` 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
+发行工作流从发行提交构建，要求 Windows、Linux、macOS 和 Android 的原生检查全部通过。Windows 构建暂存桌面应用、命令行工具及随应用提供的 Visual C++ 运行库，再打包为便携 EXE、MSI 和安装 EXE。发布任务验证 SHA-256 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
 
 ## 验证与运行
 
-从同一发行版下载 ZIP 和对应的 `.sha256` 文件。安装 GitHub CLI 并用 `gh auth login` 登录后，再运行校验命令。以下命令以 `v0.1.1` 为例，请将 `$archive` 和 `$tag` 改成实际下载的 ZIP 文件名和发行标签。来源验证会核对构建是否使用 GitHub 托管运行器，以及构建来源是否与标签指向的提交一致。[GitHub 发行版](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
+从同一发行版下载软件包和对应的 `.sha256` 文件。安装 GitHub CLI 并用 `gh auth login` 登录，然后按提示输入发行标签和下载路径。新版软件包及 v0.1.2 和更早版本的 ZIP 均可按此验证。[GitHub 发行版](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
 
 ```powershell
 $repo = 'blueokanna/Crabforge'
-$tag = 'v0.1.1'
-$archive = '.\crabforge-0.1.1-windows-x64.zip'
+$tag = Read-Host 'Release tag'
+$archive = Read-Host 'Path to downloaded package'
 $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-    throw 'Archive SHA-256 mismatch'
+    throw 'Package SHA-256 mismatch'
 }
 $commit = gh api "repos/$repo/commits/$tag" --jq .sha
 if ($LASTEXITCODE -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve release commit' }
@@ -22,7 +22,12 @@ gh attestation verify $archive --repo $repo --signer-workflow "$repo/.github/wor
 if ($LASTEXITCODE) { throw 'Build provenance verification failed' }
 ```
 
-将验证通过的 ZIP 解压到新目录。在解压目录中执行以下命令，按 `SHA256SUMS` 清单逐个校验包内文件。
+- **便携 EXE** 可直接启动 Crabforge。首次启动会将运行文件解压到 `%LOCALAPPDATA%\Crabforge\Portable`，各版本的子目录中包含命令行工具和清单。
+- **MSI** 为所有用户安装，并创建开始菜单快捷方式。
+- **安装 EXE** 为当前用户安装，并创建开始菜单快捷方式。
+- **旧版 ZIP** 需完整解压，再运行 `desktop\crabforge.exe`。
+
+在安装或解压目录中执行以下命令，按包内的 `SHA256SUMS` 清单逐个校验文件。新版 Windows 发行也会单独提供该清单。
 
 ```powershell
 foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -ErrorAction Stop) {
@@ -35,9 +40,7 @@ foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -Error
 }
 ```
 
-启动 `desktop\crabforge.exe` 时，保留同目录的 DLL 和 `data` 目录。CLI 位于解压目录根部。如系统缺少运行库，请安装 Microsoft Visual C++ x64 Redistributable。 [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)
-
-如果该版本使用了 Authenticode，可用 `Get-AuthenticodeSignature` 查看 EXE 和 DLL 的发布者与时间戳。GitHub 构建来源证明覆盖整个 ZIP，是每个发行版的必备验证项。
+CLI 位于软件包根目录。新版软件包自带 Visual C++ 运行库。旧版 ZIP 可能需要安装 Microsoft Visual C++ x64 Redistributable。对于已签名的软件包，可用 `Get-AuthenticodeSignature` 查看 MSI、EXE 和 DLL 的发布者与时间戳。[Microsoft Visual C++ Redistributable](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)
 
 ## 发布新版本
 
@@ -45,7 +48,7 @@ foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -Error
 
 在 GitHub 的 `android-release` 环境中设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 四项密钥。后续 APK 更新须使用同一发布者密钥。发布任务对双 ABI APK 进行对齐和签名，并在生成构建来源证明前验证对齐与签名。可用环境变量 `ANDROID_SIGNING_CERT_SHA256` 固定发布者证书指纹。
 
-如需启用 Authenticode，在 GitHub 的 `windows-release` 环境中配置以下项目。SignTool 为 EXE 和 DLL 应用 SHA-256 签名和 RFC 3161 时间戳，并在打包前验证签名。提供任一签名项后，必须一并提供完整的证书配置。
+如需启用 Authenticode，在 GitHub 的 `windows-release` 环境中配置以下项目。打包任务为包内 EXE 和 DLL、便携启动器、两种安装程序及安装 EXE 的卸载程序应用 SHA-256 签名和 RFC 3161 时间戳。提供任一签名项后，必须一并提供完整的证书配置。
 
 | 配置 | 类型 | 值 |
 | --- | --- | --- |

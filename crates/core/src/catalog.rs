@@ -15,7 +15,9 @@ mod builtin;
 pub use builtin::fixed_models;
 mod refresh;
 pub use refresh::{ModelDirectory, RefreshedModels, refresh_provider};
-pub(crate) use refresh::{maintain, on_save, validate_refresh};
+pub(crate) use refresh::{
+    maintain, on_save, publish_catalog, sync_perplexity_models, validate_refresh,
+};
 
 /// Include the local lists in the catalog shown by both the CLI and Flutter.
 pub fn presets() -> Result<String> {

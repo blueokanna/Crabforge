@@ -27,6 +27,8 @@
   {"id": "zai-coding", "name": "Z.ai / Coding Plan", "endpoints": {"chat": "https://api.z.ai/api/coding/paas/v4", "anthropic": "https://api.z.ai/api/anthropic", "responses": "https://api.z.ai/api/v1"}},
   {"id": "minimax", "name": "MiniMax", "endpoints": {"chat": "https://api.minimax.io/v1", "anthropic": "https://api.minimax.io/anthropic"}},
   {"id": "minimax-cn", "name": "MiniMax (China)", "endpoints": {"chat": "https://api.minimaxi.com/v1", "anthropic": "https://api.minimaxi.com/anthropic"}},
+  {"id": "minimax-plan", "name": "MiniMax / M Plan", "endpoints": {"chat": "https://api.minimax.io/v1", "anthropic": "https://api.minimax.io/anthropic"}},
+  {"id": "minimax-plan-cn", "name": "MiniMax (China) / M Plan", "endpoints": {"chat": "https://api.minimax.cn/v1", "anthropic": "https://api.minimax.cn/anthropic"}},
   {"id": "stepfun", "name": "StepFun", "endpoints": {"chat": "https://api.stepfun.ai/step_plan/v1", "anthropic": "https://api.stepfun.ai/step_plan"}},
   {"id": "stepfun-plan", "name": "StepFun / Step Plan", "endpoints": {"chat": "https://api.stepfun.ai/step_plan/v1", "anthropic": "https://api.stepfun.ai/step_plan"}},
   {"id": "stepfun-api", "name": "StepFun / Pay as you go", "endpoints": {"chat": "https://api.stepfun.ai/v1", "anthropic": "https://api.stepfun.ai"}},

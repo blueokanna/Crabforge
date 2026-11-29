@@ -2,6 +2,7 @@ use super::{ModelCatalog, discover_with_key};
 use crate::{
     config::{self, Config, Provider},
     gateway::Gateway,
+    webchat::{Browser, Site},
 };
 use anyhow::{Context, Result, bail, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
@@ -30,6 +31,10 @@ pub struct ModelDirectory {
 impl ModelDirectory {
     fn delisted(&self) -> &BTreeSet<String> {
         &self.delisted
+    }
+
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        self.available.contains(id) || self.delisted.contains(id)
     }
 }
 
@@ -106,17 +111,18 @@ fn patterns(rules: &[String]) -> Result<Vec<Regex>> {
 }
 
 fn owns_directory(provider: &Provider) -> bool {
-    provider.web_site.is_none()
-        && super::fixed_models(&provider.endpoints).is_none()
-        && (provider.endpoints.vertex.is_some()
-            || [
-                &provider.endpoints.chat,
-                &provider.endpoints.responses,
-                &provider.endpoints.anthropic,
-                &provider.endpoints.gemini,
-            ]
-            .into_iter()
-            .any(|endpoint| !endpoint.is_empty()))
+    provider.web_site == Some(Site::Perplexity)
+        || (provider.web_site.is_none()
+            && super::fixed_models(&provider.endpoints).is_none()
+            && (provider.endpoints.vertex.is_some()
+                || [
+                    &provider.endpoints.chat,
+                    &provider.endpoints.responses,
+                    &provider.endpoints.anthropic,
+                    &provider.endpoints.gemini,
+                ]
+                .into_iter()
+                .any(|endpoint| !endpoint.is_empty())))
 }
 
 pub(crate) fn validate_refresh(provider: &Provider) -> Result<()> {
@@ -131,6 +137,14 @@ pub(crate) fn validate_refresh(provider: &Provider) -> Result<()> {
         owns_directory(provider),
         "this provider does not manage a model directory"
     );
+    if provider.web_site.is_some() {
+        ensure!(
+            provider.refresh_every.is_empty()
+                && provider.auto_include.is_empty()
+                && !provider.remote_gateway,
+            "browser model directories refresh on sign-in or on demand"
+        );
+    }
     interval(&provider.refresh_every, provider.remote_gateway)?;
     patterns(&provider.auto_include)?;
     if let Some(list) = &provider.model_directory {
@@ -163,8 +177,7 @@ fn same_source(a: &Provider, b: &Provider) -> bool {
     };
     a.key_env == b.key_env
         && a.remote_gateway == b.remote_gateway
-        && a.web_site.is_none()
-        && b.web_site.is_none()
+        && a.web_site == b.web_site
         && bare(a) == bare(b)
 }
 
@@ -297,21 +310,66 @@ pub async fn refresh_provider(root: &Path, id: &str) -> Result<RefreshedModels> 
     refresh(root, provider).await
 }
 
+pub(crate) fn sync_perplexity_models(root: &Path, models: Vec<String>) -> Result<()> {
+    let _lock = config::settings_lock(root)?;
+    let mut config = config::load(root)?;
+    let mut changed = false;
+    for provider in &mut config.providers {
+        if provider.web_site == Some(Site::Perplexity) {
+            apply_web_catalog(provider, models.clone())?;
+            changed = true;
+        }
+    }
+    if changed {
+        config.validate()?;
+        config::write_settings(root, &config)?;
+    }
+    Ok(())
+}
+
+fn apply_web_catalog(provider: &mut Provider, models: Vec<String>) -> Result<RefreshedModels> {
+    let mut known: BTreeSet<_> = provider.models.iter().cloned().collect();
+    let added: Vec<_> = models
+        .iter()
+        .filter(|id| known.insert((*id).clone()))
+        .cloned()
+        .collect();
+    provider.models.extend(added.iter().cloned());
+    let mut report = apply_catalog(
+        provider,
+        ModelCatalog {
+            models,
+            ..Default::default()
+        },
+    )?;
+    report.added = added;
+    Ok(report)
+}
+
 async fn refresh(root: &Path, provider: &Provider) -> Result<RefreshedModels> {
     ensure!(
         owns_directory(provider),
         "this provider does not manage a model directory"
     );
-    let fetched = tokio::time::timeout(
-        FETCH_TIMEOUT,
+    let fetched = tokio::time::timeout(FETCH_TIMEOUT, async {
+        if let Some(site) = provider.web_site {
+            let browser = Browser::open(root, site).await?;
+            let models = browser.account_models().await;
+            browser.close().await;
+            return Ok(ModelCatalog {
+                models: models?,
+                ..Default::default()
+            });
+        }
         discover_with_key(
             root,
             &provider.endpoints,
             &provider.key_env,
             provider.remote_gateway,
             None,
-        ),
-    )
+        )
+        .await
+    })
     .await
     .context("upstream model directory timed out")??;
     let _lock = config::settings_lock(root)?;
@@ -326,7 +384,11 @@ async fn refresh(root: &Path, provider: &Provider) -> Result<RefreshedModels> {
     {
         bail!("provider changed during catalog refresh");
     }
-    let report = apply_catalog(p, fetched)?;
+    let report = if p.web_site.is_some() {
+        apply_web_catalog(p, fetched.models)?
+    } else {
+        apply_catalog(p, fetched)?
+    };
     config.validate()?;
     config::write_settings(root, &config)?;
     Ok(report)
@@ -365,43 +427,41 @@ async fn refresh_due(root: &Path, active: &Config, attempted: &mut BTreeMap<Stri
     }
 }
 
-fn publish_catalog(root: &Path, app: &Gateway, active: &mut Config) -> Result<()> {
-    let saved = config::load(root)?;
-    let mut updated = active.clone();
-    let mut changed = false;
-    for p in &mut updated.providers {
-        let Some(saved) = saved
-            .providers
-            .iter()
-            .find(|q| q.id == p.id && same_source(p, q))
-        else {
-            continue;
-        };
-        if saved.model_directory.is_some() || p.model_directory.is_some() {
-            changed |= p.model_directory.as_ref().map(ModelDirectory::delisted)
-                != saved.model_directory.as_ref().map(ModelDirectory::delisted)
-                || p.models != saved.models
-                || p.free_models != saved.free_models
-                || p.model_protocols != saved.model_protocols
-                || p.model_reasoning_levels != saved.model_reasoning_levels
-                || p.endpoints.auth_header != saved.endpoints.auth_header;
-            p.models.clone_from(&saved.models);
-            p.model_directory.clone_from(&saved.model_directory);
-            p.free_models.clone_from(&saved.free_models);
-            p.model_protocols.clone_from(&saved.model_protocols);
-            p.model_reasoning_levels
-                .clone_from(&saved.model_reasoning_levels);
-            p.endpoints.auth_header = saved.endpoints.auth_header;
+pub(crate) fn publish_catalog(root: &Path, app: &Gateway) -> Result<()> {
+    app.update_catalog(|active| {
+        let saved = config::load(root)?;
+        let mut updated = active.clone();
+        let mut changed = false;
+        for p in &mut updated.providers {
+            let Some(saved) = saved
+                .providers
+                .iter()
+                .find(|q| q.id == p.id && same_source(p, q))
+            else {
+                continue;
+            };
+            if saved.model_directory.is_some() || p.model_directory.is_some() {
+                changed |= p.model_directory.as_ref().map(ModelDirectory::delisted)
+                    != saved.model_directory.as_ref().map(ModelDirectory::delisted)
+                    || p.models != saved.models
+                    || p.free_models != saved.free_models
+                    || p.model_protocols != saved.model_protocols
+                    || p.model_reasoning_levels != saved.model_reasoning_levels
+                    || p.endpoints.auth_header != saved.endpoints.auth_header;
+                p.models.clone_from(&saved.models);
+                p.model_directory.clone_from(&saved.model_directory);
+                p.free_models.clone_from(&saved.free_models);
+                p.model_protocols.clone_from(&saved.model_protocols);
+                p.model_reasoning_levels
+                    .clone_from(&saved.model_reasoning_levels);
+                p.endpoints.auth_header = saved.endpoints.auth_header;
+            }
         }
-    }
-    if changed {
-        app.replace_catalog(updated.clone())?;
-    }
-    *active = updated;
-    Ok(())
+        Ok(changed.then_some(updated))
+    })
 }
 
-pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>, mut active: Config) {
+pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>, active: Config) {
     let mut attempted = BTreeMap::new();
     let mut ticks = tokio::time::interval_at(
         Instant::now() + Duration::from_secs(30),
@@ -411,7 +471,7 @@ pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>, mut active: Config)
     loop {
         ticks.tick().await;
         refresh_due(root, &active, &mut attempted).await;
-        if let Err(error) = publish_catalog(root, &app, &mut active) {
+        if let Err(error) = publish_catalog(root, &app) {
             eprintln!("Could not update the gateway model directory: {error:#}");
         }
     }
@@ -429,6 +489,65 @@ mod tests {
     use nextjson::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{net::TcpListener, sync::Notify};
+
+    #[tokio::test]
+    async fn perplexity_entitlements_update_open_code_catalog() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        config::save(
+            dir,
+            &config::snapshot(dir)?,
+            r#"{"listen":"127.0.0.1:0","providers":[{"id":"perplexity-web","web_site":"perplexity","models":["perplexity-web"]}]}"#,
+        )?;
+        sync_perplexity_models(
+            dir,
+            vec!["perplexity-web".into(), "previously-configured".into()],
+        )?;
+        let server = service::Service::start(dir).await?;
+        let key = config::token(dir)?;
+        let base = format!("http://{}/agent/opencode/models", server.addr);
+        let client = Client::default();
+        let model = "perplexity-web/gpt-6.2-sol";
+        let status = |model: &str| {
+            client
+                .get(format!("{base}/{model}"))
+                .bearer_auth(&key)
+                .send()
+        };
+        assert_eq!(status(model).await?.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            status("perplexity-web/previously-configured")
+                .await?
+                .status(),
+            StatusCode::OK
+        );
+
+        sync_perplexity_models(dir, vec!["perplexity-web".into(), "gpt-6.2-sol".into()])?;
+        server.reload_model_catalog()?;
+        assert_eq!(status(model).await?.status(), StatusCode::OK);
+        assert_eq!(
+            status("perplexity-web/previously-configured")
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        sync_perplexity_models(dir, vec!["perplexity-web".into()])?;
+        server.reload_model_catalog()?;
+        assert_eq!(status(model).await?.status(), StatusCode::NOT_FOUND);
+        let provider = &config::load(dir)?.providers[0];
+        assert!(provider.models.iter().any(|model| model == "gpt-6.2-sol"));
+        assert!(
+            provider
+                .model_directory
+                .as_ref()
+                .unwrap()
+                .delisted
+                .contains("gpt-6.2-sol")
+        );
+        server.stop().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn scheduled_refresh_publishes_new_models_and_keeps_deselections() -> Result<()> {
@@ -463,7 +582,7 @@ mod tests {
             "remote_gateway":true,"auto_include":["chat-*"]
         }],"groups":{"backup":["relay/chat-old","relay/keep"],"stable":["relay/keep","relay/steady"]},"rotating_groups":["stable"]});
         config::save(dir, &config::snapshot(dir)?, &settings.to_string())?;
-        let mut active = config::load(dir)?;
+        let active = config::load(dir)?;
         let gateway = gateway::router(
             active.clone(),
             "fixture-key".into(),
@@ -503,7 +622,7 @@ mod tests {
         let result = refresh_provider(dir, "relay").await?;
         assert_eq!(result.added, ["CHAT-new"]);
         assert_eq!(result.delisted, ["chat-old"]);
-        publish_catalog(dir, &gateway, &mut active)?;
+        publish_catalog(dir, &gateway)?;
         assert_eq!(next_member().await?, json!("steady"));
         let catalog = client
             .get(format!("{base}/v1/models"))
@@ -556,7 +675,7 @@ mod tests {
         assert!(provider.models.iter().any(|model| model == "embed-new"));
         assert!(!provider.models.iter().any(|model| model == "chat-muted"));
         assert!(refresh_provider(dir, "relay").await?.added.is_empty());
-        publish_catalog(dir, &gateway, &mut active)?;
+        publish_catalog(dir, &gateway)?;
         let restored = client
             .get(format!("{base}/v1/models/relay/chat-old"))
             .bearer_auth("fixture-key")

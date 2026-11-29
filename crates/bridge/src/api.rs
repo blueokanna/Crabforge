@@ -18,12 +18,7 @@ fn encode<T: NsonSerialize>(value: &T) -> Result<String> {
 pub async fn web_login(site: String) -> Result<()> {
     let mut login = LOGIN.lock().await;
     ensure!(login.is_none(), "a sign-in window is already open");
-    let site = match site.as_str() {
-        "deepseek" => crabforge_core::webchat::Site::DeepSeek,
-        "chatglm" => crabforge_core::webchat::Site::ChatGLM,
-        "perplexity" => crabforge_core::webchat::Site::Perplexity,
-        _ => anyhow::bail!("unknown web chat site"),
-    };
+    let site = crabforge_core::webchat::Site::from_name(&site)?;
     let browser = crabforge_core::webchat::Browser::open(&config::data_dir()?, site).await?;
     if let Err(e) = browser.visit().await {
         browser.close().await;
@@ -36,12 +31,15 @@ pub async fn web_login(site: String) -> Result<()> {
 pub async fn finish_web_login(verify: bool) -> Result<()> {
     if let Some(browser) = LOGIN.lock().await.take() {
         let status = if verify {
-            browser.verify_login().await
+            browser.sync_login(&config::data_dir()?).await
         } else {
             Ok(())
         };
         browser.close().await;
         status?;
+        if verify {
+            reload_running_model_catalog().await?;
+        }
     }
     Ok(())
 }
@@ -1225,6 +1223,13 @@ pub async fn discover_model_catalog(
 
 pub async fn refresh_provider_catalog(id: String) -> Result<()> {
     crabforge_core::catalog::refresh_provider(&config::data_dir()?, &id).await?;
+    reload_running_model_catalog().await
+}
+
+async fn reload_running_model_catalog() -> Result<()> {
+    if let Some(service) = SERVER.lock().await.as_ref() {
+        service.reload_model_catalog()?;
+    }
     Ok(())
 }
 

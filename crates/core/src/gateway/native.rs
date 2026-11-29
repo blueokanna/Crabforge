@@ -19,7 +19,7 @@ pub struct NativeProtocols {
 
 impl NativeProtocols {
     pub(super) fn model(p: &Provider, model: &str) -> Self {
-        if p.offline_gguf.is_some() {
+        if p.offline_gguf.is_some() || p.web_site.is_some() {
             return Self {
                 chat: true,
                 preferred: Some(Format::Chat),
@@ -32,8 +32,7 @@ impl NativeProtocols {
                 ..Self::default()
             };
         }
-        if p.web_site.is_some()
-            || minimax::destination(&p.endpoints, model).is_some()
+        if minimax::destination(&p.endpoints, model).is_some()
             || ark::image_model(&p.endpoints, model)
         {
             return Self::default();

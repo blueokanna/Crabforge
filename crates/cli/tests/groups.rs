@@ -969,7 +969,7 @@ async fn manual_group_switches_live_and_only_its_parent_can_fall_back() -> Resul
             .iter()
             .find(|m| m["name"] == json!("group/web-only"))
             .unwrap()["capabilities"],
-        json!(["completion"])
+        json!(["completion", "tools"])
     );
     let show = post("/api/show", "group/web-only")
         .await?
@@ -978,7 +978,7 @@ async fn manual_group_switches_live_and_only_its_parent_can_fall_back() -> Resul
         .await?;
     assert_eq!(
         nextjson::from_slice::<Value>(&show).map_err(anyhow::Error::msg)?["capabilities"],
-        json!(["completion"])
+        json!(["completion", "tools"])
     );
     assert_eq!(
         post("/v1/embeddings", "group/outer").await?.status(),
@@ -1004,10 +1004,7 @@ async fn manual_group_switches_live_and_only_its_parent_can_fall_back() -> Resul
         nextjson::from_slice::<Value>(&response).map_err(anyhow::Error::msg)?["model"],
         json!("ready")
     );
-    for (pick, caps) in [
-        ("web/deepseek-web", json!(["completion"])),
-        ("p/ready", json!(["completion", "tools"])),
-    ] {
+    for pick in ["web/deepseek-web", "p/ready"] {
         run(&["group", "pick", "stable", pick])?;
         let show = post("/api/show", "group/outer")
             .await?
@@ -1016,7 +1013,7 @@ async fn manual_group_switches_live_and_only_its_parent_can_fall_back() -> Resul
             .await?;
         assert_eq!(
             nextjson::from_slice::<Value>(&show).map_err(anyhow::Error::msg)?["capabilities"],
-            caps
+            json!(["completion", "tools"])
         );
         if pick.starts_with("web/") {
             let attempts = service.history.lock().unwrap().len();

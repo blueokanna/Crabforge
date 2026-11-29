@@ -38,7 +38,7 @@ async fn group_tools(gw: &Gateway) -> Result<Vec<bool>> {
                 .iter()
                 .any(|m| match gw.routes[m] {
                     Route::Group { index, .. } => tools[index],
-                    route => route.tools(&gw.config),
+                    route => route.tools(),
                 });
             tools.push(supported);
         }
@@ -51,7 +51,7 @@ fn capabilities(gw: &Gateway, model: &str, group_tools: &[bool]) -> Vec<&'static
     let route = gw.routes[model];
     if match route {
         Route::Group { index, .. } if !group_tools.is_empty() => group_tools[index],
-        _ => route.tools(&gw.config),
+        _ => route.tools(),
     } {
         caps.push("tools");
     }

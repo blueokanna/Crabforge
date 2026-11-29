@@ -680,6 +680,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     } finally {
       await api.finishWebLogin(verify: verify);
     }
+    if (verify) await reloadConfiguration();
   });
 
   Future<void> addWeb(String site) async {
@@ -1241,14 +1242,13 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             overflow: TextOverflow.ellipsis,
           ),
           leading: IntegrationIcon.configuredProvider(p),
-          onTap:
-              busy ||
-                  running ||
-                  p['offline_gguf'] != null ||
-                  (!desktop && p['web_site'] != null)
+          onTap: busy || p['offline_gguf'] != null
               ? null
-              : () =>
-                    p['web_site'] == null ? provider(p) : login(p['web_site']),
+              : switch (p['web_site']) {
+                  final String site when desktop => () => login(site),
+                  null when !running => () => provider(p),
+                  _ => null,
+                },
           actions: [
             if (subscriptionProviders.contains(p['id']))
               IconButton(
@@ -1256,7 +1256,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 icon: const Icon(CrabforgeSymbols.timeline),
                 onPressed: busy ? null : () => showUsage(p['id']),
               ),
-            if (managesModelDirectory(p))
+            if (p['web_site'] != null
+                ? desktop && p['web_site'] == 'perplexity'
+                : managesModelDirectory(p))
               IconButton(
                 tooltip: context.strings.readModels,
                 icon: const Icon(CrabforgeSymbols.sync),
@@ -1315,6 +1317,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 ('DeepSeek', 'deepseek'),
                 ('ChatGLM', 'chatglm'),
                 ('Perplexity', 'perplexity'),
+                ('ChatGPT', 'chatgpt'),
               ])
                 OutlinedButton.icon(
                   onPressed:

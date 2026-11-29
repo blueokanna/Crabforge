@@ -20,15 +20,15 @@ For provider setup on **v0.1.1**, see the archived README. [v0.1.1 README](https
 
 ## Get started
 
-1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, extract the entire ZIP and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, open `Crabforge.app` inside the extracted `crabforge` folder. On Android 7.0 or later, install the APK, which supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
+1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, run the portable EXE directly, or use the MSI or setup EXE to install. For the v0.1.2 Windows ZIP, extract the full archive and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, open `Crabforge.app` inside the extracted `crabforge` folder. On Android 7.0 or later, install the APK, which supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
 2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. If the provider requires a key, paste it into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
-3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with `http://127.0.0.1:3425/v1` (the default), the copied client key, and a model ID from **Models**.
+3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with the gateway base URL (`http://127.0.0.1:3330/v1` by default), the copied client key, and the exact ID from **Models**. Existing configurations keep their saved port.
 
-The ZIP also contains `crabforge-cli.exe` and `carbforge-cli.exe`. They expose the same commands. To run the gateway in a terminal, use `./crabforge-cli.exe serve` with the upstream credentials available to that process. In another PowerShell window in the extracted directory, query the default gateway’s authenticated model list.
+The Windows package includes `crabforge-cli.exe` and its legacy alias `carbforge-cli.exe`. From the installed or extracted package directory, run `./crabforge-cli.exe serve` with the upstream credentials available to that process. In another PowerShell window in that directory, query the gateway’s authenticated model list. Use `3425` for the default v0.1.2 configuration.
 
 ```powershell
 $gatewayKey = (./crabforge-cli.exe key).Trim()
-Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
+Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
   -Headers @{ Authorization = "Bearer $gatewayKey" } |
   Select-Object -ExpandProperty data |
   Select-Object -ExpandProperty id
@@ -49,7 +49,11 @@ The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, an
 
 ### Web sessions and offline models
 
-On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, or Perplexity Web and sign in from its provider card. Each site uses its own Crabforge profile. Send `model`, string-content `messages`, and optionally `stream` to `/v1/chat/completions`. Each request opens a fresh conversation and includes the supplied history. A successful stream ends with `[DONE]`. If the upstream fails after streaming starts, read the SSE error event. Windows tests used signed-in sessions on all three sites to verify incremental replies, completion, cancellation, and an SSE error after closing the provider tab. Chunk timing depends on when the site displays stable reply text.
+On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, Perplexity Web, or ChatGPT Web and open the provider card to sign in. Each site uses its own Crabforge profile. Perplexity sign-in reads models selectable by that account. Use **Read models** on its provider card to update the list when access changes. ChatGPT Web uses the model selected in its browser profile.
+
+For OpenCode, use `http://127.0.0.1:3330/agent/opencode/` as the base URL and copy the model ID from **Models**. For example, use `perplexity-web/gpt-6.2-sol` when the account offers GPT-6.2 Sol. Browser-backed requests open a fresh conversation with the supplied text history. The client executes any requested functions and sends their results back. Function calls arrive after the browser turn completes, and models can decline or produce an invalid tool response. With Chat Completions, a successful stream ends with `[DONE]`. Failures after streaming begins arrive as SSE error events.
+
+With OpenCode V2 installed and the gateway running, launch a configured session with `crabforge-cli agent opencode perplexity-web/gpt-6.2-sol`. A model ID missing from that account’s catalog returns `model_not_found`. [Subscription and client setup](docs/subscriptions.md)
 
 Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use these models through a peer tunnel to a desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Peer tunnel setup (中文)](CRABFORGE.md#p2p)
 
@@ -93,6 +97,6 @@ flutter build windows --release --no-pub
 
 On the corresponding build host, fetch dependencies from `gui` with `flutter pub get --enforce-lockfile`, then run `flutter build linux --release`, `flutter build macos --release`, or `flutter build apk --release --target-platform=android-arm64,android-x64`. Android uses JDK 17, NDK `28.2.13676358`, `cargo-ndk` `4.1.2`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. [Platform CI](.github/workflows/platform-build.yml)
 
-Publication requires native checks on all four platforms. Releases include SHA-256 sidecars and GitHub build provenance for all four packages, an internal Windows `SHA256SUMS` manifest, and a publisher-signed Android APK. Windows Authenticode signatures depend on the release signing configuration. [Release workflow](.github/workflows/windows-release.yml)
+Publication requires native checks on all four platforms. Release packages include SHA-256 sidecars and GitHub build provenance. Windows packages include a `SHA256SUMS` manifest and the Windows release publishes a copy alongside them. Android APKs carry the configured publisher signature. Windows Authenticode signatures depend on the release signing configuration. [Release workflow](.github/workflows/windows-release.yml)
 
 Crabforge’s source is licensed under the PolyForm Perimeter License 1.0.0. Third-party components and assets have their own terms. [License](LICENSE) · [Third-party licenses](licenses/)

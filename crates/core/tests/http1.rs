@@ -33,7 +33,7 @@ async fn continue_chunked_upload_and_next_request_share_one_connection() -> Resu
         socket.read_to_string(&mut replies).await?;
         assert!(replies.starts_with("HTTP/1.1 404"), "{replies}");
         let (upload, catalog) = replies.split_once("HTTP/1.0 200").expect("HTTP/1.0 catalog reply");
-        assert!(upload.contains("unknown model"));
+        assert!(upload.contains(r#""code":"model_not_found""#), "{upload}");
         assert!(catalog.ends_with(r#"{"object":"list","data":[]}"#));
         Ok::<_, anyhow::Error>(())
     }).await??;

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use http::request::Builder as RequestBuilder;
 use nextjson::{NsonDeserialize, NsonSerialize};
 use tempfile::NamedTempFile;
@@ -196,7 +196,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            listen: ([127, 0, 0, 1], 3425).into(),
+            listen: ([127, 0, 0, 1], 3330).into(),
             cors_origins: BTreeSet::new(),
             redact_requests: false,
             providers: vec![],
@@ -534,9 +534,12 @@ impl Config {
                     "web chat uses its browser sign-in only"
                 );
                 ensure!(
-                    p.models.len() == 1 && p.models[0] == site.model(),
-                    "web chat exposes {}",
-                    site.model()
+                    p.models.iter().all(|model| model == site.model()
+                        || (site == crate::webchat::Site::Perplexity
+                            && p.model_directory
+                                .as_ref()
+                                .is_some_and(|list| list.knows(model)))),
+                    "web chat models must come from the signed-in account"
                 );
             } else if let Some(vertex) = &p.endpoints.vertex {
                 ensure!(
@@ -1179,13 +1182,7 @@ pub fn token(dir: &Path) -> Result<String> {
 }
 
 pub fn open_web(site: &str) -> Result<()> {
-    let url = match site {
-        "deepseek" => "https://chat.deepseek.com/",
-        "chatglm" => "https://chatglm.cn/",
-        "perplexity" => "https://www.perplexity.ai/",
-        _ => bail!("unknown chat site"),
-    };
-    open::that(url)?;
+    open::that(crate::webchat::Site::from_name(site)?.url())?;
     Ok(())
 }
 

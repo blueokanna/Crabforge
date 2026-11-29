@@ -25,6 +25,7 @@ try {
     foreach ($name in 'carbforge-cli.exe', 'crabforge-cli.exe') {
         Copy-Item -LiteralPath (Join-Path $cargoOutput "$target/release/$name") -Destination $Destination
     }
+    & "$PSScriptRoot/windows-runtime.ps1" -Package $Destination
     Copy-Item -LiteralPath 'LICENSE', 'THIRD_PARTY_NOTICES' -Destination $Destination
 
     $metadata = cargo metadata --locked --filter-platform $target --format-version 1 | ConvertFrom-Json
