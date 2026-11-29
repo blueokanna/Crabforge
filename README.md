@@ -6,21 +6,23 @@
 
 <p align="center">
   <a href="https://github.com/blueokanna/Crabforge/releases/latest">Downloads</a> ·
-  <a href="docs/windows-release.en.md">Verify the download</a> ·
+  <a href="docs/windows-release.en.md">Verify the Windows download</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-![Crabforge on Windows in dark mode, showing an Antigravity CLI request falling back from OpenAI to DeepSeek](docs/screenshots/routes-en.png)
+Crabforge gives AI clients one local gateway address. Set up upstreams in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The Flutter console and CLI share the same Rust core and configuration.
 
-*Windows `0.1.1` development build with a local routing fixture.*
+The latest release is **v0.1.1**. The screenshots and feature tour show the development build. [v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.md)
 
-Configure upstream models in **Providers**, publish a stable model ID with **Route groups**, and inspect the gateway’s attempts in **Routes**. Clients connect to a single local gateway endpoint while you manage upstream connections in Crabforge. The Flutter desktop and the CLI use the same Rust core and configuration.
+![Dark Routes page on Windows showing Antigravity CLI, the Crabforge gateway, and both upstream attempts](docs/screenshots/windows-b19ead1d/routes-en.png)
+
+*Windows development build based on `b19ead1d`. In this local routing test, OpenAI returns `503` and the gateway falls back to DeepSeek, which returns `200`.*
 
 ## Get started
 
-1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, extract the entire ZIP and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, extract and open `Crabforge.app`. On Android, install the arm64/x86_64 APK. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
-2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. Paste the upstream API key and load or enter the model IDs. To use a key from the launch environment, set **API key environment variable** under **Advanced settings**.
-3. In **Gateway**, select **Start gateway**, then **Copy client key**. For an OpenAI-compatible client, use `http://127.0.0.1:3425/v1` unless you changed the listen address. Use the copied client key and a model ID from **Models**.
+1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, extract the entire ZIP and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, open `Crabforge.app` inside the extracted `crabforge` folder. On Android 7.0 or later, install the APK, which supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
+2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. For providers that require a key, launch the v0.1.1 desktop app with the upstream key set as an environment variable and enter the variable’s name in **API key environment variable**. On the development build, paste the key into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
+3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with `http://127.0.0.1:3425/v1` (the default), the copied client key, and a model ID from **Models**.
 
 The ZIP also contains `crabforge-cli.exe` and `carbforge-cli.exe`. They expose the same commands. To run the gateway in a terminal, use `./crabforge-cli.exe serve` with the upstream credentials available to that process. In another PowerShell window in the extracted directory, query the default gateway’s authenticated model list.
 
@@ -32,7 +34,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
   Select-Object -ExpandProperty id
 ```
 
-The HTTP gateway listens on loopback. Browser clients need their origin on the allowlist. On Windows, settings and the gateway key default to `%LOCALAPPDATA%\com.blue.crabforge`. Set `CRABFORGE_HOME` to an absolute path or pass `--data-dir` to isolate a desktop installation. Android stores its configuration in app-private storage.
+The HTTP gateway listens on loopback. Cross-origin browser clients need their origin on the allowlist. On Windows, settings and the gateway key default to `%LOCALAPPDATA%\com.blue.crabforge`. Set `CRABFORGE_HOME` to an absolute path for the desktop app and CLI, or pass `--data-dir` to the CLI. Android stores its configuration in app-private storage.
 
 ## Providers, models, and routing
 
@@ -49,7 +51,7 @@ The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, an
 
 On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, or Perplexity Web and sign in from its provider card. Each site uses its own Crabforge profile. Send `model`, string-content `messages`, and optionally `stream` to `/v1/chat/completions`. Each request opens a fresh conversation and includes the supplied history. A successful stream ends with `[DONE]`. If the upstream fails after streaming starts, read the SSE error event. Windows tests used signed-in sessions on all three sites to verify incremental replies, completion, cancellation, and an SSE error after closing the provider tab. Chunk timing depends on when the site displays stable reply text.
 
-Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use offline models through a connected desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use these models through a peer tunnel to a desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Peer tunnel setup (中文)](CRABFORGE.md#p2p)
 
 Windows tests streamed replies from DeepSeek R1 Distill Qwen 1.5B, Qwen3 4B, and a converted SmolLM2-135M-Instruct checkpoint. A native picker test verified in-place registration and that stopping the gateway closes the managed process and its listener.
 
@@ -60,16 +62,17 @@ crabforge-cli model import-hf local-hf smollm2 "./SmolLM2-135M-Instruct" "./smol
 
 ## Desktop and clients
 
-![Crabforge on Windows showing client connection settings, local resources, and a grid of client profiles](docs/screenshots/clients-en.png)
+![Light Client connections page on Windows showing Quick client setup, local resources, and client profiles](docs/screenshots/windows-b19ead1d/clients-en.png)
 
-*Client connections in Windows source build `7ee1760`.*
+*Windows development build based on `b19ead1d`. Claude Code is selected and the gateway is stopped.*
 
 The desktop uses Material 3 Expressive color schemes and Material Symbols Rounded. It follows the Windows accent and system light, dark, and high-contrast settings. Client profiles and provider presets display their brand artwork where available. With Google Sans selected, the desktop uses HarmonyOS Sans SC for Han characters. Choose HarmonyOS Sans SC to use it for both English and Chinese. [Font sources and licenses](assets/fonts/manifest.json)
 
 - **Antigravity CLI.** Install `agy` and put it on `PATH`. With the gateway running, run `crabforge-cli agent antigravity '<model-id>'` from your project directory, using a model ID from **Models** and placing `crabforge-cli` on `PATH` or invoking it by its full path. The launcher passes the gateway key and endpoint to that session using Antigravity’s Gemini API key mode. [Antigravity guide](docs/antigravity.md)
-- **Quick client setup.** Open **Client connections → Quick client setup** to detect local clients, copy a launch command, or view the custom provider fields for DeepSeek Harness. In **Providers → Accounts and balances**, read the balance for a configured DeepSeek API key or open Antigravity CLI. Sign in to Antigravity and run `/usage` for quotas or `/credits` for the AI credit balance. [Antigravity quota panel](https://antigravity.google/docs/cli/commands/usage/)
+- **Quick client setup.** Open **Client connections → Quick client setup** to detect local clients such as Codex and Claude Code. With a fixed gateway port, copy the launch command for a supported CLI. For DeepSeek Harness, use the displayed fields to add an `openai-completions` provider in Harness and paste the Crabforge client key.
+- **Accounts and balances.** In **Providers → Accounts and balances**, query the balance for a configured DeepSeek API key. Choose **Antigravity CLI → Open Antigravity CLI**. In the signed-in terminal, run `/usage` for model quotas and reset times or `/credits` for the AI credit balance. [Model quotas](https://antigravity.google/docs/cli/commands/usage/) · [AI credits](https://antigravity.google/docs/cli/commands/credits/)
 - **Hooks and plugins.** Open **Client connections → Hooks** to add a command hook or try the built-in Rust privacy hook. Put `crabforge-cli` on the client’s `PATH`, save the hook, and assign it to a supported client. In Codex, review and trust the assigned hook using `/hooks`. For a custom Rust hook, build an executable that reads the client’s JSON event from stdin and use its path as the hook command. **Shared plugin library** imports native bundles that can include the executable.
-- **Request redaction.** Enable **Redact outgoing requests** in **Gateway** to mask recognized secrets and email addresses in JSON sent upstream. Multipart uploads return HTTP 415 while redaction is enabled.
+- **Request redaction.** Stop the gateway, then enable **Redact outgoing requests** on the **Gateway** page. The gateway masks recognized secrets and email addresses in JSON before forwarding. Multipart uploads return HTTP 415 while redaction is enabled.
 - **Local sessions and memory.** Open **Client connections** to manage project instructions, MCP, and memory. Optional memory tasks include extraction, nightly cleanup, publication to client instructions, and WebDAV sync. Run `crabforge-cli memory --help` for CLI controls. [Operator guide (中文)](CRABFORGE.md)
 
 ## Build from source
@@ -88,6 +91,8 @@ flutter test --no-pub
 flutter build windows --release --no-pub
 ```
 
-From `gui`, use `flutter build linux --release`, `flutter build macos --release`, or `flutter build apk --release --target-platform=android-arm64,android-x64` on the corresponding build host. Android uses JDK 17, NDK `28.2.13676358`, and `cargo-ndk`. The release workflow runs native smoke tests on all four platforms before attaching verifiable packages to a release. [Platform CI](.github/workflows/platform-build.yml) · [Release workflow](.github/workflows/windows-release.yml)
+On the corresponding build host, fetch dependencies from `gui` with `flutter pub get --enforce-lockfile`, then run `flutter build linux --release`, `flutter build macos --release`, or `flutter build apk --release --target-platform=android-arm64,android-x64`. Android uses JDK 17, NDK `28.2.13676358`, `cargo-ndk` `4.1.2`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. [Platform CI](.github/workflows/platform-build.yml)
+
+Publication requires native checks on all four platforms. Releases include SHA-256 sidecars and GitHub build provenance for all four packages, an internal Windows `SHA256SUMS` manifest, and a publisher-signed Android APK. Windows Authenticode signatures depend on the release signing configuration. [Release workflow](.github/workflows/windows-release.yml)
 
 Crabforge’s source is licensed under the PolyForm Perimeter License 1.0.0. Third-party components and assets have their own terms. [License](LICENSE) · [Third-party licenses](licenses/)

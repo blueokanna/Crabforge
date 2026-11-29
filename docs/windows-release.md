@@ -6,12 +6,12 @@ Windows 构建工作流检查 Rust 与 Flutter，并将便携发行包暂存为 
 
 ## 验证与运行
 
-从同一发行版下载 ZIP 和对应的 `.sha256` 文件。安装 GitHub CLI 并用 `gh auth login` 登录后，再运行校验命令。以下命令以 `v0.1.0` 为例，请将 `$archive` 和 `$tag` 改成实际下载的 ZIP 文件名和发行标签。来源验证会核对构建是否使用 GitHub 托管运行器，以及构建来源是否与标签指向的提交一致。[GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
+从同一发行版下载 ZIP 和对应的 `.sha256` 文件。安装 GitHub CLI 并用 `gh auth login` 登录后，再运行校验命令。以下命令以 `v0.1.1` 为例，请将 `$archive` 和 `$tag` 改成实际下载的 ZIP 文件名和发行标签。来源验证会核对构建是否使用 GitHub 托管运行器，以及构建来源是否与标签指向的提交一致。[GitHub 发行版](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
 
 ```powershell
 $repo = 'blueokanna/Crabforge'
-$tag = 'v0.1.0'
-$archive = '.\crabforge-0.1.0-windows-x64.zip'
+$tag = 'v0.1.1'
+$archive = '.\crabforge-0.1.1-windows-x64.zip'
 $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'Archive SHA-256 mismatch'

@@ -6,12 +6,12 @@ The Windows build workflow checks Rust and Flutter and stages the portable distr
 
 ## Verify and run
 
-Download the ZIP and its `.sha256` sidecar from the same release. Install GitHub CLI and sign in with `gh auth login` before running the checks. The example uses `v0.1.0`. Set `$archive` and `$tag` to the ZIP filename and release tag you downloaded. The provenance check verifies that GitHub hosted the build and that the source matches the commit behind the tag. [GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
+Download the ZIP and its `.sha256` sidecar from the same release. Install GitHub CLI and sign in with `gh auth login` before running the checks. The example uses `v0.1.1`. Set `$archive` and `$tag` to the ZIP filename and release tag you downloaded. The provenance check verifies that GitHub hosted the build and that the source matches the commit behind the tag. [GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
 
 ```powershell
 $repo = 'blueokanna/Crabforge'
-$tag = 'v0.1.0'
-$archive = '.\crabforge-0.1.0-windows-x64.zip'
+$tag = 'v0.1.1'
+$archive = '.\crabforge-0.1.1-windows-x64.zip'
 $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'Archive SHA-256 mismatch'
