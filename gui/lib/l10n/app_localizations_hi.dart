@@ -1079,6 +1079,12 @@ class AppLocalizationsHi extends AppLocalizations {
       'Chrome और उससे मेल खाता ChromeDriver इस्तेमाल करें। प्रदाता जोड़कर उसकी अलग ब्राउज़र प्रोफ़ाइल में साइन इन करें।';
 
   @override
+  String get importOfflineModel => 'Import GGUF model';
+
+  @override
+  String get offlineModelId => 'Model ID';
+
+  @override
   String webSite(String value) {
     return '$value वेब';
   }
@@ -1101,6 +1107,20 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get historyLimit => 'वर्तमान गेटवे प्रक्रिया · नवीनतम 128 प्रयास';
+
+  @override
+  String get routeAwaiting => 'Awaiting upstream';
+
+  @override
+  String get routeCancelled => 'Cancelled before response';
+
+  @override
+  String get routeUnknownClient => 'Unknown client';
+
+  @override
+  String routeElapsed(int milliseconds) {
+    return '$milliseconds ms';
+  }
 
   @override
   String get waiting => 'क्लाइंट अनुरोध की प्रतीक्षा है।';

@@ -1050,6 +1050,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get webHelp => '网页中转使用 Chrome 和匹配的 ChromeDriver。添加后，点击供应商登录其独立浏览器配置。';
 
   @override
+  String get importOfflineModel => '导入 GGUF 模型';
+
+  @override
+  String get offlineModelId => '模型 ID';
+
+  @override
   String webSite(String value) {
     return '$value 网页';
   }
@@ -1070,6 +1076,20 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get historyLimit => '当前网关进程 · 最多保留 128 条';
+
+  @override
+  String get routeAwaiting => '等待上游响应';
+
+  @override
+  String get routeCancelled => '响应前已取消';
+
+  @override
+  String get routeUnknownClient => '未知客户端';
+
+  @override
+  String routeElapsed(int milliseconds) {
+    return '$milliseconds 毫秒';
+  }
 
   @override
   String get waiting => '等待客户端发出模型请求。';

@@ -670,12 +670,14 @@ dependencies = [
 
 [[package]]
 name = "crabforge-bridge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "crabforge-core",
  "flutter_rust_bridge",
+ "jni",
  "nextjson",
+ "rustls-platform-verifier",
  "tempfile",
  "tokio",
  "zeroize",
@@ -683,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -703,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -759,14 +761,14 @@ dependencies = [
 
 [[package]]
 name = "crabforge-runner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "crabforge-test-support"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -784,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-verify"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3581,8 +3583,6 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simoom-http1"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90e3ba693bb57cbc4e34b2010c0205dd1f209bb9fd7b8bbda308f11d4325fa38"
 dependencies = [
  "simoom-sys",
 ]

@@ -1,6 +1,6 @@
 use crate::{
     catalog, config,
-    gateway::{self, Gateway, History},
+    gateway::{self, Attempt, Gateway, History},
     memory::{distill::schedule, tidy},
     peer::{self, PeerServer},
 };
@@ -36,6 +36,7 @@ pub struct Service {
     pub addr: SocketAddr,
     pub peer: Option<PeerServer>,
     pub history: History,
+    app: Arc<Gateway>,
     http: JoinHandle<std::io::Result<()>>,
     memory: JoinHandle<()>,
     catalogs: JoinHandle<()>,
@@ -70,7 +71,9 @@ impl Service {
         };
         let http = tokio::spawn(serve_local(listener, app.clone()));
         let root = dir.to_owned();
-        let catalogs = tokio::spawn(async move { catalog::maintain(&root, app, cfg).await });
+        let catalog_app = app.clone();
+        let catalogs =
+            tokio::spawn(async move { catalog::maintain(&root, catalog_app, cfg).await });
         let root = dir.to_owned();
         let memory = tokio::spawn(async move {
             tokio::join!(
@@ -83,6 +86,7 @@ impl Service {
             addr,
             peer,
             history,
+            app,
             http,
             memory,
             catalogs,
@@ -91,6 +95,10 @@ impl Service {
 
     pub fn running(&self) -> bool {
         !self.http.is_finished() && self.peer.as_ref().is_none_or(|p| !p.task.is_finished())
+    }
+
+    pub fn attempts(&self) -> (Vec<Attempt>, Vec<Attempt>) {
+        self.app.attempts()
     }
 
     pub async fn wait(&mut self) -> Result<()> {

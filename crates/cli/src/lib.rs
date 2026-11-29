@@ -257,9 +257,9 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3426")]
         listen: SocketAddr,
     },
-    /// Open the official DeepSeek or ChatGLM chat in the default browser.
+    /// Open DeepSeek, ChatGLM, or Perplexity in the browser.
     Web {
-        #[arg(value_parser=["deepseek","chatglm"])]
+        #[arg(value_parser=["deepseek","chatglm","perplexity"])]
         site: String,
         /// Sign in to the browser profile used by the site's gateway provider.
         #[arg(long)]
@@ -278,6 +278,26 @@ enum SessionAgent {
 
 #[derive(clap::Subcommand)]
 enum ModelCommand {
+    /// Register a downloaded GGUF and start its local inference server on demand.
+    Import {
+        provider: String,
+        model: String,
+        file: PathBuf,
+    },
+    /// Convert a downloaded Hugging Face Safetensors checkpoint and register its GGUF.
+    #[cfg(not(target_os = "android"))]
+    ImportHf {
+        provider: String,
+        model: String,
+        directory: PathBuf,
+        output: PathBuf,
+        /// Path to an installed llama.cpp convert_hf_to_gguf.py script.
+        #[arg(long)]
+        converter: PathBuf,
+        /// Python interpreter with the converter's dependencies installed.
+        #[arg(long, default_value = "python")]
+        python: PathBuf,
+    },
     /// Show or set reasoning levels for a provider/model ID.
     Spec {
         id: String,
@@ -1120,6 +1140,41 @@ async fn dispatch(args: Args) -> Result<()> {
             }
         }
         Command::Model {
+            command:
+                ModelCommand::Import {
+                    provider,
+                    model,
+                    file,
+                },
+        } => {
+            crabforge_core::offline::import(&dir, &provider, &model, &file)?;
+            println!("{provider}/{model}");
+        }
+        #[cfg(not(target_os = "android"))]
+        Command::Model {
+            command:
+                ModelCommand::ImportHf {
+                    provider,
+                    model,
+                    directory,
+                    output,
+                    converter,
+                    python,
+                },
+        } => {
+            crabforge_core::offline::convert_hugging_face(&directory, &output, &python, &converter)
+                .await?;
+            crabforge_core::offline::import(&dir, &provider, &model, &output).with_context(
+                || {
+                    format!(
+                        "GGUF saved to {}; register it with model import",
+                        output.display()
+                    )
+                },
+            )?;
+            println!("{provider}/{model}");
+        }
+        Command::Model {
             command: ModelCommand::Spec { id, reasoning },
         } => {
             let previous = config::snapshot(&dir)?;
@@ -1341,20 +1396,26 @@ async fn dispatch(args: Args) -> Result<()> {
         }
         Command::Web { site, login: false } => config::open_web(&site)?,
         Command::Web { site, login: true } => {
-            let site = if site == "deepseek" {
-                Site::DeepSeek
-            } else {
-                Site::ChatGLM
+            let site = match site.as_str() {
+                "deepseek" => Site::DeepSeek,
+                "chatglm" => Site::ChatGLM,
+                "perplexity" => Site::Perplexity,
+                _ => anyhow::bail!("unknown web chat site"),
             };
             let browser = Browser::open(&dir, site).await?;
-            let visit = browser.visit().await;
-            if visit.is_ok() {
+            let result = async {
+                browser.visit().await?;
                 eprintln!("Complete sign-in in the browser, then press Enter here.");
                 let mut line = String::new();
-                let _ = std::io::stdin().read_line(&mut line);
+                ensure!(
+                    std::io::stdin().read_line(&mut line)? > 0,
+                    "sign-in was cancelled"
+                );
+                browser.verify_login().await
             }
+            .await;
             browser.close().await;
-            visit?;
+            result?;
         }
     }
     Ok(())

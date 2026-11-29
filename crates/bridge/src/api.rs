@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use crabforge_core::{config, gateway, peer, service::Service};
+use crabforge_core::{config, peer, service::Service};
 use nextjson::{NsonDeserialize, NsonSerialize, json};
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
@@ -21,6 +21,7 @@ pub async fn web_login(site: String) -> Result<()> {
     let site = match site.as_str() {
         "deepseek" => crabforge_core::webchat::Site::DeepSeek,
         "chatglm" => crabforge_core::webchat::Site::ChatGLM,
+        "perplexity" => crabforge_core::webchat::Site::Perplexity,
         _ => anyhow::bail!("unknown web chat site"),
     };
     let browser = crabforge_core::webchat::Browser::open(&config::data_dir()?, site).await?;
@@ -32,10 +33,17 @@ pub async fn web_login(site: String) -> Result<()> {
     Ok(())
 }
 
-pub async fn finish_web_login() {
+pub async fn finish_web_login(verify: bool) -> Result<()> {
     if let Some(browser) = LOGIN.lock().await.take() {
+        let status = if verify {
+            browser.verify_login().await
+        } else {
+            Ok(())
+        };
         browser.close().await;
+        status?;
     }
+    Ok(())
 }
 struct Tunnel {
     address: std::net::SocketAddr,
@@ -75,6 +83,23 @@ pub fn init_app() {
 
 pub fn configuration() -> Result<String> {
     config::snapshot(&config::data_dir()?)
+}
+
+pub async fn import_offline_model(provider: String, model: String, file: String) -> Result<()> {
+    let server = SERVER.lock().await;
+    ensure!(
+        server.is_none(),
+        "stop the gateway before importing a local model"
+    );
+    tokio::task::spawn_blocking(move || {
+        crabforge_core::offline::import(
+            &config::data_dir()?,
+            &provider,
+            &model,
+            std::path::Path::new(&file),
+        )
+    })
+    .await?
 }
 
 pub fn rename_provider(previous: String, from: String, to: String) -> Result<()> {
@@ -1256,10 +1281,7 @@ pub async fn set_running(on: bool) -> Result<()> {
 pub async fn status() -> Result<String> {
     let guard = SERVER.lock().await;
     let server = guard.as_ref();
-    let attempts=server.map(|s| {
-        let history=s.history.lock().unwrap_or_else(|p|p.into_inner());
-        history.iter().rev().map(|a|json!({"at":a.at,"agent":a.agent,"session":a.session,"native_session":a.native_session,"model":a.model,"provider":a.provider,"via":a.via,"status":a.status,"reason":gateway::status_text(a.status)})).collect::<Vec<_>>()
-    }).unwrap_or_default();
+    let (pending, attempts) = server.map(Service::attempts).unwrap_or_default();
     let running = server.is_some_and(Service::running);
     let address = server.map(|s| s.addr);
     let peer = server
@@ -1272,6 +1294,6 @@ pub async fn status() -> Result<String> {
         .filter(|t| !t.task.is_finished())
         .map(|t| t.address);
     encode(
-        &json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"version":crabforge_core::VERSION,"tunnel":tunnel}),
+        &json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"version":crabforge_core::VERSION,"tunnel":tunnel}),
     )
 }

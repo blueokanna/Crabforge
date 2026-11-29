@@ -47,6 +47,7 @@ mod media;
 pub mod memory;
 mod model_name;
 mod native_settings;
+pub mod offline;
 mod opencode;
 pub mod peer;
 pub mod plugin_bundles;

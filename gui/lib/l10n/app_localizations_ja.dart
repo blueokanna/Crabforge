@@ -1060,6 +1060,12 @@ class AppLocalizationsJa extends AppLocalizations {
       'Chrome と対応する ChromeDriver を使用します。追加したプロバイダーを選択し、専用プロファイルでログインしてください。';
 
   @override
+  String get importOfflineModel => 'Import GGUF model';
+
+  @override
+  String get offlineModelId => 'Model ID';
+
+  @override
   String webSite(String value) {
     return '$value ウェブ版';
   }
@@ -1080,6 +1086,20 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get historyLimit => '現在のプロセスの直近 128 件';
+
+  @override
+  String get routeAwaiting => 'Awaiting upstream';
+
+  @override
+  String get routeCancelled => 'Cancelled before response';
+
+  @override
+  String get routeUnknownClient => 'Unknown client';
+
+  @override
+  String routeElapsed(int milliseconds) {
+    return '$milliseconds ms';
+  }
 
   @override
   String get waiting => 'クライアントのリクエストを待っています。';

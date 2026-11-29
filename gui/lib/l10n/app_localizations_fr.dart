@@ -1090,6 +1090,12 @@ class AppLocalizationsFr extends AppLocalizations {
       'Utilisez Chrome avec la version correspondante de ChromeDriver. Sélectionnez le fournisseur ajouté pour vous connecter dans son profil dédié.';
 
   @override
+  String get importOfflineModel => 'Import GGUF model';
+
+  @override
+  String get offlineModelId => 'Model ID';
+
+  @override
   String webSite(String value) {
     return '$value Web';
   }
@@ -1112,6 +1118,20 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get historyLimit => 'Processus actuel · 128 dernières tentatives';
+
+  @override
+  String get routeAwaiting => 'Awaiting upstream';
+
+  @override
+  String get routeCancelled => 'Cancelled before response';
+
+  @override
+  String get routeUnknownClient => 'Unknown client';
+
+  @override
+  String routeElapsed(int milliseconds) {
+    return '$milliseconds ms';
+  }
 
   @override
   String get waiting => 'En attente d’une requête client.';

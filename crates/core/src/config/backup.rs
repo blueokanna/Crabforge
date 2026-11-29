@@ -260,6 +260,7 @@ impl BackupProvider {
             id: self.id,
             catalog: self.catalog,
             web_site: None,
+            offline_gguf: None,
             endpoints: Endpoints {
                 chat: self.chat,
                 responses: self.responses,

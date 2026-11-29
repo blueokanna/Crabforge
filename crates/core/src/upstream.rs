@@ -10,10 +10,7 @@ pub(crate) use forward::ForwardClient;
 /// Call from a blocking worker since loading platform trust roots may perform I/O.
 pub(crate) fn client(url: &Url, max_body: usize, timeout: Duration) -> Result<Client> {
     let https = url.scheme() == "https";
-    let tls = https
-        .then(TlsSettings::with_system_roots)
-        .transpose()
-        .map_err(anyhow::Error::msg)?;
+    let tls = https.then(system_tls).transpose()?;
     Ok(Client::with_config(ClientConfig {
         tls,
         http2: https,
@@ -26,6 +23,34 @@ pub(crate) fn client(url: &Url, max_body: usize, timeout: Duration) -> Result<Cl
         read_timeout: Some(timeout),
         ..Default::default()
     }))
+}
+
+#[cfg(not(target_os = "android"))]
+fn system_tls() -> Result<TlsSettings> {
+    TlsSettings::with_system_roots().map_err(anyhow::Error::msg)
+}
+
+#[cfg(target_os = "android")]
+fn system_tls() -> Result<TlsSettings> {
+    use anyhow::{Context, ensure};
+
+    let mut tls = TlsSettings::default();
+    let mut count = 0;
+    let roots = [
+        "/apex/com.android.conscrypt/cacerts",
+        "/system/etc/security/cacerts",
+    ]
+    .into_iter()
+    .find_map(|path| std::fs::read_dir(path).ok())
+    .context("Android system CA store unavailable")?;
+    for entry in roots.flatten() {
+        if let Ok(pem) = std::fs::read_to_string(entry.path()) {
+            count += tls.roots.add_pem(&pem).unwrap_or(0);
+        }
+    }
+    ensure!(count > 0, "Android system CA store is empty");
+    tls.alpn = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tls)
 }
 
 fn local(url: &Url) -> bool {

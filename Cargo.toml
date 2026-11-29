@@ -9,12 +9,14 @@ members = [
     "tools/verify",
 ]
 resolver = "2"
+exclude = ["crates/vendor/simoom-http1"]
 
 [patch.crates-io]
 multiaddr = { path = "crates/peer-address" }
+simoom-http1 = { path = "crates/vendor/simoom-http1" }
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 

@@ -11,6 +11,46 @@ use std::time::Duration;
 mod llama;
 
 #[tokio::test]
+#[ignore = "requires CRABFORGE_LLAMA_SERVER and LLAMA_TEST_GGUF"]
+async fn imported_gguf_starts_on_demand_and_streams_through_the_gateway() -> Result<()> {
+    let weights = std::env::var_os("LLAMA_TEST_GGUF").context("set LLAMA_TEST_GGUF")?;
+    let dir = tempfile::tempdir()?;
+    config::save(
+        dir.path(),
+        &config::snapshot(dir.path())?,
+        r#"{"listen":"127.0.0.1:0"}"#,
+    )?;
+    crabforge_core::offline::import(dir.path(), "offline", "stories", weights.as_ref())?;
+    let gateway = Service::start(dir.path()).await?;
+    let key = config::token(dir.path())?;
+    let http = crabforge_test_support::Client::with_timeout(Duration::from_secs(150));
+    let url = format!("http://{}/v1/chat/completions", gateway.addr);
+    let response = http.post(url).bearer_auth(&key).body(json!({
+        "model": "offline/stories", "messages": [{"role":"user","content":"What is two plus two? Give a short answer."}],
+        "max_tokens": 512, "temperature": 0, "stream": true,
+        "chat_template_kwargs": {"enable_thinking": false},
+    }).to_string()).send().await?;
+    assert!(response.status().is_success(), "{}", response.text().await?);
+    let events = response.text().await?;
+    let text_frames = events
+        .lines()
+        .filter_map(|line| {
+            let data = line.strip_prefix("data: ")?;
+            let value: Value = nextjson::from_str(data).ok()?;
+            let content = value.pointer("/choices/0/delta/content")?.as_str()?;
+            (!content.is_empty()).then_some(())
+        })
+        .count();
+    ensure!(
+        text_frames >= 2 && events.lines().any(|line| line == "data: [DONE]"),
+        "expected streamed generation and a completion marker, received {} text frames",
+        text_frames
+    );
+    gateway.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires LLAMA_TEST_SERVER, LLAMA_TEST_GGUF and OLLAMA_TEST_PYTHON with the Ollama SDK"]
 async fn official_ollama_client_lists_models_and_streams_real_tokens() -> Result<()> {
     let python = std::env::var_os("OLLAMA_TEST_PYTHON")

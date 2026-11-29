@@ -349,6 +349,8 @@
   "removeProvider": "Remove provider",
   "webProviders": "Web providers",
   "webHelp": "Use Chrome and a matching ChromeDriver. Select an added provider to sign in with its own browser profile.",
+  "importOfflineModel": "Import GGUF model",
+  "offlineModelId": "Model ID",
   "webSite": "{value} Web",
   "@webSite": {
     "placeholders": {
@@ -369,6 +371,11 @@
     }
   },
   "historyLimit": "Current gateway process · 128 most recent attempts",
+  "routeAwaiting": "Awaiting upstream",
+  "routeCancelled": "Cancelled before response",
+  "routeUnknownClient": "Unknown client",
+  "routeElapsed": "{milliseconds} ms",
+  "@routeElapsed": {"placeholders": {"milliseconds": {"type": "int"}}},
   "waiting": "Waiting for a client request.",
   "historyHelp": "Start the gateway to see route history.",
   "running": "Gateway running",

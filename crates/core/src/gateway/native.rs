@@ -19,6 +19,13 @@ pub struct NativeProtocols {
 
 impl NativeProtocols {
     pub(super) fn model(p: &Provider, model: &str) -> Self {
+        if p.offline_gguf.is_some() {
+            return Self {
+                chat: true,
+                preferred: Some(Format::Chat),
+                ..Self::default()
+            };
+        }
         if video::only(p, model) {
             return Self {
                 videos: true,

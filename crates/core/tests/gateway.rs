@@ -583,6 +583,7 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
         free_models: Default::default(),
         catalog: String::new(),
         web_site: None,
+        offline_gguf: None,
         id: id.into(),
         endpoints: Endpoints {
             chat: format!("http://{upstream}/{id}"),

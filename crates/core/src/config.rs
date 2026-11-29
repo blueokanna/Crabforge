@@ -64,6 +64,8 @@ pub struct Provider {
     pub catalog: String,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     pub web_site: Option<crate::webchat::Site>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub offline_gguf: Option<String>,
     #[njson(default)]
     pub endpoints: Endpoints,
     #[njson(default)]
@@ -506,7 +508,21 @@ impl Config {
                 &p.endpoints.decisions,
                 &p.endpoints.systemone,
             ];
-            if let Some(site) = p.web_site {
+            if let Some(path) = &p.offline_gguf {
+                ensure!(
+                    Path::new(path).is_absolute()
+                        && p.web_site.is_none()
+                        && p.key_env.is_empty()
+                        && p.endpoints == Endpoints::default()
+                        && p.models.len() == 1
+                        && !p.remote_gateway
+                        && p.model_directory.is_none()
+                        && p.refresh_every.is_empty()
+                        && p.auto_include.is_empty(),
+                    "{}: an offline provider requires one model and only a local GGUF path",
+                    p.id
+                );
+            } else if let Some(site) = p.web_site {
                 ensure!(
                     p.key_env.is_empty()
                         && p.endpoints.vertex.is_none()
@@ -1089,6 +1105,7 @@ pub fn open_web(site: &str) -> Result<()> {
     let url = match site {
         "deepseek" => "https://chat.deepseek.com/",
         "chatglm" => "https://chatglm.cn/",
+        "perplexity" => "https://www.perplexity.ai/",
         _ => bail!("unknown chat site"),
     };
     open::that(url)?;

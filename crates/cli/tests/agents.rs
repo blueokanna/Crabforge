@@ -314,6 +314,149 @@ fn gemini_stream() -> Router {
 }
 
 #[tokio::test]
+#[ignore = "requires Google's Antigravity CLI (agy) on PATH"]
+async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
+    use crabforge_test_support::server::{IntoResponse, StatusCode};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream = listener.local_addr()?;
+    let initialized = AtomicBool::new(false);
+    let tools_listed = AtomicBool::new(false);
+    let marker_seen = AtomicBool::new(false);
+    let app = Router::new()
+        .route("/v1beta/models/m:streamGenerateContent", post(move |Incoming { body, .. }| async move {
+            let prompt = String::from_utf8_lossy(&body);
+            assert!(prompt.contains("CRABFORGE_PROJECT_INSTRUCTIONS"));
+            if prompt.contains("CRABFORGE_TRIGGER_UPSTREAM_ERROR") {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":400,"status":"INVALID_ARGUMENT","message":"CRABFORGE_FIXTURE_REJECTION"}}))).into_response();
+            }
+            let first = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"CRABFORGE_"}]}}]});
+            let last = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"FIXTURE_REPLY"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}});
+            ([ ("content-type", "text/event-stream") ], format!("data: {first}\n\ndata: {last}\n\n")).into_response()
+        }));
+    let flags = std::sync::Arc::new((initialized, tools_listed, marker_seen));
+    let app = app.route("/mcp", post({
+        let flags = flags.clone();
+        move |Incoming { headers, body, .. }| {
+            let flags = flags.clone();
+            async move {
+                assert_eq!(headers["x-crabforge-fixture"], "project-mcp");
+                let req: Value = nextjson::from_slice(&body).unwrap();
+                let id = req.get("id").cloned();
+                let result = match req["method"].as_str() {
+                    Some("initialize") => {
+                        flags.0.store(true, Ordering::Relaxed);
+                        json!({"protocolVersion": req["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"crabforge-fixture","version":"1"}})
+                    }
+                    Some("tools/list") => {
+                        flags.1.store(true, Ordering::Relaxed);
+                        json!({"tools":[{"name":"fixture_status","description":"Read fixture status","inputSchema":{"type":"object","properties":{}}}]})
+                    }
+                    Some("notifications/initialized") => {
+                        flags.2.store(true, Ordering::Relaxed);
+                        return StatusCode::ACCEPTED.into_response();
+                    }
+                    _ => json!({}),
+                };
+                if let Some(id) = id {
+                    Json(json!({"jsonrpc":"2.0", "id":id, "result":result})).into_response()
+                } else {
+                    StatusCode::ACCEPTED.into_response()
+                }
+            }
+        }
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let native_settings = root.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(native_settings.parent().unwrap())?;
+    let original = "{\n  \"modelProvider\": \"antigravity\"\n}\n";
+    fs::write(&native_settings, original)?;
+    fs::write(root.join("AGENTS.md"), "CRABFORGE_PROJECT_INSTRUCTIONS\n")?;
+    fs::create_dir(root.join(".agents"))?;
+    let mcp = root.join(".agents/mcp_config.json");
+    let mcp_body = json!({"mcpServers":{"fixture":{"serverUrl": format!("http://{upstream}/mcp"), "headers":{"x-crabforge-fixture":"project-mcp"}}}}).to_string();
+    fs::write(&mcp, &mcp_body)?;
+
+    let mut cfg = config::Config::parse(&json!({"listen":"127.0.0.1:0", "providers":[{"id":"local", "models":["m"], "endpoints":{"gemini":format!("http://{upstream}/v1beta")}}]}).to_string())?;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    let gateway = Service::start(root).await?;
+    cfg.listen = gateway.addr;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+
+    for (prompt, expected, success) in [
+        ("Please say hello.", "CRABFORGE_FIXTURE_REPLY", true),
+        (
+            "CRABFORGE_TRIGGER_UPSTREAM_ERROR",
+            "CRABFORGE_FIXTURE_REJECTION",
+            false,
+        ),
+        ("Please say hello again.", "CRABFORGE_FIXTURE_REPLY", true),
+    ] {
+        let out = timeout(
+            Duration::from_secs(45),
+            isolated_cli(root)
+                .env("AGY_ADC_AUTH", "true")
+                .args([
+                    "agent",
+                    "antigravity",
+                    "local/m",
+                    "--",
+                    "--print",
+                    prompt,
+                    "--print-timeout",
+                    "30s",
+                ])
+                .output(),
+        )
+        .await??;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() == success
+                && (stdout.contains(expected) || stderr.contains(expected)),
+            "{stdout}\n{stderr}"
+        );
+    }
+    assert!(flags.0.load(Ordering::Relaxed));
+    assert!(flags.1.load(Ordering::Relaxed));
+    assert!(flags.2.load(Ordering::Relaxed));
+    assert_eq!(fs::read_to_string(native_settings)?, original);
+    assert_eq!(fs::read_to_string(mcp)?, mcp_body);
+    assert_eq!(
+        fs::read_to_string(root.join("AGENTS.md"))?,
+        "CRABFORGE_PROJECT_INSTRUCTIONS\n"
+    );
+    let (_, attempts) = gateway.attempts();
+    let recorded = nextjson::to_string(&attempts).map_err(anyhow::Error::msg)?;
+    assert!(
+        attempts
+            .iter()
+            .filter(
+                |attempt| attempt.agent.as_deref() == Some("Antigravity CLI")
+                    && attempt.model == "local/m"
+                    && attempt.status == 200
+            )
+            .count()
+            >= 2,
+        "Unexpected gateway attempts: {recorded}"
+    );
+    assert!(
+        attempts.iter().any(|attempt| {
+            attempt.agent.as_deref() == Some("Antigravity CLI")
+                && attempt.model == "local/m"
+                && attempt.status == 400
+        }),
+        "Unexpected gateway attempts: {recorded}"
+    );
+    gateway.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires the Claude Code CLI on PATH"]
 async fn claude_receives_text_through_the_gateway() -> Result<()> {
     client_round(

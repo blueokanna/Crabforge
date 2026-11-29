@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,8 +24,10 @@ import 'language.dart';
 import 'omp_settings.dart';
 import 'project_instructions.dart';
 import 'project_mcp.dart';
+import 'route_activity.dart';
 import 'l10n/app_localizations.dart';
 import 'memory.dart';
+import 'native_library.dart';
 import 'src/rust/api.dart' as api;
 import 'src/rust/frb_generated.dart';
 import 'subscription_usage.dart';
@@ -227,8 +231,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Set<String> projectAgents = const {};
   String selectedAgent = 'claude';
   final routeSearch = TextEditingController();
+  int? selectedAttempt;
   bool busy = false, reading = false, initialized = false;
   bool get grid => CollectionLayout.of(context).grid;
+  bool get desktop =>
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
   Timer? timer;
   late String peerId;
   bool get running => status['running'] == true;
@@ -293,12 +300,16 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final manualGroups = running && page == 2 && groupPicks.isNotEmpty;
     final liveCatalog =
         running && catalogPage && providers.any(managesModelDirectory);
-    if ((manualGroups && visible) ||
+    if ((visible && (manualGroups || (running && page == 1))) ||
         (lifecycle == AppLifecycleState.resumed &&
             (liveCatalog ||
-                (running && (page == 1 || page == 3)) ||
-                (page == 3 && status['tunnel'] != null)))) {
-      timer = Timer.periodic(const Duration(seconds: 3), (_) => refresh());
+                (page == 3 && (running || status['tunnel'] != null))))) {
+      timer = Timer.periodic(
+        page == 1
+            ? const Duration(milliseconds: 850)
+            : const Duration(seconds: 3),
+        (_) => refresh(),
+      );
     }
   }
 
@@ -344,7 +355,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     });
     try {
       if (!initialized) {
-        await RustLib.init();
+        await RustLib.init(externalLibrary: bundledNativeLibrary());
         initialized = true;
       }
       final values = await Future.wait([
@@ -561,24 +572,31 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   Future<void> login(String site) => act(() async {
     await api.webLogin(site: site);
+    bool verify = false;
     try {
       if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: Text(context.strings.webLogin),
-          content: Text(context.strings.loginHelp),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(context.strings.closeLogin),
+      verify =
+          await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: Text(context.strings.webLogin),
+              content: Text(context.strings.loginHelp),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text(context.strings.cancel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(context.strings.closeLogin),
+                ),
+              ],
             ),
-          ],
-        ),
-      );
+          ) ??
+          false;
     } finally {
-      await api.finishWebLogin();
+      await api.finishWebLogin(verify: verify);
     }
   });
 
@@ -594,6 +612,69 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           'models': [id],
         },
       ],
+    });
+  }
+
+  Future<void> importOfflineModel() async {
+    final file = await openFile(
+      acceptedTypeGroups: [
+        const XTypeGroup(label: 'GGUF', extensions: ['gguf']),
+      ],
+    );
+    if (file == null || !mounted) return;
+    var providerId = 'offline';
+    var model = file.name.replaceFirst(
+      RegExp(r'\.gguf$', caseSensitive: false),
+      '',
+    );
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(context.strings.importOfflineModel),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(file.path),
+            const SizedBox(height: 16),
+            TextFormField(
+              initialValue: providerId,
+              decoration: InputDecoration(
+                labelText: context.strings.providerId,
+              ),
+              onChanged: (value) => providerId = value.trim(),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              initialValue: model,
+              decoration: InputDecoration(
+                labelText: context.strings.offlineModelId,
+              ),
+              onChanged: (value) => model = value.trim(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, (providerId, model)),
+            child: Text(context.strings.save),
+          ),
+        ],
+      ),
+    );
+    if (result == null || !mounted) return;
+    await act(() async {
+      await api.importOfflineModel(
+        provider: result.$1,
+        model: result.$2,
+        file: file.path,
+      );
+      await reloadConfiguration();
     });
   }
 
@@ -1068,7 +1149,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             web: p['web_site'] != null,
             remote: p['remote_gateway'] == true,
           ),
-          onTap: busy || running
+          onTap:
+              busy ||
+                  running ||
+                  p['offline_gguf'] != null ||
+                  (!desktop && p['web_site'] != null)
               ? null
               : () =>
                     p['web_site'] == null ? provider(p) : login(p['web_site']),
@@ -1122,32 +1207,45 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         );
       },
     ),
-    SliverList.list(
-      children: [
-        heading(context.strings.webProviders),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Text(context.strings.webHelp),
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final s in [('DeepSeek', 'deepseek'), ('ChatGLM', 'chatglm')])
-              OutlinedButton.icon(
-                onPressed:
-                    busy ||
-                        running ||
-                        providers.any((p) => p['id'] == '${s.$2}-web')
-                    ? null
-                    : () => addWeb(s.$2),
-                icon: IntegrationIcon.provider(s.$2, web: true, size: 18),
-                label: Text(context.strings.webSite(s.$1)),
-              ),
-          ],
-        ),
-      ],
-    ),
+    if (desktop)
+      SliverList.list(
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: busy || running ? null : importOfflineModel,
+              icon: const Icon(CrabforgeSymbols.fileDownload),
+              label: Text(context.strings.importOfflineModel),
+            ),
+          ),
+          heading(context.strings.webProviders),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(context.strings.webHelp),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final s in [
+                ('DeepSeek', 'deepseek'),
+                ('ChatGLM', 'chatglm'),
+                ('Perplexity', 'perplexity'),
+              ])
+                OutlinedButton.icon(
+                  onPressed:
+                      busy ||
+                          running ||
+                          providers.any((p) => p['id'] == '${s.$2}-web')
+                      ? null
+                      : () => addWeb(s.$2),
+                  icon: IntegrationIcon.provider(s.$2, web: true, size: 18),
+                  label: Text(context.strings.webSite(s.$1)),
+                ),
+            ],
+          ),
+        ],
+      ),
   ];
   Widget collectionTitle(String value) => Text(
     value,
@@ -1444,36 +1542,31 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   List<Widget> routesPage() {
-    final attempts = (status['attempts'] as List).cast<JsonMap>();
-    final routeQuery = routeSearch.text.trim().toLowerCase();
-    final visible = routeQuery.isEmpty
-        ? attempts
-        : attempts
-              .where(
-                (attempt) =>
-                    [
-                      attempt['model'],
-                      attempt['provider'],
-                      attempt['agent'],
-                      attempt['session'],
-                      attempt['status'],
-                      attempt['reason'],
-                      ...?attempt['via'] as List?,
-                    ].any(
-                      (value) =>
-                          value?.toString().toLowerCase().contains(
-                            routeQuery,
-                          ) ??
-                          false,
-                    ),
-              )
-              .toList();
+    final strings = context.strings;
+    final all = [
+      for (final key in ['pending', 'attempts'])
+        for (final attempt in (status[key] as List? ?? []).cast<JsonMap>())
+          RouteAttempt(attempt),
+    ];
+    final query = routeSearch.text.trim().toLowerCase();
+    final visible = all.where((attempt) => attempt.matches(query)).toList();
+    final selected = visible
+        .where((attempt) => attempt.id == selectedAttempt)
+        .firstOrNull;
+    final map = [
+      ?selected,
+      ...visible
+          .where((attempt) => attempt.id != selectedAttempt)
+          .take(selected == null ? 4 : 3),
+    ];
+    void select(int id) =>
+        setState(() => selectedAttempt = selectedAttempt == id ? null : id);
     return [
       SliverList.list(
         children: [
-          if (attempts.isEmpty)
+          if (all.isEmpty)
             note(
-              running ? context.strings.waiting : context.strings.historyHelp,
+              running ? strings.waiting : strings.historyHelp,
               CrabforgeSymbols.timeline,
             )
           else ...[
@@ -1492,50 +1585,66 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ],
               onChanged: (_) => setState(() {}),
             ),
-            if (visible.isEmpty)
+            if (map.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: note(
-                  context.strings.noMatchingAttempts,
+                  strings.noMatchingAttempts,
                   CrabforgeSymbols.searchOff,
                 ),
               )
-            else
-              heading(context.strings.recentAttempts(visible.length)),
+            else ...[
+              const SizedBox(height: 18),
+              RouteActivity(
+                attempts: map,
+                clients: Map.fromEntries(
+                  agents.map((agent) => MapEntry(agent.$1, agent.$2)),
+                ),
+                selected: selected?.id,
+                onSelected: select,
+              ),
+              heading(
+                strings.recentAttempts(
+                  visible.where((attempt) => !attempt.pending).length,
+                ),
+              ),
+            ],
           ],
         ],
       ),
       CollectionSliver.builder(
         grid: grid,
-        height: 110,
+        height: 128,
         itemCount: visible.length,
         itemBuilder: (context, index) {
-          final a = visible[index];
+          final attempt = visible[index];
           return CollectionTile(
             grid: grid,
-            leading: Icon(
-              a['status'] < 400
-                  ? CrabforgeSymbols.checkCircle
-                  : CrabforgeSymbols.error,
-              color: a['status'] < 400 ? colors.primary : colors.error,
-            ),
+            onTap: () => select(attempt.id),
+            leading: Icon(switch (attempt.status) {
+              0 when attempt.cancelled => CrabforgeSymbols.close,
+              0 => CrabforgeSymbols.timeline,
+              >= 400 => CrabforgeSymbols.error,
+              _ => CrabforgeSymbols.checkCircle,
+            }, color: attempt.color(colors)),
             title: collectionTitle(
-              [a['model'], ...?a['via'] as List?, a['provider']].join(' → '),
+              [
+                attempt.model,
+                ...attempt.groups,
+                '${attempt.provider}/${attempt.upstream}',
+              ].join(' → '),
             ),
             detail: Text(
               [
-                a['agent'],
-                if (a['session'] case final String id)
-                  context.strings.routeSession(id),
-                '${a['status']} ${a['reason']}',
-              ].whereType<String>().join(' · '),
+                attempt.agent ?? strings.routeUnknownClient,
+                if (attempt.session case final String id)
+                  strings.routeSession(id),
+                attempt.outcome(context),
+                strings.routeElapsed(attempt.elapsed),
+              ].join(' · '),
             ),
             actions: [
-              Text(
-                TimeOfDay.fromDateTime(
-                  DateTime.fromMillisecondsSinceEpoch(a['at'] * 1000),
-                ).format(context),
-              ),
+              Text(TimeOfDay.fromDateTime(attempt.time).format(context)),
             ],
           );
         },

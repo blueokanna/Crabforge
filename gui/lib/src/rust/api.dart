@@ -13,7 +13,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<void> webLogin({required String site}) =>
     RustLib.instance.api.crateApiWebLogin(site: site);
 
-Future<void> finishWebLogin() => RustLib.instance.api.crateApiFinishWebLogin();
+Future<void> finishWebLogin({required bool verify}) =>
+    RustLib.instance.api.crateApiFinishWebLogin(verify: verify);
 
 Future<void> connectPeer({
   required String remote,
@@ -28,6 +29,16 @@ Future<void> connectPeer({
 Future<void> disconnectPeer() => RustLib.instance.api.crateApiDisconnectPeer();
 
 Future<String> configuration() => RustLib.instance.api.crateApiConfiguration();
+
+Future<void> importOfflineModel({
+  required String provider,
+  required String model,
+  required String file,
+}) => RustLib.instance.api.crateApiImportOfflineModel(
+  provider: provider,
+  model: model,
+  file: file,
+);
 
 Future<void> renameProvider({
   required String previous,

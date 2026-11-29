@@ -1995,6 +1995,18 @@ abstract class AppLocalizations {
   /// **'Use Chrome and a matching ChromeDriver. Select an added provider to sign in with its own browser profile.'**
   String get webHelp;
 
+  /// No description provided for @importOfflineModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Import GGUF model'**
+  String get importOfflineModel;
+
+  /// No description provided for @offlineModelId.
+  ///
+  /// In en, this message translates to:
+  /// **'Model ID'**
+  String get offlineModelId;
+
   /// No description provided for @webSite.
   ///
   /// In en, this message translates to:
@@ -2030,6 +2042,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Current gateway process · 128 most recent attempts'**
   String get historyLimit;
+
+  /// No description provided for @routeAwaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting upstream'**
+  String get routeAwaiting;
+
+  /// No description provided for @routeCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled before response'**
+  String get routeCancelled;
+
+  /// No description provided for @routeUnknownClient.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown client'**
+  String get routeUnknownClient;
+
+  /// No description provided for @routeElapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{milliseconds} ms'**
+  String routeElapsed(int milliseconds);
 
   /// No description provided for @waiting.
   ///

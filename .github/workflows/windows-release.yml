@@ -1,4 +1,4 @@
-name: Windows release
+name: Crabforge release
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: signed-windows-release
+  group: crabforge-release
   cancel-in-progress: false
 
 jobs:
@@ -59,8 +59,15 @@ jobs:
     with:
       revision: ${{ needs.identify.outputs.commit }}
 
+  platforms:
+    needs: identify
+    uses: ./.github/workflows/platform-build.yml
+    with:
+      revision: ${{ needs.identify.outputs.commit }}
+      version: ${{ needs.identify.outputs.tag }}
+
   package:
-    needs: [identify, build]
+    needs: [identify, build, platforms]
     runs-on: windows-2025
     timeout-minutes: 25
     environment: windows-release
@@ -101,8 +108,59 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  android-package:
+    needs: [identify, build, platforms]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: android-release
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-android-ci
+          path: ${{ runner.temp }}/crabforge-unsigned
+      - name: Sign and verify the APK
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.identify.outputs.tag }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64 in the android-release environment}"
+          : "${STORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Set ANDROID_KEY_ALIAS}"
+          : "${KEY_PASSWORD:?Set ANDROID_KEY_PASSWORD}"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'build-tools;36.0.0'
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          umask 077
+          store=$(mktemp "$RUNNER_TEMP/crabforge-keystore.XXXXXX")
+          trap 'rm -f -- "$store"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$store"
+          unset KEYSTORE_BASE64
+          input="$RUNNER_TEMP/crabforge-unsigned/crabforge-android-unsigned.apk"
+          mkdir "$RUNNER_TEMP/crabforge-android-release"
+          cd "$RUNNER_TEMP/crabforge-android-release"
+          apk="crabforge-${RELEASE_TAG#v}-android.apk"
+          "$tools/zipalign" -P 16 -f 4 "$input" "$RUNNER_TEMP/crabforge-aligned.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
+            --out "$apk" "$RUNNER_TEMP/crabforge-aligned.apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crabforge-android-release
+          path: ${{ runner.temp }}/crabforge-android-release
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   attest:
-    needs: [identify, package]
+    needs: [identify, package, android-package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -115,12 +173,27 @@ jobs:
         with:
           name: crabforge-windows-x64-release
           path: ${{ runner.temp }}/crabforge-release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-linux-x64-ci
+          path: ${{ runner.temp }}/crabforge-release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-macos-arm64-ci
+          path: ${{ runner.temp }}/crabforge-release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-android-release
+          path: ${{ runner.temp }}/crabforge-release
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/crabforge-release/crabforge-*-windows-x64.zip
+          subject-path: |
+            ${{ runner.temp }}/crabforge-release/crabforge-*.zip
+            ${{ runner.temp }}/crabforge-release/crabforge-*.tar.gz
+            ${{ runner.temp }}/crabforge-release/crabforge-*.apk
 
   publish:
-    needs: [identify, package, attest]
+    needs: [identify, package, android-package, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -131,7 +204,19 @@ jobs:
         with:
           name: crabforge-windows-x64-release
           path: ${{ runner.temp }}/crabforge-release
-      - name: Publish the verified archive to GitHub Releases
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-linux-x64-ci
+          path: ${{ runner.temp }}/crabforge-release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-macos-arm64-ci
+          path: ${{ runner.temp }}/crabforge-release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: crabforge-android-release
+          path: ${{ runner.temp }}/crabforge-release
+      - name: Publish the verified packages to GitHub Releases
         shell: bash
         working-directory: ${{ runner.temp }}/crabforge-release
         env:
@@ -142,11 +227,17 @@ jobs:
           RELEASE_AUTHENTICODE: ${{ needs.package.outputs.authenticode }}
         run: |
           set -euo pipefail
-          archive="crabforge-${RELEASE_TAG#v}-windows-x64.zip"
-          sha256sum --check --strict "$archive.sha256"
-          gh attestation verify "$archive" --repo "$GH_REPO" \
-            --signer-workflow "$GH_REPO/.github/workflows/windows-release.yml" \
-            --source-digest "$RELEASE_COMMIT" --deny-self-hosted-runners
+          version="${RELEASE_TAG#v}"
+          archives=("crabforge-$version-windows-x64.zip" "crabforge-$version-linux-x64.tar.gz" \
+            "crabforge-$version-macos-arm64.tar.gz" "crabforge-$version-android.apk")
+          files=()
+          for archive in "${archives[@]}"; do
+            sha256sum --check --strict "$archive.sha256"
+            gh attestation verify "$archive" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/windows-release.yml" \
+              --source-digest "$RELEASE_COMMIT" --deny-self-hosted-runners
+            files+=("$archive" "$archive.sha256")
+          done
           if ! gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --silent; then
             gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_COMMIT" --silent
           fi
@@ -162,14 +253,14 @@ jobs:
             jq -e --arg marker "$marker" '.isDraft and (.body | contains($marker))' <<<"$state" >/dev/null
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "Crabforge $RELEASE_TAG" \
-              --notes "Windows x64 portable package with GitHub build provenance. Verify the archive against the attached SHA-256 checksum and the repository's artifact attestation. $signature
+              --notes "Windows x64, Linux x64, macOS arm64, and Android arm64/x86_64. Each package includes an attached SHA-256 checksum and GitHub build provenance. $signature The Android APK carries the configured publisher signature.
 
           $marker"
           fi
-          gh release upload "$RELEASE_TAG" "$archive" "$archive.sha256" --clobber
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           assets=$(gh api "repos/$GH_REPO/releases" --paginate | jq -r --arg tag "$RELEASE_TAG" \
             '.[] | select(.tag_name == $tag) | .assets[] | [.name, .state, .digest] | @tsv')
-          for asset in "$archive" "$archive.sha256"; do
+          for asset in "${files[@]}"; do
             digest=$(sha256sum "$asset" | cut -d ' ' -f 1)
             grep -Fxq "$(printf '%s\tuploaded\tsha256:%s' "$asset" "$digest")" <<<"$assets"
           done

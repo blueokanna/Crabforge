@@ -1,9 +1,8 @@
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     ops::Range,
-    sync::{Arc, Mutex, RwLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, RwLock},
+    time::Duration,
 };
 
 use crate::upstream::ForwardClient;
@@ -38,6 +37,7 @@ mod ollama;
 mod round;
 mod routing;
 mod session;
+mod telemetry;
 mod video;
 
 use crate::config::{Config, Provider};
@@ -48,25 +48,11 @@ use round::Round;
 use routing::Route;
 use session::Caller;
 use std::path::{Path, PathBuf};
+use telemetry::ActiveAttempts;
+pub use telemetry::{Attempt, History};
 
 pub(crate) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
-
-#[derive(Clone, NsonSerialize)]
-pub struct Attempt {
-    pub agent: Option<Cow<'static, str>>,
-    #[njson(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[njson(skip_serializing_if = "Option::is_none")]
-    pub native_session: Option<String>,
-    pub at: u64,
-    pub model: String,
-    pub provider: String,
-    #[njson(skip_serializing_if = "Vec::is_empty")]
-    pub via: Vec<String>,
-    pub status: u16,
-}
-pub type History = Arc<Mutex<VecDeque<Attempt>>>;
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -98,6 +84,8 @@ pub struct Gateway {
     token: String,
     slots: Arc<Semaphore>,
     history: History,
+    active: Arc<ActiveAttempts>,
+    offline: Arc<crate::offline::Backends>,
     refreshed: RwLock<Option<Arc<Gateway>>>,
 }
 
@@ -155,6 +143,8 @@ impl Gateway {
         )?;
         let state = Arc::get_mut(&mut next).expect("new gateway state");
         state.slots = self.slots.clone();
+        state.active = self.active.clone();
+        state.offline = self.offline.clone();
         state.modelscope_queues = self.modelscope_queues.clone();
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
@@ -396,6 +386,8 @@ fn router_with_client(
         token,
         slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         history,
+        active: Arc::default(),
+        offline: Arc::default(),
         refreshed: Default::default(),
     };
     state.models = Bytes::from(
@@ -423,6 +415,7 @@ enum Api<'a> {
 enum Destination<'a> {
     Upstream(Url, Api<'a>, Option<(Format, Format)>),
     Browser(Site),
+    Offline(Option<(Format, Format)>),
 }
 
 impl<'a> Api<'a> {
@@ -437,6 +430,11 @@ impl<'a> Api<'a> {
     }
 
     fn destination(self, p: &Provider, model: &str) -> Option<Destination<'a>> {
+        if p.offline_gguf.is_some() {
+            return self.format().map(|from| {
+                Destination::Offline((from != Format::Chat).then_some((from, Format::Chat)))
+            });
+        }
         if let Some(site) = p.web_site {
             return matches!(self, Self::Chat("chat/completions"))
                 .then_some(Destination::Browser(site));
@@ -1044,21 +1042,47 @@ async fn forward(
     while let Some(candidate) = candidates.next().await {
         let p = &gw.config.providers[candidate.target.provider];
         let model = &p.models[candidate.target.model];
-        let record = |status| gw.record(caller, &asked, &p.id, &candidate.via, status);
+        let attempt = gw
+            .active
+            .begin(&gw.history, caller, &asked, &p.id, model, &candidate.via);
+        let record = |status| attempt.record(status);
         let retry_candidate = (!classifier
             && api.format().is_some()
             && !candidate.patience.is_zero()
             && matches!(candidate.destination, Destination::Upstream(..)))
         .then(|| candidate.clone());
         let destination = candidate.destination;
+        let mut offline_key = None;
         let (mut url, mut native, mut translation) = match destination {
             Destination::Upstream(url, native, translation) => (url, native, translation),
+            Destination::Offline(translation) => {
+                let weights = p.offline_gguf.as_deref().expect("offline provider path");
+                match gw.offline.connect(&p.id, model, Path::new(weights)).await {
+                    Ok((url, key)) => {
+                        offline_key = Some(key);
+                        (url, Api::Chat("chat/completions"), translation)
+                    }
+                    Err(error) => {
+                        record(503);
+                        if candidates.advance().await {
+                            continue;
+                        }
+                        return failure(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &format!("offline model: {error:#}"),
+                        );
+                    }
+                }
+            }
             Destination::Browser(site) => {
                 let prompt = match WebPrompt::parse(&bytes) {
                     Ok(prompt) => prompt,
-                    Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
+                    Err(e) => {
+                        record(400);
+                        return failure(StatusCode::BAD_REQUEST, &e.to_string());
+                    }
                 };
-                let response = match prompt.answer(&gw.root, site).await {
+                let response = match prompt.answer(&gw.root, site, permit.clone()).await {
                     Ok(resp) => match ollama {
                         Some(out) => out
                             .convert(resp)
@@ -1112,9 +1136,11 @@ async fn forward(
                         native = api;
                         translation = None;
                         None
-                    } else if candidates.advance().await {
-                        continue;
                     } else {
+                        record(400);
+                        if candidates.advance().await {
+                            continue;
+                        }
                         return failure(StatusCode::BAD_REQUEST, &e.to_string());
                     }
                 }
@@ -1145,6 +1171,7 @@ async fn forward(
                 Ok(())
             };
             if let Err(error) = prepared {
+                record(400);
                 if candidates.advance().await {
                     continue;
                 }
@@ -1193,16 +1220,26 @@ async fn forward(
         };
         let (media_body, media_reply) = match media {
             Ok(media) => media.unzip(),
-            Err(_) if candidates.advance().await => continue,
-            Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
+            Err(error) => {
+                record(400);
+                if candidates.advance().await {
+                    continue;
+                }
+                return failure(StatusCode::BAD_REQUEST, &error.to_string());
+            }
         };
         let video_kind = matches!(api, Api::Chat(video::CREATE))
             .then(|| media::video::Kind::for_create_url(p, &url));
         let video_body = if let Some(kind) = video_kind {
             match kind.request(model, &bytes, upload.as_ref()) {
                 Ok(body) => body,
-                Err(_) if candidates.advance().await => continue,
-                Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
+                Err(error) => {
+                    record(400);
+                    if candidates.advance().await {
+                        continue;
+                    }
+                    return failure(StatusCode::BAD_REQUEST, &error.to_string());
+                }
             }
         } else {
             None
@@ -1221,8 +1258,13 @@ async fn forward(
                 let gemini = matches!(native, Api::Gemini(decision::DECISIONS));
                 match decision::request(path, model, &bytes, &url, gemini) {
                     Ok((body, reply)) => (Some(body), Some(reply)),
-                    Err(_) if candidates.advance().await => continue,
-                    Err(error) => return failure(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+                    Err(error) => {
+                        record(400);
+                        if candidates.advance().await {
+                            continue;
+                        }
+                        return failure(StatusCode::BAD_REQUEST, &format!("{error:#}"));
+                    }
                 }
             }
             _ => (None, None),
@@ -1251,7 +1293,10 @@ async fn forward(
             match crate::vertex::claude_body(&mut url, model, path == "messages/count_tokens", data)
             {
                 Ok(body) => Some(body),
-                Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
+                Err(e) => {
+                    record(400);
+                    return failure(StatusCode::BAD_REQUEST, &e.to_string());
+                }
             }
         } else {
             None
@@ -1303,7 +1348,7 @@ async fn forward(
             request = request.header("anthropic-version", "2023-06-01");
         }
         let key = if p.key_env.is_empty() {
-            None
+            offline_key
         } else {
             let Some(key) = std::env::var(&p.key_env).ok().filter(|s| !s.is_empty()) else {
                 record(503);
@@ -1339,6 +1384,7 @@ async fn forward(
             match video::signer(gw, p, &url, key.as_deref()).await {
                 Ok(signer) => Some((kind, signer)),
                 Err(_) => {
+                    record(500);
                     return failure(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "could not load the video job signing key",
@@ -1384,7 +1430,10 @@ async fn forward(
             request = request.header(header::CONTENT_TYPE, &upload.content_type);
             match upload.body(model) {
                 Ok(parts) => parts,
-                Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
+                Err(e) => {
+                    record(400);
+                    return failure(StatusCode::BAD_REQUEST, &e.to_string());
+                }
             }
         } else if let Some(converted) = converted {
             vec![converted.body.into()]
@@ -1570,25 +1619,8 @@ impl Gateway {
         Ok((bytes, Arc::new(permit)))
     }
 
-    fn record(&self, caller: &Caller<'_>, model: &str, provider: &str, via: &[&str], status: u16) {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let mut log = self.history.lock().unwrap_or_else(|p| p.into_inner());
-        if log.len() == 128 {
-            log.pop_front();
-        }
-        log.push_back(Attempt {
-            agent: caller.agent.clone(),
-            session: caller.session.map(str::to_owned),
-            native_session: caller.native_session.map(str::to_owned),
-            at,
-            model: model.into(),
-            provider: provider.into(),
-            via: via.iter().map(|id| (*id).to_owned()).collect(),
-            status,
-        });
+    pub(crate) fn attempts(&self) -> (Vec<Attempt>, Vec<Attempt>) {
+        self.active.snapshot(&self.history)
     }
 }
 
@@ -1780,6 +1812,7 @@ mod tests {
             id: "aws".into(),
             catalog: String::new(),
             web_site: None,
+            offline_gguf: None,
             endpoints: nextjson::from_value(preset["endpoints"].clone())
                 .map_err(anyhow::Error::msg)?,
             key_env: String::new(),

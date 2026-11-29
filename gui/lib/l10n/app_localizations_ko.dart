@@ -1060,6 +1060,12 @@ class AppLocalizationsKo extends AppLocalizations {
       'Chrome과 버전이 맞는 ChromeDriver를 사용하세요. 추가한 공급자를 선택하면 전용 프로필로 로그인할 수 있습니다.';
 
   @override
+  String get importOfflineModel => 'Import GGUF model';
+
+  @override
+  String get offlineModelId => 'Model ID';
+
+  @override
   String webSite(String value) {
     return '$value 웹';
   }
@@ -1080,6 +1086,20 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get historyLimit => '현재 게이트웨이 프로세스 · 최근 128회';
+
+  @override
+  String get routeAwaiting => 'Awaiting upstream';
+
+  @override
+  String get routeCancelled => 'Cancelled before response';
+
+  @override
+  String get routeUnknownClient => 'Unknown client';
+
+  @override
+  String routeElapsed(int milliseconds) {
+    return '$milliseconds ms';
+  }
 
   @override
   String get waiting => '클라이언트 요청을 기다리는 중입니다.';

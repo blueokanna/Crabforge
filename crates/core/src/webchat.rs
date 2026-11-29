@@ -3,6 +3,7 @@ use courierust::{
     courierust_client::{Client, ClientConfig},
     courierust_http::Method,
 };
+use futures_util::{Stream, StreamExt, pin_mut};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::{
     fs::File,
@@ -13,7 +14,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use url::Url;
 
@@ -22,6 +23,7 @@ string_enum! {
     pub enum Site {
         DeepSeek => "deepseek",
         ChatGLM => "chatglm",
+        Perplexity => "perplexity",
     }
 }
 
@@ -30,21 +32,24 @@ impl Site {
         match self {
             Self::DeepSeek => "deepseek-web",
             Self::ChatGLM => "chatglm-web",
+            Self::Perplexity => "perplexity-web",
         }
     }
     pub fn url(self) -> &'static str {
         match self {
             Self::DeepSeek => "https://chat.deepseek.com/",
             Self::ChatGLM => "https://chatglm.cn/",
+            Self::Perplexity => "https://www.perplexity.ai/",
         }
     }
     fn reply(self) -> &'static str {
         match self {
             Self::DeepSeek => ".ds-assistant-message-main-content",
             Self::ChatGLM => ".assistant-message-item .markdown-body",
+            Self::Perplexity => "main [data-workflow-final-text] [data-renderer=lm]",
         }
     }
-    // Both selectors require a finished turn in a fresh conversation. Text that
+    // These selectors require a finished turn in a fresh conversation. Text that
     // has merely stopped growing can still be waiting for another token.
     fn finished(self) -> &'static str {
         match self {
@@ -54,6 +59,17 @@ impl Site {
             Self::ChatGLM => {
                 "body:has(.send-button--disabled):not(:has(.send-button--stop)) .assistant-message-item .markdown-body"
             }
+            Self::Perplexity => {
+                "main [data-workflow-final-text] [data-workflow-items]:has(+ [data-workflow-text-footer]) [data-renderer=lm]"
+            }
+        }
+    }
+
+    fn composer(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "textarea[placeholder]",
+            Self::ChatGLM => "textarea.el-textarea__inner",
+            Self::Perplexity => "main [role=textbox][contenteditable=true][data-lexical-editor]",
         }
     }
 }
@@ -126,12 +142,32 @@ mod tests {
         main.innerHTML='<div class="ds-message assistant-message-item"><div class="ds-assistant-message-main-content markdown-body">Partial</div><footer></footer></div>';
         setTimeout(()=>{main.querySelector('.markdown-body').textContent=input.value;main.querySelector('footer').innerHTML='<button role="button" class="send-button--disabled">Copy</button>'},700)};
         </script>"#;
+        const PERPLEXITY: &str = r#"<!doctype html><main><div role="textbox" contenteditable="true" data-lexical-editor="true"></div></main><script>
+        const input = document.querySelector('[role=textbox]');
+        input.onkeydown = e => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            const answer = document.createElement('section');
+            answer.setAttribute('data-workflow-final-text', '');
+            answer.innerHTML = '<div data-workflow-items="populated"><p data-renderer="lm">The answer</p></div>';
+            document.querySelector('main').append(answer);
+            setTimeout(() => {
+                answer.querySelector('p').textContent = 'The answer: ' + input.innerText;
+                answer.insertAdjacentHTML('beforeend', '<div data-workflow-text-footer></div>');
+            }, 1800);
+        };
+        </script>"#;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
-        let app = Router::new().route(
-            "/",
-            get(|_| async { ([("content-type", "text/html")], PAGE) }),
-        );
+        let app = Router::new()
+            .route(
+                "/",
+                get(|_| async { ([("content-type", "text/html")], PAGE) }),
+            )
+            .route(
+                "/perplexity",
+                get(|_| async { ([("content-type", "text/html")], PERPLEXITY) }),
+            );
         let server =
             tokio::spawn(async move { crabforge_test_support::server::serve(listener, app).await });
         let root = tempfile::tempdir()?;
@@ -141,6 +177,21 @@ mod tests {
             browser.close().await;
             assert_eq!(answer?, "line one 第二行");
         }
+        let browser = Browser::open(root.path(), Site::Perplexity).await?;
+        let expected = browser
+            .send_prompt(&format!("{url}perplexity"), "第二行")
+            .await?;
+        let replies = browser.reply(expected, true);
+        pin_mut!(replies);
+        assert_eq!(
+            replies.next().await.transpose()?.as_deref(),
+            Some("The answer")
+        );
+        assert_eq!(
+            replies.next().await.transpose()?.as_deref(),
+            Some(": 第二行")
+        );
+        assert!(replies.next().await.is_none());
         server.abort();
         let _ = server.await;
         Ok(())
@@ -193,6 +244,10 @@ async fn wire(client: &Client, method: Method, url: &str, body: Option<Value>) -
 
 impl Browser {
     pub async fn open(root: &Path, site: Site) -> Result<Self> {
+        ensure!(
+            !cfg!(target_os = "android"),
+            "browser profiles require a desktop gateway"
+        );
         let profile = root.join("web-profiles").join(site.model());
         std::fs::create_dir_all(&profile)?;
         let lock = File::options()
@@ -277,6 +332,12 @@ impl Browser {
         self.navigate(self.site.url()).await
     }
 
+    pub async fn verify_login(&self) -> Result<()> {
+        self.navigate(self.site.url()).await?;
+        self.composer(&Url::parse(self.site.url())?).await?;
+        Ok(())
+    }
+
     async fn elements(&self, css: &str) -> Result<Vec<String>> {
         let values = self
             .command(
@@ -297,28 +358,26 @@ impl Browser {
             })
             .collect()
     }
-    async fn check_origin(&self, expected: &Url) -> Result<()> {
-        let current = self.command(Method::GET, "/url", None).await?;
-        ensure!(
-            Url::parse(current.as_str().context("missing page URL")?)?.origin()
-                == expected.origin(),
-            "web chat redirected; open its sign-in window"
-        );
-        Ok(())
-    }
-
-    async fn submit(&self, url: &str, prompt: &str) -> Result<String> {
-        self.navigate(url).await?;
-        let expected = Url::parse(url)?;
-        let selector = match self.site {
-            Site::DeepSeek => "textarea[placeholder]",
-            Site::ChatGLM => "textarea.el-textarea__inner",
-        };
-        let input = timeout(Duration::from_secs(12), async {
+    async fn composer(&self, expected: &Url) -> Result<String> {
+        const STATE: &str = r#"
+            const [origin, selector, site] = arguments;
+            if (location.origin !== origin) return {signedOut: true};
+            const signIn = site === 'perplexity' ? 'nav button' : 'button';
+            const signedOut = /^\/(sign[_-]?in|login)\/?$/.test(location.pathname) ||
+                (site !== 'deepseek' && Array.from(document.querySelectorAll(signIn)).some((button) =>
+                    button.getClientRects().length && /^(登录|登入|sign in|log in)$/i.test(button.innerText.trim())));
+            return {signedOut, input: Array.from(document.querySelectorAll(selector)).find(
+                element => element.getClientRects().length && !element.disabled) ?? null};
+        "#;
+        timeout(Duration::from_secs(12), async {
             loop {
-                self.check_origin(&expected).await?;
-                if let Some(el) = self.elements(selector).await?.into_iter().next() {
-                    return Ok::<_, anyhow::Error>(el);
+                let state = self.command(Method::POST, "/execute/sync", Some(json!({
+                    "script": STATE, "args": [expected.origin().ascii_serialization(), self.site.composer(), self.site.model().trim_end_matches("-web")]
+                }))).await?;
+                ensure!(state.get("signedOut").and_then(Value::as_bool) == Some(false),
+                    "sign in to the web provider in its Crabforge browser profile");
+                if let Some(el) = state.get("input").and_then(|el| el.get(ELEMENT)).and_then(Value::as_str) {
+                    return Ok(el.to_owned());
                 }
                 sleep(Duration::from_millis(250)).await;
             }
@@ -326,7 +385,13 @@ impl Browser {
         .await
         .context(
             "composer unavailable; sign in to the web provider or check its current layout",
-        )??;
+        )?
+    }
+
+    async fn send_prompt(&self, url: &str, prompt: &str) -> Result<Url> {
+        self.navigate(url).await?;
+        let expected = Url::parse(url)?;
+        let input = self.composer(&expected).await?;
         ensure!(
             self.elements(self.site.reply()).await?.is_empty(),
             "web provider did not open a new conversation"
@@ -337,41 +402,125 @@ impl Browser {
             Some(json!({})),
         )
         .await?;
-        self.check_origin(&expected).await?;
-        self.command(
-            Method::POST,
-            "/goog/cdp/execute",
-            Some(json!({"cmd":"Input.insertText","params":{"text":prompt}})),
-        )
-        .await?;
+        const INSERT: &str = r#"
+            const [origin, input, text] = arguments;
+            if (location.origin !== origin || document.activeElement !== input) return false;
+            if (input.isContentEditable) {
+                const selection = getSelection();
+                selection.selectAllChildren(input);
+            } else {
+                input.select();
+            }
+            return document.execCommand('insertText', false, text);
+        "#;
+        let inserted = self
+            .command(
+                Method::POST,
+                "/execute/sync",
+                Some(json!({
+                    "script": INSERT,
+                    "args": [expected.origin().ascii_serialization(), {(ELEMENT): &input}, prompt],
+                })),
+            )
+            .await?;
+        ensure!(
+            inserted.as_bool() == Some(true),
+            "could not enter the prompt in the web provider's composer"
+        );
         self.command(
             Method::POST,
             &format!("/element/{input}/value"),
             Some(json!({"text":"\u{e007}"})),
         )
         .await?;
-        timeout(Duration::from_secs(180), async {
+        Ok(expected)
+    }
+
+    fn reply(&self, expected: Url, incremental: bool) -> impl Stream<Item = Result<String>> {
+        // Read the text and completion signal in the same document snapshot. A
+        // separate WebDriver element request can race a streaming DOM update.
+        const SNAPSHOT: &str = r#"
+            const [origin, reply, finished] = arguments;
+            if (location.origin !== origin) return null;
+            const answer = Array.from(document.querySelectorAll(reply)).at(-1);
+            return {
+                text: answer?.innerText ?? '',
+                finished: !!answer?.matches(finished),
+            };
+        "#;
+        async_stream::try_stream! {
+            let deadline = Instant::now() + Duration::from_secs(180);
+            let mut text = ReplyText::default();
             loop {
-                self.check_origin(&expected).await?;
-                if let Some(last) = self.elements(self.site.finished()).await?.last() {
-                    let value = self
-                        .command(Method::GET, &format!("/element/{last}/text"), None)
-                        .await?;
-                    if let Some(text) = value.as_str().filter(|s| !s.trim().is_empty()) {
-                        return Ok(text.to_owned());
+                let snapshot = timeout_at(deadline, self.command(
+                    Method::POST, "/execute/sync",
+                    Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished()]})),
+                )).await.context("no completed web chat reply within 180 seconds")??;
+                let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
+                    .context("web chat redirected; open its sign-in window")?;
+                let finished = snapshot.get("finished").and_then(Value::as_bool) == Some(true);
+                if self.site == Site::Perplexity && reply == "Sign up and repeat your request." {
+                    Err(anyhow::anyhow!("Perplexity requires a signed-in profile"))?;
+                }
+                if incremental || finished {
+                    let delta = text.update(reply, finished)?;
+                    if !delta.is_empty() {
+                        yield delta.to_owned();
                     }
                 }
+                if finished && !reply.is_empty() { break; }
                 sleep(Duration::from_millis(400)).await;
             }
-        })
-        .await
-        .context("no completed web chat reply within 180 seconds")?
+        }
+    }
+
+    async fn submit(&self, url: &str, prompt: &str) -> Result<String> {
+        let expected = self.send_prompt(url, prompt).await?;
+        let replies = self.reply(expected, false);
+        pin_mut!(replies);
+        replies.next().await.context("web chat produced no reply")?
     }
 
     pub async fn close(mut self) {
         if let Some(driver) = self.driver.take() {
             close_driver(self.client.clone(), self.session.clone(), driver).await;
         }
+    }
+}
+
+#[derive(Default)]
+struct ReplyText {
+    previous: String,
+    sent: String,
+}
+
+impl ReplyText {
+    fn update(&mut self, reply: &str, finished: bool) -> Result<&str> {
+        ensure!(
+            reply.len() <= MAX_REPLY,
+            "web chat reply exceeded its size limit"
+        );
+        ensure!(
+            reply.starts_with(&self.sent),
+            "web chat rewrote text it already streamed"
+        );
+        // Markdown renderers may replace the newest fragment. Confirm the
+        // shared prefix on consecutive reads before exposing it as SSE.
+        let confirmed = if finished {
+            reply.len()
+        } else {
+            reply
+                .chars()
+                .zip(self.previous.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(ch, _)| ch.len_utf8())
+                .sum()
+        };
+        let start = self.sent.len();
+        self.sent.push_str(&reply[start..confirmed]);
+        self.previous.clear();
+        self.previous.push_str(reply);
+        Ok(&self.sent[start..])
     }
 }
 
@@ -462,36 +611,82 @@ impl WebPrompt {
             stream: request.stream,
         })
     }
-    pub async fn answer(self, root: &Path, site: Site) -> Result<axum_core::response::Response> {
+    pub async fn answer(
+        self,
+        root: &Path,
+        site: Site,
+        permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<axum_core::response::Response> {
         use axum_core::response::IntoResponse;
         let browser = Browser::open(root, site).await?;
-        let answer = browser.submit(site.url(), &self.prompt).await;
-        browser.close().await;
-        let text = answer?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
-        let id = format!("chatcmpl-web-{}", now.as_nanos());
-        let reply = |object: &str, choices: Value| {
-            nextjson::to_string(&json!({"id":id,"created":now.as_secs(),"model":self.model,"object":object,"choices":choices})).map_err(anyhow::Error::msg)
+        let reply = Completion {
+            id: format!("chatcmpl-web-{}", now.as_nanos()),
+            created: now.as_secs(),
+            model: self.model,
         };
         if self.stream {
-            let first = reply(
-                "chat.completion.chunk",
-                json!([{"index":0,"delta":{"role":"assistant","content":text},"finish_reason":null}]),
-            )?;
-            let last = reply(
-                "chat.completion.chunk",
-                json!([{"index":0,"delta":{},"finish_reason":"stop"}]),
-            )?;
+            let expected = browser.send_prompt(site.url(), &self.prompt).await?;
+            let stream = async_stream::try_stream! {
+                let _permit = permit;
+                let mut first = true;
+                let messages = browser.reply(expected, true);
+                pin_mut!(messages);
+                while let Some(message) = messages.next().await {
+                    let delta = match message {
+                        Ok(delta) => delta,
+                        Err(error) => {
+                            let body = nextjson::to_string(&json!({"error":{"message":error.to_string(),"type":"upstream_error"}}))
+                                .map_err(anyhow::Error::msg)?;
+                            yield format!("data: {body}\n\n");
+                            return;
+                        }
+                    };
+                    let chunk = if first {
+                        first = false;
+                        json!({"role":"assistant","content":delta})
+                    } else {
+                        json!({"content":delta})
+                    };
+                    yield reply.chunk(chunk, Value::Null)?;
+                }
+                yield reply.chunk(json!({}), json!("stop"))?;
+                yield "data: [DONE]\n\n".to_owned();
+            };
             return Ok((
                 [("content-type", "text/event-stream")],
-                format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n"),
+                axum_core::body::Body::from_stream(stream.map(|event: Result<String>| event)),
             )
                 .into_response());
         }
-        let body = reply(
+        let answer = browser.submit(site.url(), &self.prompt).await;
+        browser.close().await;
+        let text = answer?;
+        let body = reply.encode(
             "chat.completion",
             json!([{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]),
         )?;
         Ok(([("content-type", "application/json")], body).into_response())
+    }
+}
+
+struct Completion {
+    id: String,
+    created: u64,
+    model: String,
+}
+
+impl Completion {
+    fn encode(&self, object: &str, choices: Value) -> Result<String> {
+        nextjson::to_string(&json!({"id":self.id,"created":self.created,"model":self.model,"object":object,"choices":choices}))
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn chunk(&self, delta: Value, finish: Value) -> Result<String> {
+        self.encode(
+            "chat.completion.chunk",
+            json!([{"index":0,"delta":delta,"finish_reason":finish}]),
+        )
+        .map(|body| format!("data: {body}\n\n"))
     }
 }

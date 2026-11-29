@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sdk="${ANDROID_HOME:?Android SDK is required}"
+image='system-images;android-35;google_apis;x86_64'
+sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
+"$sdkmanager" --install 'emulator' 'platform-tools' "$image"
+printf 'no\n' | "$avdmanager" create avd --force --name crabforge-ci --package "$image" --device pixel_6
+"$sdk/emulator/emulator" -accel-check
+"$sdk/emulator/emulator" -avd crabforge-ci -port 5554 -no-window -no-audio \
+  -gpu swiftshader_indirect -no-boot-anim -no-snapshot > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
+emulator_pid=$!
+trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true' EXIT
+
+timeout 300 adb -s emulator-5554 wait-for-device
+for ((i = 0; i < 90; i++)); do
+  if [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+    adb -s emulator-5554 shell input keyevent 82
+    flutter test -d emulator-5554 integration_test/gateway_smoke_test.dart --no-pub
+    exit 0
+  fi
+  sleep 2
+done
+tail -n 60 "$RUNNER_TEMP/android-emulator.log" >&2
+exit 1

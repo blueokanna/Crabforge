@@ -10,7 +10,7 @@ Crabforge uses `agy --settings` to configure Gemini API key mode and select the 
 
 Project instructions use `AGENTS.md`. MCP, hooks, and subagents use Antigravity’s `.agents` workspace structure. Global hooks, skills, and subagents use `~/.gemini/config`. Supported MCP transports are stdio and Streamable HTTP. [Configuration discovery](https://antigravity.google/docs/customization-discovery) · [MCP documentation](https://antigravity.google/docs/mcp)
 
-With Antigravity CLI 1.5.18, a session launched through Crabforge loaded `AGENTS.md`, initialized a project Streamable HTTP MCP server with its configured header, and listed the server’s tools. The test used local MCP and Gemini-compatible servers. The `agy mcp list` subcommand did not show the workspace assignment in that test.
+On Windows, Antigravity CLI 1.5.20 loaded `AGENTS.md`, initialized and listed tools from a project Streamable HTTP MCP server, and streamed through a Gemini-compatible fixture with its own route attribution. It surfaced an upstream Gemini error and streamed successfully in the next session. The test verified that the native settings, project instructions, and MCP configuration files retained their original contents. The HTTP transport uses `serverUrl`. Historical SSE assignments remain readable, and new assignments use a supported transport.
 
 ## 简体中文
 
@@ -20,4 +20,4 @@ Crabforge 使用 `agy --settings` 为当前会话启用 Gemini API 密钥模式�
 
 项目指令使用 `AGENTS.md`。项目 MCP、钩子和子代理使用 `.agents` 配置目录。全局钩子、技能和子代理使用 `~/.gemini/config`。MCP 支持 stdio 和 Streamable HTTP。 [配置发现规则](https://antigravity.google/docs/customization-discovery) · [MCP 文档](https://antigravity.google/docs/mcp)
 
-使用 Antigravity CLI 1.5.18 测试时，从 Crabforge 启动的会话加载了 `AGENTS.md`，携带配置的请求头初始化了项目的 Streamable HTTP MCP 服务器，并获取了工具列表。测试使用本地 MCP 服务器和兼容 Gemini API 的本地服务。该次测试中，`agy mcp list` 子命令未显示工作区配置的服务器。
+Windows 上的 Antigravity CLI 1.5.20 已加载 `AGENTS.md`，初始化项目的 Streamable HTTP MCP 服务器并获取工具列表，通过兼容 Gemini API 的夹具流式收取回复，且网关记录了对应客户端。上游 Gemini 错误会反馈给客户端，下一次会话可继续流式收取回复。测试确认原生设置、项目指令与 MCP 配置文件均保留原内容。HTTP 传输使用 `serverUrl`。历史 SSE 配置仍可读取，新配置使用受支持的传输方式。
