@@ -12,7 +12,7 @@
 
 Crabforge gives AI clients one local gateway address. Set up upstreams in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The Flutter console and CLI share the same Rust core and configuration.
 
-The latest release is **v0.1.1**. The screenshots and feature tour show the development build. [v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.md)
+For provider setup on **v0.1.1**, see the archived README. [v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.md)
 
 ![Dark Routes page on Windows showing Antigravity CLI, the Crabforge gateway, and both upstream attempts](docs/screenshots/windows-b19ead1d/routes-en.png)
 
@@ -21,7 +21,7 @@ The latest release is **v0.1.1**. The screenshots and feature tour show the deve
 ## Get started
 
 1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, extract the entire ZIP and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, open `Crabforge.app` inside the extracted `crabforge` folder. On Android 7.0 or later, install the APK, which supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
-2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. For providers that require a key, launch the v0.1.1 desktop app with the upstream key set as an environment variable and enter the variable’s name in **API key environment variable**. On the development build, paste the key into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
+2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. If the provider requires a key, paste it into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
 3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with `http://127.0.0.1:3425/v1` (the default), the copied client key, and a model ID from **Models**.
 
 The ZIP also contains `crabforge-cli.exe` and `carbforge-cli.exe`. They expose the same commands. To run the gateway in a terminal, use `./crabforge-cli.exe serve` with the upstream credentials available to that process. In another PowerShell window in the extracted directory, query the default gateway’s authenticated model list.

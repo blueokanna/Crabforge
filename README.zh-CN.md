@@ -12,7 +12,7 @@
 
 Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」中配置上游，在「路由组」中为客户端提供固定的模型 ID，再到「路由」查看每次上游请求的结果。Flutter 控制台和命令行工具共用 Rust 核心和配置。
 
-最新发行版为 **v0.1.1**。下文的界面截图和功能介绍基于开发构建。[v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.zh-CN.md)
+如需在 **v0.1.1** 中配置供应商，请参阅该版本的 README。[v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.zh-CN.md)
 
 ![Windows 深色路由页，展示 Antigravity CLI、Crabforge 网关及两次上游请求](docs/screenshots/windows-b19ead1d/routes-zh.png)
 
@@ -21,7 +21,7 @@ Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」
 ## 快速开始
 
 1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 完整解压 ZIP 后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本可安装同时支持 `arm64-v8a` 和 `x86_64` 的 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
-2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，使用 v0.1.1 桌面端时，先在启动环境中设置上游密钥，再在「API 密钥环境变量」中填写变量名。使用开发构建时，可将密钥粘贴到「API 密钥（可选）」，也可在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
+2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，可将密钥粘贴到「API 密钥（可选）」，或在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
 3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入默认地址 `http://127.0.0.1:3425/v1`、复制的客户端密钥，以及「模型」页中的模型 ID。
 
 ZIP 根目录包含 `crabforge-cli.exe` 和 `carbforge-cli.exe`，两者提供相同的命令。也可以在能读取上游凭据的终端中运行 `./crabforge-cli.exe serve`。随后在解压目录另开一个 PowerShell 窗口，向默认地址的网关查询模型列表。
