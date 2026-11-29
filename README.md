@@ -18,7 +18,7 @@ Configure upstream models in **Providers**, publish a stable model ID with **Rou
 
 ## Get started
 
-1. Download the package and its `.sha256` file from the same release. Published `v0.1.0` provides a Windows x64 ZIP. Verify it, extract the entire ZIP, and run `desktop\crabforge.exe`. Keep the neighboring DLLs and `data` directory in place. The source also includes Linux x64, macOS arm64, and Android arm64/x86_64 runners. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
+1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, extract the entire ZIP and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, extract and open `Crabforge.app`. On Android, install the arm64/x86_64 APK. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
 2. Make the upstream API key available to the process that launches Crabforge. In **Providers → Add provider**, choose a preset or enter your API endpoint. Fill in **API key environment variable** with the variable name and select or enter at least one model.
 3. In **Gateway**, select **Start gateway**, then **Copy client key**. For an OpenAI-compatible client, use `http://127.0.0.1:3425/v1` unless you changed the listen address. Use the copied client key and a model ID from **Models**.
 
@@ -50,6 +50,8 @@ The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, an
 On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, or Perplexity Web and sign in from its provider card. Each site uses its own Crabforge profile. Send `model`, string-content `messages`, and optionally `stream` to `/v1/chat/completions`. Each request opens a fresh conversation and includes the supplied history. A successful stream ends with `[DONE]`. If the upstream fails after streaming starts, read the SSE error event. Browser fixtures cover all three adapters. Live behavior depends on the signed-in account and the site's current interface.
 
 Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use offline models through a connected desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+Windows tests streamed replies from DeepSeek R1 Distill Qwen 1.5B, Qwen3 4B, and a converted SmolLM2-135M-Instruct checkpoint. A native picker test verified in-place registration and that stopping the gateway closes the managed process and its listener.
 
 ```sh
 crabforge-cli model import offline qwen3-4b "./Qwen3-4B-Q4_K_M.gguf"

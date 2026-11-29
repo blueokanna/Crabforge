@@ -166,8 +166,15 @@ jobs:
               x86_64) machine='Advanced Micro Devices X86-64' ;;
             esac
             header=$(readelf -h "$RUNNER_TEMP/libcrabforge_bridge.so")
+            grep -Eq 'Class:[[:space:]]+ELF64' <<<"$header"
             grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
             grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
+            segments=$(readelf -lW "$RUNNER_TEMP/libcrabforge_bridge.so" | awk '$1 == "LOAD" { print $NF }')
+            test -n "$segments"
+            while IFS= read -r alignment; do
+              [[ "$alignment" =~ ^0x[[:xdigit:]]+$ ]]
+              (( alignment >= 16384 ))
+            done <<<"$segments"
           done
           mkdir -p "$RUNNER_TEMP/artifacts"
           cp "$apk" "$RUNNER_TEMP/artifacts/crabforge-android-unsigned.apk"

@@ -46,7 +46,10 @@ impl Site {
         match self {
             Self::DeepSeek => ".ds-assistant-message-main-content",
             Self::ChatGLM => ".assistant-message-item .markdown-body",
-            Self::Perplexity => "main [data-workflow-final-text] [data-renderer=lm]",
+            Self::Perplexity => concat!(
+                "main [data-workflow-items-first]:not([data-workflow-entry]):has(> [data-workflow-items] [data-renderer=lm]), ",
+                "main [data-workflow-final-text]:has(> [data-workflow-items] [data-renderer=lm])"
+            ),
         }
     }
     // These selectors require a finished turn in a fresh conversation. Text that
@@ -54,13 +57,16 @@ impl Site {
     fn finished(self) -> &'static str {
         match self {
             Self::DeepSeek => {
-                ".ds-message:has(> :last-child [role=button]):has(.ds-assistant-message-main-content) .ds-assistant-message-main-content"
+                concat!(
+                    ".ds-message:has(+ .ds-flex [role=button]) .ds-assistant-message-main-content, ",
+                    ".ds-message:has(> :last-child [role=button]) .ds-assistant-message-main-content"
+                )
             }
             Self::ChatGLM => {
                 "body:has(.send-button--disabled):not(:has(.send-button--stop)) .assistant-message-item .markdown-body"
             }
             Self::Perplexity => {
-                "main [data-workflow-final-text] [data-workflow-items]:has(+ [data-workflow-text-footer]) [data-renderer=lm]"
+                "[data-workflow-final-text]:has(> [data-workflow-items] + [data-workflow-text-footer])"
             }
         }
     }
@@ -139,20 +145,23 @@ mod tests {
     async fn browser_submits_text_and_waits_for_the_completed_turn() -> Result<()> {
         const PAGE: &str = r#"<!doctype html><textarea class="el-textarea__inner" placeholder="Message"></textarea><main></main><script>
         const input=document.querySelector('textarea');input.onkeydown=e=>{if(e.key!=='Enter')return;e.preventDefault();const main=document.querySelector('main');
-        main.innerHTML='<div class="ds-message assistant-message-item"><div class="ds-assistant-message-main-content markdown-body">Partial</div><footer></footer></div>';
-        setTimeout(()=>{main.querySelector('.markdown-body').textContent=input.value;main.querySelector('footer').innerHTML='<button role="button" class="send-button--disabled">Copy</button>'},700)};
+        main.innerHTML='<section><div class="ds-message assistant-message-item"><div class="ds-assistant-message-main-content markdown-body">Partial</div></div></section>';
+        setTimeout(()=>{main.querySelector('.markdown-body').textContent=input.value;main.querySelector('section').insertAdjacentHTML('beforeend','<div class="ds-flex"><div role="button" class="send-button--disabled">Copy</div></div>')},700)};
         </script>"#;
         const PERPLEXITY: &str = r#"<!doctype html><main><div role="textbox" contenteditable="true" data-lexical-editor="true"></div></main><script>
         const input = document.querySelector('[role=textbox]');
         input.onkeydown = e => {
             if (e.key !== 'Enter') return;
             e.preventDefault();
+            document.querySelector('main').insertAdjacentHTML('beforeend', '<section data-workflow-items-first data-workflow-entry="0"><div data-workflow-items="populated"><p data-renderer="lm">User prompt</p></div></section>');
             const answer = document.createElement('section');
-            answer.setAttribute('data-workflow-final-text', '');
+            answer.setAttribute('data-workflow-items-first', '');
             answer.innerHTML = '<div data-workflow-items="populated"><p data-renderer="lm">The answer</p></div>';
             document.querySelector('main').append(answer);
             setTimeout(() => {
-                answer.querySelector('p').textContent = 'The answer: ' + input.innerText;
+                answer.querySelector('p').textContent += ': ' + input.innerText;
+                answer.firstElementChild.insertAdjacentHTML('beforeend', '<p data-renderer="lm">Second paragraph</p>');
+                answer.setAttribute('data-workflow-final-text', '');
                 answer.insertAdjacentHTML('beforeend', '<div data-workflow-text-footer></div>');
             }, 1800);
         };
@@ -189,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             replies.next().await.transpose()?.as_deref(),
-            Some(": 第二行")
+            Some(": 第二行\n\nSecond paragraph")
         );
         assert!(replies.next().await.is_none());
         server.abort();
@@ -440,11 +449,15 @@ impl Browser {
         // Read the text and completion signal in the same document snapshot. A
         // separate WebDriver element request can race a streaming DOM update.
         const SNAPSHOT: &str = r#"
-            const [origin, reply, finished] = arguments;
+            const [origin, reply, finished, fragmented] = arguments;
             if (location.origin !== origin) return null;
             const answer = Array.from(document.querySelectorAll(reply)).at(-1);
+            const text = fragmented && answer
+                ? Array.from(answer.querySelectorAll(':scope > [data-workflow-items] [data-renderer=lm]'), element => element.innerText.trim())
+                    .filter(Boolean).join('\n\n')
+                : answer?.innerText ?? '';
             return {
-                text: answer?.innerText ?? '',
+                text,
                 finished: !!answer?.matches(finished),
             };
         "#;
@@ -454,7 +467,7 @@ impl Browser {
             loop {
                 let snapshot = timeout_at(deadline, self.command(
                     Method::POST, "/execute/sync",
-                    Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished()]})),
+                    Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished(), self.site == Site::Perplexity]})),
                 )).await.context("no completed web chat reply within 180 seconds")??;
                 let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
                     .context("web chat redirected; open its sign-in window")?;

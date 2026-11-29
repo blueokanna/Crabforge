@@ -26,8 +26,11 @@ fi
 for ((i = 0; i < 90; i++)); do
   if [[ "$("$adb" -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
     "$adb" -s emulator-5554 shell input keyevent 82
-    flutter test -d emulator-5554 integration_test/gateway_smoke_test.dart --no-pub
-    exit 0
+    if flutter test -d emulator-5554 integration_test/gateway_smoke_test.dart --no-pub --no-dds --reporter expanded; then
+      exit 0
+    fi
+    "$adb" -s emulator-5554 logcat -d -s AndroidRuntime Flutter flutter ActivityTaskManager >&2
+    exit 1
   fi
   sleep 2
 done

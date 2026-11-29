@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-1. 从同一发行版下载安装包及对应的 `.sha256` 文件。已发布的 `v0.1.0` 提供 Windows x64 ZIP。验证后完整解压，运行 `desktop\crabforge.exe`，并保留同目录的 DLL 与 `data` 文件夹。源码也包含 Linux x64、macOS arm64 与 Android arm64/x86_64 运行程序。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
+1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 完整解压 ZIP 后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 解压后打开 `Crabforge.app`。Android 安装 arm64/x86_64 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
 2. 在启动 Crabforge 的进程环境中设置上游 API 密钥。打开「供应商 → 添加供应商」，选择预设或填写 API 地址，在「API 密钥环境变量」中填入变量名，并选择或填写至少一个模型。
 3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。如果没有修改监听地址，兼容 OpenAI 的客户端使用 `http://127.0.0.1:3425/v1`。填入刚才复制的客户端密钥，并在「模型」页复制要使用的模型 ID。
 
@@ -50,6 +50,8 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
 在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。向 `/v1/chat/completions` 发送 `model` 和内容为字符串的 `messages`，可选 `stream`。每次请求开启新对话并带上请求中的历史消息。成功的流以 `[DONE]` 结束，上游在开始流式返回后失败时会收到 SSE 错误事件。三个适配器均已通过浏览器夹具测试，实际服务行为取决于登录账号和站点当前界面。
 
 将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过连接桌面网关使用离线模型。[llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+Windows 测试已从 DeepSeek R1 Distill Qwen 1.5B、Qwen3 4B 和转换后的 SmolLM2-135M-Instruct 检查点收到流式答复。原生文件选择器测试验证了就地登记，以及网关停止后推理进程退出、监听端口关闭。
 
 ```sh
 crabforge-cli model import offline qwen3-4b "./Qwen3-4B-Q4_K_M.gguf"
