@@ -147,7 +147,13 @@ impl Agent {
         } else {
             binary
         };
-        let root = format!("http://{}/agent/{agent_id}", cfg.listen);
+        let mut address = cfg.listen;
+        address.set_ip(match address.ip() {
+            std::net::IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+            ip => ip,
+        });
+        let root = format!("http://{address}/agent/{agent_id}");
         let mut command = self.command(binary)?;
         let mut args = args.into_iter();
         let mut session_guard = None;

@@ -9,6 +9,7 @@ import 'package:crabforge/route_activity.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -139,6 +140,17 @@ void main() {
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('openai'), findsOneWidget);
     expect(inGraph('Antigravity CLI'), findsNWidgets(2));
+    final antigravityIcons = find.descendant(
+      of: graph,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is SvgPicture &&
+            widget.bytesLoader is SvgAssetLoader &&
+            (widget.bytesLoader as SvgAssetLoader).assetName ==
+                'brands/antigravity-color.svg',
+      ),
+    );
+    expect(antigravityIcons, findsNWidgets(2));
 
     dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
       disableAnimations: true,
@@ -186,6 +198,7 @@ void main() {
     expect(response.statusCode, HttpStatus.ok);
     await response.drain<void>();
     await waitFor(inGraph('200 OK'));
+    expect(antigravityIcons, findsNWidgets(2));
 
     final disconnected = HttpClient();
     addTearDown(() => disconnected.close(force: true));

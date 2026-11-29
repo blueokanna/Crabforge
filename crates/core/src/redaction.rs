@@ -78,3 +78,23 @@ pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
         nextjson::to_vec(&value).map_err(anyhow::Error::msg)?,
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nextjson::json;
+
+    #[test]
+    fn redaction_preserves_model_and_unchanged_requests() -> anyhow::Result<()> {
+        let body = br#"{ "model": "test@example.net", "data": [true, 4, "normal text"] }"#;
+        assert!(apply(body)?.is_none());
+        let body = br#"{"model":"test@example.net","data":[true,4,"test@example.net"]}"#;
+        let redacted = apply(body)?.expect("redacted content");
+        let value: Value = nextjson::from_slice(&redacted).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            value,
+            json!({"model":"test@example.net", "data":[true, 4, MASK]})
+        );
+        Ok(())
+    }
+}

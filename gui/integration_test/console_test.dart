@@ -185,6 +185,11 @@ void main() {
       );
     }
 
+    Future<void> openPage(String label) async {
+      await tester.tap(find.widgetWithText(NavigationDrawerDestination, label));
+      await tester.pumpAndSettle();
+    }
+
     app.main();
     await waitFor(find.text('local'));
     await waitFor(find.text('Add provider'));
@@ -225,6 +230,8 @@ void main() {
       await tapText(strings.cancel);
     }
     await tapText('local');
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    await tapText(zh.providerAdvanced);
     final catalogUrl = 'http://127.0.0.1:${upstream.port}/account/catalog';
     final authMenu = find.byType(DropdownMenu<String>);
     await tester.ensureVisible(authMenu);
@@ -271,7 +278,6 @@ void main() {
       jsonDecode(settings.readAsStringSync())['providers'].last['web_site'],
       'deepseek',
     );
-    final zh = lookupAppLocalizations(const Locale('zh'));
     await tapText('vertex-fixture');
     final region = find.widgetWithText(TextFormField, zh.vertexLocation);
     await tester.ensureVisible(region);
@@ -283,7 +289,7 @@ void main() {
     final vertex = jsonDecode(settings.readAsStringSync())['providers'][1];
     expect(vertex['endpoints']['vertex']['location'], 'us-central1');
     expect(vertex['models'], contains('gemini-2.5-flash-lite'));
-    await tapText(zh.models);
+    await openPage(zh.models);
     await waitFor(find.text('local/account-model'));
     final search = find.byType(TextField);
     await tester.enterText(search, 'AUTO/DESKTOP');
@@ -302,14 +308,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(search, 'missing-model');
     await waitFor(find.text(zh.noModelsFound));
-    await tapText(zh.clients);
+    await openPage(zh.clients);
     await waitFor(find.text(zh.agentRoot));
     await tester.tap(find.byTooltip(zh.gridView));
     await waitFor(find.byType(SliverGrid));
-    await tapText(zh.gateway);
+    await openPage(zh.gateway);
     await waitFor(find.text(zh.listenAddress));
     await waitFor(find.byType(SliverGrid));
-    await tapText(zh.groups);
+    await openPage(zh.groups);
     await waitFor(find.byTooltip(zh.listView));
     await tester.tap(find.byTooltip(zh.listView));
     await waitFor(find.byTooltip(zh.gridView));
@@ -546,7 +552,7 @@ void main() {
       jsonDecode(settings.readAsStringSync())['group_picks']['parent'],
       'local/desktop-model',
     );
-    await tapText('网关');
+    await openPage(zh.gateway);
     await tapText(zh.networkSettings);
     final originsField = find.widgetWithText(TextFormField, zh.browserOrigins);
     await tester.ensureVisible(originsField);
@@ -558,7 +564,7 @@ void main() {
     ]);
     await tapText('启动网关');
     await waitFor(find.text('停止网关'));
-    await tapText(zh.groups);
+    await openPage(zh.groups);
     final selector = find.descendant(
       of: parentCard,
       matching: find.byType(DropdownButton<String>),
@@ -654,18 +660,21 @@ void main() {
       expect(await utf8.decoder.bind(resp).join(), contains('desktop reply'));
     }
 
+    Future<void> checkParentRoute(String session) async {
+      await openPage(zh.routes);
+      await waitFor(find.textContaining('Codex · ${zh.routeSession(session)}'));
+      expect(
+        find.text('group/parent → group/renamed → local/desktop-model'),
+        findsWidgets,
+      );
+    }
+
     await requestParent(status['address'] as String, 'desktop-test-session');
-    await tapText('路由');
-    await waitFor(find.text('group/parent → group/renamed → local'));
-    expect(find.textContaining('Codex'), findsOneWidget);
-    expect(
-      find.textContaining(zh.routeSession('desktop-test-session')),
-      findsOneWidget,
-    );
-    await tapText('网关');
+    await checkParentRoute('desktop-test-session');
+    await openPage(zh.gateway);
     await tapText('停止网关');
     await waitFor(find.text('启动网关'));
-    await tapText(zh.groups);
+    await openPage(zh.groups);
     await tester.ensureVisible(parentCard);
     // Tap the title; the selector in the subtitle has a separate action.
     await tester.tap(
@@ -707,7 +716,7 @@ void main() {
         (w) => w is DropdownButton<String> && w.value == 'group/renamed',
       ),
     );
-    await tapText('网关');
+    await openPage(zh.gateway);
     await tapText('启动网关');
     await waitFor(find.text('停止网关'));
     final restarted = jsonDecode(await native.status());
@@ -715,12 +724,8 @@ void main() {
       restarted['address'] as String,
       'desktop-restored-pick',
     );
-    await tapText('路由');
-    await waitFor(find.text('group/parent → group/renamed → local'));
-    await waitFor(
-      find.textContaining(zh.routeSession('desktop-restored-pick')),
-    );
-    await tapText('网关');
+    await checkParentRoute('desktop-restored-pick');
+    await openPage(zh.gateway);
     await tapText('停止网关');
     await waitFor(find.text('启动网关'));
 
@@ -790,7 +795,7 @@ void main() {
     await tapText('断开');
     await waitFor(find.text('连接'));
     expect(jsonDecode(await native.status())['tunnel'], isNull);
-    await tapText(zh.providers);
+    await openPage(zh.providers);
     final rename = find.descendant(
       of: find.widgetWithText(ListTile, 'local'),
       matching: find.byTooltip(zh.renameProvider),

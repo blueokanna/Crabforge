@@ -173,8 +173,9 @@ class _ProviderEditorState extends State<ProviderEditor> {
   };
 
   Future<void> discover() async {
+    if (!(form.currentState?.validate() ?? false)) return;
     final bases = jsonEncode(endpoints), key = keyEnv.text.trim();
-    final inlineKey = apiKey.text.trim();
+    final inlineKey = vertexProject ? '' : apiKey.text.trim();
     final remote = remoteGateway;
     setState(() {
       loading = true;
@@ -193,7 +194,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
       if (!mounted) return;
       if (bases != jsonEncode(endpoints) ||
           key != keyEnv.text.trim() ||
-          inlineKey != apiKey.text.trim() ||
+          inlineKey != (vertexProject ? '' : apiKey.text.trim()) ||
           remote != remoteGateway) {
         discoveryMessage = context.strings.changed;
       } else {
@@ -324,6 +325,33 @@ class _ProviderEditorState extends State<ProviderEditor> {
     }
   }
 
+  void selectCustom() {
+    setState(() {
+      if (models.text == presetModelText) models.clear();
+      presetModelText = '';
+      selectedPreset = null;
+      custom = true;
+      protocol = 'chat';
+      resource = null;
+      remoteGateway = false;
+      authHeader = '';
+      vertexPreset = false;
+      vertexProject = false;
+      discoveryMessage = null;
+      id.clear();
+      keyEnv.clear();
+      apiKey.clear();
+      catalog.clear();
+      modelsUrl.clear();
+      freeModels.clear();
+      modelProtocols.clear();
+      reasoningLevels.clear();
+      for (final url in urls.values) {
+        url.clear();
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
@@ -347,13 +375,18 @@ class _ProviderEditorState extends State<ProviderEditor> {
                     CrabforgeSymbols.arrowDropUp,
                   ),
                   label: Text(context.strings.searchPresets),
-                  initialSelection: widget.initialPreset,
+                  initialSelection:
+                      widget.initialPreset ?? const <String, dynamic>{},
                   leadingIcon: const Icon(CrabforgeSymbols.search),
                   expandedInsets: EdgeInsets.zero,
                   enableFilter: true,
                   requestFocusOnTap: true,
                   menuHeight: 348,
                   dropdownMenuEntries: [
+                    DropdownMenuEntry(
+                      value: const <String, dynamic>{},
+                      label: context.strings.customProvider,
+                    ),
                     for (final p in widget.presets)
                       DropdownMenuEntry(
                         value: p,
@@ -365,7 +398,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
                         ),
                       ),
                   ],
-                  onSelected: select,
+                  onSelected: (preset) =>
+                      preset?.isEmpty == true ? selectCustom() : select(preset),
                 ),
               if (widget.provider != null || selectedPreset == null || advanced)
                 field(
@@ -375,21 +409,29 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   enabled: widget.provider == null,
                   required: true,
                 ),
-              Padding(
-                padding: const EdgeInsets.only(top: 14),
-                child: TextFormField(
-                  controller: apiKey,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: context.strings.providerApiKey,
-                    helperText: context.strings.providerApiKeyHelp,
-                    helperMaxLines: 2,
-                    border: const OutlineInputBorder(),
+              if (!vertexProject)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: TextFormField(
+                    controller: apiKey,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    validator: (raw) {
+                      final value = raw?.trim() ?? '';
+                      return value.length > 4096 ||
+                              RegExp(r'[^!-~]').hasMatch(value)
+                          ? context.strings.invalidProviderApiKey
+                          : null;
+                    },
+                    decoration: InputDecoration(
+                      labelText: context.strings.providerApiKey,
+                      helperText: context.strings.providerApiKeyHelp,
+                      helperMaxLines: 2,
+                      border: const OutlineInputBorder(),
+                    ),
                   ),
                 ),
-              ),
               if (vertexPreset)
                 SwitchListTile(
                   title: Text(context.strings.vertexProject),
@@ -624,7 +666,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
             final wait =
                 int.tryParse(patience.currentState?.value?.trim() ?? '') ?? -1;
             Navigator.pop(context, (
-              key: apiKey.text.trim(),
+              key: vertexProject ? '' : apiKey.text.trim(),
               configuration: <String, dynamic>{
                 'id': id.text.trim(),
                 'key_env': keyEnv.text.trim(),

@@ -23,90 +23,81 @@ class SubscriptionUsageDialog extends StatefulWidget {
 }
 
 class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
-  late Future<JsonMap> report = _read();
+  Future<JsonMap>? report;
 
   Future<JsonMap> _read() async => jsonDecode(await widget.read()) as JsonMap;
 
+  Widget _content(BuildContext context, AsyncSnapshot<JsonMap> snapshot) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (snapshot.hasError) {
+      return SingleChildScrollView(child: SelectableText('${snapshot.error}'));
+    }
+    final data = snapshot.requireData;
+    final windows = (data['windows'] as List).cast<JsonMap>();
+    final plan = data['plan'] as String?;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text([widget.provider, ?plan].join(' · ')),
+        const SizedBox(height: 12),
+        if (data['api_available'] == false) ...[
+          Text(context.strings.usageApiBlocked),
+          const SizedBox(height: 8),
+        ],
+        if (windows.isEmpty)
+          Text(context.strings.noSubscriptionUsage)
+        else
+          Expanded(
+            child: EditorCollection(
+              count: windows.length,
+              tileHeight: 120,
+              itemBuilder: (_, index) => _QuotaWindow(windows[index]),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: SizedBox(
-      width: 600,
-      height: 420,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            DefaultTextStyle(
-              style: Theme.of(context).textTheme.titleLarge!,
-              child: EditorHeading(context.strings.subscriptionUsage),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: FutureBuilder<JsonMap>(
-                future: report,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return SingleChildScrollView(
-                      child: SelectableText('${snapshot.error}'),
-                    );
-                  }
-                  final data = snapshot.data;
-                  if (data == null) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  final windows = (data['windows'] as List).cast<JsonMap>();
-                  final plan = data['plan'] as String?;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text([widget.provider, ?plan].join(' · ')),
-                      const SizedBox(height: 12),
-                      if (data['api_available'] == false) ...[
-                        Text(context.strings.usageApiBlocked),
-                        const SizedBox(height: 8),
-                      ],
-                      if (windows.isEmpty)
-                        Text(context.strings.noSubscriptionUsage)
-                      else
-                        Expanded(
-                          child: EditorCollection(
-                            count: windows.length,
-                            tileHeight: 120,
-                            itemBuilder: (_, index) =>
-                                _QuotaWindow(windows[index]),
-                          ),
-                        ),
-                    ],
-                  );
-                },
+  Widget build(BuildContext context) => FutureBuilder<JsonMap>(
+    future: report ??= _read(),
+    builder: (context, snapshot) => Dialog(
+      child: SizedBox(
+        width: 600,
+        height: 420,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DefaultTextStyle(
+                style: Theme.of(context).textTheme.titleLarge!,
+                child: EditorHeading(context.strings.subscriptionUsage),
               ),
-            ),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              children: [
-                FutureBuilder<JsonMap>(
-                  future: report,
-                  builder: (context, snapshot) => TextButton(
+              const SizedBox(height: 12),
+              Expanded(child: _content(context, snapshot)),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
                     onPressed: snapshot.connectionState == ConnectionState.done
-                        ? () => setState(() => report = _read())
+                        ? () => setState(() => report = null)
                         : null,
                     child: Text(context.strings.usageRefresh),
                   ),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(
-                    MaterialLocalizations.of(context).closeButtonLabel,
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(
+                      MaterialLocalizations.of(context).closeButtonLabel,
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     ),

@@ -22,6 +22,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get providerApiKey => 'API 密钥（可选）';
 
   @override
+  String get invalidProviderApiKey => '请输入不含空格的可打印 ASCII 字符，最多 4096 个。';
+
+  @override
+  String get customProvider => '自定义供应商';
+
+  @override
   String get providerApiKeyHelp => '密钥保存在 Crabforge 本机数据目录。留空会保留现有凭据。';
 
   @override
@@ -51,7 +57,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get copyLaunchCommand => '复制启动命令';
 
   @override
-  String get clientLaunchHelp => '为 Crabforge 设置固定网关端口后，在你的项目目录中运行此命令。';
+  String get clientLaunchHelp => '启动网关，然后在项目目录中运行复制的命令。';
+
+  @override
+  String get clientFixedPort => '在「网关」中设置固定监听端口，即可使用 CLI 启动命令。';
+
+  @override
+  String get clientCommandCopied => '已复制启动命令';
 
   @override
   String get clientConnectionSettings => '连接参数';
@@ -68,7 +80,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agyUsageHelp =>
-      '在已登录的 Antigravity CLI 中运行 /usage，查看 Google 返回的模型额度和重置时间。';
+      '在已登录的 Antigravity CLI 中使用 /usage 查看模型额度和重置时间，或用 /credits 查看 AI 积分余额。';
 
   @override
   String get agyOpenCli => '打开 Antigravity CLI';

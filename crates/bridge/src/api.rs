@@ -1211,12 +1211,13 @@ pub async fn discover_model_catalog(
     remote_gateway: bool,
     inline_key: Option<String>,
 ) -> Result<String> {
+    let inline_key = inline_key.map(zeroize::Zeroizing::new);
     let catalog = crabforge_core::catalog::discover_with_key(
         &config::data_dir()?,
         &decode(&endpoints)?,
         &key_env,
         remote_gateway,
-        inline_key.as_deref(),
+        inline_key.as_ref().map(|key| key.as_str()),
     )
     .await?;
     encode(&catalog)
@@ -1276,6 +1277,7 @@ pub async fn save_configuration_with_provider_key(
     provider: String,
     key: String,
 ) -> Result<()> {
+    let key = zeroize::Zeroizing::new(key);
     let guard = SERVER.lock().await;
     ensure!(
         guard.as_ref().is_none_or(|service| !service.running()),

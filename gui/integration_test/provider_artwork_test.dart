@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crabforge/collection_view.dart';
+import 'package:crabforge/editors.dart' show protocolLabels;
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
+import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,6 +101,65 @@ void main() {
           );
         }
       }
+
+      dispatcher.localesTestValue = [const Locale('en')];
+      tester.view.physicalSize = const Size(1200, 800);
+      final strings = lookupAppLocalizations(const Locale('en'));
+      await waitFor(find.text(strings.accountUsage));
+      final quota = find.widgetWithText(OutlinedButton, 'Antigravity CLI');
+      await tester.ensureVisible(quota);
+      await tester.tap(quota);
+      await waitFor(find.text(strings.agyUsageHelp));
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      final catalogRequests = <(String, String?)>[];
+      upstream.listen((request) async {
+        catalogRequests.add((
+          request.uri.path,
+          request.headers.value(HttpHeaders.authorizationHeader),
+        ));
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{"data":[{"id":"test-model"}]}');
+        await request.response.close();
+      });
+      await tester.tap(find.text(strings.addProvider));
+      await tester.pumpAndSettle();
+      Finder input(String label) => find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == label,
+      );
+      await tester.enterText(input(strings.providerId), 'fixture');
+      await tester.enterText(
+        input(strings.providerApiKey),
+        'fixture-provider-key',
+      );
+      await tester.enterText(
+        input(strings.protocolBase(protocolLabels['chat']!)),
+        'http://127.0.0.1:${upstream.port}/v1',
+      );
+      final discover = find.widgetWithText(TextButton, strings.readModels);
+      await tester.ensureVisible(discover);
+      await tester.tap(discover);
+      await waitFor(find.text(strings.modelsRead(1)));
+      expect(catalogRequests, [('/v1/models', 'Bearer fixture-provider-key')]);
+      await tester.tap(find.widgetWithText(FilledButton, strings.save));
+      await waitFor(find.widgetWithText(CollectionTile, 'fixture'));
+      final saved = File('${home.path}/settings.json').readAsStringSync();
+      expect(saved, isNot(contains('fixture-provider-key')));
+      final settings = jsonDecode(saved) as Map<String, dynamic>;
+      final provider = (settings['providers'] as List).singleWhere(
+        (provider) => provider['id'] == 'fixture',
+      );
+      expect(provider['key_env'], startsWith('CRABFORGE_KEY_'));
+      expect(
+        File('${home.path}/${provider['key_env']}').readAsStringSync(),
+        'fixture-provider-key',
+      );
+      expect(provider['models'], ['test-model']);
+      expect(await native.configuration(), contains('test-model'));
       expect(tester.takeException(), isNull);
     },
   );

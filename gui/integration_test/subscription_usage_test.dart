@@ -53,9 +53,7 @@ void main() {
     await tester.pumpWidget(const CrabforgeApp());
 
     final usage = find.byTooltip('Subscription usage');
-    final missing = find.textContaining(
-      'provider key environment variable is missing or empty',
-    );
+    final missing = find.textContaining('provider API key is unavailable');
     Future<void> waitFor(Finder target) async {
       final until = DateTime.now().add(const Duration(seconds: 15));
       while (target.evaluate().isEmpty && DateTime.now().isBefore(until)) {
@@ -81,6 +79,9 @@ void main() {
         await tester.tap(layout(current));
         await waitFor(layout(next));
         expect(missing, findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Refresh usage'));
+        await tester.pump();
+        await waitFor(missing);
         await tester.tap(find.widgetWithText(TextButton, 'Close'));
         await tester.pumpAndSettle();
         expect(dialog, findsNothing);

@@ -19,7 +19,7 @@
 ## 快速开始
 
 1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 完整解压 ZIP 后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 解压后打开 `Crabforge.app`。Android 安装 arm64/x86_64 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
-2. 在启动 Crabforge 的进程环境中设置上游 API 密钥。打开「供应商 → 添加供应商」，选择预设或填写 API 地址，在「API 密钥环境变量」中填入变量名，并选择或填写至少一个模型。
+2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址，粘贴上游 API 密钥，然后加载或填写模型 ID。若密钥已设置在启动环境中，请在「高级设置」中填写「API 密钥环境变量」。
 3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。如果没有修改监听地址，兼容 OpenAI 的客户端使用 `http://127.0.0.1:3425/v1`。填入刚才复制的客户端密钥，并在「模型」页复制要使用的模型 ID。
 
 ZIP 根目录包含 `crabforge-cli.exe` 和 `carbforge-cli.exe`，两者提供相同的命令。也可以在能读取上游凭据的终端中运行 `./crabforge-cli.exe serve`。随后在解压目录另开一个 PowerShell 窗口，向默认地址的网关查询模型列表。
@@ -67,6 +67,9 @@ crabforge-cli model import-hf local-hf smollm2 "./SmolLM2-135M-Instruct" "./smol
 桌面端采用 Material 3 Expressive 配色与 Material Symbols Rounded 图标，跟随 Windows 强调色及系统的浅色、深色和高对比度设置。客户端和供应商预设在有对应素材时显示品牌图标。选择 Google Sans 时，汉字由 HarmonyOS Sans SC 渲染。选择 HarmonyOS Sans SC 时，英文和中文均使用该字体。[字体来源与许可证](assets/fonts/manifest.json)
 
 - **Antigravity CLI。** 安装 `agy` 并将其加入 `PATH`。启动网关后，在项目目录运行 `crabforge-cli agent antigravity '<model-id>'`，填入从「模型」页复制的 ID。请将 `crabforge-cli` 加入 `PATH`，或用完整路径调用。启动器通过 Antigravity 的 Gemini API 密钥模式，为当前会话传入网关密钥和地址。[Antigravity 指南](docs/antigravity.md#简体中文)
+- **快速连接客户端。** 打开「客户端连接 → 快速连接客户端」，可检测本机客户端、复制启动命令或查看 DeepSeek Harness 的自定义供应商参数。「供应商 → 账号与余额」可查询已配置密钥的 DeepSeek API 余额，也可打开 Antigravity CLI。登录 Antigravity 后，用 `/usage` 查看额度，或用 `/credits` 查看 AI 积分余额。[Antigravity 额度面板](https://antigravity.google/docs/cli/commands/usage/)
+- **钩子与插件。** 打开「客户端连接 → 钩子」可添加命令钩子，或使用内置的 Rust 隐私钩子。将 `crabforge-cli` 加入客户端的 `PATH`，保存钩子并分配给支持的客户端。使用 Codex 时，在客户端通过 `/hooks` 审核并信任已分配的钩子。自定义 Rust 钩子可编译为可执行文件，从标准输入读取客户端的 JSON 事件，再将其路径填入钩子命令。「共享插件库」可导入包含该可执行文件的客户端原生插件包。
+- **请求脱敏。** 在「网关」开启「发往上游前脱敏」，可遮盖发往上游的 JSON 中已识别的密钥和邮箱地址。开启后，multipart 上传会收到 HTTP 415。
 - **本地会话与记忆。** 在「客户端连接」中管理项目指令、MCP 与记忆。可选任务包括提炼记忆、夜间整理、发布到客户端指令和 WebDAV 同步。命令行帮助见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
 
 ## 从源码构建

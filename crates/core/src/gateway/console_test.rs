@@ -633,6 +633,123 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
 }
 
 #[tokio::test]
+async fn gateway_redacts_json_before_forwarding_and_fallback() -> Result<()> {
+    const HOST: &str = "redaction.example";
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture(HOST, listener.local_addr()?, None)?;
+    let task = tokio::spawn(async move {
+        for (model, status) in [
+            ("first", StatusCode::TOO_MANY_REQUESTS),
+            ("second", StatusCode::OK),
+        ] {
+            let (socket, _) = listener.accept().await?;
+            let router = Router::new().route(
+                "/v1/chat/completions",
+                post(move |Incoming { body, headers, .. }| async move {
+                    assert_eq!(headers["authorization"], "Bearer fixture-provider-key");
+                    let request: nextjson::Value = nextjson::from_slice(&body).unwrap();
+                    assert_eq!(request["model"], json!(model));
+                    assert_eq!(
+                        request["messages"][0]["content"],
+                        json!("Contact [REDACTED]")
+                    );
+                    assert_eq!(request["metadata"]["password"], json!("[REDACTED]"));
+                    (
+                        status,
+                        [("connection", "close")],
+                        r#"{"choices":[{"message":{"content":"received"}}]}"#,
+                    )
+                }),
+            );
+            serve_io(tls.accept(socket).await?, Arc::new(router)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let root = tempfile::tempdir()?;
+    let previous = crate::config::snapshot(root.path())?;
+    let settings = json!({"redact_requests": true,
+        "providers":[{"id":"fixture","models":["first","second"],"endpoints":{"chat":format!("https://{HOST}/v1")}}],
+        "groups":{"retry":["fixture/first","fixture/second"]}}).to_string();
+    crate::config::save_with_provider_key(
+        root.path(),
+        &previous,
+        &settings,
+        "fixture",
+        "fixture-provider-key",
+    )?;
+    assert!(
+        crate::config::save_with_provider_key(
+            root.path(),
+            &previous,
+            &settings,
+            "fixture",
+            "stale-key"
+        )
+        .is_err()
+    );
+    let saved = crate::config::snapshot(root.path())?;
+    assert!(!saved.contains("fixture-provider-key"));
+    let router = router_with_client(
+        Config::parse(&saved)?,
+        "gateway-key".into(),
+        Default::default(),
+        root.path(),
+        client,
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/agent/dsh/v1", listener.local_addr()?);
+    let gateway = tokio::spawn(crate::service::serve_local(listener, router));
+    let client = Client::with_timeout(Duration::from_secs(8));
+    assert_eq!(
+        client
+            .post(format!("{base}/audio/transcriptions"))
+            .bearer_auth("gateway-key")
+            .header("content-type", "multipart/form-data; boundary=fixture")
+            .body("multipart fixture")
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    client.post(format!("{base}/chat/completions"))
+        .bearer_auth("gateway-key")
+        .body(r#"{ "messages": [{"role":"user","content":"Contact test@example.net"}], "model": "group/retry", "metadata":{"password":"a fixture"} }"#)
+        .send().await?.error_for_status()?;
+    gateway.abort();
+    tokio::time::timeout(Duration::from_secs(8), task).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn deepseek_usage_returns_the_actual_currency_balance_and_api_status() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture("api.deepseek.com", listener.local_addr()?, None)?;
+    let task = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await?;
+        let router = Router::new().route("/user/balance", get(|Incoming { headers, body, .. }| async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-only");
+            assert!(body.is_empty());
+            ([("connection", "close")], r#"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"12.34","granted_balance":"2.34","topped_up_balance":"10.00"},{"currency":"USD","total_balance":"-0.25"}]}"#)
+        }));
+        serve_io(tls.accept(socket).await?, Arc::new(router)).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    let cfg = Config::parse(
+        r#"{"providers":[{"id":"renamed","models":["fixture"],"key_env":"DEEPSEEK_FIXTURE","endpoints":{"chat":"https://api.deepseek.com/v1"}}]}"#,
+    )?;
+    assert_eq!(crate::usage::available(&cfg), ["renamed"]);
+    let report = crate::usage::report(&cfg.providers[0], &client, "fixture-only").await?;
+    assert_eq!(report.api_available, Some(false));
+    assert_eq!(report.windows.len(), 2);
+    assert_eq!(report.windows[0].balance, Some(12.34));
+    assert_eq!(report.windows[0].unit.as_deref(), Some("CNY"));
+    assert_eq!(report.windows[1].balance, Some(-0.25));
+    assert_eq!(report.windows[1].unit.as_deref(), Some("USD"));
+    tokio::time::timeout(Duration::from_secs(8), task).await???;
+    Ok(())
+}
+
+#[tokio::test]
 async fn subscription_usage_keeps_the_plan_key_on_the_vendor_and_rejects_redirects() -> Result<()> {
     use crabforge_test_support::server::Json;
 

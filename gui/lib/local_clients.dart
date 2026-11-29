@@ -35,8 +35,29 @@ const localClients = [
     id: 'agy',
     name: 'Antigravity CLI',
     preset: 'google',
-    profile: '.antigravity',
+    profile: '.gemini/antigravity-cli',
     launch: 'antigravity',
+  ),
+  (
+    id: 'copilot',
+    name: 'GitHub Copilot CLI',
+    preset: null,
+    profile: '.copilot',
+    launch: 'copilot',
+  ),
+  (
+    id: 'opencode',
+    name: 'OpenCode',
+    preset: null,
+    profile: '.config/opencode',
+    launch: 'opencode',
+  ),
+  (
+    id: 'qwen',
+    name: 'Qwen Code',
+    preset: null,
+    profile: '.qwen',
+    launch: 'qwen',
   ),
 ];
 
@@ -70,12 +91,19 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
               'codex' => 'CODEX_HOME',
               'claude' => 'CLAUDE_CONFIG_DIR',
               'dsh' => 'DSH_HOME',
-              _ => 'ANTIGRAVITY_HOME',
+              'agy' => 'ANTIGRAVITY_HOME',
+              'copilot' => 'COPILOT_HOME',
+              'opencode' => 'OPENCODE_CONFIG_DIR',
+              'qwen' => 'QWEN_HOME',
+              _ => '',
             }];
         final profiles = [
           if (profilePath != null && profilePath.isNotEmpty) profilePath,
           if (home != null) '$home/${client.profile}',
-          if (home != null && client.id == 'agy') '$home/.gemini/antigravity',
+          if (home != null && client.id == 'agy') ...[
+            '$home/.gemini/antigravity',
+            '$home/.antigravity',
+          ],
         ];
         final profile = (await Future.wait(
           profiles.map((path) => Directory(path).exists()),
@@ -151,6 +179,7 @@ class QuickClientSetup extends StatefulWidget {
     required this.root,
     required this.canAdd,
     required this.running,
+    required this.fixedPort,
   });
 
   final Map<String, String> providers;
@@ -158,6 +187,7 @@ class QuickClientSetup extends StatefulWidget {
   final String? root;
   final bool canAdd;
   final bool running;
+  final bool fixedPort;
 
   @override
   State<QuickClientSetup> createState() => _QuickClientSetupState();
@@ -174,14 +204,19 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
   String _command(String executable, String client, String model) {
     final suffix = Platform.isWindows ? '.exe' : '';
     final bin = File(Platform.resolvedExecutable).parent;
-    final bundled = [bin, bin.parent]
-        .map((dir) => File('${dir.path}/crabforge-cli$suffix'))
-        .where((file) => file.existsSync())
-        .firstOrNull;
+    final bundled =
+        [bin, bin.parent, if (Platform.isMacOS) bin.parent.parent.parent]
+            .map((dir) => File('${dir.path}/crabforge-cli$suffix'))
+            .where((file) => file.existsSync())
+            .firstOrNull;
     final launcher = bundled == null
         ? 'crabforge-cli'
         : '${Platform.isWindows ? '& ' : ''}${_quote(bundled.absolute.path)}';
-    final command = '$launcher agent $client ${_quote(model)}';
+    final directoryOverride = Platform.environment['CRABFORGE_HOME'];
+    final dataDir = directoryOverride == null
+        ? ''
+        : ' --data-dir ${_quote(directoryOverride)}';
+    final command = '$launcher$dataDir agent $client ${_quote(model)}';
     final directory = File(executable).parent.path;
     final onPath =
         Platform.environment['PATH']?.split(Platform.isWindows ? ';' : ':').any(
@@ -231,7 +266,11 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 onSelected: (model) => setState(() => selectedModel = model),
               ),
               const SizedBox(height: 8),
-              Text(strings.clientLaunchHelp),
+              Text(
+                widget.fixedPort
+                    ? strings.clientLaunchHelp
+                    : strings.clientFixedPort,
+              ),
             ],
             const SizedBox(height: 12),
             FutureBuilder<Map<String, ClientLocation>>(
@@ -245,7 +284,12 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 final found = snapshot.requireData;
                 return Column(
                   children: [
-                    for (final client in localClients)
+                    for (final client in localClients.where(
+                      (client) =>
+                          client.preset != null ||
+                          found[client.id]?.executable != null ||
+                          found[client.id]?.profile == true,
+                    ))
                       Card.filled(
                         child: Padding(
                           padding: const EdgeInsets.all(8),
@@ -280,7 +324,8 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                         strings.configureProvider(name),
                                       ),
                                     ),
-                                  if (model != null &&
+                                  if (widget.fixedPort &&
+                                      model != null &&
                                       client.launch != null &&
                                       found[client.id]?.executable != null)
                                     TextButton.icon(
@@ -291,6 +336,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                           client.launch!,
                                           model,
                                         ),
+                                        strings.clientCommandCopied,
                                       ),
                                       icon: const Icon(
                                         CrabforgeSymbols.contentCopy,
@@ -315,6 +361,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                       onPressed: () => _copy(
                                         context,
                                         '$root/agent/${client.id}',
+                                        strings.rootCopied,
                                       ),
                                       child: Text(strings.copyRoot),
                                     ),
@@ -340,11 +387,11 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     );
   }
 
-  Future<void> _copy(BuildContext context, String value) async {
+  Future<void> _copy(BuildContext context, String value, String message) async {
     await Clipboard.setData(ClipboardData(text: value));
     if (context.mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(context.strings.rootCopied)));
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -370,7 +417,9 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
             onPressed: widget.running
                 ? () async {
                     final key = await api.gatewayKey();
-                    if (context.mounted) await _copy(context, key);
+                    if (context.mounted) {
+                      await _copy(context, key, context.strings.keyCopied);
+                    }
                   }
                 : null,
             icon: const Icon(CrabforgeSymbols.contentCopy),
@@ -397,6 +446,7 @@ class AntigravityQuota extends StatefulWidget {
 }
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
+  static const _accountSettings = '{"modelProvider":""}';
   late final _executable = detectLocalClients().then(
     (clients) => clients['agy']?.executable,
   );
@@ -419,19 +469,19 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
             '-Command',
             r'''
 $ErrorActionPreference = 'Stop'
-Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USERPROFILE
+$settings = '"' + $env:CRABFORGE_AGY_SETTINGS.Replace('"', '\"') + '"'
+Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USERPROFILE -ArgumentList '--settings', $settings
 ''',
           ],
-          environment: {'CRABFORGE_AGY_EXECUTABLE': executable},
+          environment: {
+            'CRABFORGE_AGY_EXECUTABLE': executable,
+            'CRABFORGE_AGY_SETTINGS': _accountSettings,
+            'AGY_ADC_AUTH': '',
+          },
         ).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       } else if (Platform.isLinux) {
-        await Process.start(
-          'x-terminal-emulator',
-          ['-e', executable],
-          mode: ProcessStartMode.detached,
-          workingDirectory: Platform.environment['HOME'],
-        );
+        await _launchLinuxTerminal(executable);
       } else if (Platform.isMacOS) {
         final outcome = await Process.run('/usr/bin/osascript', [
           '-e',
@@ -439,11 +489,12 @@ Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USE
 on run argv
   tell application "Terminal"
     activate
-    do script quoted form of (item 1 of argv)
+    do script "/usr/bin/env -u AGY_ADC_AUTH " & quoted form of (item 1 of argv) & " --settings " & quoted form of (item 2 of argv)
   end tell
 end run
 ''',
           executable,
+          _accountSettings,
         ]).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       }
@@ -452,6 +503,37 @@ end run
     } finally {
       if (mounted) setState(() => _launching = false);
     }
+  }
+
+  Future<void> _launchLinuxTerminal(String executable) async {
+    for (final (terminal, arguments) in [
+      ('xdg-terminal-exec', <String>[]),
+      ('x-terminal-emulator', ['-e']),
+      ('gnome-terminal', ['--']),
+      ('konsole', ['-e']),
+      ('xterm', ['-e']),
+    ]) {
+      try {
+        await Process.start(
+          terminal,
+          [
+            ...arguments,
+            'env',
+            '-u',
+            'AGY_ADC_AUTH',
+            executable,
+            '--settings',
+            _accountSettings,
+          ],
+          mode: ProcessStartMode.detached,
+          workingDirectory: Platform.environment['HOME'],
+        );
+        return;
+      } on ProcessException {
+        continue;
+      }
+    }
+    throw const ProcessException('agy', []);
   }
 
   @override
@@ -471,7 +553,7 @@ end run
           Text(context.strings.agyUsageHelp),
           if (_failed) Text(context.strings.agyLaunchFailed),
           const SizedBox(height: 12),
-          const SelectableText('/usage'),
+          const SelectableText('/usage\n/credits'),
         ],
       ),
       actions: [

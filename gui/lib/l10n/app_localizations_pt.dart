@@ -22,6 +22,13 @@ class AppLocalizationsPt extends AppLocalizations {
   String get providerApiKey => 'API key (optional)';
 
   @override
+  String get invalidProviderApiKey =>
+      'Enter up to 4096 printable ASCII characters without spaces.';
+
+  @override
+  String get customProvider => 'Custom provider';
+
+  @override
   String get providerApiKeyHelp =>
       'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
 
@@ -54,7 +61,14 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get clientLaunchHelp =>
-      'Run this command in your project with Crabforge configured on a fixed port.';
+      'Start the gateway, then run the copied command in your project.';
+
+  @override
+  String get clientFixedPort =>
+      'Set a fixed listen port in Gateway to enable CLI launch commands.';
+
+  @override
+  String get clientCommandCopied => 'Launch command copied';
 
   @override
   String get clientConnectionSettings => 'Connection settings';
@@ -71,7 +85,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get agyUsageHelp =>
-      'Run /usage in the signed-in Antigravity CLI to see the current model quotas and reset times reported by Google.';
+      'In the signed-in Antigravity CLI, use /usage for model quotas and reset times, or /credits for your AI credit balance.';
 
   @override
   String get agyOpenCli => 'Open Antigravity CLI';

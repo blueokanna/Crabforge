@@ -350,6 +350,16 @@ void main() {
       }
     }
 
+    Future<void> openProviderAdvanced() async {
+      final advanced = find.widgetWithText(
+        SwitchListTile,
+        strings.providerAdvanced,
+      );
+      await tester.ensureVisible(advanced);
+      await tester.tap(advanced);
+      await tester.pumpAndSettle();
+    }
+
     for (final width in [1200, 560]) {
       tester.view.physicalSize = Size(width.toDouble(), 800);
       tester.binding.platformDispatcher.platformBrightnessTestValue =
@@ -408,6 +418,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final providerId = find.widgetWithText(TextFormField, strings.providerId);
+      expect(providerId, findsNothing);
+      await openProviderAdvanced();
       expect(
         tester.widget<TextFormField>(providerId).controller!.text,
         'google-vertex',
@@ -522,6 +534,7 @@ void main() {
       await openPage(nav, strings.providers);
       await tester.tap(find.text('openai'));
       await tester.pumpAndSettle();
+      await openProviderAdvanced();
       final providerPatience = width == 1200 ? 7 : 0;
       await fillField(patienceField, '$providerPatience');
       final interval = width == 1200 ? '10m' : 'off';

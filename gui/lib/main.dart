@@ -570,6 +570,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         root: clientOrigin?.toString(),
         canAdd: !busy && !running,
         running: running,
+        fixedPort: Uri.parse('http://${settings['listen']}').port != 0,
       ),
     );
     if (!mounted || selection == null || running) return;
@@ -1297,16 +1298,22 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 ),
             ],
           ),
-          const SizedBox(height: 16),
-          clientActionGroup(context.strings.accountUsage, [
-            OutlinedButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) => const AntigravityQuota(),
+        ],
+      ),
+    if (desktop || subscriptionProviders.isNotEmpty)
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: clientActionGroup(context.strings.accountUsage, [
+            if (desktop)
+              OutlinedButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const AntigravityQuota(),
+                ),
+                icon: const IntegrationIcon.client('agy', size: 18),
+                label: const Text('Antigravity CLI'),
               ),
-              icon: const IntegrationIcon.client('agy', size: 18),
-              label: const Text('Antigravity CLI'),
-            ),
             for (final id in subscriptionProviders)
               OutlinedButton.icon(
                 onPressed: busy ? null : () => showUsage(id),
@@ -1317,7 +1324,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 label: Text(id),
               ),
           ]),
-        ],
+        ),
       ),
   ];
   Widget collectionTitle(String value) => Text(

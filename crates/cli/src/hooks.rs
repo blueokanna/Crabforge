@@ -120,13 +120,18 @@ fn privacy_guard() -> Result<()> {
         .and_then(nextjson::Value::as_str)
         .context("expected the prompt hook's prompt field")?;
     if crabforge_core::redaction::contains_sensitive_text(prompt) {
-        println!(
-            "{}",
-            nextjson::json!({
-                "decision": "block",
-                "reason": "Crabforge detected sensitive text. Remove it from the prompt before submitting."
-            })
-        );
+        let reason =
+            "Crabforge detected sensitive text. Remove it from the prompt before submitting.";
+        let result = if event
+            .get("hook_event_name")
+            .and_then(nextjson::Value::as_str)
+            == Some("beforeSubmitPrompt")
+        {
+            nextjson::json!({"continue": false, "user_message": reason})
+        } else {
+            nextjson::json!({"decision": "block", "reason": reason})
+        };
+        println!("{result}");
     }
     Ok(())
 }

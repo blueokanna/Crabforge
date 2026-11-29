@@ -136,6 +136,18 @@ abstract class AppLocalizations {
   /// **'API key (optional)'**
   String get providerApiKey;
 
+  /// No description provided for @invalidProviderApiKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter up to 4096 printable ASCII characters without spaces.'**
+  String get invalidProviderApiKey;
+
+  /// No description provided for @customProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom provider'**
+  String get customProvider;
+
   /// No description provided for @providerApiKeyHelp.
   ///
   /// In en, this message translates to:
@@ -193,8 +205,20 @@ abstract class AppLocalizations {
   /// No description provided for @clientLaunchHelp.
   ///
   /// In en, this message translates to:
-  /// **'Run this command in your project with Crabforge configured on a fixed port.'**
+  /// **'Start the gateway, then run the copied command in your project.'**
   String get clientLaunchHelp;
+
+  /// No description provided for @clientFixedPort.
+  ///
+  /// In en, this message translates to:
+  /// **'Set a fixed listen port in Gateway to enable CLI launch commands.'**
+  String get clientFixedPort;
+
+  /// No description provided for @clientCommandCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch command copied'**
+  String get clientCommandCopied;
 
   /// No description provided for @clientConnectionSettings.
   ///
@@ -223,7 +247,7 @@ abstract class AppLocalizations {
   /// No description provided for @agyUsageHelp.
   ///
   /// In en, this message translates to:
-  /// **'Run /usage in the signed-in Antigravity CLI to see the current model quotas and reset times reported by Google.'**
+  /// **'In the signed-in Antigravity CLI, use /usage for model quotas and reset times, or /credits for your AI credit balance.'**
   String get agyUsageHelp;
 
   /// No description provided for @agyOpenCli.

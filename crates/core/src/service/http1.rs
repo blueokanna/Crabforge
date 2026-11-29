@@ -147,8 +147,12 @@ async fn exchanges(
     app: &Arc<Gateway>,
 ) -> Result<()> {
     loop {
-        let parsed = timeout(Duration::from_secs(15), input.head())
-            .await
+        let head = timeout(Duration::from_secs(15), input.head()).await;
+        // A pooled connection has no request to answer while its buffer is empty.
+        if head.is_err() && input.buffer.is_empty() {
+            break;
+        }
+        let parsed = head
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)
             .and_then(|result| {
                 result.map_err(|err| {
@@ -272,4 +276,38 @@ async fn respond(
         out.flush().await?;
     }
     Ok(keep_alive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_connection_closes_and_partial_request_times_out() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = gateway::router(
+            Default::default(),
+            "fixture".into(),
+            Default::default(),
+            dir.path(),
+        )?;
+        for (next, timed_out) in [("", false), ("GET /v1/models HTTP/1.1\r\n", true)] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let request = format!(
+                "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\n\r\n{next}"
+            );
+            let (served, reply) = tokio::join!(serve(server, &app), async {
+                client.write_all(request.as_bytes()).await?;
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).await?;
+                Ok::<_, std::io::Error>(reply)
+            });
+            served?;
+            let reply = reply?;
+            assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+            assert!(reply.contains(r#"{"object":"list","data":[]}"#));
+            assert_eq!(reply.contains("HTTP/1.1 408 "), timed_out, "{reply}");
+        }
+        Ok(())
+    }
 }
