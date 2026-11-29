@@ -10,9 +10,9 @@
   <a href="README.md">English</a>
 </p>
 
-![Crabforge 的 Windows 浅色界面，展示已配置的供应商及模型](docs/screenshots/providers-zh.png)
+![Crabforge 的 Windows 紧凑布局，展示 Antigravity CLI 请求经网关回退到 DeepSeek](docs/screenshots/routes-zh.png)
 
-*Windows 源码构建 `7ee1760`，使用示例供应商与模型。*
+*Windows `0.1.1` 开发构建，使用本地路由测试服务。*
 
 在「供应商」中配置上游模型，在「路由组」中为客户端提供固定的模型 ID，再到「路由」查看网关的请求尝试记录。客户端使用同一个本地网关地址，上游连接由 Crabforge 统一管理。Flutter 桌面端和命令行工具共用 Rust 核心和配置。
 
@@ -47,7 +47,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
 
 ### 网页会话与离线模型
 
-在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。使用「模型」中列出的路由，通过 `/v1/chat/completions` 发送字符串内容消息。每次请求开启新对话，带上请求中的历史消息，并可流式返回文本。三个适配器均已通过浏览器夹具测试。实际服务访问需要用已登录的账号验证。
+在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。向 `/v1/chat/completions` 发送 `model` 和内容为字符串的 `messages`，可选 `stream`。每次请求开启新对话并带上请求中的历史消息。成功的流以 `[DONE]` 结束，上游在开始流式返回后失败时会收到 SSE 错误事件。三个适配器均已通过浏览器夹具测试，实际服务行为取决于登录账号和站点当前界面。
 
 将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过连接桌面网关使用离线模型。[llama.cpp](https://github.com/ggml-org/llama.cpp)
 

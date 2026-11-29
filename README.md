@@ -10,9 +10,9 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-![Crabforge on Windows in light mode, showing configured providers and their models](docs/screenshots/providers-en.png)
+![Crabforge on Windows in dark mode, showing an Antigravity CLI request falling back from OpenAI to DeepSeek](docs/screenshots/routes-en.png)
 
-*Windows source build `7ee1760`, with sample providers and models.*
+*Windows `0.1.1` development build with a local routing fixture.*
 
 Configure upstream models in **Providers**, publish a stable model ID with **Route groups**, and inspect the gateway’s attempts in **Routes**. Clients connect to a single local gateway endpoint while you manage upstream connections in Crabforge. The Flutter desktop and the CLI use the same Rust core and configuration.
 
@@ -47,7 +47,7 @@ The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, an
 
 ### Web sessions and offline models
 
-On desktop, install Chrome and a matching ChromeDriver on `PATH`. In **Providers**, add DeepSeek Web, ChatGLM Web, or Perplexity Web and sign in from its provider card. Each site uses its own Crabforge profile. Send string-content messages to `/v1/chat/completions` using the route from **Models**. Each request opens a fresh conversation, includes the supplied history, and can stream text. Browser fixtures cover all three relays. Use a signed-in account to verify live service access.
+On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, or Perplexity Web and sign in from its provider card. Each site uses its own Crabforge profile. Send `model`, string-content `messages`, and optionally `stream` to `/v1/chat/completions`. Each request opens a fresh conversation and includes the supplied history. A successful stream ends with `[DONE]`. If the upstream fails after streaming starts, read the SSE error event. Browser fixtures cover all three adapters. Live behavior depends on the signed-in account and the site's current interface.
 
 Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use offline models through a connected desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp)
 

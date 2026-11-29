@@ -1603,11 +1603,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 selected: selected?.id,
                 onSelected: select,
               ),
-              heading(
-                strings.recentAttempts(
-                  visible.where((attempt) => !attempt.pending).length,
-                ),
-              ),
+              heading(strings.recentAttempts(visible.length)),
             ],
           ],
         ],
