@@ -45,7 +45,7 @@ impl Site {
     fn reply(self) -> &'static str {
         match self {
             Self::DeepSeek => ".ds-assistant-message-main-content",
-            Self::ChatGLM => ".assistant-message-item .markdown-body",
+            Self::ChatGLM => ".assistant-message-item .part-bubble > .markdown-body",
             Self::Perplexity => concat!(
                 "main [data-workflow-items-first]:not([data-workflow-entry]):has(> [data-workflow-items] [data-renderer=lm]), ",
                 "main [data-workflow-final-text]:has(> [data-workflow-items] [data-renderer=lm])"
@@ -63,7 +63,7 @@ impl Site {
                 )
             }
             Self::ChatGLM => {
-                "body:has(.send-button--disabled):not(:has(.send-button--stop)) .assistant-message-item .markdown-body"
+                "body:has(.send-button--disabled):not(:has(.send-button--stop)) .assistant-message-item .part-bubble > .markdown-body"
             }
             Self::Perplexity => {
                 "[data-workflow-final-text]:has(> [data-workflow-items] + [data-workflow-text-footer])"
@@ -143,10 +143,24 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires installed Chrome and a matching ChromeDriver"]
     async fn browser_submits_text_and_waits_for_the_completed_turn() -> Result<()> {
-        const PAGE: &str = r#"<!doctype html><textarea class="el-textarea__inner" placeholder="Message"></textarea><main></main><script>
+        const DEEPSEEK: &str = r#"<!doctype html><textarea placeholder="Message"></textarea><main></main><script>
         const input=document.querySelector('textarea');input.onkeydown=e=>{if(e.key!=='Enter')return;e.preventDefault();const main=document.querySelector('main');
-        main.innerHTML='<section><div class="ds-message assistant-message-item"><div class="ds-assistant-message-main-content markdown-body">Partial</div></div></section>';
-        setTimeout(()=>{main.querySelector('.markdown-body').textContent=input.value;main.querySelector('section').insertAdjacentHTML('beforeend','<div class="ds-flex"><div role="button" class="send-button--disabled">Copy</div></div>')},700)};
+        main.innerHTML='<section><div class="ds-message"><div class="ds-assistant-message-main-content">Partial</div></div></section>';
+        setTimeout(()=>{main.querySelector('.ds-assistant-message-main-content').textContent=input.value;main.querySelector('section').insertAdjacentHTML('beforeend','<div class="ds-flex"><div role="button">Copy</div></div>')},700)};
+        </script>"#;
+        const CHATGLM: &str = r#"<!doctype html><textarea class="el-textarea__inner"></textarea><main></main><script>
+        const input = document.querySelector('textarea');
+        input.onkeydown = e => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            const main = document.querySelector('main');
+            main.innerHTML = '<section class="assistant-message-item"><div class="thinking-step"><p class="markdown-body">Thinking</p></div></section><button class="send-button--stop">Stop</button>';
+            setTimeout(() => main.querySelector('section').insertAdjacentHTML('beforeend', '<div class="part-bubble"><p class="markdown-body">Answer</p></div>'), 1000);
+            setTimeout(() => {
+                main.querySelector('.part-bubble .markdown-body').textContent += ': ' + input.value;
+                main.querySelector('button').className = 'send-button--disabled';
+            }, 2800);
+        };
         </script>"#;
         const PERPLEXITY: &str = r#"<!doctype html><main><div role="textbox" contenteditable="true" data-lexical-editor="true"></div></main><script>
         const input = document.querySelector('[role=textbox]');
@@ -171,7 +185,11 @@ mod tests {
         let app = Router::new()
             .route(
                 "/",
-                get(|_| async { ([("content-type", "text/html")], PAGE) }),
+                get(|_| async { ([("content-type", "text/html")], DEEPSEEK) }),
+            )
+            .route(
+                "/chatglm",
+                get(|_| async { ([("content-type", "text/html")], CHATGLM) }),
             )
             .route(
                 "/perplexity",
@@ -180,12 +198,25 @@ mod tests {
         let server =
             tokio::spawn(async move { crabforge_test_support::server::serve(listener, app).await });
         let root = tempfile::tempdir()?;
-        for site in [Site::DeepSeek, Site::ChatGLM] {
-            let browser = Browser::open(root.path(), site).await?;
-            let answer = browser.submit(&url, "line one\n第二行").await;
-            browser.close().await;
-            assert_eq!(answer?, "line one 第二行");
+        let browser = Browser::open(root.path(), Site::DeepSeek).await?;
+        let answer = browser.submit(&url, "line one\n第二行").await;
+        browser.close().await;
+        assert_eq!(answer?, "line one 第二行");
+        let browser = Browser::open(root.path(), Site::ChatGLM).await?;
+        {
+            let expected = browser
+                .send_prompt(&format!("{url}chatglm"), "第二行")
+                .await?;
+            let replies = browser.reply(expected, true);
+            pin_mut!(replies);
+            assert_eq!(replies.next().await.transpose()?.as_deref(), Some("Answer"));
+            assert_eq!(
+                replies.next().await.transpose()?.as_deref(),
+                Some(": 第二行")
+            );
+            assert!(replies.next().await.is_none());
         }
+        browser.close().await;
         let browser = Browser::open(root.path(), Site::Perplexity).await?;
         let expected = browser
             .send_prompt(&format!("{url}perplexity"), "第二行")
@@ -643,25 +674,31 @@ impl WebPrompt {
             let stream = async_stream::try_stream! {
                 let _permit = permit;
                 let mut first = true;
-                let messages = browser.reply(expected, true);
-                pin_mut!(messages);
-                while let Some(message) = messages.next().await {
-                    let delta = match message {
-                        Ok(delta) => delta,
-                        Err(error) => {
-                            let body = nextjson::to_string(&json!({"error":{"message":error.to_string(),"type":"upstream_error"}}))
-                                .map_err(anyhow::Error::msg)?;
-                            yield format!("data: {body}\n\n");
-                            return;
-                        }
-                    };
-                    let chunk = if first {
-                        first = false;
-                        json!({"role":"assistant","content":delta})
-                    } else {
-                        json!({"content":delta})
-                    };
-                    yield reply.chunk(chunk, Value::Null)?;
+                let failure = {
+                    let messages = browser.reply(expected, true);
+                    pin_mut!(messages);
+                    loop {
+                        let delta = match messages.next().await {
+                            Some(Ok(delta)) => delta,
+                            Some(Err(error)) => break Some(error),
+                            None => break None,
+                        };
+                        let chunk = if first {
+                            first = false;
+                            json!({"role":"assistant","content":delta})
+                        } else {
+                            json!({"content":delta})
+                        };
+                        yield reply.chunk(chunk, Value::Null)?;
+                    }
+                };
+                // Release the profile before the client starts its next turn.
+                browser.close().await;
+                if let Some(error) = failure {
+                    let body = nextjson::to_string(&json!({"error":{"message":error.to_string(),"type":"upstream_error"}}))
+                        .map_err(anyhow::Error::msg)?;
+                    yield format!("data: {body}\n\n");
+                    return;
                 }
                 yield reply.chunk(json!({}), json!("stop"))?;
                 yield "data: [DONE]\n\n".to_owned();

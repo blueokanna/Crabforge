@@ -47,7 +47,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3425/v1/models' `
 
 ### 网页会话与离线模型
 
-在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。向 `/v1/chat/completions` 发送 `model` 和内容为字符串的 `messages`，可选 `stream`。每次请求开启新对话并带上请求中的历史消息。成功的流以 `[DONE]` 结束，上游在开始流式返回后失败时会收到 SSE 错误事件。三个适配器均已通过浏览器夹具测试，实际服务行为取决于登录账号和站点当前界面。
+在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek 网页版、ChatGLM 网页版或 Perplexity 网页版，然后从供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。向 `/v1/chat/completions` 发送 `model` 和内容为字符串的 `messages`，可选 `stream`。每次请求开启新对话并带上请求中的历史消息。成功的流以 `[DONE]` 结束，上游在开始流式返回后失败时会收到 SSE 错误事件。Windows 测试使用三个站点的真实登录会话，验证了分段答复、完成、取消，以及关闭供应商标签页后返回的 SSE 错误。
 
 将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过连接桌面网关使用离线模型。[llama.cpp](https://github.com/ggml-org/llama.cpp)
 

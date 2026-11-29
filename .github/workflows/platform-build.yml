@@ -99,7 +99,9 @@ jobs:
             macos)
               bundle=gui/build/macos/Build/Products/Release/crabforge.app
               test -s "$bundle/Contents/Frameworks/libcrabforge_bridge.dylib"
-              lipo -verify_arch arm64 "$bundle/Contents/Frameworks/libcrabforge_bridge.dylib"
+              lipo "$bundle/Contents/Frameworks/libcrabforge_bridge.dylib" -verify_arch arm64
+              lipo "$bundle/Contents/MacOS/crabforge" -verify_arch arm64
+              lipo target/release/crabforge-cli -verify_arch arm64
               codesign --verify --deep --strict "$bundle"
               ditto "$bundle" "$stage/Crabforge.app"
               ;;
