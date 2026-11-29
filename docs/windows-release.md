@@ -2,7 +2,7 @@
 
 [English](windows-release.en.md)
 
-Windows 构建工作流在 `main` 分支更新和拉取请求时运行。它执行 Rust 和 Flutter 检查，构建 CLI 与桌面端，并将便携发行包暂存为 `crabforge-windows-x64-ci`。发行工作流从发行提交重新构建，生成包含 `SHA256SUMS` 清单的 ZIP，再通过 GitHub Actions 生成来源证明。发布任务验证压缩包哈希与构建来源，上传两个附件并核对上传后的摘要，然后公开发行版。 [构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
+Windows 构建工作流检查 Rust 与 Flutter，并将便携发行包暂存为 `crabforge-windows-x64-ci`。发行工作流从发行提交重新构建，要求 Windows、Linux、macOS 和 Android 的原生检查全部通过。Windows 包内含 `SHA256SUMS` 清单。发布任务验证每个软件包的 `.sha256` 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
 
 ## 验证与运行
 
@@ -41,7 +41,9 @@ foreach ($entry in Get-Content -LiteralPath '.\SHA256SUMS' -Encoding UTF8 -Error
 
 ## 发布新版本
 
-保持 `Cargo.toml`、`gui/pubspec.yaml` 和 `assets/pubspec.yaml` 中的产品版本一致。从 `main` 手动运行 **Windows release**，或推送匹配的版本标签。Flutter `0.1.0+1` 对应 `v0.1.0`。更高的构建号会写入标签，例如 `v0.1.0+2`。后续发行请使用新的版本号或构建号。
+保持 `Cargo.toml`、`gui/pubspec.yaml` 和 `assets/pubspec.yaml` 中的产品版本一致。从 `main` 手动运行 **Crabforge release**，或推送匹配的版本标签。Flutter `0.1.1+1` 对应 `v0.1.1`。更高的构建号会写入标签，例如 `v0.1.1+2`。后续发行请使用新的版本号或构建号。
+
+在 GitHub 的 `android-release` 环境中设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 四项密钥。后续 APK 更新须使用同一发布者密钥。发布任务对双 ABI APK 进行对齐和签名，并在生成构建来源证明前验证对齐与签名。可用环境变量 `ANDROID_SIGNING_CERT_SHA256` 固定发布者证书指纹。
 
 如需启用 Authenticode，在 GitHub 的 `windows-release` 环境中配置以下项目。SignTool 为 EXE 和 DLL 应用 SHA-256 签名和 RFC 3161 时间戳，并在打包前验证签名。提供任一签名项后，必须一并提供完整的证书配置。
 

@@ -108,7 +108,7 @@ jobs:
           cp -r licenses "$stage/"
           cp crates/vendor/simoom-http1/LICENSE "$stage/licenses/simoom-http1-APACHE.txt"
           cd "$RUNNER_TEMP/artifacts"
-           archive="crabforge-${RELEASE_VERSION#v}-$ASSET.tar.gz"
+          archive="crabforge-${RELEASE_VERSION#v}-$ASSET.tar.gz"
           tar -czf "$archive" -C "$RUNNER_TEMP" crabforge
           shasum -a 256 "$archive" > "$archive.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -151,22 +151,24 @@ jobs:
       - name: Build and inspect the release APK
         working-directory: gui
         run: |
-          flutter build apk --release --target-platform=android-arm64,android-x64 --no-pub
+          # Regenerate the release plugin registrant after the integration test.
+          flutter build apk --release --target-platform=android-arm64,android-x64
+          git diff --exit-code -- pubspec.lock
           shopt -s nullglob
           candidates=(build/app/outputs/flutter-apk/*release*.apk)
           test "${#candidates[@]}" -eq 1
           apk="${candidates[0]}"
           unzip -tq "$apk"
-           for abi in arm64-v8a x86_64; do
-             unzip -p "$apk" "lib/$abi/libcrabforge_bridge.so" > "$RUNNER_TEMP/libcrabforge_bridge.so"
-             case "$abi" in
-               arm64-v8a) machine='AArch64' ;;
-               x86_64) machine='Advanced Micro Devices X86-64' ;;
-             esac
-             header=$(readelf -h "$RUNNER_TEMP/libcrabforge_bridge.so")
-             grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
-             grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
-           done
+          for abi in arm64-v8a x86_64; do
+            unzip -p "$apk" "lib/$abi/libcrabforge_bridge.so" > "$RUNNER_TEMP/libcrabforge_bridge.so"
+            case "$abi" in
+              arm64-v8a) machine='AArch64' ;;
+              x86_64) machine='Advanced Micro Devices X86-64' ;;
+            esac
+            header=$(readelf -h "$RUNNER_TEMP/libcrabforge_bridge.so")
+            grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
+            grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
+          done
           mkdir -p "$RUNNER_TEMP/artifacts"
           cp "$apk" "$RUNNER_TEMP/artifacts/crabforge-android-unsigned.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

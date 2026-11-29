@@ -126,6 +126,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNER_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           : "${KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64 in the android-release environment}"
@@ -149,7 +150,16 @@ jobs:
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
             --out "$apk" "$RUNNER_TEMP/crabforge-aligned.apk"
           "$tools/zipalign" -c -P 16 4 "$apk"
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          verification=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          printf '%s\n' "$verification"
+          if [[ -n "$SIGNER_SHA256" ]]; then
+            [[ "$SIGNER_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+            signer=$(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$verification")
+            if [[ "${signer,,}" != "${SIGNER_SHA256,,}" ]]; then
+              echo 'APK signing certificate does not match ANDROID_SIGNING_CERT_SHA256.' >&2
+              exit 1
+            fi
+          fi
           sha256sum "$apk" > "$apk.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

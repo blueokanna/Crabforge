@@ -6,8 +6,13 @@ image='system-images;android-35;google_apis;x86_64'
 sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
 avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
 adb="$sdk/platform-tools/adb"
+export ANDROID_USER_HOME="$RUNNER_TEMP/crabforge-android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 "$sdkmanager" --install 'emulator' 'platform-tools' "$image"
-printf 'no\n' | "$avdmanager" create avd --force --name crabforge-ci --package "$image" --device pixel_6
+printf 'no\n' | "$avdmanager" create avd --force --name crabforge-ci --package "$image" --device pixel_6 \
+  --path "$ANDROID_AVD_HOME/crabforge-ci.avd"
+"$sdk/emulator/emulator" -list-avds | grep -Fx 'crabforge-ci'
 "$sdk/emulator/emulator" -accel-check
 "$sdk/emulator/emulator" -avd crabforge-ci -port 5554 -no-window -no-audio \
   -gpu swiftshader_indirect -no-boot-anim -no-snapshot > "$RUNNER_TEMP/android-emulator.log" 2>&1 &

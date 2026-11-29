@@ -2,7 +2,7 @@
 
 [简体中文](windows-release.md)
 
-The Windows build workflow runs on `main` pushes and pull requests. It runs the Rust and Flutter checks, builds the CLI and desktop, and stages the portable distribution as `crabforge-windows-x64-ci`. The release workflow rebuilds the release commit, creates a ZIP with an internal `SHA256SUMS` manifest, and attests the ZIP through GitHub Actions. The publish job verifies the archive hash and provenance, uploads both release assets to a draft, checks the uploaded digests, and publishes the draft. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
+The Windows build workflow checks Rust and Flutter and stages the portable distribution as `crabforge-windows-x64-ci`. The release workflow rebuilds the release commit and requires native checks on Windows, Linux, macOS, and Android. Windows packages include an internal `SHA256SUMS` manifest. The publish job verifies each artifact’s `.sha256` sidecar and GitHub build provenance, checks the uploaded asset digests, and publishes the draft. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
 
 ## Verify and run
 
@@ -41,7 +41,9 @@ For builds with Authenticode, use `Get-AuthenticodeSignature` on the EXEs and DL
 
 ## Publish a release
 
-Keep the versions in `Cargo.toml`, `gui/pubspec.yaml`, and `assets/pubspec.yaml` aligned. Run **Windows release** from `main` or push the matching version tag. Flutter `0.1.0+1` maps to `v0.1.0`. Higher build numbers are included in the tag, such as `v0.1.0+2`. Select a new version or build number for subsequent releases.
+Keep the versions in `Cargo.toml`, `gui/pubspec.yaml`, and `assets/pubspec.yaml` aligned. Run **Crabforge release** from `main` or push the matching version tag. Flutter `0.1.1+1` maps to `v0.1.1`. Higher build numbers are included in the tag, such as `v0.1.1+2`. Select a new version or build number for subsequent releases.
+
+Configure the `android-release` GitHub environment with `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as secrets. Use the same publisher key for subsequent APK updates. The release job aligns the dual-ABI APK, signs it, and verifies the signature and alignment before attestation. The environment variable `ANDROID_SIGNING_CERT_SHA256` pins the publisher certificate when set.
 
 To enable Authenticode, configure these settings in the `windows-release` GitHub environment. SignTool applies SHA-256 Authenticode signatures and RFC 3161 timestamps to EXE and DLL files and verifies them before packaging. If any signing setting is supplied, the full certificate configuration is required.
 
