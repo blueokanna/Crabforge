@@ -78,6 +78,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'In DeepSeek Harness, open Settings, Models, then Add a custom provider. Use the provider ID, base URL, protocol and model ID below, then paste the Crabforge client key.';
 
   @override
+  String get workBuddySetupHelp =>
+      'In WorkBuddy, open Settings, Models, then Add Model and choose Custom. Enable Custom Protocol in Advanced Settings, then paste the endpoint, exact model ID and Crabforge client key. Enable tool calling for agent tasks.';
+
+  @override
   String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
 
   @override

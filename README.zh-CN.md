@@ -73,7 +73,7 @@ crabforge-cli model import-hf local-hf smollm2 "./SmolLM2-135M-Instruct" "./smol
 桌面端采用 Material 3 Expressive 配色与 Material Symbols Rounded 图标，跟随 Windows 强调色及系统的浅色、深色和高对比度设置。客户端和供应商预设在有对应素材时显示品牌图标。选择 Google Sans 时，汉字由 HarmonyOS Sans SC 渲染。选择 HarmonyOS Sans SC 时，英文和中文均使用该字体。[字体来源与许可证](assets/fonts/manifest.json)
 
 - **Antigravity CLI。** 安装 `agy` 并将其加入 `PATH`。启动网关后，在项目目录运行 `crabforge-cli agent antigravity '<model-id>'`，填入从「模型」页复制的 ID。请将 `crabforge-cli` 加入 `PATH`，或用完整路径调用。启动器通过 Antigravity 的 Gemini API 密钥模式，为当前会话传入网关密钥和地址。[Antigravity 指南](docs/antigravity.md#简体中文)
-- **快速连接客户端。** 打开「客户端连接 → 快速连接客户端」，可检测本机的 Codex、Claude Code 等客户端。网关使用固定端口时，可复制受支持 CLI 的启动命令。使用 DeepSeek Harness 时，按显示的参数在 Harness 中添加 `openai-completions` 自定义供应商，再粘贴 Crabforge 客户端密钥。
+- **快速连接客户端。** 打开「客户端连接 → 快速连接客户端」，先选择模型，再复制 Codex 或 Claude Code 的启动命令、DeepSeek Harness 的供应商设置，或 WorkBuddy 的自定义协议地址。套餐 API 和已登录的网页模型都可使用这套设置。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
 - **账号与余额。** 在「供应商 → 账号与余额」查询已配置密钥的 DeepSeek API 余额。点击「Antigravity CLI → 打开 Antigravity CLI」。在已登录的终端输入 `/usage` 查看模型额度和重置时间，或输入 `/credits` 查看 AI 积分余额。[模型额度](https://antigravity.google/docs/cli/commands/usage/) · [AI 积分](https://antigravity.google/docs/cli/commands/credits/)
 - **钩子与插件。** 打开「客户端连接 → 钩子」可添加命令钩子，或使用内置的 Rust 隐私钩子。将 `crabforge-cli` 加入客户端的 `PATH`，保存钩子并分配给支持的客户端。使用 Codex 时，在客户端通过 `/hooks` 审核并信任已分配的钩子。自定义 Rust 钩子可编译为可执行文件，从标准输入读取客户端的 JSON 事件，再将其路径填入钩子命令。「共享插件库」可导入包含该可执行文件的客户端原生插件包。
 - **请求脱敏。** 停止网关后，在「网关」页开启「发往上游前脱敏」。网关在转发前遮盖 JSON 中已识别的密钥和邮箱地址。开启后，multipart 上传会收到 HTTP 415。

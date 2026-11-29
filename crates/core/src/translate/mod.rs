@@ -144,13 +144,14 @@ fn read_content(format: Format, content: &Value, reply: bool) -> Result<Vec<Part
                     args: field(p, "input").clone(),
                 },
                 "tool_result" if format == Format::Messages => {
-                    ensure!(
-                        field(p, "is_error").as_bool() != Some(true),
-                        "cannot preserve an error tool result on this protocol"
-                    );
+                    let output = strings(&read_parts(format, field(p, "content"))?)?;
                     Part::Result {
                         id: text(p, "tool_use_id")?.into(),
-                        output: strings(&read_parts(format, field(p, "content"))?)?,
+                        output: if field(p, "is_error").as_bool() == Some(true) {
+                            format!("Tool execution failed:\n{output}")
+                        } else {
+                            output
+                        },
                         attachments: vec![],
                     }
                 }

@@ -32,6 +32,13 @@ const localClients = [
     launch: null,
   ),
   (
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    preset: null,
+    profile: '.workbuddy',
+    launch: null,
+  ),
+  (
     id: 'agy',
     name: 'Antigravity CLI',
     preset: 'google',
@@ -287,6 +294,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     for (final client in localClients.where(
                       (client) =>
                           client.preset != null ||
+                          client.id == 'workbuddy' ||
                           found[client.id]?.executable != null ||
                           found[client.id]?.profile == true,
                     ))
@@ -309,7 +317,10 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                     strings.clientCliReady,
                                   (executable: null, profile: true) =>
                                     strings.clientProfileFound,
-                                  _ => strings.clientNotDetected,
+                                  _ =>
+                                    client.id == 'workbuddy'
+                                        ? strings.clientConnectionSettings
+                                        : strings.clientNotDetected,
                                 }),
                               ),
                               Wrap(
@@ -344,10 +355,13 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                       label: Text(strings.copyLaunchCommand),
                                     ),
                                   if (widget.root case final root?
-                                      when client.id == 'dsh' && model != null)
+                                      when model != null &&
+                                          (client.id == 'dsh' ||
+                                              client.id == 'workbuddy'))
                                     TextButton.icon(
-                                      onPressed: () => _harnessSettings(
+                                      onPressed: () => _connectionSettings(
                                         context,
+                                        client.id,
                                         root,
                                         model,
                                       ),
@@ -395,22 +409,29 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     }
   }
 
-  Future<void> _harnessSettings(
+  Future<void> _connectionSettings(
     BuildContext context,
+    String agent,
     String root,
     String model,
   ) => showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('DeepSeek Harness'),
+      title: Text(agent == 'dsh' ? 'DeepSeek Harness' : 'WorkBuddy'),
       scrollable: true,
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(context.strings.harnessSetupHelp),
+          Text(
+            agent == 'dsh'
+                ? context.strings.harnessSetupHelp
+                : context.strings.workBuddySetupHelp,
+          ),
           const SizedBox(height: 12),
           SelectableText(
-            'crabforge\n$root/agent/dsh/v1\nopenai-completions\n$model',
+            agent == 'dsh'
+                ? 'crabforge\n$root/agent/dsh/v1\nopenai-completions\n$model'
+                : '$root/agent/workbuddy/v1/chat/completions\n$model',
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(

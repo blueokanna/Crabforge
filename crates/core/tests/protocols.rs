@@ -2,6 +2,7 @@ use anyhow::Result;
 use crabforge_core::{
     config::{self, Config, Endpoints, Provider},
     service::Service,
+    webchat::WebPrompt,
 };
 use crabforge_test_support::server::{Body, IntoResponse, Response};
 use crabforge_test_support::server::{Incoming, Json, Router, post};
@@ -38,6 +39,97 @@ fn request(protocol: &str, model: &str, stream: bool) -> (String, Value) {
         ),
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn codex_and_claude_code_tool_results_translate_to_chat() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new().fallback(post(move |request: Incoming| {
+        let send = send.clone();
+        async move {
+            send.send(request.body).unwrap();
+            Json(json!({"choices":[{"message":{"role":"assistant","content":"Done"},"finish_reason":"stop"}]}))
+        }
+    }));
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, router));
+    let root = tempfile::tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"chat","models":["m"],"model_reasoning_levels":{"m":["low"]},"endpoints":{"chat":endpoint}}]});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let service = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    let model = "chat/m";
+    let responses = json!({
+        "model": model,
+        "input": [
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"Read the fixture"}]},
+            {"type":"function_call","call_id":"call_fixture","name":"read_file","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_fixture","output":"fixture contents"}
+        ],
+        "tools": [{"type":"function","name":"read_file","strict":false,"parameters":{"type":"object"}}],
+        "store": false, "stream": true, "parallel_tool_calls": false,
+        "client_metadata": {"thread_id":"fixture"}, "prompt_cache_key": "fixture",
+        "include": ["reasoning.encrypted_content"], "reasoning": {"effort":"low"},
+        "text": {"format":{"type":"text"},"verbosity":"low"}
+    });
+    let messages = json!({
+        "model": model,
+        "messages": [
+            {"role":"user","content":"Read the fixture"},
+            {"role":"assistant","content":[{"type":"tool_use","id":"call_fixture","name":"read_file","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_fixture","content":"file missing","is_error":true}]},
+            {"role":"system","content":"Continue using the client tools when needed."}
+        ],
+        "tools": [{"name":"read_file","input_schema":{"type":"object"}}],
+        "tool_choice": {"type":"auto","disable_parallel_tool_use":true},
+        "max_tokens": 2048, "stream": true,
+        "context_management": {"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}
+    });
+    for (path, body, output, completion) in [
+        (
+            "/agent/codex/v1/responses",
+            responses,
+            "fixture contents",
+            "event: response.completed",
+        ),
+        (
+            "/agent/claude/v1/messages?beta=true",
+            messages,
+            "Tool execution failed:\nfile missing",
+            "event: message_stop",
+        ),
+    ] {
+        let reply = client
+            .post(format!("http://{}{path}", service.addr))
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+            .await?;
+        let status = reply.status();
+        let reply = reply.text().await?;
+        assert_eq!(status, 200, "{path}: {reply}");
+        assert!(reply.contains(completion), "{path}: {reply}");
+        let chat = received.try_recv()?;
+        let payload: Value = nextjson::from_slice(&chat).map_err(anyhow::Error::msg)?;
+        assert_eq!(payload["parallel_tool_calls"], json!(false));
+        assert_eq!(
+            payload["messages"][2],
+            json!({"role":"tool","tool_call_id":"call_fixture","content":output})
+        );
+        assert_eq!(payload["tools"][0]["function"]["name"], json!("read_file"));
+        assert!(payload.get("client_metadata").is_none());
+        assert!(payload.get("context_management").is_none());
+        assert!(WebPrompt::parse(&chat)?.stream());
+    }
+    service.stop().await;
+    upstream.abort();
+    Ok(())
 }
 
 async fn vendor(

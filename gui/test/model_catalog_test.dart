@@ -1,4 +1,5 @@
 import 'package:crabforge/collection_view.dart';
+import 'package:crabforge/integration_icon.dart';
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
 import 'package:crabforge/material_symbols.dart';
@@ -89,7 +90,16 @@ void main() {
                 {
                   'id': 'research',
                   'web_site': 'perplexity',
-                  'models': ['perplexity-web'],
+                  'models': [
+                    'perplexity-web',
+                    'gpt-6.2-sol',
+                    'nemotron-3.5-super-vl',
+                  ],
+                },
+                {
+                  'id': 'chatgpt-web',
+                  'web_site': 'chatgpt',
+                  'models': ['chatgpt-web'],
                 },
                 {
                   'id': 'offline',
@@ -131,6 +141,9 @@ void main() {
         ('openrouter/google/gemini-3.5-flash', 'gemini-color.svg'),
         ('openrouter/google/gemma-3-4b', 'gemma-color.svg'),
         ('research/perplexity-web', 'perplexity-color.svg'),
+        ('research/gpt-6.2-sol', 'openai.svg'),
+        ('research/nemotron-3.5-super-vl', 'nvidia-color.svg'),
+        ('chatgpt-web/chatgpt-web', 'openai.svg'),
         ('offline/Qwen3-4B-Q4_K_M', 'qwen-color.svg'),
       ]) {
         await tester.scrollUntilVisible(tile(id), 160, scrollable: scrollable);
@@ -139,6 +152,44 @@ void main() {
           findsOneWidget,
         );
       }
+    }
+  });
+
+  testWidgets('Provider and client entries display their bundled logos', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Row(
+          children: const [
+            IntegrationIcon.provider('chatgpt', web: true),
+            IntegrationIcon.provider('perplexity', web: true),
+            IntegrationIcon.client('opencode'),
+            IntegrationIcon.client('codex'),
+            IntegrationIcon.client('claude'),
+            IntegrationIcon.client('dsh'),
+            IntegrationIcon.client('workbuddy'),
+            IntegrationIcon.client('kirocrew'),
+            IntegrationIcon.client('trae-cn'),
+            IntegrationIcon.client('vscodium'),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final file in [
+      'openai.svg',
+      'perplexity-color.svg',
+      'opencode.svg',
+      'codex-color.svg',
+      'claudecode-color.svg',
+      'deepseek-color.svg',
+      'workbuddy-color.svg',
+      'kiro-color.svg',
+      'trae-color.svg',
+      'vscodium-color.svg',
+    ]) {
+      expect(artwork(file), findsOneWidget);
     }
   });
 }

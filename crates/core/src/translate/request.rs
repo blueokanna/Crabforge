@@ -151,6 +151,7 @@ pub fn convert_request(
             "stream",
             "tools",
             "tool_choice",
+            "parallel_tool_calls",
             "temperature",
             "top_p",
             "max_tokens",
@@ -175,6 +176,7 @@ pub fn convert_request(
             "metadata",
             "thinking",
             "output_config",
+            "context_management",
         ],
         Format::Responses => &[
             "model",
@@ -183,11 +185,16 @@ pub fn convert_request(
             "stream",
             "tools",
             "tool_choice",
+            "parallel_tool_calls",
             "temperature",
             "top_p",
             "max_output_tokens",
             "store",
             "reasoning",
+            "client_metadata",
+            "prompt_cache_key",
+            "include",
+            "text",
         ],
         Format::Gemini => &[
             "contents",
@@ -198,6 +205,31 @@ pub fn convert_request(
         ],
     };
     keys(&v, allowed)?;
+    if let Some(include) = v.get("include").filter(|include| !include.is_null()) {
+        ensure!(
+            include.as_array().is_some_and(|entries| entries
+                .iter()
+                .all(|entry| entry.as_str() == Some("reasoning.encrypted_content"))),
+            "cannot translate requested Responses extensions"
+        );
+    }
+    if let Some(options) = v.get("text").filter(|options| !options.is_null()) {
+        keys(options, &["format", "verbosity"])?;
+        let format = field(options, "format");
+        ensure!(
+            format.is_null() || format == &json!({"type":"text"}),
+            "structured output requires a native Responses endpoint"
+        );
+    }
+    if let Some(context) = v
+        .get("context_management")
+        .filter(|context| !context.is_null())
+    {
+        ensure!(
+            context == &json!({"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}),
+            "cannot translate Messages context edits"
+        );
+    }
     ensure!(
         matches!(field(&v, "store"), Value::Null | Value::Bool(false)),
         "translated requests only support store: false"
@@ -372,20 +404,47 @@ pub fn convert_request(
     if !defs.is_empty() {
         out.insert("tools".into(), write_tools(to, defs));
     }
-    if let Some(c) = v
+    let tool_choice = v
         .get(if from == Format::Gemini {
             "toolConfig"
         } else {
             "tool_choice"
         })
-        .filter(|v| !v.is_null())
-    {
+        .filter(|v| !v.is_null());
+    if let Some(c) = tool_choice {
         let key = if to == Format::Gemini {
             "toolConfig"
         } else {
             "tool_choice"
         };
         out.insert(key.into(), choice(from, to, c)?);
+    }
+    let parallel = match from {
+        Format::Chat | Format::Responses => field(&v, "parallel_tool_calls").as_bool(),
+        Format::Messages => tool_choice
+            .and_then(|c| field(c, "disable_parallel_tool_use").as_bool())
+            .map(|disabled| !disabled),
+        Format::Gemini => None,
+    };
+    if let Some(parallel) = parallel {
+        match to {
+            Format::Chat | Format::Responses => {
+                out.insert("parallel_tool_calls".into(), parallel.into());
+            }
+            Format::Messages if !parallel && out.contains_key("tools") => {
+                let mut choice = out
+                    .remove("tool_choice")
+                    .unwrap_or_else(|| json!({"type":"auto"}));
+                if field(&choice, "type").as_str() != Some("none") {
+                    choice
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("disable_parallel_tool_use".into(), true.into());
+                }
+                out.insert("tool_choice".into(), choice);
+            }
+            _ => (),
+        }
     }
     Ok(Converted {
         body: nextjson::to_vec(&out).map_err(anyhow::Error::msg)?,

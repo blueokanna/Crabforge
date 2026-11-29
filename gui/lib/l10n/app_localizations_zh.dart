@@ -73,6 +73,10 @@ class AppLocalizationsZh extends AppLocalizations {
       '在 DeepSeek Harness 打开「设置 → 模型 → 添加自定义供应商」。填入下方的供应商 ID、基础地址、协议和模型 ID，再粘贴 Crabforge 客户端密钥。';
 
   @override
+  String get workBuddySetupHelp =>
+      '在 WorkBuddy 打开「设置 → 模型 → 添加模型」，选择「自定义」。在高级设置中开启「自定义协议」，然后填写下方的完整接口地址、模型 ID 和 Crabforge 客户端密钥。运行智能体任务时开启工具调用。';
+
+  @override
   String get harnessGatewayHelp => '启动网关后即可复制客户端密钥。';
 
   @override

@@ -4,6 +4,8 @@
 
 Crabforge can route requests through a signed-in browser profile or an inference API with a plan key. Some subscriptions are accessed through the vendor’s own agent. That agent owns sign-in, model selection, and tool execution.
 
+For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher disables vendor-hosted search and namespaced tools when the selected route needs protocol translation.
+
 | Product | Account access and Crabforge setup |
 | --- | --- |
 | Perplexity Pro | Add **Perplexity Web** and sign in from its provider card. **Read models** refreshes the account’s selectable models and updates the running gateway. Copy the qualified ID from **Models**. |
@@ -15,7 +17,8 @@ Crabforge can route requests through a signed-in browser profile or an inference
 | GitHub Copilot | Sign in with GitHub for Copilot’s own models. `crabforge-cli agent copilot <model-id>` passes the Crabforge endpoint and key to Copilot CLI’s BYOK configuration. [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | Use `kiro-cli login` or Kiro’s ACP integration. Eligible paid plans can create a key for Kiro CLI headless runs. [Kiro authentication](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | Use the **xAI** preset with an xAI inference API key and models available to that key. Grok Build has its own account experience. [xAI developer docs](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
-| WorkBuddy | The app accepts plan API keys through its model-provider settings. For example, the same GLM Coding Plan key can be configured in Crabforge’s regional GLM Coding Plan preset. [WorkBuddy setup](https://docs.bigmodel.cn/cn/coding-plan/tool/workbuddy) |
+| WorkBuddy | In **Settings → Models → Add Model**, choose **Custom** and enable **Custom Protocol** in advanced settings. Use `http://127.0.0.1:3330/agent/workbuddy/v1/chat/completions`, the exact model ID, and the gateway key. Enable tool calling for agent tasks. For a subscription upstream, enter the plan key in its matching Crabforge preset, such as GLM Coding Plan. [WorkBuddy model setup](https://cloud.tencent.com/document/product/1831/134445) |
+| DeepSeek Harness | In **Settings → Models → Add a custom provider**, use `crabforge` as the provider ID, `http://127.0.0.1:3330/agent/dsh/v1` as the base URL, and `openai-completions` as the protocol. Enter the exact model ID and gateway key. |
 | Cursor | `agent login` authenticates the Cursor CLI to a Cursor account. Its Cursor API key is for Cursor workflows. [Cursor CLI authentication](https://cursor.com/docs/cli/reference/authentication) |
 | Huawei CodeArts | Use the CodeArts account workflow in CodeArts. For a Huawei Cloud ModelArts MaaS plan key, select **Huawei Cloud MaaS / Token Plan** in Crabforge. DevEco Code is a separate client supported by `crabforge-cli agent deveco <model-id>`. [CodeArts](https://codearts.huaweicloud.com/) · [ModelArts MaaS](https://www.huaweicloud.com/product/modelarts/studio.html) |
 | MiniMax | Choose **MiniMax / M Plan** or **MiniMax (China) / M Plan** and enter the regional plan key. If discovery is unavailable, enter a model ID from the plan’s documentation. [Global M Plan](https://platform.minimax.io/docs/m-plan/other-tools) · [China M Plan](https://platform.minimax.cn/docs/m-plan/other-tools) |
@@ -32,6 +35,8 @@ If you changed Crabforge’s listening port, use the saved port in the endpoint.
 
 Crabforge 可通过已登录的浏览器配置或使用套餐密钥的推理 API 转发请求。部分订阅通过供应商自己的智能体使用，由该智能体负责登录、模型选择和工具执行。
 
+运行智能体时，在「模型」页复制完整 ID，再到「快速客户端设置」选择客户端。OpenCode 等 Chat Completions 客户端使用 `/agent/<客户端>/v1`，Codex 使用 Responses，Claude Code 使用 Messages。工具由客户端执行。网页供应商支持文本和客户端函数工具，所选网页模型需要遵循工具调用指令。所选路由需要协议转换时，Codex 启动器会关闭供应商托管的搜索与命名空间工具。
+
 | 产品 | 账号接入与 Crabforge 配置 |
 | --- | --- |
 | Perplexity Pro | 添加「Perplexity 网页版」，通过供应商卡片登录。「读取模型」会刷新账号可选的模型并更新正在运行的网关。在「模型」页复制带供应商前缀的 ID。 |
@@ -43,7 +48,8 @@ Crabforge 可通过已登录的浏览器配置或使用套餐密钥的推理 API
 | GitHub Copilot | 用 GitHub 账号登录可使用 Copilot 自带的模型。`crabforge-cli agent copilot <模型ID>` 通过 Copilot CLI 的 BYOK 配置传入 Crabforge 地址和密钥。[Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | 使用 `kiro-cli login` 或 Kiro 的 ACP 集成。符合条件的付费套餐可以创建密钥，用于 Kiro CLI 的非交互运行。[Kiro 登录](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | 在「xAI」预设中使用 xAI 推理 API 密钥及该密钥可用的模型。Grok Build 有自己的账号使用方式。[xAI 开发者文档](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
-| WorkBuddy | 可在应用的模型供应商设置中填写套餐密钥。例如，GLM Coding Plan 密钥也可填入 Crabforge 对应地区的 GLM Coding Plan 预设。[WorkBuddy 配置](https://docs.bigmodel.cn/cn/coding-plan/tool/workbuddy) |
+| WorkBuddy | 在「设置 → 模型 → 添加模型」中选择「自定义」，并在高级设置中开启「自定义协议」。填写 `http://127.0.0.1:3330/agent/workbuddy/v1/chat/completions`、完整模型 ID 和网关密钥。运行智能体任务时开启工具调用。上游套餐密钥填入 Crabforge 的对应预设，例如 GLM Coding Plan。[WorkBuddy 模型配置](https://cloud.tencent.com/document/product/1831/134445) |
+| DeepSeek Harness | 在「设置 → 模型 → 添加自定义供应商」中填入供应商 ID `crabforge`、基础地址 `http://127.0.0.1:3330/agent/dsh/v1` 与协议 `openai-completions`，再输入完整模型 ID 和网关密钥。 |
 | Cursor | 用 `agent login` 登录 Cursor CLI。Cursor API 密钥用于 Cursor 工作流。[Cursor CLI 登录](https://cursor.com/docs/cli/reference/authentication) |
 | 华为云 CodeArts | 在 CodeArts 内使用其账号功能。华为云 ModelArts MaaS 套餐密钥可填入 Crabforge 的「Huawei Cloud MaaS / Token Plan」预设。DevEco Code 是另一款客户端，可通过 `crabforge-cli agent deveco <模型ID>` 连接。[CodeArts](https://codearts.huaweicloud.com/) · [ModelArts MaaS](https://www.huaweicloud.com/product/modelarts/studio.html) |
 | MiniMax | 选择「MiniMax / M Plan」或「MiniMax (China) / M Plan」，填入对应地区的套餐密钥。无法读取模型目录时，可按套餐文档手动填写模型 ID。[海外 M Plan](https://platform.minimax.io/docs/m-plan/other-tools) · [国内 M Plan](https://platform.minimax.cn/docs/m-plan/other-tools) |

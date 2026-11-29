@@ -86,6 +86,9 @@ class IntegrationIcon extends StatelessWidget {
     'jcode': 'jcode.svg',
     'kigi': 'kigi.svg',
     'kimi': 'kimi.svg',
+    'kiro': 'kiro-color.svg',
+    'kiro-crew': 'kiro-color.svg',
+    'kirocrew': 'kiro-color.svg',
     'kun': 'kun.png',
     'liveagent': 'liveagent-color.svg',
     'lody': 'lody.png',
@@ -120,10 +123,13 @@ class IntegrationIcon extends StatelessWidget {
     'snow': 'snow.png',
     'stepcode': 'stepfun-color.svg',
     't3code': 't3code.svg',
+    'trae': 'trae-color.svg',
+    'trae-cn': 'trae-color.svg',
     'tuanjie-cowork': 'tuanjie-cowork-color.svg',
     'vibe': 'mistral-color.svg',
     'vscode': 'vscode.svg',
     'vscode-insiders': 'vscode.svg',
+    'vscodium': 'vscodium-color.svg',
     'workbuddy': 'workbuddy-color.svg',
     'workbuddy-ai': 'workbuddy-color.svg',
     'zcode': 'zcode.png',
@@ -142,6 +148,7 @@ class IntegrationIcon extends StatelessWidget {
     'bailian': 'bailian-color.svg',
     'bedrock': 'bedrock-color.svg',
     'chatglm': 'chatglm.png',
+    'chatgpt': 'openai.svg',
     'cherryin': 'cherryin-color.svg',
     'clinepass': 'cline.svg',
     'commandcode': 'commandcode.svg',
@@ -192,9 +199,6 @@ class IntegrationIcon extends StatelessWidget {
     'qwenpaw.svg',
   };
 
-  // Match the family at the start of the upstream model name, after an
-  // optional repository namespace or Bedrock region. Version numbers may
-  // immediately follow the family (Qwen3, GLM4, Llama3).
   static final _modelFamily = RegExp(
     r'^(?:global\.|us\.|eu\.|apac\.|jp\.|au\.)?'
     r'(o[134](?=$|[-_.:\s])|[a-z]+)(?=$|[0-9_.:\s-])',
@@ -218,6 +222,7 @@ class IntegrationIcon extends StatelessWidget {
       'longcat' => 'longcat.svg',
       'mimo' => 'xiaomimimo.svg',
       'minimax' => 'minimax-color.svg',
+      'nemotron' || 'nvidia' => 'nvidia-color.svg',
       'mistral' ||
       'mixtral' ||
       'codestral' ||
@@ -232,7 +237,10 @@ class IntegrationIcon extends StatelessWidget {
 
   String? get _artwork {
     if (_client) return _clients[id.trim().toLowerCase().replaceAll(' ', '-')];
-    if (model case final name? when !web) return _modelArtwork(name);
+    if (model case final name?) {
+      final artwork = _modelArtwork(name);
+      if (artwork != null || !web) return artwork;
+    }
     if (remote || offline) return null;
     final provider = id.toLowerCase();
     if (provider == 'google-vertex') return 'vertexai-color.svg';
@@ -242,11 +250,10 @@ class IntegrationIcon extends StatelessWidget {
   Widget _fallback() {
     if (_client) {
       return Icon(switch (id) {
-        'ante' || 'kirocrew' => CrabforgeSymbols.groupWork,
+        'ante' => CrabforgeSymbols.groupWork,
         'muse' || 'pencil' || 'openpencil' => CrabforgeSymbols.editSquare,
         'newmax' => CrabforgeSymbols.bolt,
         'paseo' => CrabforgeSymbols.altRoute,
-        'vscodium' => CrabforgeSymbols.code,
         _ => CrabforgeSymbols.terminal,
       }, size: size);
     }

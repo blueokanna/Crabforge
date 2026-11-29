@@ -159,6 +159,7 @@ impl Agent {
         let mut session_guard = None;
         let nanobot_config;
         let opencode_config;
+        let mut codex_catalog;
         let mut crush_server = None;
         match self {
             Self::Opencode | Self::Deveco | Self::Mimocode => {
@@ -240,6 +241,47 @@ impl Agent {
                     "-c",
                     &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
                 ]);
+                if !native_protocols(&cfg, &groups)?
+                    .get(model)
+                    .is_some_and(|protocols| protocols.responds_natively())
+                {
+                    // Known model names can otherwise enable Responses Lite and
+                    // hosted tools from Codex's bundled catalog.
+                    codex_catalog = tempfile::NamedTempFile::new()?;
+                    let catalog = json!({"models":[{
+                        "slug":model,
+                        "display_name":model,
+                        "supported_reasoning_levels":[],
+                        "shell_type":"unified_exec",
+                        "visibility":"list",
+                        "supported_in_api":true,
+                        "priority":1,
+                        "base_instructions":"You are a coding assistant. Use the available tools when needed to complete the user's task.",
+                        "default_reasoning_summary":"none",
+                        "support_verbosity":false,
+                        "truncation_policy":{"mode":"bytes","limit":10000},
+                        "experimental_supported_tools":[],
+                        "use_responses_lite":false,
+                    }]});
+                    codex_catalog
+                        .write_all(&nextjson::to_vec(&catalog).map_err(anyhow::Error::msg)?)?;
+                    let path = codex_catalog
+                        .path()
+                        .to_str()
+                        .context("Codex model catalog path is not UTF-8")?;
+                    command.args([
+                        "-c",
+                        &format!("model_catalog_json={}", json!(path)),
+                        "-c",
+                        "model_reasoning_summary=\"none\"",
+                        "-c",
+                        "web_search=\"disabled\"",
+                        "-c",
+                        "features.tool_search=false",
+                        "-c",
+                        "features.multi_agent=false",
+                    ]);
+                }
             }
             Self::Copilot => {
                 command

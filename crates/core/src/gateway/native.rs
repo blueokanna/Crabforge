@@ -153,6 +153,10 @@ impl NativeProtocols {
         self.pi_api()
     }
 
+    pub fn responds_natively(self) -> bool {
+        self.responses
+    }
+
     pub(super) fn decision_classifier(self) -> bool {
         self.decision_classifier
     }
