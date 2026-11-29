@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "crabforge-core",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -744,7 +744,6 @@ dependencies = [
  "saphyr-parser",
  "semver",
  "sha2",
- "simoom-http1",
  "subtle",
  "tar",
  "tempfile",
@@ -761,14 +760,14 @@ dependencies = [
 
 [[package]]
 name = "crabforge-runner"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "crabforge-test-support"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -786,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-verify"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3579,19 +3578,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "simoom-http1"
-version = "0.2.0"
-dependencies = [
- "simoom-sys",
-]
-
-[[package]]
-name = "simoom-sys"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0b8f83bc658021d49bb26795f3a6baeee08e3a85bd025169d2b6628948465e5"
 
 [[package]]
 name = "siphasher"

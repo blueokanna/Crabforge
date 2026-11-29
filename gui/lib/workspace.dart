@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
+import 'workspace_motion.dart';
 
 PopupMenuItem<T> workspaceMenuChoice<T>({
   required T value,
@@ -145,7 +146,7 @@ class WorkspaceHeader extends StatelessWidget {
   }
 }
 
-class WorkspacePageTransition extends StatelessWidget {
+class WorkspacePageTransition extends StatefulWidget {
   const WorkspacePageTransition({
     super.key,
     required this.page,
@@ -156,32 +157,88 @@ class WorkspacePageTransition extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    return ClipRect(
-      child: AnimatedSwitcher(
-        duration: reducedMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 200),
-        switchInCurve: Curves.easeOutCubic,
-        layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
-        transitionBuilder: (child, animation) => FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: Tween(
-              begin: const Offset(0, 0.018),
-              end: Offset.zero,
-            ).animate(animation),
-            child: child,
-          ),
-        ),
-        child: KeyedSubtree(
-          key: ValueKey(page),
-          child: RepaintBoundary(child: child),
+  State<WorkspacePageTransition> createState() =>
+      _WorkspacePageTransitionState();
+}
+
+class _WorkspacePageTransitionState extends State<WorkspacePageTransition> {
+  final _progress = ValueNotifier(1.0);
+  MotionClock? _clock;
+  Duration? _start;
+  bool _enabled = false;
+  double _offset = 12;
+  double _opacity = .88;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final clock = WorkspaceMotion.of(context);
+    _enabled = WorkspaceMotion.enabled(context);
+    if (!_enabled || clock != _clock) _finish();
+    _clock = clock;
+  }
+
+  @override
+  void didUpdateWidget(WorkspacePageTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_enabled || oldWidget.page == widget.page) return;
+    final clock = _clock!;
+    if (_start == null) {
+      clock.addListener(_tick);
+      _offset = widget.page > oldWidget.page ? 12 : -12;
+      _opacity = .88;
+    } else {
+      _offset = _translation(_progress.value);
+      _opacity = _fade(_progress.value);
+    }
+    _start = clock.time;
+    _progress.value = 0;
+  }
+
+  double _translation(double progress) =>
+      _offset * (1 - WorkspaceMotion.spatial.transform(progress));
+
+  double _fade(double progress) =>
+      _opacity + (1 - _opacity) * WorkspaceMotion.effects.transform(progress);
+
+  void _tick() {
+    final elapsed = _clock!.time - _start!;
+    final value =
+        elapsed.inMicroseconds / WorkspaceMotion.pageDuration.inMicroseconds;
+    if (value >= 1) {
+      _finish();
+    } else {
+      _progress.value = value;
+    }
+  }
+
+  void _finish() {
+    if (_start != null) _clock?.removeListener(_tick);
+    _start = null;
+    _progress.value = 1;
+  }
+
+  @override
+  void dispose() {
+    if (_start != null) _clock?.removeListener(_tick);
+    _progress.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: ValueListenableBuilder<double>(
+      valueListenable: _progress,
+      child: RepaintBoundary(key: ValueKey(widget.page), child: widget.child),
+      builder: (context, progress, child) => Opacity(
+        opacity: _fade(progress),
+        child: Transform.translate(
+          offset: Offset(0, _translation(progress)),
+          child: child,
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class WorkspaceStatus extends StatelessWidget {

@@ -33,9 +33,13 @@ import 'src/rust/api.dart' as api;
 import 'src/rust/frb_generated.dart';
 import 'subscription_usage.dart';
 import 'workspace.dart';
+import 'workspace_motion.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  final images = PaintingBinding.instance.imageCache;
+  images.maximumSize = 160;
+  images.maximumSizeBytes = 16 * 1024 * 1024;
   runApp(const CrabforgeApp());
 }
 
@@ -173,10 +177,12 @@ class _CrabforgeAppState extends State<CrabforgeApp> {
     debugShowCheckedModeBanner: false,
     title: 'Crabforge',
     scaffoldMessengerKey: messenger,
-    builder: (context, child) => CollectionLayout(
-      grid: grid,
-      toggle: writingLayout ? null : toggleLayout,
-      child: child!,
+    builder: (context, child) => WorkspaceMotion(
+      child: CollectionLayout(
+        grid: grid,
+        toggle: writingLayout ? null : toggleLayout,
+        child: child!,
+      ),
     ),
     theme: lightTheme,
     darkTheme: darkTheme,
@@ -226,6 +232,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   int page = 0;
   String? snapshot, error;
   JsonMap settings = {}, status = {};
+  List<RouteAttempt> routeAttempts = const [];
+  Set<int> routeArrivals = const {};
   String? statusSnapshot;
   List<JsonMap> presets = [];
   List<(String, String)> agents = [];
@@ -461,8 +469,27 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   void applyStatus(String value) {
+    final trackArrivals = statusSnapshot != null && page == 1;
     statusSnapshot = value;
     status = jsonDecode(value) as JsonMap;
+    final previous = {for (final attempt in routeAttempts) attempt.id: attempt};
+    routeAttempts = [
+      for (final key in ['pending', 'attempts'])
+        for (final row in (status.remove(key) as List? ?? []).cast<JsonMap>())
+          if (previous[row['id']] case final attempt?
+              when attempt.status == row['status'] &&
+                  attempt.elapsed == (row['elapsed_ms'] ?? 0) &&
+                  attempt.reason == (row['reason'] ?? ''))
+            attempt
+          else
+            RouteAttempt(row),
+    ];
+    routeArrivals = {
+      if (trackArrivals)
+        for (final attempt in routeAttempts)
+          if (!attempt.pending && (previous[attempt.id]?.pending ?? true))
+            attempt.id,
+    };
   }
 
   Future<void> copy(String s, String message) async {
@@ -496,7 +523,10 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   void navigate(int index) {
     if (index == page) return;
-    setState(() => page = index);
+    setState(() {
+      page = index;
+      routeArrivals = const {};
+    });
     schedule();
     if (running) refresh();
   }
@@ -1626,13 +1656,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final routeProviders = {
       for (final provider in providers) provider['id'] as String: provider,
     };
-    final all = [
-      for (final key in ['pending', 'attempts'])
-        for (final attempt in (status[key] as List? ?? []).cast<JsonMap>())
-          RouteAttempt(attempt),
-    ];
+    final all = routeAttempts;
     final query = routeSearch.text.trim().toLowerCase();
-    final visible = all.where((attempt) => attempt.matches(query)).toList();
+    final visible = query.isEmpty
+        ? all
+        : all.where((attempt) => attempt.matches(query)).toList();
     final selected = visible
         .where((attempt) => attempt.id == selectedAttempt)
         .firstOrNull;
@@ -1680,6 +1708,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               const SizedBox(height: 18),
               RouteActivity(
                 attempts: map,
+                arrivals: routeArrivals,
                 clients: Map.fromEntries(
                   agents.map((agent) => MapEntry(agent.$1, agent.$2)),
                 ),

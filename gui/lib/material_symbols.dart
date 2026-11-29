@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 /// Google Material Symbols Rounded, upstream revision 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7.
+/// Regenerate the subset described in assets/fonts/manifest.json when adding code points.
 abstract final class CrabforgeSymbols {
   static const _family = 'Material Symbols Rounded';
   static const _package = 'crabforge_assets';

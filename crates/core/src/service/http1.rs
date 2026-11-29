@@ -1,118 +1,24 @@
-use crate::gateway::{self, BODY_LIMIT, Gateway};
-use anyhow::{Context, Result, ensure};
+use crate::gateway::{self, Gateway};
+use anyhow::Result;
 use axum_core::response::{IntoResponse, Response};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::Bytes;
 use courierust::{
     courierust_h1::{encode_chunk, write_response_head},
     courierust_http as wire,
 };
 use futures_util::StreamExt;
-use http::{HeaderName, HeaderValue, Method, Request, StatusCode, Version, header};
+use http::{HeaderValue, Method, StatusCode, Version, header};
 use http_body::Body as _;
-use simoom_http1::{
-    BodyDecoder, BodyEvent, EMPTY_HEADER, Framing, Limits, RequestParser, Status, write::http_date,
-};
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
+use time::{OffsetDateTime, macros::format_description};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
     time::timeout,
 };
 
-const HEAD_LIMIT: usize = 32 * 1024;
-
-struct Head {
-    request: Request<()>,
-    framing: Framing,
-    keep_alive: bool,
-    expect_continue: bool,
-}
-
-struct Input {
-    chunks: mpsc::Receiver<Bytes>,
-    buffer: BytesMut,
-}
-
-impl Input {
-    async fn more(&mut self) -> Result<()> {
-        let chunk = self.chunks.recv().await.context("client disconnected")?;
-        self.buffer.extend_from_slice(&chunk);
-        Ok(())
-    }
-
-    async fn head(&mut self) -> Result<Head> {
-        let mut parser = RequestParser::new();
-        let limits = Limits {
-            max_head: HEAD_LIMIT,
-            max_header_line: HEAD_LIMIT,
-            max_request_line: HEAD_LIMIT,
-            // The gateway authenticates first and checks the body limit when it reads.
-            max_body: u64::MAX,
-            ..Default::default()
-        };
-        loop {
-            let mut headers = [EMPTY_HEADER; 100];
-            if let Status::Complete(head) = parser.parse(&self.buffer, &mut headers, &limits)? {
-                let version = match head.version {
-                    simoom_http1::Version::Http11 => Version::HTTP_11,
-                    simoom_http1::Version::Http10 => Version::HTTP_10,
-                };
-                let mut builder = Request::builder()
-                    .method(head.method)
-                    .uri(head.target)
-                    .version(version);
-                for h in head.headers {
-                    builder = builder.header(
-                        HeaderName::from_bytes(h.name)?,
-                        HeaderValue::from_bytes(h.value)?,
-                    );
-                }
-                let request = Head {
-                    request: builder.body(())?,
-                    framing: head.framing,
-                    keep_alive: head.keep_alive,
-                    expect_continue: head.expect_continue,
-                };
-                self.buffer.advance(head.head_len);
-                return Ok(request);
-            }
-            self.more().await?;
-        }
-    }
-
-    async fn body(
-        &mut self,
-        framing: Framing,
-        decoder: &mut BodyDecoder,
-        expect: bool,
-        write: &mut (impl AsyncWrite + Unpin),
-    ) -> Result<Bytes> {
-        ensure!(
-            !matches!(framing,Framing::Length(n) if n > BODY_LIMIT as u64),
-            "request body too large"
-        );
-        if expect && !decoder.is_done() && self.buffer.is_empty() {
-            write.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
-            write.flush().await?;
-        }
-        let mut body = BytesMut::new();
-        while !decoder.is_done() {
-            let (used, event) = decoder.decode(&self.buffer)?;
-            if let BodyEvent::Data(data) = event {
-                body.extend_from_slice(data);
-            }
-            let need_more = matches!(event, BodyEvent::NeedMore);
-            self.buffer.advance(used);
-            if need_more {
-                self.more().await?;
-            }
-        }
-        Ok(body.freeze())
-    }
-}
+mod request;
+use request::Input;
 
 pub(super) async fn serve(
     io: impl AsyncRead + AsyncWrite + Unpin,
@@ -120,12 +26,7 @@ pub(super) async fn serve(
 ) -> Result<()> {
     let (mut read, mut write) = tokio::io::split(io);
     let (tx, chunks) = mpsc::channel(1);
-    let mut input = Input {
-        chunks,
-        buffer: BytesMut::new(),
-    };
-    // Reading continues during inference so closing the client cancels a pending
-    // response. A pipelined client can queue at most one extra chunk here.
+    let mut input = Input::new(chunks);
     let receive = async move {
         let mut buffer = [0; 8192];
         loop {
@@ -149,18 +50,12 @@ async fn exchanges(
     loop {
         let head = timeout(Duration::from_secs(15), input.head()).await;
         // A pooled connection has no request to answer while its buffer is empty.
-        if head.is_err() && input.buffer.is_empty() {
+        if head.is_err() && input.is_empty() {
             break;
         }
         let parsed = head
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)
-            .and_then(|result| {
-                result.map_err(|err| {
-                    err.downcast_ref::<simoom_http1::Error>()
-                        .and_then(|e| StatusCode::from_u16(e.status()).ok())
-                        .unwrap_or(StatusCode::BAD_REQUEST)
-                })
-            });
+            .and_then(|result| result);
         let head = match parsed {
             Ok(head) => head,
             Err(status) => {
@@ -170,23 +65,19 @@ async fn exchanges(
         };
         let version = head.request.version();
         let headers_only = head.request.method() == Method::HEAD;
-        let mut decoder = BodyDecoder::new(
-            head.framing,
-            &Limits {
-                max_body: BODY_LIMIT as u64,
-                ..Default::default()
-            },
-        );
-        let request = head
-            .request
-            .map(|()| input.body(head.framing, &mut decoder, head.expect_continue, out));
+        let mut body_complete = head.framing.is_empty();
+        let request = head.request.map(|()| async {
+            let body = input.body(head.framing, head.expect_continue, out).await?;
+            body_complete = true;
+            Ok(body)
+        });
         let response = gateway::dispatch(app, request).await;
         if !respond(
             out,
             response,
             version,
             headers_only,
-            head.keep_alive && decoder.is_done(),
+            head.keep_alive && body_complete,
         )
         .await?
         {
@@ -231,10 +122,12 @@ async fn respond(
     } else if version == Version::HTTP_10 {
         headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
     }
-    let date = http_date(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
-    headers
-        .entry(header::DATE)
-        .or_insert(HeaderValue::from_bytes(&date)?);
+    if let http::header::Entry::Vacant(entry) = headers.entry(header::DATE) {
+        let date = OffsetDateTime::now_utc().format(format_description!(
+            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+        ))?;
+        entry.insert(HeaderValue::from_str(&date)?);
+    }
     let mut wire_headers = wire::HeaderMap::new();
     for (name, value) in &headers {
         wire_headers.append(

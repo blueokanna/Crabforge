@@ -108,7 +108,6 @@ jobs:
           esac
           cp target/release/crabforge-cli README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES "$stage/"
           cp -r licenses "$stage/"
-          cp crates/vendor/simoom-http1/LICENSE "$stage/licenses/simoom-http1-APACHE.txt"
           cd "$RUNNER_TEMP/artifacts"
           archive="crabforge-${RELEASE_VERSION#v}-$ASSET.tar.gz"
           tar -czf "$archive" -C "$RUNNER_TEMP" crabforge

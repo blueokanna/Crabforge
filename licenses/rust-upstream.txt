@@ -5,12 +5,9 @@ Source links identify the Cargo package publication commits.
 Packages
 nextjson-0.1.5
 nextjson-derive-0.1.5
-simoom-http1-0.2.0
-simoom-sys-0.2.0
 yamux-0.14.1
 
 Sources
-https://github.com/Cameleering/simoom/blob/fc1cd2c4e83848f72d137a6a35cb262e01bfa09e/LICENSE
 https://github.com/blueokanna/NextJson/blob/bab54c7141f6b7069bcffbf71f5460a186f84dba/LICENSE
 https://github.com/paritytech/yamux/blob/cc3d0e89f615ef4f329f7a246c95a8ff1e8cc12d/LICENSE-APACHE
 

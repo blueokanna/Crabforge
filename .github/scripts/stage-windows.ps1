@@ -54,8 +54,6 @@ try {
         }
     }
     Copy-Item -LiteralPath 'licenses/rust-upstream.txt' -Destination (Split-Path -Parent $licenses)
-    Copy-Item -LiteralPath 'crates/vendor/simoom-http1/LICENSE' `
-        -Destination (Join-Path (Split-Path -Parent $licenses) 'simoom-http1-APACHE.txt')
 
     $catalogs = foreach ($name in 'carbforge-cli.exe', 'crabforge-cli.exe') {
         & (Join-Path $Destination $name) catalog | Out-String

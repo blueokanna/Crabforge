@@ -15,9 +15,9 @@ rustls-pki-types = "1"
 tokio = { workspace = true, features = ["process"] }
 courierust.workspace = true
 nextjson.workspace = true
-recurse-x = { version = "=0.2.6", default-features = false }
-rustbinary = { version = "=0.1.10", default-features = false }
-libp2p = { version = "=0.57.1", features = [
+recurse-x = { version = "0.2.6", default-features = false }
+rustbinary = { version = "0.1.10", default-features = false }
+libp2p = { version = "0.57.1", features = [
     "ed25519",
     "tokio",
     "quic",
@@ -34,7 +34,6 @@ axum-core = "0.5"
 bytes = "1"
 http = "1"
 http-body = "1"
-simoom-http1 = { version = "0.2.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 no-proxy = { version = "0.3.7", default-features = false }
 multer = "3.1"

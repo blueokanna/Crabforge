@@ -270,6 +270,7 @@ class IntegrationIcon extends StatelessWidget {
         package: 'crabforge_assets',
         width: size,
         height: size,
+        cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
         excludeFromSemantics: true,
         errorBuilder: (_, _, _) => _fallback(),
       );
