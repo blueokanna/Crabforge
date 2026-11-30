@@ -1,4 +1,4 @@
-//! Read-only quota windows reported by configured API-key providers.
+//! Read-only quota windows reported by configured providers and accounts.
 
 use crate::{config, opencode::Console, upstream::ForwardClient};
 use anyhow::{Context, Result, ensure};
@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::Zeroizing;
 
+mod codex;
 mod plans;
 
 const MAX_REPLY: usize = 1024 * 1024;
@@ -131,6 +132,10 @@ pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
         .iter()
         .find(|p| p.id == id)
         .context("provider not found")?;
+    if codex::available(provider) {
+        let response = crate::codex_subscription::rate_limits(dir).await?;
+        return codex::report(id, &response);
+    }
     source(provider).context("provider has no supported subscription usage endpoint")?;
     ensure!(
         !provider.key_env.is_empty(),
@@ -198,7 +203,10 @@ pub(crate) async fn report(
 pub fn available(cfg: &config::Config) -> Vec<&str> {
     cfg.providers
         .iter()
-        .filter(|provider| !provider.key_env.is_empty() && source(provider).is_some())
+        .filter(|provider| {
+            codex::available(provider)
+                || (!provider.key_env.is_empty() && source(provider).is_some())
+        })
         .map(|provider| provider.id.as_str())
         .collect()
 }

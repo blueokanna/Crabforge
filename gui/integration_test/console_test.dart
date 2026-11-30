@@ -182,17 +182,19 @@ void main() {
         ],
       }),
     );
-    Future<void> tapText(String text) async {
+    Future<void> tapText(String text, {bool settle = true}) async {
       final matches = find.text(text);
       await waitFor(matches);
       final finder = matches.last;
       await tester.ensureVisible(finder);
       await tester.tap(finder);
-      await tester.pumpAndSettle(
-        const Duration(milliseconds: 100),
-        EnginePhase.sendSemanticsUpdate,
-        const Duration(seconds: 10),
-      );
+      if (settle) {
+        await tester.pumpAndSettle(
+          const Duration(milliseconds: 100),
+          EnginePhase.sendSemanticsUpdate,
+          const Duration(seconds: 10),
+        );
+      }
     }
 
     Future<void> openPage(String label) async {
@@ -305,8 +307,8 @@ void main() {
     await tester.enterText(region, 'us-central1');
     await tapText(zh.readModels);
     await waitFor(find.text(zh.modelsRead(3)));
-    await tapText(zh.save);
-    await waitFor(find.text('vertex-fixture'));
+    await tapText(zh.save, settle: false);
+    await waitFor(find.text('vertex-fixture').hitTestable());
     final vertex = jsonDecode(settings.readAsStringSync())['providers'][1];
     expect(vertex['endpoints']['vertex']['location'], 'us-central1');
     expect(vertex['models'], contains('gemini-2.5-flash-lite'));

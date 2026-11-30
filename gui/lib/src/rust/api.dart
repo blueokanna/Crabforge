@@ -846,6 +846,16 @@ Future<String> providerSubscriptionUsage({required String id}) =>
 
 Future<String> gatewayKey() => RustLib.instance.api.crateApiGatewayKey();
 
+Future<String> configureGatewayClient({
+  required String client,
+  String? model,
+  String? file,
+}) => RustLib.instance.api.crateApiConfigureGatewayClient(
+  client: client,
+  model: model,
+  file: file,
+);
+
 Future<void> visitWeb({required String site}) =>
     RustLib.instance.api.crateApiVisitWeb(site: site);
 

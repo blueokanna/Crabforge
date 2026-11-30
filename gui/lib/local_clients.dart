@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -72,6 +73,7 @@ const localClients = [
 typedef ClientLocation = ({String? executable, bool profile});
 
 const _nativeCliClients = {'codex', 'agy', 'claude'};
+const _nativeSetupClients = {'opencode', 'codex', 'claude', 'dsh'};
 
 Future<Map<String, ClientLocation>> detectLocalClients() async {
   final env = Platform.environment;
@@ -106,6 +108,8 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
             }];
         final profiles = [
           if (profilePath != null && profilePath.isNotEmpty) profilePath,
+          if (client.id == 'opencode' && env['XDG_CONFIG_HOME'] != null)
+            '${env['XDG_CONFIG_HOME']}/opencode',
           if (home != null) '$home/${client.profile}',
           if (home != null && client.id == 'agy') ...[
             '$home/.gemini/antigravity',
@@ -208,7 +212,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
       ? "'${value.replaceAll("'", "''")}'"
       : "'${value.replaceAll("'", "'\\''")}'";
 
-  String _command(String executable, String client, String model) {
+  String _gatewayCommand() {
     final suffix = Platform.isWindows ? '.exe' : '';
     final bin = File(Platform.resolvedExecutable).parent;
     final bundled =
@@ -223,7 +227,11 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     final dataDir = directoryOverride == null
         ? ''
         : ' --data-dir ${_quote(directoryOverride)}';
-    final command = '$launcher$dataDir agent $client ${_quote(model)}';
+    return '$launcher$dataDir';
+  }
+
+  String _command(String executable, String client, String model) {
+    final command = '${_gatewayCommand()} agent $client ${_quote(model)}';
     if (_nativeCliClients.contains(client) || client == 'antigravity') {
       return command;
     }
@@ -298,6 +306,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                       (client) =>
                           client.preset != null ||
                           client.id == 'workbuddy' ||
+                          client.id == 'opencode' ||
                           found[client.id]?.executable != null ||
                           found[client.id]?.profile == true,
                     ))
@@ -361,6 +370,19 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                       label: Text(
                                         strings.configureProvider(name),
                                       ),
+                                    ),
+                                  if (widget.fixedPort &&
+                                      model != null &&
+                                      _nativeSetupClients.contains(client.id))
+                                    TextButton.icon(
+                                      onPressed: () => _nativeSetup(
+                                        client.id,
+                                        client.name,
+                                        model,
+                                        found[client.id]?.executable,
+                                      ),
+                                      icon: const Icon(CrabforgeSymbols.link),
+                                      label: Text(strings.configureClient),
                                     ),
                                   if (widget.fixedPort &&
                                       model != null &&
@@ -440,6 +462,162 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     }
   }
 
+  Future<void> _nativeSetup(
+    String client,
+    String name,
+    String model,
+    String? executable,
+  ) async {
+    var saving = false;
+    String? installedPath;
+    String? message;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) {
+          final strings = context.strings;
+          Future<void> configure({required bool chooseFile}) async {
+            update(() {
+              saving = true;
+              message = null;
+            });
+            try {
+              final file = chooseFile ? await openFile() : null;
+              if (chooseFile && file == null) return;
+              final path = await api.configureGatewayClient(
+                client: client,
+                model: client == 'codex' ? model : null,
+                file: file?.path,
+              );
+              if (context.mounted) update(() => installedPath = path);
+            } catch (error) {
+              if (context.mounted) update(() => message = backendError(error));
+            } finally {
+              if (context.mounted) update(() => saving = false);
+            }
+          }
+
+          final path = installedPath;
+          final filename = path?.split(RegExp(r'[/\\]')).last;
+          final harnessDesktop = client == 'dsh' && filename == 'settings.yaml';
+          final variable = switch (client) {
+            'claude' => 'ANTHROPIC_AUTH_TOKEN',
+            'dsh' when harnessDesktop => 'CRABFORGE_API_KEY',
+            _ => 'CRABFORGE_GATEWAY_KEY',
+          };
+          final keyCommand = '${_gatewayCommand()} key';
+          final credentials = Platform.isWindows
+              ? '\$env:$variable = ($keyCommand).Trim()'
+              : 'export $variable="\$($keyCommand)"';
+          final shellCommand = switch ((client, filename)) {
+            ('codex', final String filename) =>
+              '$credentials\ncodex -p '
+                  '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',
+            ('claude', final String _) =>
+              '$credentials\nclaude --settings ${_quote(path!)} '
+                  '--model ${_quote(model)}',
+            ('dsh', 'settings.yaml') when executable != null =>
+              '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
+            _ => credentials,
+          };
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              title: Text(name),
+              scrollable: true,
+              content: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      path == null
+                          ? strings.configureClientHelp
+                          : switch (client) {
+                              'opencode' => strings.openCodeConfigured,
+                              'dsh' => strings.harnessConfigured,
+                              _ => strings.shellClientConfigured,
+                            },
+                    ),
+                    if (path != null) ...[
+                      const SizedBox(height: 12),
+                      SelectableText(path),
+                      const SizedBox(height: 8),
+                      if (client == 'opencode' || client == 'dsh')
+                        OutlinedButton.icon(
+                          onPressed: () => _copyGatewayKey(context),
+                          icon: const Icon(CrabforgeSymbols.contentCopy),
+                          label: Text(strings.copyKey),
+                        ),
+                      if (client != 'opencode' &&
+                          (client != 'dsh' ||
+                              harnessDesktop && executable != null))
+                        OutlinedButton.icon(
+                          onPressed: () => _copy(
+                            context,
+                            shellCommand,
+                            strings.clientCommandCopied,
+                          ),
+                          icon: const Icon(CrabforgeSymbols.contentCopy),
+                          label: Text(strings.copyLaunchCommand),
+                        ),
+                    ],
+                    if (message != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        message!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                    if (saving) const LinearProgressIndicator(),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(dialogContext),
+                  child: Text(
+                    MaterialLocalizations.of(context).closeButtonLabel,
+                  ),
+                ),
+                if (path == null) ...[
+                  TextButton(
+                    onPressed: saving
+                        ? null
+                        : () => configure(chooseFile: true),
+                    child: Text(strings.chooseClientConfig),
+                  ),
+                  FilledButton(
+                    onPressed: saving
+                        ? null
+                        : () => configure(chooseFile: false),
+                    child: Text(strings.configureClient),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _copyGatewayKey(BuildContext context) async {
+    try {
+      final key = await api.gatewayKey();
+      if (context.mounted) await _copy(context, key, context.strings.keyCopied);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(backendError(error))));
+      }
+    }
+  }
+
   Future<void> _connectionSettings(
     BuildContext context,
     String agent,
@@ -466,14 +644,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: widget.running
-                ? () async {
-                    final key = await api.gatewayKey();
-                    if (context.mounted) {
-                      await _copy(context, key, context.strings.keyCopied);
-                    }
-                  }
-                : null,
+            onPressed: widget.running ? () => _copyGatewayKey(context) : null,
             icon: const Icon(CrabforgeSymbols.contentCopy),
             label: Text(context.strings.copyKey),
           ),

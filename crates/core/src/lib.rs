@@ -39,6 +39,7 @@ pub mod antigravity_subscription;
 mod bedrock;
 pub mod catalog;
 pub mod claude_plugins;
+pub mod client_setup;
 pub mod codex_subscription;
 pub mod config;
 pub mod environment;

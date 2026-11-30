@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use crabforge_core::agents::{DesktopClient, omp_catalog, omp_profiles, pi_model};
+use crabforge_core::client_setup::{
+    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_model, gateway_root,
+    opencode_provider,
+};
 use crabforge_core::config;
 use crabforge_core::gateway::{NativeProtocols, native_protocols};
 use nextjson::{Map, Value, json};
@@ -143,13 +147,7 @@ impl Agent {
         } else {
             binary
         };
-        let mut address = cfg.listen;
-        address.set_ip(match address.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
-            std::net::IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
-            ip => ip,
-        });
-        let root = format!("http://{address}/agent/{agent_id}");
+        let root = gateway_root(cfg.listen, agent_id);
         let mut command = self.command(binary)?;
         let mut args = args.into_iter();
         let mut session_guard = None;
@@ -160,10 +158,6 @@ impl Agent {
         let mut crush_server = None;
         match self {
             Self::Opencode | Self::Deveco | Self::Mimocode => {
-                let models = ids
-                    .into_iter()
-                    .map(|id| (id.clone(), json!({"name":id})))
-                    .collect::<Map>();
                 let selected = format!("crabforge/{model}");
                 let (variable, profile) = if matches!(self, Self::Opencode) {
                     command.arg("--standalone");
@@ -171,14 +165,14 @@ impl Agent {
                         "OPENCODE_CONFIG",
                         json!({
                         "model":selected, "agents":{"title":{"model":selected}},
-                        "providers":{"crabforge":{
-                            "name":"Crabforge", "env":["CRABFORGE_GATEWAY_KEY"],
-                            "package":"@opencode/ai/providers/openai-compatible",
-                            "settings":{"baseURL":format!("{root}/v1")}, "models":models
-                        }}
+                         "providers":{"crabforge":opencode_provider(&root, &ids)}
                         }),
                     )
                 } else {
+                    let models = ids
+                        .into_iter()
+                        .map(|id| (id.clone(), json!({"name":id})))
+                        .collect::<Map>();
                     let variable = if matches!(self, Self::Mimocode) {
                         "MIMOCODE_CONFIG"
                     } else {
@@ -206,7 +200,7 @@ impl Agent {
                     .write_all(&nextjson::to_vec(&profile).map_err(anyhow::Error::msg)?)?;
                 command
                     .env(variable, opencode_config.path())
-                    .env("CRABFORGE_GATEWAY_KEY", key);
+                    .env(GATEWAY_KEY_ENV, key);
             }
             Self::Crush => {
                 crush::configure(&mut command, dir, &root, model, ids)?;
@@ -245,21 +239,7 @@ impl Agent {
                     // Known model names can otherwise enable Responses Lite and
                     // hosted tools from Codex's bundled catalog.
                     codex_catalog = tempfile::NamedTempFile::new()?;
-                    let catalog = json!({"models":[{
-                        "slug":model,
-                        "display_name":model,
-                        "supported_reasoning_levels":[],
-                        "shell_type":"unified_exec",
-                        "visibility":"list",
-                        "supported_in_api":true,
-                        "priority":1,
-                        "base_instructions":"You are a coding assistant. Use the available tools when needed to complete the user's task.",
-                        "default_reasoning_summary":"none",
-                        "support_verbosity":false,
-                        "truncation_policy":{"mode":"bytes","limit":10000},
-                        "experimental_supported_tools":[],
-                        "use_responses_lite":false,
-                    }]});
+                    let catalog = json!({"models":[codex_model(model, 1)]});
                     codex_catalog
                         .write_all(&nextjson::to_vec(&catalog).map_err(anyhow::Error::msg)?)?;
                     let path = codex_catalog
@@ -299,6 +279,16 @@ impl Agent {
                     .env_remove("COPILOT_PROVIDER_HEADERS");
             }
             Self::Claude => {
+                if !native_protocols(&cfg, &groups)?
+                    .get(model)
+                    .is_some_and(|protocols| protocols.messages_natively())
+                {
+                    for (key, default) in CLAUDE_TRANSLATION_ENV {
+                        if std::env::var_os(key).is_none() {
+                            command.env(key, default);
+                        }
+                    }
+                }
                 command
                     .env("ANTHROPIC_BASE_URL", root)
                     .env("ANTHROPIC_AUTH_TOKEN", key)
@@ -315,6 +305,7 @@ impl Agent {
                     "CLAUDE_CODE_USE_FOUNDRY",
                     "CLAUDE_CODE_USE_MANTLE",
                     "CLAUDE_CODE_USE_VERTEX",
+                    "CLAUDE_CODE_USE_AWS",
                 ] {
                     command.env_remove(flag);
                 }
@@ -328,13 +319,7 @@ impl Agent {
                 if !custom_settings {
                     // Discovery filters out IDs that don't contain Claude or Anthropic.
                     // Use the full gateway catalog so translated providers appear as well.
-                    let options = ids
-                        .iter()
-                        .map(|id| json!({"model":id,"label":id}))
-                        .collect::<Vec<_>>();
-                    let settings = json!({
-                        "modelPicker": {"options":options,"replaceBuiltInOptions":true}
-                    });
+                    let settings = json!({"modelPicker":claude_picker(&ids)});
                     // A file keeps Windows command lines short, even with large model catalogs.
                     claude_settings = tempfile::Builder::new().suffix(".json").tempfile()?;
                     claude_settings

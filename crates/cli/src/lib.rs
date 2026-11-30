@@ -236,6 +236,17 @@ enum Command {
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
     },
+    /// Add or refresh Crabforge in a client's native configuration.
+    ClientSetup {
+        #[arg(value_parser = ["opencode", "codex", "claude", "dsh"])]
+        client: String,
+        /// Native settings file to update. Omit to use the client's user configuration.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Default model, using its exact ID from the Crabforge catalog.
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Run the Crabforge agent with an imported GGUF model.
     #[cfg(not(target_os = "android"))]
     LocalAgent {
@@ -1124,6 +1135,20 @@ async fn dispatch(args: Args) -> Result<()> {
             profile,
             args,
         } => client.launch(&dir, &model, profile.as_deref(), args)?,
+        Command::ClientSetup {
+            client,
+            file,
+            model,
+        } => {
+            use crabforge_core::client_setup::{Client, install};
+            let path = install(
+                &dir,
+                Client::parse(&client)?,
+                model.as_deref(),
+                file.as_deref(),
+            )?;
+            println!("{}", path.display());
+        }
         #[cfg(not(target_os = "android"))]
         Command::LocalAgent {
             model,

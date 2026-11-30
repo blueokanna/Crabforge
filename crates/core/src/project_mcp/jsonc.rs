@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use nextjson::{
     Value,
     formats::{Format, Json5},
+    json,
 };
 use std::{collections::HashSet, ops::Range};
 
@@ -227,6 +228,20 @@ pub(crate) fn parse(source: &str, path: &[&str]) -> Result<Option<Object>> {
             .with_context(|| format!("expected {key} to contain an object"))?;
     }
     Ok(Some(object))
+}
+
+pub(crate) fn set(source: &str, path: &[&str], key: &str, value: Value) -> Result<String> {
+    if let Some(object) = parse(source, path)? {
+        return object.edit(source, key, Some(&value));
+    }
+    let mut value = json!({(key): value});
+    for (index, key) in path.iter().enumerate().rev() {
+        if let Some(parent) = parse(source, &path[..index])? {
+            return parent.edit(source, key, Some(&value));
+        }
+        value = json!({(*key): value});
+    }
+    anyhow::bail!("missing JSON configuration object")
 }
 
 impl Object {

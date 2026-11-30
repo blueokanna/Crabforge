@@ -90,7 +90,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientLaunchHelp => '启动网关，然后在项目目录中运行复制的命令。';
 
   @override
-  String get clientFixedPort => '在「网关」中设置固定监听端口，即可使用 CLI 启动命令。';
+  String get clientFixedPort => '在「网关」中设置固定监听端口，即可配置客户端或复制启动命令。';
+
+  @override
+  String get configureClient => '写入客户端配置';
+
+  @override
+  String get configureClientHelp => '将网关地址和模型目录添加到客户端配置。可使用默认位置，也可选择已有文件。';
+
+  @override
+  String get chooseClientConfig => '选择文件';
+
+  @override
+  String get openCodeConfigured =>
+      '在 OpenCode 中执行 /reload，再用 /connect 输入网关密钥，并通过 /models 选择 Crabforge 模型。';
+
+  @override
+  String get harnessConfigured =>
+      '将网关密钥设置到环境变量后重新打开 DeepSeek Harness。settings.yaml 使用 CRABFORGE_API_KEY，Cordis 补丁使用 CRABFORGE_GATEWAY_KEY。';
+
+  @override
+  String get shellClientConfigured => '在终端运行复制的命令，即可使用网关密钥打开此配置。';
 
   @override
   String get clientCommandCopied => '已复制启动命令';

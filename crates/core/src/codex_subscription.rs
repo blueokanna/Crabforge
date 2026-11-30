@@ -311,6 +311,21 @@ pub async fn models(root: &Path) -> Result<ModelCatalog> {
     .context("Codex model directory timed out")?
 }
 
+pub(crate) async fn rate_limits(root: &Path) -> Result<Value> {
+    timeout(Duration::from_secs(60), async {
+        let mut server = Server::start(root).await?;
+        ensure!(
+            server.signed_in().await?,
+            "sign in to ChatGPT in Crabforge's subscription panel"
+        );
+        server
+            .call("account/rateLimits/read", Value::Null, None)
+            .await
+    })
+    .await
+    .context("Codex account usage timed out")?
+}
+
 #[derive(NsonSerialize)]
 pub struct Authorization {
     pub url: String,

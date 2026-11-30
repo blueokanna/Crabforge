@@ -98,7 +98,29 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get clientFixedPort =>
-      'Set a fixed listen port in Gateway to enable CLI launch commands.';
+      'Set a fixed listen port in Gateway to configure clients or copy launch commands.';
+
+  @override
+  String get configureClient => 'Write client configuration';
+
+  @override
+  String get configureClientHelp =>
+      'Add the gateway address and model catalog to the client’s configuration. You can use the default location or choose an existing file.';
+
+  @override
+  String get chooseClientConfig => 'Choose file';
+
+  @override
+  String get openCodeConfigured =>
+      'In OpenCode, run /reload, then use /connect to enter the gateway key and /models to select a Crabforge model.';
+
+  @override
+  String get harnessConfigured =>
+      'Set the gateway key in CRABFORGE_API_KEY for settings.yaml or CRABFORGE_GATEWAY_KEY for a Cordis patch, then reopen DeepSeek Harness.';
+
+  @override
+  String get shellClientConfigured =>
+      'Run the copied command in your terminal to open this configuration with the gateway key.';
 
   @override
   String get clientCommandCopied => 'Launch command copied';

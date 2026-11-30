@@ -271,8 +271,44 @@ abstract class AppLocalizations {
   /// No description provided for @clientFixedPort.
   ///
   /// In en, this message translates to:
-  /// **'Set a fixed listen port in Gateway to enable CLI launch commands.'**
+  /// **'Set a fixed listen port in Gateway to configure clients or copy launch commands.'**
   String get clientFixedPort;
+
+  /// No description provided for @configureClient.
+  ///
+  /// In en, this message translates to:
+  /// **'Write client configuration'**
+  String get configureClient;
+
+  /// No description provided for @configureClientHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Add the gateway address and model catalog to the client’s configuration. You can use the default location or choose an existing file.'**
+  String get configureClientHelp;
+
+  /// No description provided for @chooseClientConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose file'**
+  String get chooseClientConfig;
+
+  /// No description provided for @openCodeConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'In OpenCode, run /reload, then use /connect to enter the gateway key and /models to select a Crabforge model.'**
+  String get openCodeConfigured;
+
+  /// No description provided for @harnessConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Set the gateway key in CRABFORGE_API_KEY for settings.yaml or CRABFORGE_GATEWAY_KEY for a Cordis patch, then reopen DeepSeek Harness.'**
+  String get harnessConfigured;
+
+  /// No description provided for @shellClientConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Run the copied command in your terminal to open this configuration with the gateway key.'**
+  String get shellClientConfigured;
 
   /// No description provided for @clientCommandCopied.
   ///

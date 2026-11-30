@@ -161,6 +161,10 @@ impl NativeProtocols {
         self.responses
     }
 
+    pub fn messages_natively(self) -> bool {
+        self.messages
+    }
+
     pub(super) fn decision_classifier(self) -> bool {
         self.decision_classifier
     }

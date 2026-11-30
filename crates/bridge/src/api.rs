@@ -1553,6 +1553,27 @@ pub async fn provider_subscription_usage(id: String) -> Result<String> {
 pub fn gateway_key() -> Result<String> {
     config::token(&config::data_dir()?)
 }
+
+pub async fn configure_gateway_client(
+    client: String,
+    model: Option<String>,
+    file: Option<String>,
+) -> Result<String> {
+    use crabforge_core::client_setup::{Client, install};
+
+    let client = Client::parse(&client)?;
+    tokio::task::spawn_blocking(move || {
+        let path = install(
+            &config::data_dir()?,
+            client,
+            model.as_deref(),
+            file.as_deref().map(std::path::Path::new),
+        )?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await?
+}
+
 pub fn visit_web(site: String) -> Result<()> {
     config::open_web(&site)
 }
