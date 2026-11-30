@@ -1163,6 +1163,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get webLogin => '网页登录';
 
   @override
+  String get antigravityPlugin => 'Antigravity 插件';
+
+  @override
+  String get webSignOut => '退出登录';
+
+  @override
+  String get webSwitchAccount => '切换账号';
+
+  @override
   String get loginHelp => '在 Chrome 中完成登录，然后回到这里验证账号。';
 
   @override
@@ -1293,6 +1302,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get localAgentPrompt => '给本地智能体发送消息';
+
+  @override
+  String get localAgentWebModel => '网页模型';
+
+  @override
+  String get localAgentWebOff => '关闭';
+
+  @override
+  String get localAgentWebHelp => '以 /web 开头发送消息时，只有本次问题会发给所选网站。';
+
+  @override
+  String get localAgentWebHint => '/web 你的问题';
 
   @override
   String get localAgentSend => '发送';

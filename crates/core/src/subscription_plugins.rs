@@ -1,7 +1,10 @@
 //! Account-backed providers implemented by locally registered executables.
 
 use crate::process_group::ProcessGroup;
-use crate::{catalog::ModelCatalog, config, webchat::WebPrompt};
+use crate::{
+    antigravity_subscription::Rejection as AntigravityRejection, catalog::ModelCatalog, config,
+    webchat::WebPrompt,
+};
 use anyhow::{Context, Result, ensure};
 use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
@@ -9,7 +12,7 @@ use futures_util::future::join_all;
 use http::{StatusCode, header};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -34,6 +37,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(900);
 const FRESH: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(30);
 const BUSY: Duration = Duration::from_secs(1);
+const SESSION_AFFINITY_LIMIT: usize = 128;
 
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -56,6 +60,10 @@ struct Manifest {
     accounts: Vec<Account>,
     #[njson(default)]
     text_prompt: bool,
+    #[njson(default)]
+    reset_first: bool,
+    #[njson(default)]
+    session_affinity: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, NsonDeserialize)]
@@ -218,6 +226,15 @@ impl AccountStatus {
             .filter(|q| q.reset_at.is_none_or(|reset| reset > now))
             .filter_map(|q| q.remaining_percent)
             .reduce(f64::min)
+    }
+
+    fn next_reset(&self, model: &str, now: u64) -> Option<u64> {
+        self.quotas
+            .iter()
+            .filter(|q| q.model.as_deref().is_none_or(|id| id == model))
+            .filter(|q| q.remaining_percent.is_some_and(|remaining| remaining > 0.0))
+            .filter_map(|q| q.reset_at.filter(|reset| *reset > now))
+            .min()
     }
 }
 
@@ -399,11 +416,13 @@ async fn control(
         Instant::now() + limit,
     )
     .await?;
-    ensure!(
-        exchange.status == StatusCode::OK,
-        "subscription plugin {operation}: HTTP {}",
-        exchange.status.as_u16()
-    );
+    if exchange.status != StatusCode::OK {
+        let status = exchange.status.as_u16();
+        if let Some(error) = exchange.antigravity_rejection().await {
+            return Err(error.into());
+        }
+        anyhow::bail!("subscription plugin {operation}: HTTP {status}");
+    }
     let mut body = Vec::new();
     timeout_at(exchange.deadline, async {
         (&mut exchange.output)
@@ -454,12 +473,15 @@ async fn inspect(
 pub async fn accounts(root: &Path, plugin: &str) -> Result<Value> {
     let manifest = load(root, plugin)?;
     let rows = join_all(manifest.accounts.iter().map(|account| async {
-        let status = if account.disabled {
-            None
+        let (status, error) = if account.disabled {
+            (None, None)
         } else {
-            inspect(root, plugin, &manifest, account).await.ok()
+            match inspect(root, plugin, &manifest, account).await {
+                Ok(status) => (Some(status), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
         };
-        json!({"id":account.id, "disabled":account.disabled, "status":status})
+        json!({"id":account.id, "disabled":account.disabled, "status":status, "error":error})
     }))
     .await;
     Ok(json!(rows))
@@ -476,6 +498,15 @@ pub(crate) async fn models(root: &Path, plugin: &str) -> Result<ModelCatalog> {
     )
     .await;
     let partial = results.iter().any(Result::is_err);
+    if partial
+        && results.iter().all(Result::is_err)
+        && let Some(error) = results
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .find_map(|error| error.downcast_ref::<AntigravityRejection>())
+    {
+        return Err((*error).into());
+    }
     ensure!(
         results.is_empty() || results.iter().any(Result::is_ok),
         "subscription plugin account directories are unavailable"
@@ -507,13 +538,25 @@ pub(crate) struct Pool(Mutex<BTreeMap<String, CachedPlugin>>);
 
 struct CachedPlugin {
     manifest: Manifest,
-    accounts: Vec<Arc<AsyncMutex<Reading>>>,
+    accounts: AccountReadings,
+    affinity: SessionAffinity,
     used: Instant,
+}
+
+type SessionKey = (String, String, String, String);
+type AccountReadings = Vec<Arc<AsyncMutex<Reading>>>;
+type SessionAffinity = Arc<Mutex<VecDeque<(SessionKey, usize)>>>;
+
+pub(crate) struct SessionScope<'a> {
+    pub provider: &'a str,
+    pub client: &'a str,
+    pub id: &'a str,
 }
 
 #[derive(Default)]
 struct Reading {
     status: Option<AccountStatus>,
+    rejection: Option<AntigravityRejection>,
     auth_modified: Option<SystemTime>,
     refresh_at: Option<Instant>,
     pause: Option<(Instant, StatusCode)>,
@@ -544,15 +587,45 @@ impl Reading {
 
 pub(crate) enum Answer {
     Reply(Response),
-    Rejected(StatusCode),
+    Rejected(StatusCode, String),
     Unavailable {
         status: StatusCode,
         retry_after: Option<u64>,
     },
 }
 
+impl Exchange {
+    async fn antigravity_rejection(mut self) -> Option<AntigravityRejection> {
+        if self.status != StatusCode::BAD_REQUEST {
+            return None;
+        }
+        let mut body = Vec::new();
+        let limit = self.deadline.min(Instant::now() + Duration::from_secs(2));
+        match timeout_at(
+            limit,
+            (&mut self.output)
+                .take(MAX_HEADER + 1)
+                .read_to_end(&mut body),
+        )
+        .await
+        {
+            Ok(Ok(size)) if size as u64 <= MAX_HEADER => (),
+            _ => return None,
+        }
+        match nextjson::from_slice::<Value>(&body)
+            .ok()?
+            .pointer("/error/code")?
+            .as_str()?
+        {
+            "antigravity_unsupported_location" => Some(AntigravityRejection::UnsupportedLocation),
+            "antigravity_invalid_argument" => Some(AntigravityRejection::InvalidArgument),
+            _ => None,
+        }
+    }
+}
+
 impl Pool {
-    fn readings(&self, plugin: &str, manifest: &Manifest) -> Vec<Arc<AsyncMutex<Reading>>> {
+    fn readings(&self, plugin: &str, manifest: &Manifest) -> (AccountReadings, SessionAffinity) {
         let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|_, v| {
             v.used.elapsed() < LOGIN_TIMEOUT
@@ -569,14 +642,16 @@ impl Pool {
             .or_insert_with(|| CachedPlugin {
                 manifest: manifest.clone(),
                 accounts: Vec::new(),
+                affinity: Arc::default(),
                 used: Instant::now(),
             });
         if state.manifest != *manifest || state.accounts.is_empty() {
             state.manifest = manifest.clone();
             state.accounts = manifest.accounts.iter().map(|_| Arc::default()).collect();
+            state.affinity = Arc::default();
         }
         state.used = Instant::now();
-        state.accounts.clone()
+        (state.accounts.clone(), state.affinity.clone())
     }
 
     pub(crate) async fn answer(
@@ -586,16 +661,23 @@ impl Pool {
         model: &str,
         request: &[u8],
         stream: bool,
+        session: Option<SessionScope<'_>>,
     ) -> Result<Answer> {
         let manifest = load(root, plugin)?;
         let deadline = Instant::now() + TURN_TIMEOUT;
         let rewritten;
         let (request, stream, decode_tools) = if manifest.text_prompt {
             let Ok(prompt) = WebPrompt::parse(request) else {
-                return Ok(Answer::Rejected(StatusCode::BAD_REQUEST));
+                return Ok(Answer::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "invalid subscription prompt".into(),
+                ));
             };
             let Ok(text) = prompt.text(None) else {
-                return Ok(Answer::Rejected(StatusCode::BAD_REQUEST));
+                return Ok(Answer::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "subscription prompt exceeds its size limit".into(),
+                ));
             };
             let decode_tools = prompt.has_tools();
             let stream = stream && !decode_tools;
@@ -606,7 +688,25 @@ impl Pool {
         } else {
             (request, stream, None)
         };
-        let readings = self.readings(plugin, &manifest);
+        let (readings, affinity) = self.readings(plugin, &manifest);
+        let session = session
+            .filter(|_| manifest.session_affinity)
+            .map(|session| {
+                (
+                    session.provider.to_owned(),
+                    model.to_owned(),
+                    session.client.to_owned(),
+                    session.id.to_owned(),
+                )
+            });
+        let preferred = session.as_ref().and_then(|key| {
+            affinity
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .find(|(existing, _)| existing == key)
+                .map(|(_, index)| *index)
+        });
         let mut retry_after = None;
         let mut candidates = Vec::new();
         let results = join_all(manifest.accounts.iter().zip(&readings).map(|(a, state)| {
@@ -616,12 +716,12 @@ impl Pool {
                     return None;
                 }
                 let busy = || {
-                    Some((
+                    Some(Ok((
                         a,
                         state,
-                        None,
+                        (None, None),
                         Some((BUSY, StatusCode::SERVICE_UNAVAILABLE)),
-                    ))
+                    )))
                 };
                 let Ok(mut cached) = state.try_lock() else {
                     return busy();
@@ -636,18 +736,23 @@ impl Pool {
                     };
                 }
                 if let Some((until, status)) = cached.pause_for(model) {
-                    return Some((
+                    return Some(Ok((
                         a,
                         state,
-                        None,
+                        (None, None),
                         Some((until.saturating_duration_since(Instant::now()), status)),
-                    ));
+                    )));
                 }
                 if cached.refresh_at.is_none_or(|at| at <= Instant::now()) {
+                    cached.rejection = None;
                     cached.status = match inspect(root, plugin, manifest, a).await {
                         Ok(status) => Some(status),
                         Err(error) if error.is::<AccountInUse>() => return busy(),
-                        Err(_) => None,
+                        Err(error) => {
+                            cached.rejection =
+                                error.downcast_ref::<AntigravityRejection>().copied();
+                            None
+                        }
                     };
                     let now = unix_seconds();
                     let delay = cached.status.as_ref().map_or(COOLDOWN, |status| {
@@ -661,14 +766,14 @@ impl Pool {
                     cached.refresh_at = Some(Instant::now() + delay);
                 }
                 let now = unix_seconds();
-                let remaining = match &cached.status {
+                let (remaining, reset) = match &cached.status {
                     Some(status)
                         if !status.connected || !status.models.iter().any(|m| m == model) =>
                     {
                         return None;
                     }
-                    Some(status) => status.remaining(model, now),
-                    None => return None,
+                    Some(status) => (status.remaining(model, now), status.next_reset(model, now)),
+                    None => return cached.rejection.map(Err),
                 };
                 if remaining == Some(0.0) {
                     let delay = cached.status.as_ref().and_then(|s| {
@@ -681,22 +786,34 @@ impl Pool {
                             .filter_map(|q| q.reset_at.filter(|reset| *reset > now))
                             .max()
                     });
-                    return Some((
+                    return Some(Ok((
                         a,
                         state,
-                        remaining,
+                        (remaining, reset),
                         Some((
                             delay.map_or(FRESH, |reset| Duration::from_secs(reset - now)),
                             StatusCode::TOO_MANY_REQUESTS,
                         )),
-                    ));
+                    )));
                 }
-                Some((a, state, remaining, None))
+                Some(Ok((a, state, (remaining, reset), None)))
             }
         }))
         .await;
         let mut status = StatusCode::SERVICE_UNAVAILABLE;
-        for (a, state, quota, paused) in results.into_iter().flatten() {
+        let mut rejection = None;
+        for (index, result) in results
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, result)| result.map(|result| (index, result)))
+        {
+            let (a, state, (remaining, reset), paused) = match result {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    rejection.get_or_insert(error);
+                    continue;
+                }
+            };
             if let Some((pause, code)) = paused {
                 let seconds = pause
                     .as_secs()
@@ -706,11 +823,22 @@ impl Pool {
                     status = code;
                 }
             } else {
-                candidates.push((a, state, quota));
+                candidates.push((index, a, state, remaining, reset));
             }
         }
-        candidates.sort_by(|a, b| b.2.unwrap_or(-1.0).total_cmp(&a.2.unwrap_or(-1.0)));
-        for (account, state, _) in candidates {
+        candidates.sort_by(|a, b| {
+            (preferred != Some(a.0))
+                .cmp(&(preferred != Some(b.0)))
+                .then_with(|| {
+                    if manifest.reset_first {
+                        a.4.unwrap_or(u64::MAX).cmp(&b.4.unwrap_or(u64::MAX))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| b.3.unwrap_or(-1.0).total_cmp(&a.3.unwrap_or(-1.0)))
+        });
+        for (index, account, state, _, _) in candidates {
             let Ok(mut cached) = state.try_lock() else {
                 retry_after = Some(BUSY.as_secs());
                 status = StatusCode::SERVICE_UNAVAILABLE;
@@ -753,20 +881,40 @@ impl Pool {
                     status = exchange.status;
                 }
             } else if exchange.status == StatusCode::OK {
-                if let Some(prompt) = decode_tools {
+                let response = if let Some(prompt) = decode_tools {
                     let body = complete_json(exchange).await?;
                     let text = body
                         .pointer("/choices/0/message/content")
                         .and_then(Value::as_str)
                         .context("subscription plugin returned no tool turn text")?;
                     let (message, finish) = prompt.decode_reply(text)?;
-                    return Ok(Answer::Reply(prompt.response(message, finish)?));
+                    prompt.response(message, finish)?
+                } else {
+                    reply(exchange, stream).await?
+                };
+                if let Some(key) = session {
+                    let mut affinity = affinity.lock().unwrap_or_else(|error| error.into_inner());
+                    affinity.retain(|(existing, _)| existing != &key);
+                    if affinity.len() >= SESSION_AFFINITY_LIMIT {
+                        affinity.pop_front();
+                    }
+                    affinity.push_back((key, index));
                 }
-                return Ok(Answer::Reply(reply(exchange, stream).await?));
+                return Ok(Answer::Reply(response));
             } else {
                 // An error after submission must not replay this request on another account.
-                return Ok(Answer::Rejected(exchange.status));
+                let status = exchange.status;
+                let message = exchange.antigravity_rejection().await.map_or_else(
+                    || "subscription plugin rejected the request".to_owned(),
+                    |error| error.to_string(),
+                );
+                return Ok(Answer::Rejected(status, message));
             }
+        }
+        if retry_after.is_none()
+            && let Some(error) = rejection
+        {
+            return Ok(Answer::Rejected(StatusCode::BAD_REQUEST, error.to_string()));
         }
         Ok(Answer::Unavailable {
             status,

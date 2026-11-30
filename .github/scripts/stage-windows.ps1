@@ -10,7 +10,8 @@ $cargoOutput = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-
 Push-Location $root
 try {
     $desktop = Join-Path $root 'gui/build/windows/x64/runner/Release'
-    foreach ($file in 'crabforge.exe', 'crabforge_bridge.dll', 'flutter_windows.dll', 'file_selector_windows_plugin.dll', 'data/app.so') {
+    $desktopFiles = 'crabforge.exe', 'crabforge_bridge.dll', 'flutter_windows.dll', 'file_selector_windows_plugin.dll', 'native_assets.json', 'data/app.so', 'data/icudtl.dat'
+    foreach ($file in $desktopFiles) {
         if (!(Test-Path -LiteralPath (Join-Path $desktop $file) -PathType Leaf)) {
             throw "Missing desktop output: $file"
         }
@@ -21,7 +22,17 @@ try {
     }
     New-Item -ItemType Directory -Path $Destination | Out-Null
     $Destination = (Resolve-Path -LiteralPath $Destination).Path
-    Copy-Item -LiteralPath $desktop -Destination (Join-Path $Destination 'desktop') -Recurse
+    New-Item -ItemType Directory -Path (Join-Path $Destination 'desktop/data') | Out-Null
+    foreach ($file in $desktopFiles) {
+        Copy-Item -LiteralPath (Join-Path $desktop $file) -Destination (Join-Path $Destination "desktop/$file")
+    }
+    Copy-Item -LiteralPath (Join-Path $desktop 'data/flutter_assets') -Destination (Join-Path $Destination 'desktop/data') -Recurse
+    $adapter = Join-Path $Destination 'desktop/crabforge-antigravity.exe'
+    zig build-exe -O ReleaseSafe -target x86_64-windows "-femit-bin=$adapter" plugins/antigravity/src/main.zig
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $adapter -PathType Leaf)) {
+        throw 'The Antigravity adapter failed to build.'
+    }
+    Remove-Item -LiteralPath ([IO.Path]::ChangeExtension($adapter, '.pdb')) -ErrorAction SilentlyContinue
     foreach ($name in 'carbforge-cli.exe', 'crabforge-cli.exe') {
         Copy-Item -LiteralPath (Join-Path $cargoOutput "$target/release/$name") -Destination $Destination
     }

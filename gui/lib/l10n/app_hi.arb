@@ -1,4 +1,6 @@
 {
+  "webSignOut": "साइन आउट करें",
+  "webSwitchAccount": "खाता बदलें",
   "subscriptionUsage": "सदस्यता का उपयोग",
   "noSubscriptionUsage": "इस कुंजी के लिए उपयोग की कोई अवधि नहीं बताई गई।",
   "quotaUsed": "{amount} इस्तेमाल हुआ",

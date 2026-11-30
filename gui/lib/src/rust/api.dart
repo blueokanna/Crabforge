@@ -10,8 +10,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `cancel_pending_antigravity`, `cancel_pending_chatgpt`, `chatgpt_authorization`, `chatgpt_login_result`, `complete_subscription`, `decode`, `edit_project_plugin_bundles`, `encode`, `read_preference`, `reload_running_model_catalog`, `validate_live_save`, `write_preference`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SubscriptionLogin`, `Tunnel`
 
-Future<void> webLogin({required String site}) =>
-    RustLib.instance.api.crateApiWebLogin(site: site);
+Future<void> webLogin({required String site, required bool switchAccount}) =>
+    RustLib.instance.api.crateApiWebLogin(
+      site: site,
+      switchAccount: switchAccount,
+    );
+
+Future<bool> webLoginState({required String site}) =>
+    RustLib.instance.api.crateApiWebLoginState(site: site);
+
+Future<void> webSignOut({required String site}) =>
+    RustLib.instance.api.crateApiWebSignOut(site: site);
 
 Future<String?> finishWebLogin({required bool verify}) =>
     RustLib.instance.api.crateApiFinishWebLogin(verify: verify);
@@ -80,10 +89,12 @@ Future<LocalAgentSession> openLocalAgent({
   required String model,
   String? workspace,
   required List<String> skills,
+  String? webModel,
 }) => RustLib.instance.api.crateApiOpenLocalAgent(
   model: model,
   workspace: workspace,
   skills: skills,
+  webModel: webModel,
 );
 
 Future<void> renameProvider({

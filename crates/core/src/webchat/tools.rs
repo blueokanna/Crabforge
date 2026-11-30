@@ -63,6 +63,20 @@ impl ToolTurn {
         &self.marker
     }
 
+    pub(super) fn visible_prefix<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let text = text.trim_start();
+        let possible_call = ["", "```\n", "```text\n"].into_iter().any(|fence| {
+            fence.starts_with(text)
+                || text.strip_prefix(fence).is_some_and(|body| {
+                    self.marker.starts_with(body)
+                        || body
+                            .strip_prefix(&self.marker)
+                            .is_some_and(|rest| rest.starts_with('\n'))
+                })
+        });
+        (!self.required && !possible_call).then(|| text.trim_end())
+    }
+
     pub(super) fn prepare(
         definitions: Option<Vec<Value>>,
         choice: Option<Value>,

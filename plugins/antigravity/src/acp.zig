@@ -1,0 +1,321 @@
+const std = @import("std");
+const Io = std.Io;
+const Value = std.json.Value;
+const eql = std.mem.eql;
+
+pub const frame_limit = 4 * 1024 * 1024;
+const app_dir = "antigravity-cli";
+const settings =
+    \\{"auth":{"type":"oauth-personal"},"toolPermission":"strict",
+    \\"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","write_url(*)",
+    \\"execute_url(*)","download_url(*)","command(*)","unsandboxed(*)","mcp(*)"]}}
+;
+const agent =
+    \\---
+    \\name: crabforge
+    \\description: Respond to API client messages
+    \\mainAgent: true
+    \\subagent: false
+    \\tools: [send_message]
+    \\skills: []
+    \\mcpServers: []
+    \\inheritMcp: false
+    \\inheritCustomizations: false
+    \\commandExecutionPolicy: "off"
+    \\---
+    \\Respond to the API client's messages. The client performs its own tools. Use only the supplied conversation.
+;
+
+pub fn field(value: Value, key: []const u8) Value {
+    return if (value == .object) value.object.get(key) orelse .null else .null;
+}
+
+pub fn text(value: Value) []const u8 {
+    return if (value == .string) value.string else "";
+}
+
+pub fn items(value: Value) []const Value {
+    return if (value == .array) value.array.items else &.{};
+}
+
+pub fn is(value: Value, expected: []const u8) bool {
+    return value == .string and eql(u8, value.string, expected);
+}
+
+pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Value {
+    return std.json.parseFromSliceLeaky(Value, allocator, bytes, .{ .allocate = .alloc_always });
+}
+
+pub fn failure(message: []const u8) ?anyerror {
+    if (std.mem.indexOf(u8, message, "User location is not supported") != null or
+        std.mem.indexOf(u8, message, "UNSUPPORTED_LOCATION") != null or
+        std.mem.indexOf(u8, message, "Your location is not eligible for this service") != null) return error.UnsupportedLocation;
+    if (std.mem.indexOf(u8, message, "Authentication required") != null or
+        std.mem.indexOf(u8, message, "UNAUTHENTICATED") != null) return error.SignInRequired;
+    if (std.mem.indexOf(u8, message, "RESOURCE_EXHAUSTED") != null or
+        std.mem.indexOf(u8, message, "Individual quota reached") != null) return error.QuotaExhausted;
+    if (std.mem.indexOf(u8, message, "PERMISSION_DENIED") != null) return error.AccessDenied;
+    if (std.mem.indexOf(u8, message, "INVALID_ARGUMENT") != null) return error.InvalidArgument;
+    return null;
+}
+
+pub const Runtime = struct {
+    io: Io,
+    allocator: std.mem.Allocator,
+    env: *std.process.Environ.Map,
+    executable: []const u8,
+    profile: []const u8,
+    workspace: []const u8,
+
+    pub fn init(io: Io, allocator: std.mem.Allocator, env: *std.process.Environ.Map, executable: []const u8, root: []const u8) !Runtime {
+        const home = try std.fs.path.join(allocator, &.{ root, "home" });
+        const profile = try std.fs.path.join(allocator, &.{ home, ".gemini" });
+        const app = try std.fs.path.join(allocator, &.{ profile, app_dir });
+        const workspace = try std.fs.path.join(allocator, &.{ root, "workspace" });
+        const agent_dir = try std.fs.path.join(allocator, &.{ workspace, ".agents", "agents", "crabforge" });
+        try prepareSettings(io, allocator, app);
+        try writeConfig(io, agent_dir, "agent.md", agent);
+        for ([_][]const u8{ "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL" }) |key| {
+            _ = env.swapRemove(key);
+        }
+        try env.put("HOME", home);
+        if (@import("builtin").os.tag == .windows) try env.put("USERPROFILE", home);
+        try env.put("GEMINI_HOME", profile);
+        try env.put("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        try env.put("AGY_ADC_AUTH", "false");
+        try env.put("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        if (@import("builtin").os.tag == .windows) try @import("windows_proxy.zig").apply(allocator, env);
+        return .{ .io = io, .allocator = allocator, .env = env, .executable = executable, .profile = profile, .workspace = workspace };
+    }
+
+    fn prepareSettings(io: Io, allocator: std.mem.Allocator, path: []const u8) !void {
+        const bytes = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(allocator, &.{ path, "settings.json" }), allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+            error.FileNotFound => settings,
+            else => return err,
+        };
+        var document = try parse(allocator, bytes);
+        if (document != .object) return error.InvalidSettings;
+        const required = try parse(allocator, settings);
+        for (required.object.keys(), required.object.values()) |key, value| {
+            try document.object.put(allocator, key, value);
+        }
+        const updated = try std.json.Stringify.valueAlloc(allocator, document, .{});
+        if (!eql(u8, bytes, updated)) try writeConfig(io, path, "settings.json", updated);
+    }
+
+    fn writeConfig(io: Io, path: []const u8, name: []const u8, contents: []const u8) !void {
+        const permissions: Io.Dir.Permissions = if (@import("builtin").os.tag == .windows) .default_dir else .fromMode(0o700);
+        var directory = try Io.Dir.cwd().createDirPathOpen(io, path, .{ .permissions = permissions });
+        defer directory.close(io);
+        var file = try directory.createFileAtomic(io, name, .{ .replace = true });
+        defer file.deinit(io);
+        try file.file.writeStreamingAll(io, contents);
+        try file.replace(io);
+    }
+
+    fn spawn(self: Runtime, argv: []const []const u8, stdin: std.process.SpawnOptions.StdIo) !std.process.Child {
+        return std.process.spawn(self.io, .{
+            .argv = argv,
+            .cwd = .{ .path = self.workspace },
+            .environ_map = self.env,
+            .stdin = stdin,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            .create_no_window = true,
+        });
+    }
+
+    pub fn open(self: Runtime) !Client {
+        var child = self.spawn(&.{ self.executable, "acp", "--gemini-dir", self.profile, "--app-data-dir", app_dir, "--agent", "crabforge", "--sandbox", "--disable-telemetry", "--include-default-customizations=false" }, .pipe) catch return error.AgyUnavailable;
+        errdefer child.kill(self.io);
+        const buffer = try self.allocator.alloc(u8, frame_limit);
+        return .{
+            .runtime = self,
+            .child = child,
+            .input = child.stdin.?,
+            .output = child.stdout.?.readerStreaming(self.io, buffer),
+        };
+    }
+
+    pub fn usage(self: Runtime) !Value {
+        const Result = union(enum) { report: anyerror!Value, timeout: Io.Cancelable!void };
+        var queue: [2]Result = undefined;
+        var race = Io.Select(Result).init(self.io, &queue);
+        defer race.cancelDiscard();
+        try race.concurrent(.timeout, Io.sleep, .{ self.io, .fromSeconds(8), .awake });
+        try race.concurrent(.report, readUsage, .{self});
+        return switch (try race.await()) {
+            .report => |report| report,
+            .timeout => error.UsageUnavailable,
+        };
+    }
+
+    fn readUsage(self: Runtime) !Value {
+        var child = try self.spawn(&.{ self.executable, "--gemini_dir", self.profile, "--agent", "crabforge", "--sandbox", "-p", "/usage", "--output-format", "json", "--print-timeout", "7s" }, .ignore);
+        defer child.kill(self.io);
+        var buffer: [8192]u8 = undefined;
+        var reader = child.stdout.?.readerStreaming(self.io, &buffer);
+        const bytes = try reader.interface.allocRemaining(self.allocator, .limited(1024 * 1024));
+        const term = try child.wait(self.io);
+        if (term != .exited or term.exited != 0) return error.UsageUnavailable;
+        return parse(self.allocator, bytes);
+    }
+};
+
+pub const Client = struct {
+    runtime: Runtime,
+    child: std.process.Child,
+    input: Io.File,
+    output: Io.File.Reader,
+    next_id: i64 = 0,
+
+    pub fn close(self: *Client) void {
+        if (self.child.id != null) self.child.kill(self.runtime.io);
+    }
+
+    pub fn initialize(self: *Client) !Value {
+        const result = try self.call("initialize", .{
+            .protocolVersion = 1,
+            .clientInfo = .{ .name = "crabforge-antigravity", .version = "1.0.0" },
+            .clientCapabilities = .{ .auth = .{ .terminal = true } },
+        });
+        const protocol = field(result, "protocolVersion");
+        const version = text(field(field(result, "agentInfo"), "version"));
+        if (protocol != .integer or protocol.integer != 1 or !supportedVersion(version)) return error.IncompatibleAgy;
+        return result;
+    }
+
+    pub fn authenticate(self: *Client, method: []const u8) !void {
+        _ = try self.call("authenticate", .{ .methodId = method });
+    }
+
+    pub fn session(self: *Client) !Value {
+        return self.call("session/new", .{ .cwd = self.runtime.workspace, .mcpServers = [_]Value{} });
+    }
+
+    pub fn call(self: *Client, method: []const u8, params: anytype) !Value {
+        return self.exchange(method, params, "", null);
+    }
+
+    fn send(self: *Client, frame: anytype) !void {
+        var buffer: [8192]u8 = undefined;
+        var writer = self.input.writerStreaming(self.runtime.io, &buffer);
+        try std.json.Stringify.value(frame, .{}, &writer.interface);
+        try writer.interface.writeByte('\n');
+        try writer.interface.flush();
+    }
+
+    pub fn exchange(self: *Client, method: []const u8, params: anytype, session_id: []const u8, sink: ?Sink) !Value {
+        self.next_id += 1;
+        try self.send(.{ .jsonrpc = "2.0", .id = self.next_id, .method = method, .params = params });
+        while (try self.output.interface.takeDelimiter('\n')) |line| {
+            var frame_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer frame_memory.deinit();
+            const frame = try parse(frame_memory.allocator(), line);
+            const id = field(frame, "id");
+            const request = text(field(frame, "method"));
+            if (request.len != 0) {
+                if (id != .null) {
+                    if (eql(u8, request, "session/request_permission")) {
+                        try self.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "cancelled" } } });
+                    } else {
+                        try self.send(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "client capability unavailable" } });
+                    }
+                } else if (sink) |output| {
+                    if (eql(u8, request, "session/update")) {
+                        const update_params = field(frame, "params");
+                        const update = field(update_params, "update");
+                        const content = field(update, "content");
+                        if (is(field(update_params, "sessionId"), session_id) and
+                            is(field(update, "sessionUpdate"), "agent_message_chunk") and
+                            is(field(content, "type"), "text"))
+                        {
+                            try output.write(output.context, text(field(content, "text")));
+                        }
+                    }
+                }
+                continue;
+            }
+            if (id != .integer or id.integer != self.next_id) continue;
+            const rpc_error = field(frame, "error");
+            if (rpc_error != .null) {
+                const data = field(rpc_error, "data");
+                if (failure(text(field(data, "message")))) |err| return err;
+                if (failure(text(data))) |err| return err;
+                if (failure(text(field(rpc_error, "message")))) |err| return err;
+                return error.AcpRejected;
+            }
+            // Parse the matched result into storage that outlives this frame.
+            const result = field(try parse(self.runtime.allocator, line), "result");
+            if (result == .null and (frame != .object or !frame.object.contains("result"))) return error.InvalidAcpFrame;
+            return result;
+        }
+        return error.AcpClosed;
+    }
+};
+
+pub const Sink = struct {
+    context: *anyopaque,
+    write: *const fn (*anyopaque, []const u8) anyerror!void,
+};
+
+fn supportedVersion(version: []const u8) bool {
+    const parsed = std.SemanticVersion.parse(version) catch return false;
+    return parsed.order(.{ .major = 1, .minor = 5, .patch = 18 }) != .lt;
+}
+
+pub fn sessionId(session: Value) ![]const u8 {
+    const id = text(field(session, "sessionId"));
+    if (id.len == 0 or id.len > 256) return error.InvalidAcpSession;
+    return id;
+}
+
+pub fn modelOption(session: Value) !Value {
+    for (items(field(session, "configOptions"))) |option| {
+        if (is(field(option, "type"), "select") and (is(field(option, "category"), "model") or is(field(option, "id"), "model"))) return option;
+    }
+    return error.ModelSelectorUnavailable;
+}
+
+pub const Model = struct { id: []const u8, name: []const u8 };
+
+pub fn models(allocator: std.mem.Allocator, option: Value) ![]const Model {
+    var result: std.ArrayList(Model) = .empty;
+    var known: std.StringHashMapUnmanaged(void) = .empty;
+    for (items(field(option, "options"))) |entry| {
+        const grouped = field(entry, "options");
+        for (if (grouped == .array) grouped.array.items else &[_]Value{entry}) |candidate| {
+            const id = text(field(candidate, "value"));
+            if (!validModel(id) or (try known.getOrPut(allocator, id)).found_existing) continue;
+            if (result.items.len >= 512) return error.CatalogTooLarge;
+            try result.append(allocator, .{ .id = id, .name = text(field(candidate, "name")) });
+        }
+    }
+    if (result.items.len == 0) return error.ModelSelectorUnavailable;
+    return result.items;
+}
+
+pub fn validModel(id: []const u8) bool {
+    if (id.len == 0 or id.len > 256 or std.ascii.isWhitespace(id[0]) or std.ascii.isWhitespace(id[id.len - 1])) return false;
+    for (id) |byte| if (byte < 0x20 or byte == 0x7f) return false;
+    var segments = std.mem.splitScalar(u8, id, '/');
+    while (segments.next()) |segment| {
+        if (segment.len == 0 or eql(u8, segment, ".") or eql(u8, segment, "..")) return false;
+    }
+    return true;
+}
+
+test "location restrictions, quota limits and invalid arguments have distinct statuses" {
+    try std.testing.expectEqual(@as(?anyerror, error.UnsupportedLocation), failure("FAILED_PRECONDITION (code 400): User location is not supported for the API use."));
+    try std.testing.expectEqual(@as(?anyerror, error.UnsupportedLocation), failure("Your location is not eligible for this service at this time."));
+    try std.testing.expectEqual(@as(?anyerror, error.InvalidArgument), failure("INVALID_ARGUMENT"));
+    try std.testing.expectEqual(@as(?anyerror, error.QuotaExhausted), failure("Individual quota reached. Please upgrade your subscription."));
+    try std.testing.expectEqual(@as(?anyerror, null), failure("FAILED_PRECONDITION"));
+}
+
+test "ACP model identifiers preserve qualified IDs" {
+    try std.testing.expect(validModel("internal/models/first"));
+    try std.testing.expect(!validModel("internal/../first"));
+    try std.testing.expect(!validModel("internal//first"));
+    try std.testing.expect(!validModel("internal/models/first\n"));
+}

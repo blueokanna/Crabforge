@@ -10,9 +10,11 @@ For GitHub Copilot setup, native C, Zig, assembly or Rust adapters, and the stat
 
 1. Install the official Codex CLI on the desktop gateway’s `PATH`, or set `CRABFORGE_CODEX` to the executable path. The integration uses the App Server protocol in Codex `0.172.0`.
 2. In **Providers**, select **Connect ChatGPT** and sign in on OpenAI’s website. To sign in from another device, select **Use device code**, enable device authorization in ChatGPT security settings if allowed, and enter the one-time code on OpenAI’s verification page. Crabforge detects completion and adds the `chatgpt-subscription` provider.
-3. Copy a model ID from **Models**. The subscription route supports text and client-side function calls. Streamed clients receive completion events when Codex finishes the turn. **Sign out** clears the managed Codex login. The saved model configuration remains available for reconnection.
+3. Copy a model ID from **Models**. The subscription route forwards each Codex final-answer delta as SSE as soon as it arrives. Client-side function calls are emitted once their arguments can be validated. **Sign out** clears the managed Codex login. The saved model configuration remains available for reconnection.
 
 Codex uses a separate state directory under `CRABFORGE_HOME/codex-subscription` and manages its credentials there or in the OS credential store. Account access, device authorization and limits depend on the plan and workspace. [Codex authentication](https://developers.openai.com/codex/auth/)
+
+On Windows, the gateway passes the manual system HTTPS proxy to Codex when no HTTPS or all-protocol proxy is set in the environment. Output can differ in size from one SSE event to the next because Codex chooses the boundaries. For older models that omit the message phase, the gateway uses the completed assistant message from the turn.
 
 The Codex route uses the model’s advertised reasoning levels. If the signed-in account advertises service tiers, `GET /v1/models` includes `service_tiers` on those model entries. Set `service_tier` to an advertised ID in a Chat Completions or Responses request to select it for that turn. Browser routes use the site’s generation settings. Both routes treat output length as a prompt instruction and support text input.
 
@@ -20,7 +22,7 @@ The ChatGPT provider’s **Subscription usage** button uses the official Codex A
 
 ### Connect Google Antigravity
 
-Install `agy` 1.5.17 or later on `PATH`, or set `CRABFORGE_AGY` to its executable. In **Providers**, select **Sign in with Google** and complete the authorization started by `agy`. Crabforge reads the model options returned by the account through ACP and lists them under `antigravity-subscription`. **Read models** updates the running gateway. **Sign out** clears this profile’s Google login through ACP. [Antigravity ACP setup](antigravity.md#use-an-antigravity-account-as-an-upstream)
+Install `agy` 1.5.18 or later on `PATH`, or set `CRABFORGE_AGY` to its executable. From **Providers → Antigravity plugin**, connect an account in Google’s browser flow. The Zig adapter reads the account’s ACP model options and can read quota windows through the official `/usage` command. The gateway publishes model IDs under `antigravity-plugin`. **Read models** updates a running gateway. [Antigravity account setup](antigravity.md#use-an-antigravity-account-as-an-upstream)
 
 ### Use a developer plan key
 
@@ -31,7 +33,7 @@ Kimi Code CLI’s own `/login` uses device authorization. Its standalone executa
 
 ### Verify web sign-in
 
-Open **Web sign-in** on the provider card, complete sign-in in its Chrome window, and select **Verify sign-in** in Crabforge. If you already closed Chrome, verification reopens the same profile. If Chrome reports a TLS error, open the site in your regular Chrome and check the network, proxy, system clock or trusted certificates as indicated. HTTP `429` means the site asked the client to wait. Retry after the limit clears.
+Open **Web sign-in** on the provider card, complete sign-in in its Chrome window, and select **Verify sign-in** in Crabforge. If you already closed Chrome, verification reopens the same profile. Detected account restrictions, verification pages, and rate limits pause automated access across restarts. Review the site in that profile, then verify sign-in after the site restores access. An active turn or sign-in can also return `429` with a busy message. If Chrome reports a TLS error, check the site in regular Chrome and follow its diagnostics.
 
 Perplexity sign-in and model discovery have separate outcomes. If sign-in succeeds and the model menu cannot be read, use **Read models** on the provider card to retry discovery with the saved session. Crabforge closes the conversation tab after a failed or cancelled turn. The next request can start a fresh conversation with the history supplied by the client, without resubmitting the failed turn on its own.
 
@@ -46,7 +48,7 @@ For an agent session, copy the exact model ID from **Models**, then choose the c
 | ZCode | Z.ai sign-in applies GLM Coding Plan quota in ZCode. With a plan key, use **Zhipu GLM / Coding Plan** or **Z.ai / Coding Plan** as a Crabforge upstream. ZCode can also use Crabforge through **Model settings → Add provider → Create custom provider**. Choose **Chat Completions**, enter `http://127.0.0.1:3330/agent/zcode/v1`, paste the gateway key, and add the exact model ID. [ZCode model setup](https://zcode.z.ai/en/docs/configuration#custom-provider) |
 | Codex | Choose **Sign in with ChatGPT** in Codex to use an eligible ChatGPT plan. To use a model served by Crabforge, run `crabforge-cli agent codex <model-id>`. [Codex sign-in](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | Use `claude auth login` for subscription access in Claude Code. To use Crabforge’s Messages endpoint, run `crabforge-cli agent claude <model-id>`. [Claude Code authentication](https://code.claude.com/docs/en/authentication) |
-| Antigravity | **Sign in with Google** adds an account-backed upstream. `crabforge-cli agent antigravity <model-id>` connects the CLI as a client using Gemini API key mode. [Antigravity setup](antigravity.md) |
+| Antigravity | **Antigravity plugin** connects an account-backed upstream. `crabforge-cli agent antigravity <model-id>` connects the CLI as a client using Gemini API key mode. [Antigravity setup](antigravity.md) |
 | GitHub Copilot | **Connect GitHub Copilot** registers the native upstream adapter and opens account sign-in. To use Copilot CLI as a client instead, `crabforge-cli agent copilot <model-id>` configures its BYOK endpoint. [Native adapter](subscription-plugins.md#github-copilot) · [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | Use `kiro-cli login` or Kiro’s ACP integration. Eligible paid plans can create a key for Kiro CLI headless runs. [Kiro authentication](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | Use the **xAI** preset with an xAI inference API key and models available to that key. Grok Build has its own account experience. [xAI developer docs](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
@@ -70,7 +72,7 @@ Start the gateway on a fixed port and load its model catalog. In **Quick client 
 
 | Client | Configuration and launch |
 | --- | --- |
-| OpenCode V2 | Writes `providers.crabforge` to the selected `opencode.json` or `opencode.jsonc`. Run `/reload`, connect Crabforge through `/connect`, and select `crabforge/<full-id>` in `/models`. The OpenCode server also accepts the key through `CRABFORGE_GATEWAY_KEY`. [Providers](https://opencode.ai/docs/providers) |
+| OpenCode V2 | Writes `providers.crabforge` to the selected `opencode.json` or `opencode.jsonc`. If the Crabforge provider already has an inline `settings.apiKey` or custom model settings, it keeps them when adding models from the gateway. Run `/reload` and select `crabforge/<full-id>` in `/models`. For a new connection, use `/connect` or set `CRABFORGE_GATEWAY_KEY` in the OpenCode server environment. [Providers](https://opencode.ai/docs/providers) |
 | Codex | Writes `crabforge.config.toml` and its model catalog directly under `CODEX_HOME` (default `~/.codex`). Export `CRABFORGE_GATEWAY_KEY` and run `codex -p crabforge`. For a different `<name>.config.toml` in that directory, use `codex -p <name>`. |
 | Claude Code | Writes `crabforge.settings.json` with a `/model` picker that includes full IDs for local and non-Claude models. Export the gateway key as `ANTHROPIC_AUTH_TOKEN` and run `claude --settings <path>`. Mixed catalogs use translation-compatible thinking and effort defaults. [Model picker](https://code.claude.com/docs/en/settings-reference#modelpicker) |
 | DeepSeek Harness | Writes the detected desktop `settings.yaml` or the active `cordis.patch.yml`. If several files are found, choose the active one. Reopen the client with the key available as `CRABFORGE_API_KEY` for desktop settings or `CRABFORGE_GATEWAY_KEY` for a Cordis patch. The desktop form can also discover models using the gateway URL and key. [Provider settings](https://deepseek-harness.github.io/deepseek-harness/guide/providers) |
@@ -84,14 +86,21 @@ With a controlled browser launch, the official Copilot runtime opened its OAuth 
 
 ### 0.1.5 verification on Windows x64
 
-- OpenCode `2.4.3`, Codex `0.172.0` and Claude Code `2.1.332` loaded the configurations written by Crabforge, distinguished models with identical short names by full ID, and streamed replies across a tool call and a follow-up turn. OpenCode’s `/reload`, `/connect` and `/models` sequence applied the new catalog in the same server and saved the gateway key. DeepSeek Harness Desktop discovered the gateway catalog through its manual form and loaded it from `settings.yaml` after automated setup. Its next request carried the result of an actual file read. Separately, llama.cpp served a local SmolLM2-135M GGUF through the gateway.
-- Chrome tests verified profile and conversation isolation, recovery after cancellation, and `502` when a ChatGLM tab closed before output. Perplexity’s Chinese model menu returned eight selectable models in both visible and headless Chrome, and a full SSE response was read from `gpt-6.2-sol`.
-- The official Codex App Server rejected usage reads when signed out. Protocol fixtures covered account isolation and quota parsing, including ChatGPT windows and credits. Authorized inference, billing and sign-out checks for Copilot, ChatGPT and Antigravity require signed-in accounts. Antigravity uses ACP for sign-in and model discovery. A supported quota interface still needs confirmation. WorkBuddy `5.11.3` reached Tencent sign-in in an isolated profile, so adding the model and running a gateway session remain account-dependent checks.
-- The extracted Windows Release package started the desktop gateway on the saved port. It accepted the prefixed and original hexadecimal keys and returned `401` without a key. The Flutter Profile run sampled 907 frames at 144 Hz. Frame duration was 4.902 ms at P95, eight frames exceeded the 6.94 ms budget, and all five 600 ms idle periods produced zero frames.
+- An earlier Windows Release build verified that OpenCode `2.4.3`, Codex `0.172.0` and Claude Code `2.1.332` loaded the configurations written by Crabforge, distinguished models with identical short names by full ID, and streamed replies across a tool call and a follow-up turn. OpenCode’s `/reload`, `/connect` and `/models` sequence applied the new catalog in the same server and saved the gateway key. DeepSeek Harness Desktop discovered the gateway catalog through its manual form and loaded it from `settings.yaml` after automated setup. Its next request carried the result of an actual file read. Separately, llama.cpp served a local SmolLM2-135M GGUF through the gateway.
+- With proxy environment variables cleared, the packaged CLI reached OpenAI’s official model catalog and chat endpoints through the Windows manual proxy in 2.754 s and 0.536 s, respectively. Both returned `401` without an OpenAI key. A local authenticated fixture returned `200` and verified qualified IDs, streamed tool calls, and tool results on follow-up requests.
+- Eight Chrome fixture tests covered profile and conversation isolation, persistent pauses, manual recovery, cancellation, and browser failures before output. An independent process holding the profile lock made the gateway return `429` before launching Chrome. Two `/web` turns sent only the question. Local Perplexity fixtures verified that the picker excludes locked models and that a verification page during catalog discovery pauses the profile until the next successful manual sign-in check. Earlier live testing found eight selectable models in the Chinese menu and streamed a reply from `gpt-6.2-sol`.
+- The unpacked desktop bridge ran a file-reading tool with a configured API fixture and preserved the completed turn after cancellation. Both the packaged CLI and the desktop bridge ran two turns with a local SmolLM2-135M GGUF.
+- The official Codex App Server rejected usage reads when signed out. Protocol fixtures covered account isolation and quota parsing, including ChatGPT windows and credits. The installed Windows gateway used the system proxy and Codex `0.172.0` to generate a real `gpt-6-luna` answer. OpenCode `2.4.1` received eight text updates starting at 16.644 s and finished at 17.942 s. A timed fixture verified that OpenCode received four separate Chinese characters before the turn completed. Live ChatGPT billing and sign-out, and authorized Copilot inference, billing and sign-out, remain unverified. WorkBuddy `5.11.3` reached Tencent sign-in in an isolated profile.
+- Official `agy` 1.5.20 recognized a fresh Zig adapter profile as signed out. Windows gateway fixtures covered full model IDs, text SSE, tool calls and follow-up turns, cancellation, account isolation, quota mapping, and an eight-second `/usage` timeout. A session kept its account when the quota order changed and switched on its next turn after that account entered cooldown or signed out. Once the fallback succeeded, the session kept using that account when the first account became available again. A location rejection returns HTTP `400` and the submitted turn ends there.
+- A live comparison on the same Windows machine used the same Google account and byte-identical `agy` 1.5.20 binaries. Magpie’s existing sign-in streamed a complete `gemini-4-hydrogen` response. Crabforge’s new OAuth profile listed 11 ACP models, then received a location rejection during generation. The runtime logs showed that the calls used different network egress. With the Windows manual proxy applied in the bundled Zig adapter, `agy` reported Google AI Pro through ACP and returned an individual quota limit (`429`) for `gemini-4-hydrogen` and `gemini-3.8-flash`. Successful generation through the bundled adapter remains unverified on this account. Official `/usage` reported the account as ineligible in both applications, leaving quota numbers unavailable. [Magpie CLI plugin](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli)
+- The unsigned Windows x64 Release ZIP passed integrity and SHA-256 checks. The extracted desktop used the Release Flutter engine and started the gateway on both the default port `3330` and a saved port. It returned the full model ID, accepted the prefixed and original hexadecimal keys, and returned `401` without a key. The unpacked CLI and Zig adapter passed the gateway and ACP fixtures above.
+- Three Windows desktop integration tests passed. They covered authenticated model discovery, live route fallback and cancellation, and the provider UI for web account actions and keyed catalog discovery.
+- In the updated Release build, the desktop wrote an existing OpenCode configuration while preserving its inline key and default model. The unpacked bridge verified default and selected file paths. The JSONC regression test preserved custom model settings and comments, and repeating a write produced identical bytes.
+- A separate Flutter Profile run sampled 907 frames at 144 Hz. Frame duration was 4.902 ms at P95, eight frames exceeded the 6.94 ms budget, and all five 600 ms idle periods produced zero frames.
 
 ### Gateway regression checks
 
-Crabforge ranks available subscription plugin accounts by remaining quota percentage and applies model-specific cooldowns. Magpie’s default Smart policy prioritizes accounts whose allowance renews soonest. Magpie also documents account affinity for prompt caching, scheduled warm-up, discovery of existing vendor sign-ins, and per-account bills. Those account-management workflows are outside the regression checks below. The tests use HTTP and runtime fixtures, including the release CLI for cooldown, fallback and service tiers. [Magpie routing and account features](https://usemagpie.ai/docs/)
+Crabforge supports quota-based account selection, model-specific cooldowns, and optional earliest-reset ordering and session affinity for native subscription plugins. Magpie Smart gives priority to the weekly quota when an account has one. Magpie can also reuse an existing `agy` sign-in and estimate usage cost per account. Scheduled warm-up, external sign-in discovery, and per-account cost reporting remain outside the current Crabforge implementation. The regression checks use HTTP and runtime fixtures. [Magpie Smart routing](https://usemagpie.ai/docs/start) · [Magpie Antigravity plugin](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli) · [Magpie usage reporting](https://usemagpie.ai/docs/usage)
 
 | Magpie report | Crabforge result |
 | --- | --- |
@@ -114,9 +123,11 @@ GitHub Copilot 接入、Gemini CLI 支持状态，以及 C、Zig、汇编或 Rus
 
 1. 将官方 Codex CLI 加入桌面网关的 `PATH`，或用 `CRABFORGE_CODEX` 指定可执行文件。集成使用 Codex `0.172.0` 的 App Server 协议。
 2. 在「供应商」中点击「连接 ChatGPT」，在 OpenAI 官网登录。若要在另一台设备授权，可选择「使用设备码」，在 ChatGPT 安全设置中启用组织允许的设备授权，再到 OpenAI 验证页输入一次性设备码。Crabforge 会检测授权结果并添加 `chatgpt-subscription` 供应商。
-3. 在「模型」页复制模型 ID。订阅路由支持文本和由客户端执行的函数调用。流式客户端会在 Codex 完成该轮时收到完成事件。「退出登录」会清除该 Codex 登录，已保存的模型配置可在重新连接后继续使用。
+3. 在「模型」页复制模型 ID。Codex 每发来一段最终答案文字，订阅路由就通过 SSE 转发给客户端。由客户端执行的函数调用会在参数校验完成后发送。「退出登录」会清除该 Codex 登录，已保存的模型配置可在重新连接后继续使用。
 
 Codex 使用 `CRABFORGE_HOME/codex-subscription` 下的独立状态目录，并自行在该目录或系统凭据存储中管理凭据。账号权限、设备授权和额度取决于订阅与工作区。[Codex 身份验证](https://developers.openai.com/codex/auth/)
+
+在 Windows 上，如果环境变量未设置 HTTPS 或全协议代理，网关会把手动系统 HTTPS 代理传给 Codex。每个 SSE 事件里的字数取决于 Codex 发来的增量。对于未标注消息阶段的旧模型，网关使用该轮已完成的助手消息。
 
 Codex 路由使用模型目录公布的推理级别。如果登录账号公布了服务档位，`GET /v1/models` 会在对应模型条目中返回 `service_tiers`。在 Chat Completions 或 Responses 请求中将 `service_tier` 设为其中一个 ID，即可为该轮选择档位。网页路由使用网站的生成设置。两类路由都接收文本输入，并以提示词约束输出长度。
 
@@ -124,7 +135,7 @@ ChatGPT 供应商的「订阅用量」按钮通过官方 Codex App Server 的 `a
 
 ### 连接 Google Antigravity
 
-将 `agy` 1.5.17 或更新版本加入 `PATH`，或用 `CRABFORGE_AGY` 指定其可执行文件。在「供应商」中点击「使用 Google 登录」，完成 `agy` 发起的授权。Crabforge 通过 ACP 读取账号返回的模型选项，并添加 `antigravity-subscription`。「读取模型」会更新运行中的网关，「退出登录」会通过 ACP 清除该配置中的 Google 登录。[Antigravity ACP 配置](antigravity.md#用-antigravity-账号作为上游)
+将 `agy` 1.5.18 或更新版本加入 `PATH`，或用 `CRABFORGE_AGY` 指定可执行文件。打开「供应商 → Antigravity 插件」，在浏览器中完成 Google 授权。Zig 适配器通过 ACP 读取账号模型，并可通过官方 `/usage` 读取额度窗口。网关在 `antigravity-plugin` 下发布模型 ID。「读取模型」可更新运行中的网关。[Antigravity 账号配置](antigravity.md#用-antigravity-账号作为上游)
 
 ### 使用开发者套餐密钥
 
@@ -135,7 +146,7 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 ### 验证网页登录
 
-在供应商卡片点击「网页登录」，在 Chrome 窗口完成登录，再回到 Crabforge 点击「验证登录」。如果已经关闭 Chrome 窗口，验证时会用同一配置重新打开。遇到 TLS 错误时，可用平时使用的 Chrome 打开同一站点，按提示检查网络、代理、系统时钟或受信任证书。收到 HTTP `429` 时，等站点限流解除后再试。
+在供应商卡片点击「网页登录」，在 Chrome 窗口完成登录，再回到 Crabforge 点击「验证登录」。如果已经关闭 Chrome 窗口，验证时会用同一配置重新打开。检测到账号限制、验证页或限流时，自动访问会暂停，重启后仍然有效。请在该配置中检查站点，待站点恢复访问后再验证登录。如果正在生成或登录，并发请求也可能返回 `429` 并提示配置忙碌。遇到 TLS 错误时，可在平时使用的 Chrome 打开同一站点并查看诊断提示。
 
 Perplexity 单独报告登录验证和模型读取的结果。登录成功但模型菜单读取失败时，可从供应商卡片点击「读取模型」，用现有登录会话重试。请求失败或取消后，Crabforge 会关闭对应的对话标签页。下一次请求可用客户端提供的历史重建对话，失败的请求由客户端决定是否重试。
 
@@ -150,7 +161,7 @@ Perplexity 单独报告登录验证和模型读取的结果。登录成功但模
 | ZCode | 在 ZCode 中用 Z.ai 账号登录即可使用 GLM Coding Plan 额度。将套餐密钥填入 Crabforge 的「Zhipu GLM / Coding Plan」或「Z.ai / Coding Plan」预设即可接入。ZCode 也可连接 Crabforge。在「模型设置 → 添加供应商 → 创建自定义供应商」中选择 Chat Completions，填写 `http://127.0.0.1:3330/agent/zcode/v1`、网关密钥和完整模型 ID。[ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration#custom-provider) |
 | Codex | 在 Codex 中选择「使用 ChatGPT 登录」可使用符合条件的 ChatGPT 套餐。要使用 Crabforge 提供的模型，运行 `crabforge-cli agent codex <模型ID>`。[Codex 登录](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | 在 Claude Code 中用 `claude auth login` 登录订阅账号。运行 `crabforge-cli agent claude <模型ID>` 可连接 Crabforge 的 Messages 接口。[Claude Code 登录](https://code.claude.com/docs/en/authentication) |
-| Antigravity | 「使用 Google 登录」可添加账号上游。`crabforge-cli agent antigravity <模型ID>` 可让 CLI 以客户端身份通过 Gemini API 密钥模式连接 Crabforge。[Antigravity 配置](antigravity.md#简体中文) |
+| Antigravity | 「Antigravity 插件」可添加账号上游。`crabforge-cli agent antigravity <模型ID>` 可让 CLI 以客户端身份通过 Gemini API 密钥模式连接 Crabforge。[Antigravity 配置](antigravity.md#简体中文) |
 | GitHub Copilot | 「连接 GitHub Copilot」可注册原生适配器并打开账号登录。若将 Copilot CLI 作为客户端，运行 `crabforge-cli agent copilot <模型ID>` 配置其 BYOK 入口。[原生适配器](subscription-plugins.md#订阅插件) · [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | 使用 `kiro-cli login` 或 Kiro 的 ACP 集成。符合条件的付费套餐可以创建密钥，用于 Kiro CLI 的非交互运行。[Kiro 登录](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | 在「xAI」预设中使用 xAI 推理 API 密钥及该密钥可用的模型。Grok Build 有自己的账号使用方式。[xAI 开发者文档](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
@@ -174,7 +185,7 @@ Perplexity 单独报告登录验证和模型读取的结果。登录成功但模
 
 | 客户端 | 配置及启动方式 |
 | --- | --- |
-| OpenCode V2 | 将 `providers.crabforge` 写入所选的 `opencode.json` 或 `opencode.jsonc`。执行 `/reload`，通过 `/connect` 连接 Crabforge，再在 `/models` 中选择 `crabforge/<完整ID>`。也可通过 OpenCode 服务进程的 `CRABFORGE_GATEWAY_KEY` 提供密钥。[供应商配置](https://opencode.ai/docs/providers) |
+| OpenCode V2 | 将 `providers.crabforge` 写入所选的 `opencode.json` 或 `opencode.jsonc`。已有的 `settings.apiKey` 和自定义模型设置会在添加网关模型时保留。执行 `/reload` 后，可在 `/models` 中选择 `crabforge/<完整ID>`。首次连接可用 `/connect`，或在 OpenCode 服务进程中设置 `CRABFORGE_GATEWAY_KEY`。[供应商配置](https://opencode.ai/docs/providers) |
 | Codex | 将 `crabforge.config.toml` 和模型目录写入 `CODEX_HOME` 根目录，默认是 `~/.codex`。设置 `CRABFORGE_GATEWAY_KEY` 后运行 `codex -p crabforge`。若选用该目录下的 `<名称>.config.toml`，用 `codex -p <名称>` 加载。 |
 | Claude Code | 写入 `crabforge.settings.json`，在 `/model` 中提供本地模型和非 Claude 模型的完整 ID。将网关密钥设为 `ANTHROPIC_AUTH_TOKEN`，运行 `claude --settings <路径>`。混合目录使用兼容协议转换的默认思考和推理设置。[模型选择器](https://code.claude.com/docs/en/settings-reference#modelpicker) |
 | DeepSeek Harness | 写入检测到的桌面 `settings.yaml` 或活动的 `cordis.patch.yml`。发现多个配置时，选择当前使用的文件。桌面设置通过 `CRABFORGE_API_KEY` 读取密钥，Cordis 补丁通过 `CRABFORGE_GATEWAY_KEY` 读取密钥。设置变量后重新打开客户端。也可在桌面表单输入网关地址和密钥后发现模型。[供应商配置](https://deepseek-harness.github.io/deepseek-harness/guide/providers) |
@@ -188,14 +199,21 @@ Release 构建已验证 C、Zig、Rust 和 x64 汇编订阅夹具、官方授权
 
 ### 0.1.5 Windows x64 实机验证
 
-- OpenCode `2.4.3`、Codex `0.172.0` 和 Claude Code `2.1.332` 已加载 Crabforge 写入的配置，通过完整 ID 区分简称相同的模型，并完成流式回复、工具调用、结果回传和续轮。OpenCode 的 `/reload`、`/connect`、`/models` 操作已在同一运行中的服务里加载新目录并保存网关密钥。DeepSeek Harness Desktop 的手动表单可发现网关目录，自动配置后重开客户端可从 `settings.yaml` 加载目录，后续请求也回传了实际的文件读取结果。另用 llama.cpp 验证了本地 SmolLM2-135M GGUF 通过网关生成文本。
-- Chrome 测试覆盖配置与对话隔离、取消后恢复，以及 ChatGLM 在首个输出前关闭标签页时返回 `502`。Perplexity 中文菜单在有窗口和无头模式中均发现 8 个可选模型，并从 `gpt-6.2-sol` 收到完整 SSE 响应。
-- 官方 Codex App Server 在未登录时拒绝读取用量。账号隔离与额度解析通过协议夹具验证，覆盖 ChatGPT 的额度窗口和积分余额。Copilot、ChatGPT 和 Antigravity 的真实授权推理、计费与退出登录仍需登录账号。Antigravity 通过 ACP 登录和发现模型，受支持的额度接口仍待确认。WorkBuddy `5.11.3` 的隔离实例已到达腾讯登录页，添加模型与通过网关运行会话仍需登录验证。
-- Windows Release 解压包成功在已保存端口启动桌面网关，接受带前缀和旧十六进制密钥，无密钥时返回 `401`。Flutter Profile 在 144 Hz 下采集了 907 帧，整帧耗时 P95 为 4.902 ms，8 帧超过 6.94 ms 帧预算，5 次各 600 ms 的静止期均为 0 帧。
+- 较早的 Windows Release 构建已验证 OpenCode `2.4.3`、Codex `0.172.0` 和 Claude Code `2.1.332` 可加载 Crabforge 写入的配置，通过完整 ID 区分简称相同的模型，并完成流式回复、工具调用、结果回传和续轮。OpenCode 的 `/reload`、`/connect`、`/models` 操作已在同一运行中的服务里加载新目录并保存网关密钥。DeepSeek Harness Desktop 的手动表单可发现网关目录，自动配置后重开客户端可从 `settings.yaml` 加载目录，后续请求也回传了实际的文件读取结果。另用 llama.cpp 验证了本地 SmolLM2-135M GGUF 通过网关生成文本。
+- 清除代理环境变量后，随包 CLI 通过 Windows 手动代理访问 OpenAI 官方模型目录和对话接口，分别用时 2.754 秒和 0.536 秒。两者在无 OpenAI 密钥时均返回 `401`。本地鉴权夹具返回 `200`，验证了完整模型 ID、流式工具调用和续轮时的结果回传。
+- 8 项 Chrome 夹具测试覆盖配置与对话隔离、持久暂停、手动恢复、取消以及首个输出前的浏览器故障。另一进程持有配置锁时，网关在启动 Chrome 前返回 `429`。两次 `/web` 咨询均只发送了问题正文。Perplexity 本地夹具验证了选择器会排除锁定模型，读取目录时遇到验证页会暂停配置，直到手动验证登录成功。较早的真实账号验证从中文菜单读到 8 个可选模型，并从 `gpt-6.2-sol` 收到完整流式回复。
+- 解包后的桌面桥接使用已配置的 API 夹具执行了文件读取，取消时保留了此前已完成的会话。随包 CLI 和桌面桥接分别使用本地 SmolLM2-135M GGUF 完成了两轮对话。
+- 官方 Codex App Server 在未登录时拒绝读取用量。协议夹具验证了账号隔离、ChatGPT 的额度窗口和积分余额。安装后的 Windows 网关使用系统代理和 Codex `0.172.0` 完成了真实的 `gpt-6-luna` 推理。OpenCode `2.4.1` 从第 16.644 秒起收到 8 次文字更新，第 17.942 秒完成。定时夹具验证 OpenCode 在回合完成前分四次收到四个汉字。ChatGPT 的真实计费和退出登录，以及 Copilot 的真实授权推理、计费和退出登录仍待验证。WorkBuddy `5.11.3` 的隔离实例已到达腾讯登录页。
+- 官方 `agy` 1.5.20 能识别 Zig 适配器的新配置未登录。Windows 网关夹具覆盖完整模型 ID、文本 SSE、工具调用及续轮、取消、账号隔离、额度映射和八秒 `/usage` 超时。额度排序变化后，同一会话仍沿用原账号。该账号进入冷却或退出登录后，下一轮会切到可用账号。回退成功后，即使原账号恢复可用，会话也会沿用新账号。地区拒绝返回 HTTP `400`，已提交的该轮请求就此结束。
+- 在同一台 Windows 上，用同一 Google 账号和 SHA-256 相同的两份 `agy` 1.5.20 做了实时对照。Magpie 复用现有登录，完整流式返回 `gemini-4-hydrogen` 的回复。Crabforge 的新 OAuth 配置列出了 11 个 ACP 模型，但首次生成收到地区拒绝。官方运行时日志显示两边使用了不同网络出口。随包 Zig 插件应用 Windows 手动系统代理后，`agy` 通过 ACP 报告 Google AI Pro，`gemini-4-hydrogen` 和 `gemini-3.8-flash` 的生成请求均遇到个人额度上限（`429`）。该账号用随包插件成功生成仍待验证。两边的官方 `/usage` 均报告账号不符合条件，额度数字仍未知。[Magpie CLI 插件](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli)
+- 未签名的 Windows x64 Release ZIP 通过归档完整性和 SHA-256 校验。解压后的桌面程序使用 Release Flutter 引擎，网关可在默认端口 `3330` 和已保存端口启动，返回完整模型 ID，接受带前缀和旧十六进制密钥，无密钥时返回 `401`。解包后的 CLI 和 Zig 适配器通过了上述网关及 ACP 夹具。
+- 3 项 Windows 桌面集成测试通过，覆盖鉴权模型目录、实时路由回退与取消，以及供应商界面的网页账号操作和带密钥读取目录。
+- 更新后的 Release 桌面端成功写入已有 OpenCode 配置，保留了内联密钥和默认模型。解包后的桥接验证了默认路径和指定文件两种入口。JSONC 回归测试确认模型自定义设置和注释得到保留，重复写入的文件字节一致。
+- 单独运行的 Flutter Profile 在 144 Hz 下采集了 907 帧，整帧耗时 P95 为 4.902 ms，8 帧超过 6.94 ms 帧预算，5 次各 600 ms 的静止期均为 0 帧。
 
 ### 网关回归验证
 
-Crabforge 按剩余额度百分比为可用订阅插件账号排序，并按模型记录冷却。Magpie 默认的 Smart 策略优先选择额度最早重置的账号。Magpie 还支持为提示缓存维持会话账号、定时预热、发现现有登录和按账号查看账单。这些账号管理流程未纳入下表。下表使用 HTTP 与运行时夹具，其中冷却、回退和服务档位还通过 Release CLI 验证。[Magpie 路由和账号功能](https://usemagpie.ai/docs/)
+Crabforge 的原生订阅插件支持按剩余额度选择账号和按模型冷却，也可按最早重置时间排序并为会话沿用账号。Magpie 的 Smart 路由在账号有周额度时优先按周额度判断。Magpie 也可复用 `agy` 的现有登录，并按账号估算请求费用。定时预热、发现外部登录和按账号汇总费用仍待 Crabforge 实现。下表使用 HTTP 与运行时夹具验证。[Magpie Smart 路由](https://usemagpie.ai/docs/start) · [Magpie Antigravity 插件](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli) · [Magpie 用量统计](https://usemagpie.ai/docs/usage)
 
 | Magpie 问题 | Crabforge 验证结果 |
 | --- | --- |

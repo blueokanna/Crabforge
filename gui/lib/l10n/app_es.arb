@@ -306,6 +306,8 @@
   "remove": "Quitar",
   "save": "Guardar",
   "webLogin": "Acceso web",
+  "webSignOut": "Cerrar sesión",
+  "webSwitchAccount": "Cambiar de cuenta",
   "loginHelp": "Inicia sesión en Chrome y verifica el acceso aquí.",
   "closeLogin": "Verificar inicio de sesión",
   "webLoginVerified": "Inicio de sesión web verificado",

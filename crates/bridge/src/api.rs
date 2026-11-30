@@ -31,13 +31,29 @@ fn encode<T: NsonSerialize>(value: &T) -> Result<String> {
     nextjson::to_string(value).map_err(anyhow::Error::msg)
 }
 
-pub async fn web_login(site: String) -> Result<()> {
+pub async fn web_login(site: String, switch_account: bool) -> Result<()> {
     let mut login = LOGIN.lock().await;
     ensure!(login.is_none(), "a sign-in window is already open");
     let site = crabforge_core::webchat::Site::from_name(&site)?;
     let root = config::data_dir()?;
-    *login = Some(WEB_BROWSERS.open_login(&root, site).await?);
+    *login = Some(if switch_account {
+        WEB_BROWSERS.switch_account(&root, site).await?
+    } else {
+        WEB_BROWSERS.open_login(&root, site).await?
+    });
     Ok(())
+}
+
+pub async fn web_login_state(site: String) -> Result<bool> {
+    let site = crabforge_core::webchat::Site::from_name(&site)?;
+    WEB_BROWSERS.login_state(&config::data_dir()?, site).await
+}
+
+pub async fn web_sign_out(site: String) -> Result<()> {
+    let login = LOGIN.lock().await;
+    ensure!(login.is_none(), "finish or cancel the open sign-in window");
+    let site = crabforge_core::webchat::Site::from_name(&site)?;
+    WEB_BROWSERS.sign_out(&config::data_dir()?, site).await
 }
 
 pub async fn finish_web_login(verify: bool) -> Result<Option<String>> {
@@ -300,20 +316,23 @@ pub async fn open_local_agent(
     model: String,
     workspace: Option<String>,
     skills: Vec<String>,
+    web_model: Option<String>,
 ) -> Result<LocalAgentSession> {
     #[cfg(target_os = "android")]
     {
-        let _ = (model, workspace, skills);
+        let _ = (model, workspace, skills, web_model);
         anyhow::bail!("the local agent requires a desktop host");
     }
     #[cfg(not(target_os = "android"))]
     {
         let session = tokio::task::spawn_blocking(move || {
-            crabforge_core::offline_agent::Session::open(
+            crabforge_core::offline_agent::Session::open_configured(
                 &config::data_dir()?,
                 &model,
                 workspace.as_deref().map(std::path::Path::new),
                 &skills,
+                web_model.as_deref(),
+                WEB_BROWSERS.clone(),
             )
         })
         .await??;

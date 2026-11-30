@@ -22,6 +22,8 @@ jobs:
       FLUTTER_VERSION: '3.47.9'
       FLUTTER_ZIP_SHA256: d8e2b5977e09082c6440f89dc1aa887b94c8fbcc3b39222797046295a3f68a9e
       RUST_TOOLCHAIN: '1.99.1'
+      ZIG_VERSION: '0.17.1'
+      ZIG_ZIP_SHA256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -88,6 +90,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $zig = Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION"
+          $archive = "$zig.zip"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $archive "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip"
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:ZIG_ZIP_SHA256) {
+            throw 'Zig compiler checksum mismatch.'
+          }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          $env:Path = "$zig;$env:Path"
+          zig fmt --check plugins/antigravity/src
+          zig test plugins/antigravity/src/main.zig
+          zig test plugins/antigravity/src/usage.zig
+          zig test plugins/antigravity/src/windows_proxy.zig
           cargo build --locked --release --target x86_64-pc-windows-msvc --package crabforge-cli
           ./.github/scripts/stage-windows.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64')
 

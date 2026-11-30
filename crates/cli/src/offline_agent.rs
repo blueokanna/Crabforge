@@ -11,8 +11,16 @@ pub(super) async fn run(
     prompt: Option<String>,
     workspace: Option<&Path>,
     skills: &[String],
+    web_model: Option<&str>,
 ) -> Result<()> {
-    let mut session = Session::open(root, model, workspace, skills)?;
+    let mut session = Session::open_configured(
+        root,
+        model,
+        workspace,
+        skills,
+        web_model,
+        Default::default(),
+    )?;
     if let Some(prompt) = prompt {
         tokio::select! {
             reply = session.ask(&prompt) => print_reply(reply?),

@@ -247,10 +247,10 @@ enum Command {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Run the Crabforge agent with an imported GGUF model.
+    /// Run the Crabforge agent with an imported GGUF or configured API model.
     #[cfg(not(target_os = "android"))]
     LocalAgent {
-        /// Imported model ID in provider/model form.
+        /// Configured model ID in provider/model form.
         model: String,
         /// Optional message. Omit to start an interactive session.
         prompt: Option<String>,
@@ -260,6 +260,9 @@ enum Command {
         /// Allow the model to load a skill from the Crabforge library.
         #[arg(long = "skill")]
         skills: Vec<String>,
+        /// Allow /web <question> to send that question to this configured web model.
+        #[arg(long)]
+        web_model: Option<String>,
     },
     /// List model IDs from a provider's live catalog or its built-in list.
     Models {
@@ -1155,8 +1158,17 @@ async fn dispatch(args: Args) -> Result<()> {
             prompt,
             workspace,
             skills,
+            web_model,
         } => {
-            offline_agent::run(&dir, &model, prompt, workspace.as_deref(), &skills).await?;
+            offline_agent::run(
+                &dir,
+                &model,
+                prompt,
+                workspace.as_deref(),
+                &skills,
+                web_model.as_deref(),
+            )
+            .await?;
         }
         Command::Models { provider, sync } => {
             let previous = config::snapshot(&dir)?;

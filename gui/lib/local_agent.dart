@@ -10,9 +10,10 @@ import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 class LocalAgent extends StatefulWidget {
-  const LocalAgent({super.key, required this.models});
+  const LocalAgent({super.key, required this.models, required this.webModels});
 
   final List<String> models;
+  final List<String> webModels;
 
   @override
   State<LocalAgent> createState() => _LocalAgentState();
@@ -32,6 +33,7 @@ class _LocalAgentState extends State<LocalAgent> {
   final _scroll = ScrollController();
   api.LocalAgentSession? _session;
   String? _folder;
+  String? _webModel;
   Object? _error;
   bool _busy = false;
 
@@ -59,6 +61,7 @@ class _LocalAgentState extends State<LocalAgent> {
         model: _model,
         workspace: _folder,
         skills: _skills.toList(),
+        webModel: _webModel,
       );
       if (!mounted) {
         session.dispose();
@@ -163,6 +166,35 @@ class _LocalAgentState extends State<LocalAgent> {
               .toList(),
           onChanged: _busy ? null : (model) => setState(() => _model = model!),
         ),
+        if (widget.webModels.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          DropdownButtonFormField<String>(
+            borderRadius: MaterialShape.large,
+            initialValue: _webModel ?? '',
+            isExpanded: true,
+            decoration: InputDecoration(labelText: strings.localAgentWebModel),
+            items: [
+              DropdownMenuItem(
+                value: '',
+                child: Text(strings.localAgentWebOff),
+              ),
+              for (final model in widget.webModels)
+                DropdownMenuItem(
+                  value: model,
+                  child: Text(model, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: _busy
+                ? null
+                : (model) =>
+                      setState(() => _webModel = model == '' ? null : model),
+          ),
+          if (_webModel != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(strings.localAgentWebHelp),
+            ),
+        ],
         const SizedBox(height: 14),
         Text(strings.localAgentSetup),
         const SizedBox(height: 10),
@@ -347,6 +379,9 @@ class _LocalAgentState extends State<LocalAgent> {
                           maxLines: 4,
                           decoration: InputDecoration(
                             labelText: strings.localAgentPrompt,
+                            hintText: _webModel == null
+                                ? null
+                                : strings.localAgentWebHint,
                           ),
                         ),
                       ),

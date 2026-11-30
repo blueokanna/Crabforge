@@ -10,19 +10,19 @@
   <a href="README.md">English</a>
 </p>
 
-Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」接入 API 和订阅账号，在「路由组」发布固定的模型 ID，在「路由」查看每次上游请求的结果。桌面端和 CLI 也能用导入的 GGUF 运行本地智能体，调用选定的技能和只读工作区工具。两者共用 Rust 核心及配置。
+Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」接入 API 和订阅账号，在「路由组」发布固定的模型 ID，在「路由」查看每次上游请求的结果。桌面端和 CLI 也能用导入的 GGUF 或已配置的 API 模型运行智能体，调用选定的技能和只读工作区工具。两者共用 Rust 核心及配置。
 
 如需在 **v0.1.1** 中配置供应商，请参阅该版本的 README。[v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.zh-CN.md)
 
-![Windows 深色路由页，展示 Antigravity CLI、Crabforge 网关及两次上游请求](docs/screenshots/windows-b19ead1d/routes-zh.png)
+![Windows 路由页，展示 Antigravity CLI、Crabforge 网关及两次上游请求](docs/screenshots/windows-0.1.5/routes-zh.png)
 
-*基于 `b19ead1d` 的 Windows 开发构建。在本地路由测试中，OpenAI 返回 `503`，网关回退到 DeepSeek 并收到 `200`。*
+*Windows x64 桌面测试。OpenAI API 夹具返回 `503` 后，DeepSeek API 夹具返回 `200`。*
 
 ## 快速开始
 
 1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 可使用便携 EXE、MSI 或安装 EXE。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本支持 `arm64-v8a` 和 `x86_64`。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
 2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，可将密钥粘贴到「API 密钥（可选）」，或在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
-3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入网关的 API 基址（默认 `http://127.0.0.1:3330/v1`）、以 `sk-forge-` 开头的密钥，以及「模型」页中的完整 ID。已有配置继续使用保存的端口，已配置的客户端也可以继续使用原来的十六进制密钥。
+3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。从右上角网关菜单进入「模型」并复制完整 ID。在兼容 OpenAI 的客户端中填入该 ID、网关 API 基址（默认 `http://127.0.0.1:3330/v1`）和 `sk-forge-` 开头的密钥。已有配置继续使用保存的端口，已配置的客户端也可以继续使用原来的十六进制密钥。
 
 Windows 软件包包含 `crabforge-cli.exe` 及其旧名称 `carbforge-cli.exe`。在安装或解压目录运行 `./crabforge-cli.exe serve`，再在相同目录另开一个 PowerShell 窗口，用已保存的端口查询网关模型列表。
 
@@ -35,6 +35,8 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 ```
 
 网关的 HTTP 服务监听回环地址。浏览器客户端跨源连接时，需将其来源加入允许列表。Windows 上的配置和网关密钥默认存放在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端和 CLI 都可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 也可使用 `--data-dir`。Android 将配置保存在应用私有目录。
+
+![Windows 网关页，右上角的网关状态菜单包含模型入口](docs/screenshots/windows-0.1.5/zh-gateway-menu.png)
 
 ## 供应商、模型与路由
 
@@ -49,7 +51,11 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 
 使用 OpenAI API 密钥时，选择「OpenAI」预设并点击「读取模型目录」。网关会携带密钥请求 `https://api.openai.com/v1/models`。「高级设置」可覆盖目录地址、指定密钥环境变量，并配置定时刷新和模型纳入规则。网络或 HTTP 错误会显示在编辑器内。
 
+Windows 上的 API 目录和推理优先使用代理环境变量，其次使用当前用户配置的手动系统代理。环回地址始终直连，适用的系统绕过规则和 `NO_PROXY` 也会生效。
+
 ### 订阅与网页会话
+
+![Windows 供应商页，展示 Antigravity、ChatGPT 和原生订阅插件入口](docs/screenshots/windows-0.1.5/zh-providers.png)
 
 | 接入方式 | 配置 |
 | --- | --- |
@@ -57,24 +63,28 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 | OpenAI API | 选择「OpenAI」预设，填入 OpenAI Platform 签发的 API 密钥。 |
 | Claude | 用 Claude Console 密钥连接 Anthropic Messages。Claude Code 支持自身的订阅登录，第三方 Claude.ai 登录需 Anthropic 许可。 |
 | GitHub Copilot | 选择「连接 GitHub Copilot」，选取 Rust 适配器和官方运行时，再在浏览器授权。 |
-| Antigravity | 安装 `agy` 或设置 `CRABFORGE_AGY`，点击「使用 Google 登录」。 |
+| Antigravity | 安装 `agy` 1.5.18 或更新版本，在「供应商」中选择「Antigravity 插件」。Windows x64 包内置 Zig 适配器。 |
 | Gemini | API 密钥使用「Gemini」预设。Gemini CLI 当前发布包依赖 Node.js，Crabforge 暂未提供其原生订阅适配器。 |
 | Kimi Code 与 GLM Coding Plan | 选择与套餐密钥的服务及地区匹配的预设。 |
 | 自定义订阅 | 点击「注册订阅插件」，导入 C、Zig、Rust 或汇编可执行文件的清单。 |
 
-订阅插件可提供实时模型目录和可选的账号级或模型级额度。Crabforge 按剩余额度选择可用账号，登录和退出后会更新目录，正在运行的网关无需重启。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端) · [原生插件协议和 Copilot 配置](docs/subscription-plugins.md#订阅插件)
+订阅插件可提供实时模型目录和可选的账号级或模型级额度。Crabforge 根据额度选择可用账号，登录和退出后会更新目录，正在运行的网关无需重启。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端) · [原生插件](docs/subscription-plugins.md#订阅插件)
 
 ![Crabforge 0.1.4 Windows 实机显示两个测试账号的剩余额度及一个额度未知的账号](docs/screenshots/windows-0.1.4/subscription-accounts-zh.png)
 
 *Windows Release 构建，使用 Rust 原生订阅插件提供的三个测试账号。*
 
-使用 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版时，安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。添加供应商后，界面会提示登录。日常请求在后台 Chrome 中处理。Perplexity 从账号的模型选择器读取模型。ChatGPT 网页版使用其 Chrome 配置中选中的模型。
+使用 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版时，安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。登录后，供应商卡片提供「退出登录」和「切换账号」。日常请求在后台 Chrome 中处理。Perplexity 在验证登录或手动刷新目录时读取账号的模型选择器。ChatGPT 网页版使用其 Chrome 配置中选中的模型。
+
+使用网页模型时，请从「模型」复制完整 ID。路由组和 API 回退会跳过网页通道。每个站点一次处理一轮。检测到账号限制、验证页或限流时，该站点的自动请求会暂停，重启后仍然有效。在 Crabforge 的网页登录窗口检查站点状态后，点击「验证登录」可恢复。
 
 安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode '<模型ID>'`。手动配置时使用 `http://127.0.0.1:3330/agent/opencode/v1`。网关按客户端会话 ID 续接对话和工具结果，新会话独立运行。网关重启、后台对话被回收或历史被编辑后，网关根据客户端提供的历史重建上下文。网页、Codex 和 Antigravity 账号路由支持文本与客户端函数工具。网页和 Antigravity 路由的工具调用取决于模型能否返回约定格式。
 
-### 本地 GGUF 智能体
+### 本地智能体
 
-将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，在「供应商 → 导入 GGUF 模型」就地登记模型。进入「本地智能体」，选择模型、要启用的技能或允许读取的文件夹，再点击「开始会话」。智能体可读取选定技能、列出工作区目录、打开 UTF-8 文本文件，并在后续轮次保留对话。「停止回复」可取消当前轮次。此功能可在网关停止时使用。[llama.cpp](https://github.com/ggml-org/llama.cpp)
+使用 GGUF 时，将 `llama-server` 加入 `PATH`，或设置 `CRABFORGE_LLAMA_SERVER`，停止网关后在「供应商 → 导入 GGUF 模型」登记权重文件。在「本地智能体」选择 GGUF 或已配置的 API 模型，再选择技能或允许读取的文件夹并点击「开始会话」。智能体可读取选定技能、列出工作区目录并打开 UTF-8 文本文件。对话历史和工具结果会发给主模型。「停止回复」可取消当前轮次。此功能可在网关停止时使用。[llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+如需咨询已登录的网页模型，可在会话设置中选择「网页模型」，或给 `local-agent` 加上 `--web-model <供应商/模型>`。发送 `/web 你的问题` 时，只有该问题会发给所选网站，网页回复会作为参考资料交给主模型。网页咨询默认关闭。
 
 启动网关后，同一 GGUF 也可作为 API 模型使用，Android 客户端可通过点对点隧道连接桌面网关。CLI 的 `model import-hf` 支持通过已安装的 llama.cpp 转换器导入兼容的 Safetensors 检查点。[点对点隧道配置](CRABFORGE.md#p2p)
 

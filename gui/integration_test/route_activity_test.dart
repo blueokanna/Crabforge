@@ -107,7 +107,10 @@ void main() {
     }
 
     await gatewayAction(strings.start);
-    await gatewayAction(strings.gateway);
+    await tester.tap(
+      find.widgetWithText(NavigationDrawerDestination, strings.gateway),
+    );
+    await tester.pumpAndSettle();
     await waitFor(find.text(strings.running));
     final status = jsonDecode(await native.status()) as Map<String, dynamic>;
     final token = await native.gatewayKey();
@@ -127,6 +130,8 @@ void main() {
     await waitFor(find.text(strings.keyCopied));
     expect(await clipboard.future, token);
     messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    ScaffoldMessenger.of(tester.element(find.text(strings.copyKey)))
+        .removeCurrentSnackBar();
 
     Future<HttpClientResponse> send(HttpClient client, String model) async {
       final request = await client.postUrl(
@@ -203,22 +208,23 @@ void main() {
       }
     }
 
-    dispatcher.localesTestValue = [const Locale('zh')];
-    final zh = lookupAppLocalizations(const Locale('zh'));
-    await waitFor(inGraph(zh.routeAwaiting));
-    await screenshot('routes-zh');
     tester.view.physicalSize = const Size(1280, 880);
+    await tester.pumpAndSettle();
+    release.complete();
+    final response = await routed.timeout(const Duration(seconds: 15));
+    expect(response.statusCode, HttpStatus.ok);
+    await response.drain<void>().timeout(const Duration(seconds: 15));
+    await waitFor(inGraph('200 OK'));
+    expect(antigravityIcons, findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+
+    dispatcher.localesTestValue = [const Locale('zh')];
+    await tester.pumpAndSettle();
+    await screenshot('routes-zh');
     dispatcher.localesTestValue = [const Locale('en')];
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();
     await screenshot('routes-en');
-
-    release.complete();
-    final response = await routed;
-    expect(response.statusCode, HttpStatus.ok);
-    await response.drain<void>();
-    await waitFor(inGraph('200 OK'));
-    expect(antigravityIcons, findsOneWidget);
 
     for (var i = 0; i < 2; i++) {
       final disconnected = HttpClient();

@@ -11,10 +11,6 @@ struct ModelRow {
 // Locked plans appear as menuitem links to the upgrade flow. Only the radio
 // rows inside the menu controlled by the model button can select a model.
 const PICKER: &str = r#"
-    const [origin, composer] = arguments;
-    if (location.origin !== origin) return null;
-    const visible = element => element.getClientRects().length > 0;
-    const input = [...document.querySelectorAll(composer)].find(visible);
     const main = input?.closest('main');
     if (!main) return null;
     const menuFor = button => document.getElementById(button.getAttribute('aria-controls'));
@@ -50,12 +46,7 @@ fn model_id(name: &str) -> String {
 
 impl Browser {
     async fn perplexity_picker(&self, expected: &Url) -> Result<Value> {
-        self.command(
-            Method::POST,
-            "/execute/sync",
-            Some(json!({"script":PICKER,"args":[expected.origin().ascii_serialization(), self.site.composer()]})),
-        )
-        .await
+        self.inspect_page(expected, None, Value::Null, PICKER).await
     }
 
     async fn click_ref(&self, element: &Value) -> Result<()> {
@@ -161,12 +152,83 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::model_id;
+    use super::*;
+    use crabforge_test_support::server::{Incoming, Json, Router, post, serve};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::net::TcpListener;
 
     #[test]
     fn per_account_names_have_stable_client_ids() {
         assert_eq!(model_id("GPT-6.2 Sol"), "gpt-6.2-sol");
         assert_eq!(model_id("Nemotron 3.5 Super VL"), "nemotron-3.5-super-vl");
         assert_eq!(model_id("Best"), model_id("最佳"));
+    }
+
+    #[tokio::test]
+    async fn verification_during_login_catalog_read_persists_the_pause() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let session = format!("http://{}/session", listener.local_addr()?);
+        let challenge = Arc::new(AtomicBool::new(true));
+        let active = challenge.clone();
+        let app = Router::new()
+            .route(
+                "/session/url",
+                post(|_| async { Json(json!({"value":null})) }),
+            )
+            .route(
+                "/session/execute/sync",
+                post(move |Incoming { body, .. }| {
+                    let active = active.clone();
+                    async move {
+                        let request: Value = nextjson::from_slice(&body).unwrap();
+                        let script = request["script"].as_str().unwrap();
+                        let value = if script.ends_with("return {input};") {
+                            json!({"input":{(ELEMENT):"composer"}})
+                        } else if script.ends_with("return state;") {
+                            json!({})
+                        } else {
+                            assert!(script.ends_with(PICKER));
+                            if active.load(Ordering::Relaxed) {
+                                json!({"error":"verification"})
+                            } else {
+                                json!({"rows":[{"name":"Best","selected":true,"element":null}]})
+                            }
+                        };
+                        Json(json!({"value":value}))
+                    }
+                }),
+            );
+        let server = tokio::spawn(serve(listener, app));
+        let root = tempfile::tempdir()?;
+        let site = Site::Perplexity;
+        std::fs::create_dir_all(browser_profile(root.path(), site))?;
+        let browser = Browser {
+            driver: None,
+            session,
+            client: Client::with_config(ClientConfig::default()),
+            site,
+        };
+        let error = browser
+            .confirm_login(root.path(), site.url())
+            .await
+            .unwrap_err();
+        assert_eq!(error_status(&error), http::StatusCode::FORBIDDEN);
+        assert!(protection::check(root.path(), site).is_err());
+        assert!(!Browsers::default().login_state(root.path(), site).await?);
+
+        challenge.store(false, Ordering::Relaxed);
+        assert!(
+            browser
+                .confirm_login(root.path(), site.url())
+                .await?
+                .is_none()
+        );
+        assert!(protection::check(root.path(), site).is_ok());
+        assert!(Browsers::default().login_state(root.path(), site).await?);
+        server.abort();
+        Ok(())
     }
 }

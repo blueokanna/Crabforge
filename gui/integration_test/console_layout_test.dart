@@ -185,7 +185,7 @@ void main() {
       strings.providers,
       strings.routes,
       strings.groups,
-      strings.models,
+      strings.gateway,
     ];
     final pages = labels(strings);
     Finder navigation(int width) => find.byType(

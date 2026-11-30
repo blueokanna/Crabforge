@@ -1185,6 +1185,15 @@ class AppLocalizationsKo extends AppLocalizations {
   String get webLogin => '웹 로그인';
 
   @override
+  String get antigravityPlugin => 'Antigravity plugin';
+
+  @override
+  String get webSignOut => '로그아웃';
+
+  @override
+  String get webSwitchAccount => '계정 전환';
+
+  @override
   String get loginHelp => 'Chrome에서 로그인한 뒤 여기에서 로그인을 확인하세요.';
 
   @override
@@ -1320,6 +1329,19 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get localAgentPrompt => 'Message the local agent';
+
+  @override
+  String get localAgentWebModel => 'Web model';
+
+  @override
+  String get localAgentWebOff => 'Off';
+
+  @override
+  String get localAgentWebHelp =>
+      'Start a message with /web to send only that question to the selected website.';
+
+  @override
+  String get localAgentWebHint => '/web your question';
 
   @override
   String get localAgentSend => 'Send';

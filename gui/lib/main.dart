@@ -241,7 +241,7 @@ class Console extends StatefulWidget {
 class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   int page = 0;
   int primaryPage = 0;
-  static const primaryPages = [0, 1, 2, 4];
+  static const primaryPages = [0, 1, 2, 3];
   String? snapshot, error;
   JsonMap settings = {}, status = {};
   List<RouteAttempt> routeAttempts = const [];
@@ -405,6 +405,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         ];
         projectAgents = instructionAgents.toSet();
       });
+      if (desktop) unawaited(readWebLoginStates());
       schedule();
     } catch (e) {
       if (mounted) {
@@ -451,6 +452,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final details = await configurationDetails(s);
     if (mounted) {
       setState(() => applyConfiguration(s, details));
+      if (desktop) unawaited(readWebLoginStates());
     }
   }
 
@@ -484,6 +486,60 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   'version': 1,
                   'command': [paths.$1, paths.$2],
                   'text_prompt': true,
+                  'accounts': [
+                    {'id': 'main'},
+                  ],
+                }),
+              );
+          await api.registerSubscriptionPlugin(id: id, manifest: manifest.path);
+          await reloadConfiguration();
+        } finally {
+          await directory.delete(recursive: true);
+        }
+      });
+    }
+    if (!mounted) return;
+    for (final provider in providers) {
+      if (provider['subscription_plugin'] == id) {
+        await openSubscriptionAccounts(provider);
+        break;
+      }
+    }
+  }
+
+  Future<void> connectAntigravityPlugin() async {
+    const id = 'antigravity-plugin';
+    if (!providers.any((p) => p['subscription_plugin'] == id)) {
+      final executable = File(Platform.resolvedExecutable);
+      final bundled = File(
+        '${executable.parent.path}/crabforge-antigravity${Platform.isWindows ? '.exe' : ''}',
+      );
+      final runtime = await api.desktopClientExecutable(client: 'agy');
+      if (!mounted) return;
+      if (runtime == null) {
+        await act(() => api.openClientInstallation(client: 'agy'));
+        return;
+      }
+      final adapter = await bundled.exists()
+          ? bundled.path
+          : (await openFile(
+              acceptedTypeGroups: [
+                if (Platform.isWindows)
+                  const XTypeGroup(label: 'EXE', extensions: ['exe']),
+              ],
+            ))?.path;
+      if (adapter == null || !mounted) return;
+      await act(() async {
+        final directory = await Directory.systemTemp.createTemp('crabforge-');
+        try {
+          final manifest = await File('${directory.path}/antigravity.json')
+              .writeAsString(
+                jsonEncode({
+                  'version': 1,
+                  'command': [adapter, runtime],
+                  'text_prompt': true,
+                  'reset_first': true,
+                  'session_affinity': true,
                   'accounts': [
                     {'id': 'main'},
                   ],
@@ -601,6 +657,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       routeArrivals = const {};
     });
     schedule();
+    if (index == 0 && desktop) unawaited(readWebLoginStates());
     if (running) refresh();
   }
 
@@ -729,20 +786,65 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   String? webSignInSite;
   bool webSignInOpen = false;
+  final webConnected = <String, bool>{};
+  final webStateReads = <String, Future<void>>{};
+
+  Future<void> readWebLoginStates() async {
+    await Future.wait([
+      for (final site
+          in providers.map((p) => p['web_site']).whereType<String>().toSet())
+        if (site != webSignInSite) readWebLoginState(site),
+    ]);
+  }
+
+  Future<void> readWebLoginState(String site) =>
+      webStateReads.putIfAbsent(site, () => loadWebLoginState(site));
+
+  Future<void> loadWebLoginState(String site) async {
+    try {
+      final connected = await api.webLoginState(site: site);
+      if (mounted && site != webSignInSite) {
+        setState(() => webConnected[site] = connected);
+      }
+    } catch (_) {
+      // A temporarily unavailable browser can be checked on the next visit.
+    } finally {
+      webStateReads.remove(site);
+    }
+  }
 
   void login(String site) {
     if (webSignInOpen) return;
     setState(() => webSignInSite = site);
   }
 
-  Future<void> openWebSignIn() => act(() async {
+  Future<void> openWebSignIn({bool switchAccount = false}) => act(() async {
     final site = webSignInSite;
     if (site == null) return;
-    await api.webLogin(site: site);
-    if (mounted) setState(() => webSignInOpen = true);
+    try {
+      await api.webLogin(site: site, switchAccount: switchAccount);
+    } catch (_) {
+      if (switchAccount && mounted) {
+        setState(() => webSignInSite = null);
+        await readWebLoginState(site);
+      }
+      rethrow;
+    }
+    if (mounted) {
+      setState(() {
+        webSignInOpen = true;
+        if (switchAccount) webConnected[site] = false;
+      });
+    }
+  });
+
+  Future<void> signOutWeb(String site) => act(() async {
+    await api.webSignOut(site: site);
+    if (mounted) setState(() => webConnected[site] = false);
   });
 
   Future<void> closeWebSignIn(bool verify) => act(() async {
+    final site = webSignInSite;
     final warning = webSignInOpen
         ? await api.finishWebLogin(verify: verify)
         : null;
@@ -750,6 +852,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       setState(() {
         webSignInOpen = false;
         webSignInSite = null;
+        if (verify && site != null) webConnected[site] = true;
       });
     }
     if (!verify) return;
@@ -781,7 +884,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           ],
         }),
       );
-      if (mounted) login(site);
+      await readWebLoginState(site);
+      if (mounted && webConnected[site] != true) login(site);
     });
   }
 
@@ -1008,9 +1112,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           child: Text(running ? strings.stop : strings.start),
         ),
         MenuItemButton(
-          onPressed: () => navigate(3),
-          leadingIcon: const Icon(CrabforgeSymbols.dns),
-          child: Text(strings.gateway),
+          onPressed: () => navigate(4),
+          leadingIcon: const Icon(CrabforgeSymbols.viewList),
+          child: Text(strings.models),
         ),
         MenuItemButton(
           onPressed: () => navigate(5),
@@ -1333,7 +1437,13 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Future<void> openLocalAgent() async {
     final models = [
       for (final provider in providers)
-        if (provider['offline_gguf'] is String)
+        if (provider['web_site'] == null)
+          for (final model in availableModels(provider))
+            '${provider['id']}/$model',
+    ];
+    final webModels = [
+      for (final provider in providers)
+        if (webConnected[provider['web_site']] == true)
           for (final model in availableModels(provider))
             '${provider['id']}/$model',
     ];
@@ -1341,7 +1451,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => LocalAgent(models: models),
+      builder: (_) => LocalAgent(models: models, webModels: webModels),
     );
   }
 
@@ -1388,6 +1498,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   onPressed: busy ? null : connectCopilot,
                   icon: const IntegrationIcon.client('copilot', size: 18),
                   label: Text(context.strings.connectCopilot),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : connectAntigravityPlugin,
+                  icon: const IntegrationIcon.provider('antigravity', size: 18),
+                  label: Text(context.strings.antigravityPlugin),
                 ),
                 OutlinedButton.icon(
                   onPressed: busy ? null : registerSubscriptionPlugin,
@@ -1454,6 +1569,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       itemCount: providers.length,
       itemBuilder: (context, index) {
         final p = providers[index];
+        final webSite = p['web_site'] as String?;
         final models = availableModels(p).join(' · ');
         return CollectionTile(
           grid: grid,
@@ -1469,11 +1585,39 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               : p['subscription_plugin'] is String && desktop
               ? () => openSubscriptionAccounts(p)
               : switch (p['web_site']) {
-                  final String site when desktop => () => login(site),
+                  final String site
+                      when desktop && webConnected[site] != true =>
+                    () => login(site),
                   null when !accountSubscription(p) => () => provider(p),
                   _ => null,
                 },
           actions: [
+            if (desktop &&
+                webSite != null &&
+                webConnected[webSite] == true) ...[
+              IconButton(
+                tooltip: context.strings.webSignOut,
+                icon: const Icon(Icons.logout),
+                onPressed: busy || webSignInOpen
+                    ? null
+                    : () => signOutWeb(webSite),
+              ),
+              IconButton(
+                tooltip: context.strings.webSwitchAccount,
+                icon: const Icon(Icons.manage_accounts_outlined),
+                onPressed: busy || webSignInOpen
+                    ? null
+                    : () {
+                        login(webSite);
+                        openWebSignIn(switchAccount: true);
+                      },
+              ),
+            ] else if (desktop && webSite != null)
+              IconButton(
+                tooltip: context.strings.webLogin,
+                icon: const Icon(Icons.login),
+                onPressed: busy || webSignInOpen ? null : () => login(webSite),
+              ),
             if (subscriptionProviders.contains(p['id']))
               IconButton(
                 tooltip: context.strings.subscriptionUsage,
@@ -1532,7 +1676,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ),
               OutlinedButton.icon(
                 onPressed:
-                    busy || !providers.any((p) => p['offline_gguf'] is String)
+                    busy ||
+                        !providers.any(
+                          (p) =>
+                              p['web_site'] == null &&
+                              availableModels(p).isNotEmpty,
+                        )
                     ? null
                     : openLocalAgent,
                 icon: const Icon(CrabforgeSymbols.terminal),

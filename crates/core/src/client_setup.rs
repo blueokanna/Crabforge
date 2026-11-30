@@ -244,40 +244,86 @@ fn edit_opencode(
         "this file already defines a legacy Crabforge provider"
     );
     let provider = opencode_provider(root, models);
-    let existing =
-        jsonc::parse(source, &["providers"])?.and_then(|parent| parent.value(source, "crabforge"));
-    if let Some(existing) = existing {
-        let old = json_object(existing)?;
-        let old_ids: Vec<_> = old
-            .get("models")
-            .and_then(Value::as_object)
-            .context("the Crabforge provider has custom settings")?
-            .keys()
-            .map(str::to_owned)
-            .collect();
-        let old_root = old
-            .pointer("/settings/baseURL")
-            .and_then(Value::as_str)
-            .and_then(|url| url.strip_suffix("/agent/opencode/v1"))
-            .and_then(|origin| origin.strip_prefix("http://"))
-            .and_then(|address| address.parse::<SocketAddr>().ok())
-            .context("the Crabforge provider has a custom endpoint")?;
-        ensure!(
-            old == opencode_provider(&gateway_root(old_root, "opencode"), &old_ids),
-            "the Crabforge provider has custom settings; merge it in OpenCode"
-        );
-    }
     let mut text = source.to_owned();
     if value.get("$schema").is_none() {
         text = jsonc::set(&text, &[], "$schema", json!(OPENCODE_SCHEMA))?;
     }
-    if existing.is_none() || value.pointer("/providers/crabforge") != Some(&provider) {
+    if let Some(old) = value.pointer("/providers/crabforge") {
+        text = merge_opencode_provider(text, old, &provider)?;
+    } else {
         text = jsonc::set(&text, &["providers"], "crabforge", provider)?;
     }
     if let Some(model) = model {
         let selected = json!(format!("crabforge/{model}"));
         if value.get("model") != Some(&selected) {
             text = jsonc::set(&text, &[], "model", selected)?;
+        }
+    }
+    Ok(text)
+}
+
+fn merge_opencode_provider(mut text: String, old: &Value, provider: &Value) -> Result<String> {
+    const PROVIDER: &[&str] = &["providers", "crabforge"];
+    const SETTINGS: &[&str] = &["providers", "crabforge", "settings"];
+    const MODELS: &[&str] = &["providers", "crabforge", "models"];
+    jsonc::parse(&text, PROVIDER)?;
+    jsonc::parse(&text, SETTINGS)?;
+    let existing_models = jsonc::parse(&text, MODELS)?;
+    ensure!(
+        old.get("package").and_then(Value::as_str) == Some(OPENCODE_PACKAGE),
+        "the Crabforge provider uses a different OpenCode package"
+    );
+    let old_url = old
+        .pointer("/settings/baseURL")
+        .and_then(Value::as_str)
+        .context("the Crabforge provider has no gateway address")?;
+    let old_root = old_url
+        .trim_end_matches('/')
+        .strip_suffix("/v1")
+        .filter(|root| {
+            root.strip_prefix("http://")
+                .and_then(|rest| rest.strip_suffix("/agent/opencode"))
+                .is_some_and(|address| {
+                    address.parse::<SocketAddr>().is_ok()
+                        || address
+                            .strip_prefix("localhost:")
+                            .is_some_and(|port| port.parse::<u16>().is_ok())
+                })
+        })
+        .context("the Crabforge provider points to a different endpoint")?;
+    let old_ids: Vec<_> = existing_models
+        .iter()
+        .flat_map(|models| models.keys().map(str::to_owned))
+        .collect();
+    // Only a previously generated catalog can be replaced as a snapshot.
+    let generated = old == &opencode_provider(old_root, &old_ids);
+
+    let new_url = &provider["settings"]["baseURL"];
+    if Some(old_url) != new_url.as_str() {
+        text = jsonc::set(&text, SETTINGS, "baseURL", new_url.clone())?;
+    }
+    if old.pointer("/settings/apiKey").is_none() && old.get("env").is_none() {
+        text = jsonc::set(&text, PROVIDER, "env", provider["env"].clone())?;
+    }
+    let new_models = &provider["models"];
+    if existing_models.is_none() {
+        return jsonc::set(&text, PROVIDER, "models", new_models.clone());
+    }
+    if generated {
+        for id in old_ids.iter().filter(|id| new_models.get(id).is_none()) {
+            text = jsonc::parse(&text, MODELS)?
+                .context("missing OpenCode model catalog")?
+                .edit(&text, id, None)?;
+        }
+    }
+    let old_models = &old["models"];
+    for (id, model) in new_models
+        .as_object()
+        .expect("generated model catalog")
+        .iter()
+    {
+        if old_models.get(id).is_none() {
+            text = jsonc::set(&text, MODELS, id, model.clone())?;
         }
     }
     Ok(text)
@@ -463,5 +509,84 @@ fn edit_codex(
         Ok(doc.to_string())
     } else {
         Ok(format!("{MANAGED}{doc}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installs_into_opencode_jsonc_with_an_inline_key() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path().join("gateway");
+        let file = temp.path().join("opencode.jsonc");
+        config::save(
+            &data,
+            &config::snapshot(&data)?,
+            r#"{"listen":"127.0.0.1:4343","providers":[{"id":"api","models":["existing","nested/new"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+        )?;
+        let before = r#"{
+  "model": "another/default",
+  "providers": {
+    "another": {"name": "Another"},
+    "crabforge": {
+      "name": "Crabforge",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        // Credential provisioned in OpenCode.
+        "apiKey": "sk-forge-fixture",
+        "baseURL": "http://127.0.0.1:3330/agent/opencode/v1",
+        "headerTimeout": 42000,
+      },
+      "models": {
+        // Local display preference.
+        "api/existing": {"name":"My Model","limit":{"output":8192}},
+        "manual/model": {"name":"manual/model"},
+      },
+    },
+  },
+}
+"#;
+        std::fs::write(&file, before)?;
+        install(&data, Client::Opencode, None, Some(&file))?;
+        let after = std::fs::read_to_string(&file)?;
+        let mut expected = before
+            .replace("127.0.0.1:3330", "127.0.0.1:4343")
+            .replace(
+                "\"manual/model\": {\"name\":\"manual/model\"},",
+                "\"manual/model\": {\"name\":\"manual/model\"},\n        \"api/nested/new\": {\"name\":\"api/nested/new\"},",
+            );
+        expected.insert_str(
+            expected.rfind('}').unwrap(),
+            "  \"$schema\": \"https://opencode.ai/config.json\"\n",
+        );
+        assert_eq!(json_object(&after)?, json_object(&expected)?);
+        assert!(after.contains("// Credential provisioned in OpenCode."));
+        assert!(after.contains("// Local display preference."));
+        install(&data, Client::Opencode, None, Some(&file))?;
+        assert_eq!(std::fs::read_to_string(&file)?, after);
+        Ok(())
+    }
+
+    #[test]
+    fn refreshes_the_generated_open_code_catalog() -> Result<()> {
+        let models = ["api/new".into()];
+        let root = "http://127.0.0.1:3330/agent/opencode";
+        let source = edit_opencode("{}", root, &["api/old".into()], None)?;
+        let updated = edit_opencode(&source, root, &models, Some("api/new"))?;
+        let config = json_object(&updated)?;
+        assert_eq!(
+            config["providers"]["crabforge"],
+            opencode_provider(root, &models)
+        );
+        assert_eq!(config["model"], json!("crabforge/api/new"));
+        let unrelated = source.replace(root, "https://example.invalid");
+        let error = edit_opencode(&unrelated, root, &models, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the Crabforge provider points to a different endpoint"
+        );
+        Ok(())
     }
 }

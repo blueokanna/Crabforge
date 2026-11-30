@@ -1,4 +1,6 @@
 {
+  "webSignOut": "로그아웃",
+  "webSwitchAccount": "계정 전환",
   "subscriptionUsage": "구독 사용량",
   "noSubscriptionUsage": "이 키에 대한 사용 기간이 보고되지 않았습니다.",
   "quotaUsed": "{amount} 사용",

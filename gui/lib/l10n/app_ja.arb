@@ -1,4 +1,6 @@
 {
+  "webSignOut": "ログアウト",
+  "webSwitchAccount": "アカウントを切り替え",
   "subscriptionUsage": "サブスクリプションの使用状況",
   "noSubscriptionUsage": "このキーの使用期間は報告されていません。",
   "quotaUsed": "{amount} 使用済み",

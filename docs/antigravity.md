@@ -2,9 +2,11 @@
 
 ## Use an Antigravity account as an upstream
 
-Install `agy` 1.5.17 or later and select **Providers → Sign in with Google**. `agy acp` opens Google’s authorization page and stores its credentials in the managed profile under `CRABFORGE_HOME/antigravity-subscription`. You can cancel sign-in from the provider card. Copy a model ID from **Models** when authorization finishes. [Antigravity ACP authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication)
+Install `agy` 1.5.18 or later and select **Providers → Antigravity plugin → Connect**. Google authorization opens in a browser. When it finishes, open **Models** from the top-right gateway menu and copy the qualified ID. Existing `antigravity-subscription` configurations use their original dedicated profile and the **Sign in with Google** entry. [Native Antigravity adapter](subscription-plugins.md#google-antigravity) · [Antigravity ACP authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication)
 
-The gateway requests text through an ACP session and returns its response when the turn completes. It denies ACP tool permission requests and runs `agy` with a dedicated workspace, sandbox flags and tool restrictions. Client-side function calls depend on the model following the tool instructions and execute in the client. The account route was checked with the official Windows `agy` 1.5.20 through unauthenticated ACP startup and with a local fixture for authenticated turns.
+The Zig adapter streams plain text through ACP. It runs `agy` in a dedicated workspace with the sandbox enabled and denies ACP tool permission requests. Client-side function calls depend on the model following the tool instructions and execute in the client. On Windows, the adapter can use the current user’s manual system proxy for `agy`. On the tested network and one Google AI Pro account, ACP listed 11 models and generation changed from a location rejection (`400`) to a personal quota error (`429`). Access depends on Google’s regional eligibility, account entitlement, and quota. Generation through the bundled adapter remains unverified on Plus, Pro, and Ultra accounts and in regions that Google lists as unsupported. [Verification and Magpie comparison](subscriptions.md#015-verification-on-windows-x64)
+
+Magpie’s `agy-cli` plugin documents accounts for which ACP serves the paid tier while print mode refuses a regional tier. Its terminal quota fallback is available on POSIX systems. On Windows, Crabforge keeps the ACP catalog available when `/usage` fails or exceeds the eight-second probe window. [Magpie quota behavior](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#usage-quota)
 
 ## Use Antigravity CLI with a Crabforge model
 
@@ -24,9 +26,11 @@ On Windows, Antigravity CLI 1.5.20 loaded `AGENTS.md`, initialized and listed to
 
 ### 用 Antigravity 账号作为上游
 
-安装 `agy` 1.5.17 或更新版本，在「供应商」中点击「使用 Google 登录」。`agy acp` 打开 Google 的授权页，并将凭据保存在 `CRABFORGE_HOME/antigravity-subscription` 下的专用配置。可以在供应商卡片中取消登录。授权结束后，在「模型」页复制模型 ID。[Antigravity ACP 授权](https://antigravity.google/docs/ide/extensions/acp/#authentication)
+安装 `agy` 1.5.18 或更新版本，在「供应商 → Antigravity 插件」中点击「连接」，在浏览器中完成 Google 授权。完成后，从右上角网关菜单进入「模型」，复制带供应商前缀的完整 ID。已有的 `antigravity-subscription` 配置继续使用原来的专用配置和「使用 Google 登录」入口。[原生 Antigravity 适配器](subscription-plugins.md#google-antigravity-1) · [Antigravity ACP 授权](https://antigravity.google/docs/ide/extensions/acp/#authentication)
 
-网关通过 ACP 会话发送文本请求，在该轮完成后返回结果。网关拒绝 ACP 工具授权请求，并为 `agy` 设置专用工作目录、沙箱和工具限制。客户端函数调用依赖模型遵循工具指令，具体执行由客户端负责。账号路由已用官方 Windows `agy` 1.5.20 验证未登录启动，并用本地夹具验证授权后对话。
+Zig 适配器通过 ACP 流式返回普通文本，在专用工作区启用沙箱并拒绝 ACP 工具授权。客户端函数调用依赖模型遵循工具指令，具体执行由客户端负责。在 Windows 上，适配器可将当前用户配置的手动系统代理用于 `agy`。在实测网络下，一个 Google AI Pro 账号的 ACP 目录列出 11 个模型，生成请求从地区拒绝（`400`）变为个人额度错误（`429`）。可用性取决于 Google 的地区资格、账号权益和额度。随包适配器在 Plus、Pro、Ultra 以及 Google 列为不支持的地区均缺少成功生成的实测结果。[验证与 Magpie 对照](subscriptions.md#015-windows-x64-实机验证)
+
+Magpie 的 `agy-cli` 插件记录过 ACP 可用付费档位、非交互模式却因地区档位被拒的情况。其终端额度兜底可在 POSIX 系统使用。在 Windows 上，`/usage` 失败或超过八秒时，Crabforge 仍保留 ACP 返回的模型目录。[Magpie 额度读取行为](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#usage-quota)
 
 ### 在 Antigravity CLI 中使用 Crabforge 模型
 

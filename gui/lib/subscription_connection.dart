@@ -163,7 +163,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
             Row(
               children: [
                 IntegrationIcon.provider(
-                  widget.antigravity ? 'gemini' : 'openai',
+                  widget.antigravity ? 'antigravity' : 'openai',
                   size: 24,
                 ),
                 const SizedBox(width: 12),
@@ -179,7 +179,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
             ),
             const SizedBox(height: 8),
             Text(
-              connected == true
+              (connected ?? widget.configured)
                   ? strings.chatgptConnected
                   : widget.antigravity
                   ? strings.antigravitySubscriptionHelp
@@ -253,14 +253,15 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                     FilledButton.tonal(
                       onPressed: busy ? null : () => connect(deviceCode: false),
                       child: Text(
-                        connected == true
+                        (connected ?? widget.configured)
                             ? strings.readModels
                             : widget.antigravity
                             ? strings.antigravityConnect
                             : strings.chatgptConnect,
                       ),
                     ),
-                    if (!widget.antigravity && connected != true)
+                    if (!widget.antigravity &&
+                        !(connected ?? widget.configured))
                       TextButton(
                         onPressed: busy
                             ? null

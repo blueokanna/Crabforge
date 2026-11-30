@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 106312175;
+  int get rustContentHash => -1961829319;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -329,6 +329,7 @@ abstract class RustLibApi extends BaseApi {
     required String model,
     String? workspace,
     required List<String> skills,
+    String? webModel,
   });
 
   Future<void> crateApiOpenPlanConsole({required String preset});
@@ -645,7 +646,14 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateApiVisitWeb({required String site});
 
-  Future<void> crateApiWebLogin({required String site});
+  Future<void> crateApiWebLogin({
+    required String site,
+    required bool switchAccount,
+  });
+
+  Future<bool> crateApiWebLoginState({required String site});
+
+  Future<void> crateApiWebSignOut({required String site});
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_LocalAgentSession;
@@ -2769,6 +2777,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String model,
     String? workspace,
     required List<String> skills,
+    String? webModel,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2777,6 +2786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(model, serializer);
           sse_encode_opt_String(workspace, serializer);
           sse_encode_list_String(skills, serializer);
+          sse_encode_opt_String(webModel, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2790,7 +2800,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiOpenLocalAgentConstMeta,
-        argValues: [model, workspace, skills],
+        argValues: [model, workspace, skills, webModel],
         apiImpl: this,
       ),
     );
@@ -2798,7 +2808,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiOpenLocalAgentConstMeta => const TaskConstMeta(
     debugName: "open_local_agent",
-    argNames: ["model", "workspace", "skills"],
+    argNames: ["model", "workspace", "skills", "webModel"],
   );
 
   @override
@@ -5240,12 +5250,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "visit_web", argNames: ["site"]);
 
   @override
-  Future<void> crateApiWebLogin({required String site}) {
+  Future<void> crateApiWebLogin({
+    required String site,
+    required bool switchAccount,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(site, serializer);
+          sse_encode_bool(switchAccount, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5258,14 +5272,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiWebLoginConstMeta,
+        argValues: [site, switchAccount],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWebLoginConstMeta => const TaskConstMeta(
+    debugName: "web_login",
+    argNames: ["site", "switchAccount"],
+  );
+
+  @override
+  Future<bool> crateApiWebLoginState({required String site}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(site, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 143,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiWebLoginStateConstMeta,
         argValues: [site],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiWebLoginConstMeta =>
-      const TaskConstMeta(debugName: "web_login", argNames: ["site"]);
+  TaskConstMeta get kCrateApiWebLoginStateConstMeta =>
+      const TaskConstMeta(debugName: "web_login_state", argNames: ["site"]);
+
+  @override
+  Future<void> crateApiWebSignOut({required String site}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(site, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 144,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiWebSignOutConstMeta,
+        argValues: [site],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWebSignOutConstMeta =>
+      const TaskConstMeta(debugName: "web_sign_out", argNames: ["site"]);
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_LocalAgentSession => wire

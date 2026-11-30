@@ -59,6 +59,39 @@ impl std::fmt::Display for SignInRequired {
 
 impl std::error::Error for SignInRequired {}
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rejection {
+    UnsupportedLocation,
+    InvalidArgument,
+}
+
+impl Rejection {
+    fn classify(message: &str) -> Option<Self> {
+        if message.contains("User location is not supported")
+            || message.contains("UNSUPPORTED_LOCATION")
+        {
+            Some(Self::UnsupportedLocation)
+        } else if message.contains("INVALID_ARGUMENT") {
+            Some(Self::InvalidArgument)
+        } else {
+            None
+        }
+    }
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::UnsupportedLocation => {
+                "FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+            }
+            Self::InvalidArgument => "Antigravity returned INVALID_ARGUMENT for this turn.",
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
 impl Client {
     async fn start(root: &Path) -> Result<Self> {
         ensure!(
@@ -238,6 +271,15 @@ impl Client {
                         == Some("Authentication required")
                 {
                     return Err(SignInRequired.into());
+                }
+                for pointer in ["/error/data/message", "/error/data", "/error/message"] {
+                    if let Some(error) = frame
+                        .pointer(pointer)
+                        .and_then(Value::as_str)
+                        .and_then(Rejection::classify)
+                    {
+                        return Err(error.into());
+                    }
                 }
                 bail!("Antigravity {method} failed (RPC {code})");
             }
@@ -508,6 +550,12 @@ impl Sessions {
                     Some((&id, &mut output)),
                 )
                 .await?;
+            let first = output.trim_start();
+            if first.starts_with('⚠')
+                && let Some(error) = Rejection::classify(first)
+            {
+                return Err(error.into());
+            }
             let stop = result.get("stopReason").and_then(Value::as_str);
             ensure!(
                 matches!(stop, Some("end_turn" | "max_tokens")),

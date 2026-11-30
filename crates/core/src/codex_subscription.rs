@@ -3,21 +3,27 @@
 use crate::{
     agents::DesktopClient,
     catalog::ModelCatalog,
-    webchat::{Prefix, WebPrompt},
+    webchat::{Completion, Prefix, WebPrompt},
 };
 use anyhow::{Context, Result, bail, ensure};
+use axum_core::{
+    body::Body,
+    response::{IntoResponse, Response},
+};
 use futures_util::StreamExt;
+use http::{StatusCode, header};
 use nextjson::{NsonSerialize, Value, json};
 use std::{
     collections::{BTreeSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::AsyncWriteExt,
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex, oneshot},
+    sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot},
     time::timeout,
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -27,6 +33,109 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_THREADS: usize = 16;
+
+#[derive(Debug)]
+struct TurnFailure(StatusCode, &'static str);
+
+impl std::fmt::Display for TurnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+impl std::error::Error for TurnFailure {}
+
+pub(crate) fn status(error: &anyhow::Error) -> StatusCode {
+    if let Some(failure) = error.downcast_ref::<TurnFailure>() {
+        return failure.0;
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return StatusCode::GATEWAY_TIMEOUT;
+    }
+    StatusCode::BAD_GATEWAY
+}
+
+fn turn_failure(error: &Value) -> TurnFailure {
+    let info = &error["codexErrorInfo"];
+    let upstream_status = [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+        "responseTooManyFailedAttempts",
+    ]
+    .into_iter()
+    .find_map(|kind| info.get(kind))
+    .and_then(|details| details.get("httpStatusCode"))
+    .and_then(Value::as_u64);
+    match (info.as_str(), upstream_status) {
+        (Some("unauthorized"), _) | (_, Some(401)) => TurnFailure(
+            StatusCode::UNAUTHORIZED,
+            "ChatGPT authorization expired or was rejected; sign in again in Crabforge",
+        ),
+        (Some("usageLimitExceeded" | "rateLimitExceeded" | "sessionBudgetExceeded"), _)
+        | (_, Some(429)) => TurnFailure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Codex reported a ChatGPT usage or rate limit",
+        ),
+        (Some("modelNotFound"), _) | (_, Some(404)) => TurnFailure(
+            StatusCode::NOT_FOUND,
+            "the selected model is unavailable to this ChatGPT account",
+        ),
+        (_, Some(403)) => TurnFailure(
+            StatusCode::FORBIDDEN,
+            "ChatGPT denied access to the requested model",
+        ),
+        (Some("contextWindowExceeded"), _) => TurnFailure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the conversation exceeds the Codex model's context window",
+        ),
+        (Some("badRequest"), _) | (_, Some(400)) => TurnFailure(
+            StatusCode::BAD_REQUEST,
+            "Codex rejected the request parameters",
+        ),
+        (Some("serverOverloaded"), _) | (_, Some(503 | 529)) => TurnFailure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the ChatGPT service is overloaded",
+        ),
+        (_, Some(408 | 504)) => TurnFailure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "the ChatGPT upstream connection timed out",
+        ),
+        _ if info.is_object() => TurnFailure(
+            StatusCode::BAD_GATEWAY,
+            "the Codex response stream failed; check the connection to ChatGPT",
+        ),
+        _ => TurnFailure(
+            StatusCode::BAD_GATEWAY,
+            "Codex turn failed; check the subscription status and model access",
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn apply_windows_proxy(command: &mut Command) {
+    if ["HTTPS_PROXY", "ALL_PROXY"]
+        .into_iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return;
+    }
+    let mut bypass = std::env::var("NO_PROXY").unwrap_or_default();
+    let mut proxy = None;
+    for host in ["chatgpt.com", "auth.openai.com", "api.openai.com"] {
+        let url = url::Url::parse(&format!("https://{host}/")).expect("official Codex URL");
+        if let Some(value) = crate::upstream::proxy_url(&url) {
+            proxy = Some(value);
+        } else {
+            bypass.push(',');
+            bypass.push_str(host);
+        }
+    }
+    if let Some(proxy) = proxy {
+        bypass.push_str(",localhost,127.0.0.1,::1");
+        command.env("HTTPS_PROXY", proxy).env("NO_PROXY", bypass);
+    }
+}
 
 struct Server {
     _child: Child,
@@ -47,7 +156,10 @@ impl Server {
         std::fs::create_dir_all(&workspace)?;
         let mut command = Command::from(DesktopClient::Codex.command()?);
         #[cfg(windows)]
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        {
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            apply_windows_proxy(&mut command);
+        }
         let mut child = command
             .args(["app-server", "--stdio", "--strict-config"])
             .args([
@@ -173,7 +285,14 @@ impl Server {
                 if let Some(wanted) = early_method
                     && let Some(method) = frame.get("method").and_then(Value::as_str)
                     && (method == wanted
-                        || wanted == "turn/completed" && method == "item/completed")
+                        || wanted == "turn/completed"
+                            && matches!(
+                                method,
+                                "item/started"
+                                    | "item/agentMessage/delta"
+                                    | "item/completed"
+                                    | "error"
+                            ))
                 {
                     ensure!(
                         self.early.len() < 64,
@@ -478,6 +597,64 @@ struct Thread {
     prefix: Prefix,
 }
 
+pub(crate) struct Request {
+    pub root: PathBuf,
+    pub provider: String,
+    pub model: String,
+    pub session: Option<(String, String)>,
+    pub effort: Option<String>,
+}
+
+struct LiveReply<'a> {
+    completion: Completion,
+    output: &'a mpsc::Sender<Result<String>>,
+    sent: String,
+}
+
+impl LiveReply<'_> {
+    async fn text(&mut self, prompt: &WebPrompt, text: &str) -> Result<()> {
+        let Some(delta) = prompt
+            .visible_prefix(text)
+            .and_then(|text| text.get(self.sent.len()..))
+            .filter(|delta| !delta.is_empty())
+        else {
+            return Ok(());
+        };
+        let chunk = if self.sent.is_empty() {
+            json!({"role":"assistant","content":delta})
+        } else {
+            json!({"content":delta})
+        };
+        self.output
+            .send(Ok(self.completion.chunk(chunk, Value::Null)?))
+            .await
+            .context("Codex stream was cancelled")?;
+        self.sent.push_str(delta);
+        Ok(())
+    }
+
+    fn finish(self, message: Value, finish: &str) -> Result<String> {
+        if self.sent.is_empty() {
+            return self.completion.events(message, finish);
+        }
+        let remaining = message["content"]
+            .as_str()
+            .and_then(|text| text.strip_prefix(&self.sent))
+            .context("Codex completed with different text from its streamed answer")?;
+        let mut events = String::new();
+        if !remaining.is_empty() {
+            events.push_str(
+                &self
+                    .completion
+                    .chunk(json!({"content":remaining}), Value::Null)?,
+            );
+        }
+        events.push_str(&self.completion.chunk(json!({}), json!(finish))?);
+        events.push_str("data: [DONE]\n\n");
+        Ok(events)
+    }
+}
+
 impl Threads {
     pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
         let mut state = self.0.lock().await;
@@ -494,38 +671,104 @@ impl Threads {
     }
 
     pub(crate) async fn answer(
-        &self,
-        root: &Path,
-        provider: &str,
-        model: &str,
-        session: Option<(&str, &str)>,
+        self: &Arc<Self>,
+        request: Request,
         prompt: WebPrompt,
-        effort: Option<&str>,
-    ) -> Result<axum_core::response::Response> {
+        permit: Arc<OwnedSemaphorePermit>,
+        record: impl Fn(u16) + Send + 'static,
+    ) -> Result<Response> {
+        if !prompt.stream() {
+            let response = self
+                .run(request, &prompt, None)
+                .await
+                .and_then(|(message, finish)| prompt.response(message, finish));
+            record(
+                response
+                    .as_ref()
+                    .map_or_else(|error| status(error).as_u16(), |_| 200),
+            );
+            return response;
+        }
+
+        let completion = prompt.completion()?;
+        let runtime = self.clone();
+        let (output, mut events) = mpsc::channel(1);
+        tokio::spawn(async move {
+            let mut live = LiveReply {
+                completion,
+                output: &output,
+                sent: String::new(),
+            };
+            let result = tokio::select! {
+                biased;
+                _ = output.closed() => return,
+                result = runtime.run(request, &prompt, Some(&mut live)) => result,
+            };
+            let result = result.and_then(|(message, finish)| live.finish(message, finish));
+            record(
+                result
+                    .as_ref()
+                    .map_or_else(|error| status(error).as_u16(), |_| 200),
+            );
+            let _ = output.send(result).await;
+        });
+        let first = events
+            .recv()
+            .await
+            .context("Codex stream produced no reply")??;
+        let stream = async_stream::stream! {
+            let _permit = permit;
+            yield Ok(first);
+            while let Some(event) = events.recv().await {
+                match event {
+                    Ok(event) => yield Ok(event),
+                    Err(error) => yield Completion::error(error),
+                }
+            }
+        };
+        Ok((
+            [
+                (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            Body::from_stream(stream),
+        )
+            .into_response())
+    }
+
+    async fn run(
+        &self,
+        request: Request,
+        prompt: &WebPrompt,
+        live: Option<&mut LiveReply<'_>>,
+    ) -> Result<(Value, &'static str)> {
+        let Request {
+            root,
+            provider,
+            model,
+            session,
+            effort,
+        } = request;
         timeout(TURN_TIMEOUT, async {
             let mut state = self.0.lock().await;
             let mut runtime = match state.take() {
                 Some(rt) => rt,
                 None => {
-                    let mut server = Server::start(root).await?;
-                    ensure!(
-                        server.signed_in().await?,
-                        "sign in to ChatGPT in Crabforge's subscription panel"
-                    );
+                    let mut server = Server::start(&root).await?;
+                    if !server.signed_in().await? {
+                        return Err(TurnFailure(
+                            StatusCode::UNAUTHORIZED,
+                            "sign in to ChatGPT in Crabforge's subscription panel",
+                        )
+                        .into());
+                    }
                     Runtime {
                         server,
                         threads: VecDeque::new(),
                     }
                 }
             };
-            let key = session.map(|(agent, id)| {
-                (
-                    provider.to_owned(),
-                    model.to_owned(),
-                    agent.to_owned(),
-                    id.to_owned(),
-                )
-            });
+            let key = session.map(|(agent, id)| (provider, model.clone(), agent, id));
             let mut previous = None;
             if let Some(key) = &key {
                 for (index, thread) in runtime.threads.iter().enumerate().rev() {
@@ -538,14 +781,15 @@ impl Threads {
             let text = prompt.text(previous.as_ref().map(|thread| thread.prefix))?;
             let (id, default_effort) = match previous {
                 Some(thread) => (thread.id, thread.default_effort),
-                None => runtime.open_thread(model).await?,
+                None => runtime.open_thread(&model).await?,
             };
             let output = runtime
                 .turn(
                     &id,
                     &text,
-                    effort.or(default_effort.as_deref()),
-                    prompt.service_tier(),
+                    effort.as_deref().or(default_effort.as_deref()),
+                    prompt,
+                    live,
                 )
                 .await?;
             let (message, finish) = prompt.decode_reply(&output)?;
@@ -560,7 +804,7 @@ impl Threads {
                 runtime.close_thread(&id).await?;
             }
             *state = Some(runtime);
-            prompt.response(message, finish)
+            Ok((message, finish))
         })
         .await
         .context("Codex subscription turn timed out")?
@@ -603,7 +847,8 @@ impl Runtime {
         thread: &str,
         text: &str,
         effort: Option<&str>,
-        service_tier: Option<&str>,
+        prompt: &WebPrompt,
+        mut live: Option<&mut LiveReply<'_>>,
     ) -> Result<String> {
         const FINISHED: &str = "turn/completed";
         let mut params =
@@ -614,7 +859,7 @@ impl Runtime {
                 .expect("turn parameters")
                 .insert("effort".into(), effort.into());
         }
-        if let Some(tier) = service_tier {
+        if let Some(tier) = prompt.service_tier() {
             params
                 .as_object_mut()
                 .expect("turn parameters")
@@ -630,6 +875,8 @@ impl Runtime {
             .context("missing Codex turn ID")?;
         let mut output = String::new();
         let mut final_answer = false;
+        let mut active_item = None;
+        let mut deltas = String::new();
         loop {
             let frame = self.server.notification().await?;
             let Some(params) = frame.get("params") else {
@@ -638,9 +885,45 @@ impl Runtime {
             if params.get("threadId").and_then(Value::as_str) != Some(thread) {
                 continue;
             }
+            let current_turn = params.get("turnId").and_then(Value::as_str) == Some(id);
             match frame.get("method").and_then(Value::as_str) {
+                Some("item/started")
+                    if current_turn
+                        && live.is_some()
+                        && active_item.is_none()
+                        && params.pointer("/item/type").and_then(Value::as_str)
+                            == Some("agentMessage")
+                        && params.pointer("/item/phase").and_then(Value::as_str)
+                            == Some("final_answer") =>
+                {
+                    // Unclassified messages can be legacy commentary. Keep their
+                    // completed text as a fallback until the terminal answer is known.
+                    active_item = params
+                        .pointer("/item/id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
+                Some("item/agentMessage/delta")
+                    if current_turn
+                        && active_item.is_some()
+                        && params.get("itemId").and_then(Value::as_str)
+                            == active_item.as_deref() =>
+                {
+                    let delta = params
+                        .get("delta")
+                        .and_then(Value::as_str)
+                        .context("Codex text delta is missing")?;
+                    ensure!(
+                        deltas.len() + delta.len() <= MAX_FRAME / 2,
+                        "Codex response exceeds its size limit"
+                    );
+                    deltas.push_str(delta);
+                    if let Some(live) = &mut live {
+                        live.text(prompt, &deltas).await?;
+                    }
+                }
                 Some("item/completed")
-                    if params.get("turnId").and_then(Value::as_str) == Some(id)
+                    if current_turn
                         && params.pointer("/item/type").and_then(Value::as_str)
                             == Some("agentMessage") =>
                 {
@@ -656,23 +939,85 @@ impl Runtime {
                         );
                         output = text.to_owned();
                         final_answer = phase.is_some();
+                        if active_item.as_deref()
+                            == params.pointer("/item/id").and_then(Value::as_str)
+                            && let Some(live) = &mut live
+                            && (live.sent.is_empty()
+                                || prompt
+                                    .visible_prefix(&output)
+                                    .is_some_and(|text| text.starts_with(&live.sent)))
+                        {
+                            live.text(prompt, &output).await?;
+                        }
                     }
                 }
                 Some(FINISHED)
                     if params.pointer("/turn/id").and_then(Value::as_str) == Some(id) =>
                 {
-                    ensure!(
-                        params.pointer("/turn/status").and_then(Value::as_str) == Some("completed"),
-                        "Codex turn failed; check the subscription status, model access and usage limits"
-                    );
+                    if params.pointer("/turn/status").and_then(Value::as_str) != Some("completed") {
+                        return Err(turn_failure(&params["turn"]["error"]).into());
+                    }
                     ensure!(
                         !output.is_empty(),
                         "Codex completed without an assistant answer"
                     );
                     return Ok(output);
                 }
+                Some("error") if current_turn && params["willRetry"].as_bool() == Some(false) => {
+                    return Err(turn_failure(&params["error"]).into());
+                }
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn forwards_codex_text_before_finishing_without_exposing_tool_markers() -> Result<()> {
+        let prompt = WebPrompt::parse_codex(
+            &nextjson::to_vec(&json!({
+                "model":"chatgpt-subscription/gpt-6-luna",
+                "messages":[{"role":"user","content":"Hello"}],
+                "stream":true,
+                "tools":[{"type":"function","function":{"name":"lookup"}}]
+            }))
+            .map_err(anyhow::Error::msg)?,
+        )?;
+        let (output, mut reader) = mpsc::channel(1);
+        let mut live = LiveReply {
+            completion: prompt.completion()?,
+            output: &output,
+            sent: String::new(),
+        };
+        let tool_prompt = prompt.text(None)?;
+        let marker = tool_prompt
+            .split_whitespace()
+            .find(|word| word.starts_with("CRABFORGE_CALL_"))
+            .context("missing tool marker")?
+            .trim_end_matches('.');
+        live.text(&prompt, "``").await?;
+        live.text(&prompt, &format!("```\n{marker}\n{{")).await?;
+        assert!(reader.try_recv().is_err());
+
+        live.text(&prompt, "春").await?;
+        let first = reader.try_recv()??;
+        assert!(first.contains("春"));
+        assert!(first.contains("chatgpt-subscription/gpt-6-luna"));
+        assert!(!first.contains("[DONE]"));
+        live.text(&prompt, "春暖").await?;
+        let second = reader.try_recv()??;
+        assert!(second.contains("暖"));
+        assert!(!second.contains("春"));
+
+        let (message, finish) = prompt.decode_reply("春暖花开")?;
+        let last = live.finish(message, finish)?;
+        assert!(last.contains("花开"));
+        assert!(!last.contains("春暖"));
+        assert!(last.ends_with("data: [DONE]\n\n"));
+        Ok(())
     }
 }

@@ -299,6 +299,8 @@
   "remove": "Entfernen",
   "save": "Speichern",
   "webLogin": "Web-Anmeldung",
+  "webSignOut": "Abmelden",
+  "webSwitchAccount": "Konto wechseln",
   "loginHelp": "Melden Sie sich in Chrome an und bestätigen Sie die Anmeldung hier.",
   "closeLogin": "Anmeldung prüfen",
   "webLoginVerified": "Web-Anmeldung bestätigt",

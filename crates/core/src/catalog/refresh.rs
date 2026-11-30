@@ -476,10 +476,11 @@ async fn refresh_due(root: &Path, active: &Config, attempted: &mut BTreeMap<Stri
     };
     attempted.retain(|id, _| cfg.providers.iter().any(|p| &p.id == id));
     for p in &cfg.providers {
-        if !active
-            .providers
-            .iter()
-            .any(|old| old.id == p.id && same_source(old, p))
+        if p.web_site.is_some()
+            || !active
+                .providers
+                .iter()
+                .any(|old| old.id == p.id && same_source(old, p))
         {
             continue;
         }
@@ -749,6 +750,13 @@ mod tests {
     async fn perplexity_entitlements_update_open_code_catalog() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path();
+        let timed = Config::parse(
+            r#"{"providers":[{"id":"perplexity-web","web_site":"perplexity","models":["perplexity-web"],"refresh_every":"10m"}]}"#,
+        );
+        assert!(timed.err().is_some_and(|error| {
+            format!("{error:#}")
+                .contains("browser model directories refresh on sign-in or on demand")
+        }));
         config::save(
             dir,
             &config::snapshot(dir)?,

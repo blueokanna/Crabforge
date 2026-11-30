@@ -2211,6 +2211,24 @@ abstract class AppLocalizations {
   /// **'Web sign-in'**
   String get webLogin;
 
+  /// No description provided for @antigravityPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity plugin'**
+  String get antigravityPlugin;
+
+  /// No description provided for @webSignOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get webSignOut;
+
+  /// No description provided for @webSwitchAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch account'**
+  String get webSwitchAccount;
+
   /// No description provided for @loginHelp.
   ///
   /// In en, this message translates to:
@@ -2456,6 +2474,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Message the local agent'**
   String get localAgentPrompt;
+
+  /// No description provided for @localAgentWebModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Web model'**
+  String get localAgentWebModel;
+
+  /// No description provided for @localAgentWebOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get localAgentWebOff;
+
+  /// No description provided for @localAgentWebHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Start a message with /web to send only that question to the selected website.'**
+  String get localAgentWebHelp;
+
+  /// No description provided for @localAgentWebHint.
+  ///
+  /// In en, this message translates to:
+  /// **'/web your question'**
+  String get localAgentWebHint;
 
   /// No description provided for @localAgentSend.
   ///

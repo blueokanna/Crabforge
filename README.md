@@ -10,19 +10,19 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Crabforge gives AI clients one local gateway address. Connect API and subscription accounts in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The desktop and CLI also run a local agent with imported GGUF weights, selected skills, and read-only workspace tools. Both share a Rust core and configuration.
+Crabforge gives AI clients one local gateway address. Connect API and subscription accounts in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The desktop and CLI can also run an agent with an imported GGUF or a configured API model, selected skills, and read-only workspace tools. Both share a Rust core and configuration.
 
 For provider setup on **v0.1.1**, see the archived README. [v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.md)
 
-![Dark Routes page on Windows showing Antigravity CLI, the Crabforge gateway, and both upstream attempts](docs/screenshots/windows-b19ead1d/routes-en.png)
+![Windows Routes page showing Antigravity CLI, the Crabforge gateway, and both upstream attempts](docs/screenshots/windows-0.1.5/routes-en.png)
 
-*Windows development build based on `b19ead1d`. In this local routing test, OpenAI returns `503` and the gateway falls back to DeepSeek, which returns `200`.*
+*Windows x64 desktop test. The OpenAI API fixture returns `503`, then the DeepSeek API fixture returns `200`.*
 
 ## Get started
 
 1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, use the portable EXE, MSI, or setup EXE. On Linux x64, run `crabforge/crabforge` from the extracted archive. On macOS arm64, open `Crabforge.app` in the extracted `crabforge` folder. Android 7.0 or later supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
 2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. If the provider requires a key, paste it into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
-3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with the gateway base URL (`http://127.0.0.1:3330/v1` by default), the copied `sk-forge-…` key, and the exact ID from **Models**. Existing configurations keep their saved port. Previously configured clients can continue using their original hexadecimal key.
+3. In **Gateway**, select **Start gateway**, then **Copy client key**. Open **Models** from the top-right gateway menu. Configure your OpenAI-compatible client with the gateway base URL (`http://127.0.0.1:3330/v1` by default), the copied `sk-forge-…` key, and the full model ID. Existing configurations keep their saved port. Previously configured clients can continue using their original hexadecimal key.
 
 The Windows package includes `crabforge-cli.exe` and its legacy alias `carbforge-cli.exe`. Run `./crabforge-cli.exe serve` from the installed or extracted package directory. In another PowerShell window in that directory, query the gateway’s authenticated model list using the saved port.
 
@@ -35,6 +35,8 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 ```
 
 The HTTP gateway listens on loopback. Cross-origin browser clients need their origin on the allowlist. On Windows, settings and the gateway key default to `%LOCALAPPDATA%\com.blue.crabforge`. Set `CRABFORGE_HOME` to an absolute path for the desktop app and CLI, or pass `--data-dir` to the CLI. Android stores its configuration in app-private storage.
+
+![Windows Gateway page showing the saved API address, client key action and client connections](docs/screenshots/windows-0.1.5/en-gateway.png)
 
 ## Providers, models, and routing
 
@@ -49,6 +51,8 @@ The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, an
 
 For an OpenAI API key, select the **OpenAI** preset and use **Load model catalog**. It requests `https://api.openai.com/v1/models` with your key. **Advanced settings** can override the catalog URL, set the key environment variable, and schedule refresh with model inclusion patterns. Discovery reports network and HTTP errors in the editor.
 
+On Windows, API catalog and inference requests use proxy environment variables first, then the current user's manual Windows proxy. Loopback stays direct, and applicable Windows bypass rules and `NO_PROXY` apply.
+
 ### Subscriptions and web sessions
 
 | Integration | Setup |
@@ -57,24 +61,28 @@ For an OpenAI API key, select the **OpenAI** preset and use **Load model catalog
 | OpenAI API | Select the **OpenAI** preset and enter an API key issued by the OpenAI Platform. |
 | Claude | Use a Claude Console key with Anthropic Messages. Claude Code supports its own subscription sign-in. Third-party Claude.ai login requires Anthropic approval. |
 | GitHub Copilot | Select **Connect GitHub Copilot**, choose the Rust adapter and official Copilot runtime, and authorize the account in the browser. |
-| Antigravity | Install `agy` or set `CRABFORGE_AGY`, then select **Sign in with Google**. |
+| Antigravity | Install `agy` 1.5.18 or later, then choose **Antigravity plugin** under **Providers**. The Windows x64 package includes the Zig adapter. |
 | Gemini | Use the **Gemini** preset with an API key. The published Gemini CLI requires Node.js and has no native subscription adapter in Crabforge. |
 | Kimi Code and GLM Coding Plan | Select the preset for your key’s service and region. |
 | Custom subscription | Select **Register subscription plugin** and load a manifest for a native C, Zig, Rust or assembly executable. |
 
-Subscription plugins can publish a live model directory and optional account or per-model quota windows. Crabforge chooses an available account using its remaining quota. Sign-in and sign-out update the model directory without a gateway restart. [Subscription and client setup](docs/subscriptions.md) · [Native plugin protocol and Copilot setup](docs/subscription-plugins.md)
+Subscription plugins can publish a live model directory and optional account or per-model quota windows. Crabforge uses quota to choose an available account. Sign-in and sign-out update the model directory without a gateway restart. [Subscription and client setup](docs/subscriptions.md) · [Native plugins](docs/subscription-plugins.md)
 
 ![Crabforge 0.1.4 on Windows showing two test account quotas and an account with unknown quota](docs/screenshots/windows-0.1.4/subscription-accounts-en.png)
 
 *Windows Release build with three test accounts from a native Rust subscription plugin.*
 
-For DeepSeek Web, ChatGLM Web, Perplexity Web, and ChatGPT Web, install Chrome and a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. Adding a provider shows the sign-in action. Chrome runs in the background for requests. Perplexity exposes models found in the account’s picker. ChatGPT Web uses the model selected in its Chrome profile.
+For DeepSeek Web, ChatGLM Web, Perplexity Web, and ChatGPT Web, install Chrome and a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. After sign-in, the provider card offers **Sign out** and **Switch account**. Chrome runs in the background for requests. Perplexity reads its account’s model picker after sign-in verification or a manual catalog refresh. ChatGPT Web uses the model selected in its Chrome profile.
+
+Request a browser model by its qualified ID from **Models**. Route groups and API fallback skip browser profiles. Each site accepts one active turn. Detected restrictions, verification pages, and rate limits pause automation for that site across restarts. After reviewing the site in its Crabforge login window, select **Verify sign-in** to resume.
 
 With OpenCode V2 and the gateway running, launch with `crabforge-cli agent opencode '<model-id>'`. For manual configuration, use `http://127.0.0.1:3330/agent/opencode/v1`. The gateway associates turns and tool results with the client’s session ID. A new session starts a separate conversation. After a gateway restart, conversation eviction, or a history edit, the gateway rebuilds context from the history provided by the client. Browser, Codex and Antigravity account routes support text and client-side function tools. Browser and Antigravity routes depend on the model returning the expected tool-call format.
 
-### Local GGUF agent
+### Local agent
 
-Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. Stop the gateway and use **Providers → Import GGUF model** to register weights in place. Select **Local agent**, choose the model and any skills or folder to expose to the session, then select **Start session**. The local agent can read selected skills, list workspace directories, and open UTF-8 text files. It keeps the conversation across turns. **Stop response** cancels the current turn. The agent works with the gateway stopped. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+For GGUF, install `llama-server` on `PATH` or set `CRABFORGE_LLAMA_SERVER`, then stop the gateway and register weights in **Providers → Import GGUF model**. In **Local agent**, choose the GGUF or configured API model, select any skills or folder for the session, then select **Start session**. The agent can read selected skills, list workspace directories, and open UTF-8 text files. The primary model receives conversation history and tool results. **Stop response** cancels the current turn. The agent works with the gateway stopped. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+
+To consult a signed-in browser model, choose **Web model** in the session setup or pass `--web-model <provider/model>` to `local-agent`. Send `/web your question` to send only that question to the selected website. The primary model receives the reply as reference material. The browser integration is off by default.
 
 The same GGUF remains available as an API model when the gateway is running. Android clients can access it through a peer tunnel to the desktop. The CLI also provides `model import-hf` for Safetensors checkpoints supported by the installed llama.cpp converter. [Peer tunnel setup (中文)](CRABFORGE.md#p2p)
 

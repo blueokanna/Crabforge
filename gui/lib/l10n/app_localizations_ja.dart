@@ -1185,6 +1185,15 @@ class AppLocalizationsJa extends AppLocalizations {
   String get webLogin => 'ウェブログイン';
 
   @override
+  String get antigravityPlugin => 'Antigravity plugin';
+
+  @override
+  String get webSignOut => 'ログアウト';
+
+  @override
+  String get webSwitchAccount => 'アカウントを切り替え';
+
+  @override
   String get loginHelp => 'Chrome でログインしてから、ここでログインを確認してください。';
 
   @override
@@ -1320,6 +1329,19 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get localAgentPrompt => 'Message the local agent';
+
+  @override
+  String get localAgentWebModel => 'Web model';
+
+  @override
+  String get localAgentWebOff => 'Off';
+
+  @override
+  String get localAgentWebHelp =>
+      'Start a message with /web to send only that question to the selected website.';
+
+  @override
+  String get localAgentWebHint => '/web your question';
 
   @override
   String get localAgentSend => 'Send';

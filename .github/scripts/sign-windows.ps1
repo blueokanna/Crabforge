@@ -12,7 +12,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $requiredFiles = @(
     'carbforge-cli.exe', 'crabforge-cli.exe', 'LICENSE', 'THIRD_PARTY_NOTICES',
-    'desktop/crabforge.exe', 'desktop/crabforge_bridge.dll', 'desktop/flutter_windows.dll',
+    'desktop/crabforge.exe', 'desktop/crabforge-antigravity.exe', 'desktop/crabforge_bridge.dll', 'desktop/flutter_windows.dll',
     'desktop/file_selector_windows_plugin.dll', 'desktop/vcruntime140_1.dll', 'desktop/msvcp140.dll', 'desktop/data/app.so',
     'desktop/data/icudtl.dat', 'desktop/data/flutter_assets/AssetManifest.bin'
 )

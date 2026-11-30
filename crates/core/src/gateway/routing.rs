@@ -112,6 +112,7 @@ pub(super) struct RequestRoute<'a> {
     pub facts: Option<&'a super::rules::Facts>,
     pub paused: &'a AtomicBool,
     pub classifier: bool,
+    pub explicit_web: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -403,6 +404,11 @@ impl Gateway {
                     return None;
                 }
                 let p = &self.config.providers[target.provider];
+                if p.web_site.is_some()
+                    && request.explicit_web != Some((target.provider, target.model))
+                {
+                    return None;
+                }
                 return request
                     .api
                     .destination(p, &p.models[target.model])

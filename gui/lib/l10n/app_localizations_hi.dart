@@ -1202,6 +1202,15 @@ class AppLocalizationsHi extends AppLocalizations {
   String get webLogin => 'वेब साइन-इन';
 
   @override
+  String get antigravityPlugin => 'Antigravity plugin';
+
+  @override
+  String get webSignOut => 'साइन आउट करें';
+
+  @override
+  String get webSwitchAccount => 'खाता बदलें';
+
+  @override
   String get loginHelp => 'Chrome में साइन इन करें, फिर यहाँ उसकी पुष्टि करें।';
 
   @override
@@ -1338,6 +1347,19 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get localAgentPrompt => 'Message the local agent';
+
+  @override
+  String get localAgentWebModel => 'Web model';
+
+  @override
+  String get localAgentWebOff => 'Off';
+
+  @override
+  String get localAgentWebHelp =>
+      'Start a message with /web to send only that question to the selected website.';
+
+  @override
+  String get localAgentWebHint => '/web your question';
 
   @override
   String get localAgentSend => 'Send';

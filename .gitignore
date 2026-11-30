@@ -1,5 +1,6 @@
 /target/
 /dist/
+/.zig-cache/
 /rsrc_windows_*.syso
 /internal/update/launcher-*.com
 /internal/gui/assets.zip

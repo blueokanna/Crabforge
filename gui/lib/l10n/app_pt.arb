@@ -306,6 +306,8 @@
   "remove": "Remover",
   "save": "Salvar",
   "webLogin": "Login na web",
+  "webSignOut": "Sair",
+  "webSwitchAccount": "Trocar de conta",
   "loginHelp": "Entre no Chrome e depois verifique o login aqui.",
   "closeLogin": "Verificar login",
   "webLoginVerified": "Login na web verificado",

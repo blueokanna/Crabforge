@@ -306,6 +306,8 @@
   "remove": "Supprimer",
   "save": "Enregistrer",
   "webLogin": "Connexion web",
+  "webSignOut": "Se déconnecter",
+  "webSwitchAccount": "Changer de compte",
   "loginHelp": "Connectez-vous dans Chrome, puis vérifiez la connexion ici.",
   "closeLogin": "Vérifier la connexion",
   "webLoginVerified": "Connexion web vérifiée",

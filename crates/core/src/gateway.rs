@@ -984,17 +984,18 @@ async fn serve_http(
         Err((status, msg)) => return failure(status, msg),
     };
     let streaming = keepalive::protocol(api).filter(|_| first_content::requested(api, &bytes));
+    let keepalive = parts
+        .headers
+        .get("x-crabforge-keepalive")
+        .is_some_and(|v| v == "true");
     if let Some((api, format)) = streaming
-        && parts
-            .headers
-            .get("x-crabforge-keepalive")
-            .is_some_and(|v| v == "true")
+        && let Ok((model, _)) = selection(&bytes)
+        && (keepalive
+            || matches!(gw.resolve(&model), Some((_, Route::Model(target)))
+                if gw.config.providers[target.provider].subscription() == Some(AccountSubscription::Codex)))
     {
         let gateway = gw.clone();
         let headers = parts.headers.clone();
-        let model = selection(&bytes)
-            .map(|(model, _)| model)
-            .unwrap_or_default();
         let send = async move {
             let caller = Caller::new(agent, &headers);
             let input = Inbound {
@@ -1147,6 +1148,16 @@ async fn forward(
         facts: facts.as_ref(),
         paused: &paused,
         classifier,
+        explicit_web: match route {
+            Route::Model(target) if !classifier => {
+                let provider = &gw.config.providers[target.provider];
+                (provider.web_site.is_some()
+                    && asked.split_once('/')
+                        == Some((&provider.id, &provider.models[target.model])))
+                .then_some((target.provider, target.model))
+            }
+            _ => None,
+        },
     };
     let mut candidates = patience::Attempts::new(gw.candidates(
         *route,
@@ -1234,7 +1245,20 @@ async fn forward(
                 };
                 let response = match gw
                     .subscription_plugins
-                    .answer(&gw.root, plugin, model, &converted.body, converted.stream)
+                    .answer(
+                        &gw.root,
+                        plugin,
+                        model,
+                        &converted.body,
+                        converted.stream,
+                        caller
+                            .session
+                            .map(|id| crate::subscription_plugins::SessionScope {
+                                provider: &p.id,
+                                client: caller.agent.as_deref().unwrap_or(""),
+                                id,
+                            }),
+                    )
                     .await
                 {
                     Ok(Answer::Reply(response)) if format != Format::Chat => {
@@ -1257,9 +1281,7 @@ async fn forward(
                         }),
                         None => upstream_response(response, permit.clone()),
                     },
-                    Ok(Answer::Rejected(status)) => {
-                        failure(status, "subscription plugin rejected the request")
-                    }
+                    Ok(Answer::Rejected(status, message)) => failure(status, &message),
                     Ok(Answer::Unavailable {
                         status,
                         retry_after,
@@ -1351,7 +1373,13 @@ async fn forward(
                             .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
                         None => resp,
                     },
-                    Err(e) => failure(StatusCode::BAD_GATEWAY, &format!("{e:#}")),
+                    Err(e) if e.is::<crate::antigravity_subscription::Rejection>() => {
+                        failure(StatusCode::BAD_REQUEST, &e.to_string())
+                    }
+                    Err(e) if codex => {
+                        failure(crate::codex_subscription::status(&e), &format!("{e:#}"))
+                    }
+                    Err(e) => failure(crate::webchat::error_status(&e), &format!("{e:#}")),
                 };
                 let response = match conversation {
                     Conversation::Web(site) => {
@@ -1362,7 +1390,7 @@ async fn forward(
                         {
                             Ok(browser) => browser,
                             Err(error) => {
-                                record(502);
+                                record(crate::webchat::error_status(&error).as_u16());
                                 return convert(Err(error)).await;
                             }
                         };
@@ -1380,9 +1408,20 @@ async fn forward(
                                 effort::subscription(requested, candidate.effort, levels)
                             })
                             .map(str::to_owned);
-                        gw.subscriptions
-                            .answer(&gw.root, &p.id, model, session, prompt, effort.as_deref())
-                            .await
+                        let request = crate::codex_subscription::Request {
+                            root: gw.root.clone(),
+                            provider: p.id.clone(),
+                            model: model.to_owned(),
+                            session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
+                            effort,
+                        };
+                        let response = gw
+                            .subscriptions
+                            .answer(request, prompt, permit.clone(), move |status| {
+                                attempt.record(status);
+                            })
+                            .await;
+                        return convert(response).await;
                     }
                     Conversation::Subscription(AccountSubscription::Antigravity) => {
                         gw.antigravity

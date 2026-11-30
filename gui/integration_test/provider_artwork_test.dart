@@ -52,6 +52,31 @@ void main() {
             (widget.bytesLoader as SvgAssetLoader).assetName ==
                 'brands/perplexity-color.svg',
       );
+      final auth = File(
+        '${home.path}/web-profiles/perplexity-web/crabforge.web-auth',
+      );
+      auth.parent.createSync(recursive: true);
+      auth.writeAsStringSync('connected');
+      final webCard = find.byWidgetPredicate(
+        (widget) =>
+            widget is CollectionTile &&
+            widget.title is Text &&
+            (widget.title as Text).data == 'perplexity-web',
+      );
+      final providerScroll = find
+          .descendant(
+            of: find.byKey(const PageStorageKey(0)),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      Future<void> checkWebActions(AppLocalizations strings) async {
+        Finder action(String label) =>
+            find.descendant(of: webCard, matching: find.byTooltip(label));
+        await waitFor(action(strings.webSignOut));
+        expect(action(strings.webSwitchAccount), findsOneWidget);
+        expect(action(strings.webLogin), findsNothing);
+      }
+
       for (final (width, code) in [(1200.0, 'en'), (420.0, 'zh')]) {
         final locale = Locale(code);
         final strings = lookupAppLocalizations(locale);
@@ -72,6 +97,7 @@ void main() {
           OutlinedButton,
           strings.webSite('Perplexity'),
         );
+        await tester.scrollUntilVisible(relay, 240, scrollable: providerScroll);
         expect(
           find.descendant(of: relay, matching: perplexity),
           findsOneWidget,
@@ -83,29 +109,36 @@ void main() {
         final image = tester.widget<Image>(
           find.descendant(of: chatglm, matching: find.byType(Image)),
         );
-        expect((image.image as AssetImage).assetName, 'brands/chatglm.png');
+        final source = image.image;
+        final asset = source is ResizeImage ? source.imageProvider : source;
+        expect((asset as AssetImage).assetName, 'brands/chatglm.png');
 
         if (code == 'zh') {
-          await tester.ensureVisible(relay);
           await tester.tap(relay);
-          final tile = find.byWidgetPredicate(
-            (widget) =>
-                widget is CollectionTile &&
-                widget.title is Text &&
-                (widget.title as Text).data == 'perplexity-web',
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            webCard,
+            -240,
+            scrollable: providerScroll,
           );
-          await waitFor(tile);
           expect(
-            find.descendant(of: tile, matching: perplexity),
+            find.descendant(of: webCard, matching: perplexity),
             findsOneWidget,
           );
+          await checkWebActions(strings);
         }
       }
 
       dispatcher.localesTestValue = [const Locale('en')];
       tester.view.physicalSize = const Size(1200, 800);
       final strings = lookupAppLocalizations(const Locale('en'));
-      await waitFor(find.text(strings.accountUsage));
+      await tester.pumpAndSettle();
+      await checkWebActions(strings);
+      await tester.scrollUntilVisible(
+        find.text(strings.accountUsage),
+        240,
+        scrollable: providerScroll,
+      );
       final quota = find.widgetWithText(OutlinedButton, 'Antigravity CLI');
       await tester.ensureVisible(quota);
       await tester.tap(quota);
@@ -125,7 +158,9 @@ void main() {
         request.response.write('{"data":[{"id":"test-model"}]}');
         await request.response.close();
       });
-      await tester.tap(find.text(strings.addProvider));
+      final add = find.text(strings.addProvider);
+      await tester.scrollUntilVisible(add, -240, scrollable: providerScroll);
+      await tester.tap(add);
       await tester.pumpAndSettle();
       Finder input(String label) => find.byWidgetPredicate(
         (widget) =>

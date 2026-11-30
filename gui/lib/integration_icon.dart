@@ -27,7 +27,15 @@ class IntegrationIcon extends StatelessWidget {
     String? model,
     double size = 22,
   }) => IntegrationIcon.provider(
-    provider['web_site'] ?? provider['id'],
+    provider['web_site'] ??
+        (provider['antigravity_subscription'] == true ||
+                provider['subscription_plugin'] == 'antigravity-plugin'
+            ? 'antigravity'
+            : provider['codex_subscription'] == true
+            ? 'chatgpt'
+            : provider['subscription_plugin'] == 'copilot-subscription'
+            ? 'copilot'
+            : provider['id']),
     web: provider['web_site'] != null,
     remote: provider['remote_gateway'] == true,
     offline: provider['offline_gguf'] != null,
@@ -143,6 +151,7 @@ class IntegrationIcon extends StatelessWidget {
     'aihubmix': 'aihubmix-color.svg',
     'alibaba': 'bailian-color.svg',
     'anthropic': 'claude-color.svg',
+    'antigravity': 'antigravity-color.svg',
     'azure': 'azure-color.svg',
     'baidu': 'baiducloud-color.svg',
     'bailian': 'bailian-color.svg',
@@ -152,6 +161,7 @@ class IntegrationIcon extends StatelessWidget {
     'cherryin': 'cherryin-color.svg',
     'clinepass': 'cline.svg',
     'commandcode': 'commandcode.svg',
+    'copilot': 'githubcopilot.svg',
     'deepseek': 'deepseek-color.svg',
     'fireworks': 'fireworks-color.svg',
     'gmicloud': 'gmicloud.svg',
@@ -186,6 +196,7 @@ class IntegrationIcon extends StatelessWidget {
     'vercel': 'vercel.svg',
     'volcengine': 'volcengine-color.svg',
     'voyage': 'voyage-color.svg',
+    'workbuddy': 'workbuddy-color.svg',
     'xai': 'xai.svg',
     'xiaomi': 'xiaomimimo.svg',
     'yylx': 'yylx.svg',

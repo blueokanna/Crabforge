@@ -4,6 +4,16 @@
 
 Crabforge runs subscription adapters as native executables. C, Zig, Rust and assembly use the same stdin/stdout protocol. Each account has its own working directory. The executable inherits the desktop user’s permissions, so review the adapter before registering it.
 
+## Google Antigravity
+
+1. Install the official `agy` 1.5.18 or later and put it on `PATH`, or set `CRABFORGE_AGY` to the executable. The Windows x64 package bundles `desktop/crabforge-antigravity.exe`. To build the adapter locally, use Zig 0.17.1 and run `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`.
+2. Open **Providers → Antigravity plugin → Connect** and authorize the account in Google’s browser flow. From the top-right gateway menu, open **Models** and copy the full ID under `antigravity-plugin`.
+3. Open the provider’s account dialog to see current quotas and reset times when `agy` reports them. For several accounts, register a manifest using the adapter and `agy` as the two `command` entries, `text_prompt: true`, and a distinct `id` for each account. The CLI commands below also accept `antigravity-plugin`.
+
+The adapter uses a dedicated `agy` home and workspace per account. It reads model IDs through ACP and tries the official `/usage` command for quota. Quota can be unknown while ACP inference is available. Plain text streams through ACP. Crabforge validates tool-call replies and forwards the calls to the client for execution. [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [Official usage command](https://antigravity.google/docs/cli/commands/usage/)
+
+On Windows, the adapter uses the current user’s manual system proxy for `agy`. A manifest account can pass explicit `HTTP_PROXY` and `HTTPS_PROXY` values from the gateway environment by listing their names in `env`. `NO_PROXY` specifies hosts the runtime should contact directly.
+
 ## GitHub Copilot
 
 1. Build the Rust adapter with `cargo build --locked --release -p crabforge-copilot`. The executable is `target/release/crabforge-copilot.exe` on Windows and `target/release/crabforge-copilot` on Unix.
@@ -51,6 +61,8 @@ Crabforge appends the account’s `args` and then the operation name to `command
 
 `reset_at` is a UTC Unix timestamp in seconds. Omit `model` for an account-wide window. Omit `remaining_percent` or use `null` when the quota is unknown. A value of `0` marks the window exhausted. For each account, the gateway takes the lowest remaining percentage across active windows for the requested model. It prefers the largest positive known quota, then unknown quotas, with manifest order breaking ties. **Read models** and `crabforge-cli provider refresh <provider-id>` refresh discovery immediately. The default scheduled directory refresh runs every 15 minutes. A partial refresh preserves known entries, and a complete refresh delists models no longer available from any enabled account. A running gateway checks for saved changes every five seconds.
 
+Use `reset_first: true` to prioritize available accounts with the earliest known reset for the selected model. Use `session_affinity: true` to prefer the account last used by the same client session, provider and model while that account can answer. Desktop registration of the Antigravity adapter enables both options. Existing manifests use remaining-quota order unless these options are set.
+
 Before submitting a turn upstream, an adapter can return `401`, `403`, `429` or `503` with `"retryable":true` to authorize failover to another account. Optional `retry_after` gives the cooldown in seconds. A response that carries `retry_after` alone applies the cooldown to future turns. A `429` cools down the requested model. Other eligible statuses cool down the account. The gateway forwards `Retry-After` for waits of up to 30 seconds. Longer cooldowns stay local, so clients can continue their own fallback. Account-wide exhaustion can be reported through `inspect`.
 
 Use `text_prompt: true` for text-only adapters. Crabforge passes the client history and function definitions as text, validates proposed calls and sends the tool requests back to the client for execution. The Rust adapter provides a reference implementation. [Adapter source](../crates/copilot-adapter/src/)
@@ -58,6 +70,16 @@ Use `text_prompt: true` for text-only adapters. Crabforge passes the client hist
 ## 订阅插件
 
 Crabforge 以原生可执行文件运行订阅适配器。C、Zig、Rust 和汇编共用标准输入输出协议。每个账号有独立的工作目录。适配器以桌面用户权限运行，注册前请审核程序来源。
+
+### Google Antigravity
+
+1. 安装官方 `agy` 1.5.18 或更新版本并加入 `PATH`，也可用 `CRABFORGE_AGY` 指定可执行文件。Windows x64 包内置 `desktop/crabforge-antigravity.exe`。本地编译使用 Zig 0.17.1，运行 `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`。
+2. 打开「供应商 → Antigravity 插件 → 连接」，在浏览器中完成 Google 授权。从右上角网关菜单进入「模型」，复制 `antigravity-plugin` 下的完整 ID。
+3. 点击供应商卡片打开账号窗口，查看 `agy` 返回的额度和重置时间。多个账号可用清单注册，将适配器和 `agy` 路径依次填入 `command`，设置 `text_prompt: true`，并给每个账号分配不同的 `id`。下面的 CLI 命令同样适用于 `antigravity-plugin`。
+
+适配器为每个账号使用独立的 `agy` 主目录和工作区，通过 ACP 读取模型 ID，并尝试用官方 `/usage` 命令读取额度。额度未知时，ACP 仍可能正常推理。普通文本通过 ACP 流式返回。Crabforge 校验工具调用后将请求交给客户端执行。[Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [官方用量命令](https://antigravity.google/docs/cli/commands/usage/)
+
+在 Windows 上，适配器会将当前用户配置的手动系统代理用于 `agy`。清单中的账号也可在 `env` 中列出 `HTTP_PROXY` 和 `HTTPS_PROXY`，使用网关环境提供的显式值。`NO_PROXY` 可指定需要直连的主机。
 
 ### GitHub Copilot
 
@@ -80,6 +102,8 @@ Gemini CLI 发布的 ACP 运行时依赖 Node.js，当前原生插件入口没�
 程序从 stdin 读入 JSON 直到 EOF。stdout 第一行是以 LF 结尾的状态头，例如 `{"version":1,"status":200}`。`login` 和 `logout` 成功后返回 `{}`。`inspect` 返回连接状态、模型及额度。`complete` 接收上游模型 ID 与 OpenAI Chat Completions 请求，按 `stream` 返回 JSON 或以 `data: [DONE]` 结尾的 SSE。
 
 `reset_at` 为 Unix 秒。省略 `model` 表示账号级额度，`remaining_percent` 的 `0` 表示耗尽，缺失或 `null` 表示未知。每个账号按适用的未过期窗口中最低的余额参与路由。网关优先选择已知余额最高的账号，其次选择额度未知的账号，同分按清单顺序。「读取模型」和 `crabforge-cli provider refresh <供应商ID>` 可立即刷新目录。默认每 15 分钟刷新，部分失败时保留已知条目，完整刷新后下架所有启用账号均已移除的模型。运行中的网关每五秒检查已保存的变更。
+
+设置 `reset_first: true` 可优先使用所选模型最早重置额度的可用账号。设置 `session_affinity: true` 后，同一客户端会话在同一供应商和模型上优先沿用上次使用的可用账号。桌面注册 Antigravity 插件时会开启两项设置。已有清单默认仍按剩余额度排序。
 
 仅在尚未提交推理时，可给 `401`、`403`、`429` 或 `503` 标记 `retryable: true`，让网关切换账号。`retry_after` 指定秒数，单独返回时仅影响后续请求。`429` 按模型冷却，其他可冷却状态按账号处理。等待时间不超过 30 秒时，网关会向客户端发送 `Retry-After`。更长的冷却在网关内部执行，客户端可以继续尝试其他模型。账号整体额度可通过 `inspect` 报告。
 

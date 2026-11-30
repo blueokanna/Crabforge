@@ -4,6 +4,8 @@ use std::{env, time::Duration};
 use url::{Host, Url};
 
 mod forward;
+#[cfg(windows)]
+mod windows_proxy;
 pub(crate) use forward::ForwardClient;
 
 /// Bounded, non-redirecting requests for upstream directories and token exchanges.
@@ -62,17 +64,21 @@ fn local(url: &Url) -> bool {
     }
 }
 
-fn proxy_url(url: &Url) -> Option<String> {
-    let names: &[&str] = if local(url) {
-        &[]
-    } else if url.scheme() == "https" {
+pub(crate) fn proxy_url(url: &Url) -> Option<String> {
+    if local(url) {
+        return None;
+    }
+    let names: &[&str] = if url.scheme() == "https" {
         &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
     } else if env::var_os("REQUEST_METHOD").is_some() {
         &["all_proxy", "ALL_PROXY"]
     } else {
         &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
     };
-    names
+    let explicit = names
         .iter()
-        .find_map(|name| env::var(name).ok().filter(|v| !v.is_empty()))
+        .find_map(|name| env::var(name).ok().filter(|v| !v.is_empty()));
+    #[cfg(windows)]
+    let explicit = explicit.or_else(|| windows_proxy::for_url(url));
+    explicit
 }

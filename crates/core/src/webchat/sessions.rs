@@ -1,22 +1,42 @@
-use super::{Browser, Site, WebPrompt};
+use super::{
+    Browser, SignInRequired, Site, Submission, WebPrompt, browser_profile,
+    protection::{self, Busy, Pause},
+};
 use anyhow::{Context, Result, ensure};
 use courierust::courierust_http::Method;
 use futures_util::Stream;
 use nextjson::json;
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+use std::{collections::VecDeque, fs, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use url::Url;
 
 const MAX_TABS: usize = 12;
 
+pub(super) fn record_login(root: &Path, site: Site, connected: bool) -> Result<()> {
+    crate::config::replace_contents(
+        &browser_profile(root, site).join("crabforge.web-auth"),
+        if connected {
+            b"connected"
+        } else {
+            b"signed-out"
+        },
+        None,
+    )
+}
+
 #[derive(Default)]
-pub struct Browsers([Arc<Mutex<Profile>>; 4]);
+pub struct Browsers {
+    profiles: [Arc<Mutex<Profile>>; 4],
+    #[cfg(test)]
+    fixture_url: Option<String>,
+}
 
 #[derive(Default)]
 struct Profile {
     browser: Option<Browser>,
     tabs: VecDeque<Tab>,
+    pause: Option<Pause>,
 }
 
 struct Tab {
@@ -79,8 +99,17 @@ fn reply_fingerprint(message: &super::Message) -> Result<[u8; 32]> {
 }
 
 impl Browsers {
+    #[cfg(test)]
+    pub(crate) fn with_fixture(url: String) -> Self {
+        assert_eq!(Url::parse(&url).unwrap().host_str(), Some("127.0.0.1"));
+        Self {
+            fixture_url: Some(url),
+            ..Self::default()
+        }
+    }
+
     fn profile(&self, site: Site) -> &Arc<Mutex<Profile>> {
-        &self.0[match site {
+        &self.profiles[match site {
             Site::DeepSeek => 0,
             Site::ChatGLM => 1,
             Site::Perplexity => 2,
@@ -97,7 +126,21 @@ impl Browsers {
         self.open_login_at(root, site, site.url()).await
     }
 
+    pub async fn switch_account(&self, root: &Path, site: Site) -> Result<Login> {
+        self.open_login_window(root, site, site.url(), true).await
+    }
+
     pub(super) async fn open_login_at(&self, root: &Path, site: Site, url: &str) -> Result<Login> {
+        self.open_login_window(root, site, url, false).await
+    }
+
+    async fn open_login_window(
+        &self,
+        root: &Path,
+        site: Site,
+        url: &str,
+        switch: bool,
+    ) -> Result<Login> {
         let profile = self.profile(site).clone().try_lock_owned().context(
             "the web provider is processing a request; wait for the current turn to finish",
         )?;
@@ -105,23 +148,106 @@ impl Browsers {
         lease.profile().close().await;
         let browser = Browser::open(root, site).await?;
         lease.profile().browser = Some(browser);
-        if let Err(error) = lease.browser().navigate(url).await {
+        let opened = async {
+            if switch {
+                lease.browser().clear_account(url).await?;
+                record_login(root, site, false)?;
+            }
+            lease.browser().open_page(url).await
+        }
+        .await;
+        if let Err(error) = opened {
             lease.close().await;
             return Err(error);
         }
         Ok(Login { lease, site })
     }
 
-    pub async fn account_models(&self, root: &Path, site: Site) -> Result<Vec<String>> {
+    pub async fn sign_out(&self, root: &Path, site: Site) -> Result<()> {
+        self.sign_out_at(root, site, site.url()).await
+    }
+
+    async fn sign_out_at(&self, root: &Path, site: Site, url: &str) -> Result<()> {
         let profile = self.profile(site).clone().try_lock_owned().context(
             "the web provider is busy; finish sign-in or wait for the request to finish",
         )?;
         let mut lease = BrowserLease::new(profile);
+        lease.profile().close().await;
         lease.profile().ensure_browser(root, site).await?;
-        lease.select_tab(None, None).await?;
-        let result = lease.browser().account_models().await;
+        let result = lease
+            .browser()
+            .clear_account(url)
+            .await
+            .and_then(|()| record_login(root, site, false));
         lease.close().await;
         result
+    }
+
+    pub async fn login_state(&self, root: &Path, site: Site) -> Result<bool> {
+        self.login_state_at(root, site, site.url()).await
+    }
+
+    async fn login_state_at(&self, root: &Path, site: Site, url: &str) -> Result<bool> {
+        let path = browser_profile(root, site);
+        match protection::check(root, site) {
+            Ok(()) => (),
+            Err(error) if error.is::<Pause>() => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        match fs::read(path.join("crabforge.web-auth")) {
+            Ok(state) => return Ok(state == b"connected"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        if !path.join("Default").is_dir() {
+            return Ok(false);
+        }
+        let profile = self
+            .profile(site)
+            .clone()
+            .try_lock_owned()
+            .context("web profile is busy")?;
+        let mut lease = BrowserLease::new(profile);
+        lease.profile().check_web_access(root, site)?;
+        lease.profile().ensure_browser(root, site).await?;
+        lease.profile().check_web_access(root, site)?;
+        lease.select_tab(None, None).await?;
+        let connected = match lease.browser().verify_login_at(url).await {
+            Ok(()) => true,
+            Err(error) if error.is::<SignInRequired>() => false,
+            Err(error) => {
+                let error = lease.fail(root, site, error).await;
+                return if error.is::<Pause>() {
+                    Ok(false)
+                } else {
+                    Err(error)
+                };
+            }
+        };
+        record_login(root, site, connected)?;
+        lease.close().await;
+        Ok(connected)
+    }
+
+    pub async fn account_models(&self, root: &Path, site: Site) -> Result<Vec<String>> {
+        protection::check(root, site)?;
+        require_profile(root, site)?;
+        let profile = self.profile(site).clone().try_lock_owned().context(
+            "the web provider is busy; finish sign-in or wait for the request to finish",
+        )?;
+        let mut lease = BrowserLease::new(profile);
+        lease.profile().check_web_access(root, site)?;
+        lease.profile().ensure_browser(root, site).await?;
+        lease.profile().check_web_access(root, site)?;
+        lease.select_tab(None, None).await?;
+        let result = lease.browser().account_models().await;
+        match result {
+            Ok(models) => {
+                lease.close().await;
+                Ok(models)
+            }
+            Err(error) => Err(lease.fail(root, site, error).await),
+        }
     }
 
     pub(crate) async fn start_turn(
@@ -133,7 +259,12 @@ impl Browsers {
         session: Option<(&str, &str)>,
         prompt: &WebPrompt,
     ) -> Result<Turn> {
-        self.start_at(root, site, provider, model, session, prompt, site.url())
+        protection::check(root, site)?;
+        require_profile(root, site)?;
+        let url = site.url();
+        #[cfg(test)]
+        let url = self.fixture_url.as_deref().unwrap_or(url);
+        self.start_at(root, site, provider, model, session, prompt, url)
             .await
     }
 
@@ -157,18 +288,20 @@ impl Browsers {
             }
             digest.finalize().into()
         });
-        let profile = tokio::time::timeout(
-            Duration::from_secs(180),
-            self.profile(site).clone().lock_owned(),
-        )
-        .await
-        .context("web adapter still processing another turn")?;
-        let mut profile = profile;
-        profile.ensure_browser(root, site).await?;
+        protection::check(root, site)?;
+        let profile = self
+            .profile(site)
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Busy)?;
+        profile.check_web_access(root, site)?;
+        let mut lease = BrowserLease::new(profile);
+        lease.profile().ensure_browser(root, site).await?;
+        lease.profile().check_web_access(root, site)?;
         let mut previous = None;
         let mut prefix = None;
         // OpenCode can send a title request under the same session ID as the main turn.
-        for (index, tab) in profile.tabs.iter().enumerate().rev() {
+        for (index, tab) in lease.profile().tabs.iter().enumerate().rev() {
             if tab.session != session {
                 continue;
             }
@@ -183,7 +316,6 @@ impl Browsers {
         let text = prompt.text(prefix)?;
         let continuation = prefix.is_some();
         let selection = (site == Site::Perplexity && !continuation).then_some(model);
-        let mut lease = BrowserLease::new(profile);
         let started = async {
             lease.select_tab(previous, session).await?;
             if !continuation {
@@ -195,22 +327,43 @@ impl Browsers {
                 .await
         }
         .await;
-        let previous = match started {
-            Ok(previous) => previous,
-            Err(error) => {
-                lease.close().await;
-                return Err(error);
-            }
+        let submission = match started {
+            Ok(submission) => submission,
+            Err(error) => return Err(lease.fail(root, site, error).await),
         };
         Ok(Turn {
             lease,
             expected,
-            previous,
+            submission,
+            root: root.to_owned(),
+            site,
         })
     }
 }
 
+fn require_profile(root: &Path, site: Site) -> Result<()> {
+    ensure!(
+        browser_profile(root, site).join("Default").is_dir(),
+        SignInRequired
+    );
+    Ok(())
+}
+
 impl Profile {
+    fn check_web_access(&self, root: &Path, site: Site) -> Result<()> {
+        if let Some(pause) = self.pause {
+            return Err(pause.into());
+        }
+        protection::check(root, site)?;
+        match fs::read(browser_profile(root, site).join("crabforge.web-auth")) {
+            Ok(state) if state != b"connected" => return Err(SignInRequired.into()),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
     async fn close(&mut self) {
         self.tabs.clear();
         if let Some(browser) = self.browser.take() {
@@ -352,6 +505,25 @@ impl BrowserLease {
             let _ = cleanup.await;
         }
     }
+
+    async fn fail(mut self, root: &Path, site: Site, error: anyhow::Error) -> anyhow::Error {
+        let saved = if let Some(&pause) = error.downcast_ref::<Pause>() {
+            self.handle = None;
+            let saved = protection::record(root, site, pause);
+            self.profile().pause = saved.is_err().then_some(pause);
+            saved
+        } else if error.is::<SignInRequired>() {
+            self.handle = None;
+            record_login(root, site, false)
+        } else {
+            Ok(())
+        };
+        self.close().await;
+        match saved {
+            Ok(()) => error,
+            Err(_) => error.context("could not save the web profile's protection state"),
+        }
+    }
 }
 
 impl Drop for BrowserLease {
@@ -367,17 +539,14 @@ pub struct Login {
 
 impl Login {
     pub async fn verify(&mut self, root: &Path) -> Result<Option<String>> {
+        self.verify_at(root, self.site.url()).await
+    }
+
+    async fn verify_at(&mut self, root: &Path, url: &str) -> Result<Option<String>> {
         self.ensure_window(root).await?;
-        let browser = self.lease.browser();
-        browser.verify_login().await?;
-        if self.site == Site::Perplexity {
-            return Ok(browser
-                .sync_perplexity_catalog(root)
-                .await
-                .err()
-                .map(|error| format!("{error:#}")));
-        }
-        Ok(None)
+        let warning = self.lease.browser().confirm_login(root, url).await?;
+        self.lease.profile().pause = None;
+        Ok(warning.map(|error| format!("{error:#}")))
     }
 
     pub(super) async fn ensure_window(&mut self, root: &Path) -> Result<()> {
@@ -412,12 +581,14 @@ impl Browser {
 pub(crate) struct Turn {
     lease: BrowserLease,
     expected: Url,
-    previous: u64,
+    submission: Submission,
+    root: std::path::PathBuf,
+    site: Site,
 }
 
 impl Turn {
-    pub(super) async fn discard(self) {
-        self.lease.close().await;
+    pub(super) async fn fail(self, error: anyhow::Error) -> anyhow::Error {
+        self.lease.fail(&self.root, self.site, error).await
     }
 
     pub(super) fn reply<'a>(
@@ -427,14 +598,20 @@ impl Turn {
     ) -> impl Stream<Item = Result<String>> + 'a {
         self.lease
             .browser()
-            .reply(self.expected.clone(), self.previous, incremental, marker)
+            .reply(self.expected.clone(), self.submission, incremental, marker)
     }
 
-    pub(super) fn complete(&mut self, prompt: &WebPrompt, reply: &nextjson::Value) -> Result<()> {
+    pub(super) async fn complete(
+        &mut self,
+        prompt: &WebPrompt,
+        reply: &nextjson::Value,
+    ) -> Result<()> {
         let tab = self.lease.profile().tabs.back_mut().expect("active tab");
         if tab.session.is_some() {
             tab.prefix = Some(prompt.prefix(reply)?);
             self.lease.profile.take();
+        } else if let Some(cleanup) = self.lease.cleanup() {
+            let _ = cleanup.await;
         }
         Ok(())
     }
@@ -443,10 +620,218 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabforge_test_support::server::{Router, StatusCode, get, serve};
+    use crabforge_test_support::server::{Router, StatusCode, get, post, serve};
     use http_body_util::BodyExt;
     use nextjson::Value;
     use tokio::{net::TcpListener, sync::Semaphore};
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn browser_security_signals_pause_only_the_affected_profile() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let html = [("content-type", "text/html; charset=utf-8")];
+        let server = tokio::spawn(serve(listener, Router::new()
+            .route("/restricted", get(move |_| async move {
+                (html, "<main><textarea placeholder='Message'></textarea><div role='alert'>您的账号已被封禁</div></main>")
+            }))
+            .route("/verify", get(move |_| async move {
+                (html, "<h1>Checking your browser</h1><textarea placeholder='Message'></textarea>")
+            }))
+            .route("/ready", get(move |_| async move {
+                (html, "<textarea placeholder='Message'></textarea>")
+            }))
+            .route("/turn", get(move |_| async move { (html, r#"<!doctype html>
+                <textarea placeholder="Message"></textarea><main></main><script>
+                document.querySelector('textarea').onkeydown = event => {
+                    if (event.key === 'Enter') fetch('/api/v0/chat/completion', {method:'POST'});
+                };
+                </script>"#) }))
+            .route("/api/v0/chat/completion", post(move |_| {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::TOO_MANY_REQUESTS, "fixture")
+                }
+            }))));
+        let root = tempfile::tempdir()?;
+        let site = Site::DeepSeek;
+        let browsers = Browsers::default();
+        let prompt = || {
+            WebPrompt::parse(
+                br#"{"model":"deepseek-web","messages":[{"role":"user","content":"hello"}]}"#,
+            )
+        };
+        for path in ["restricted", "verify"] {
+            let error = browsers
+                .start_at(
+                    root.path(),
+                    site,
+                    "web",
+                    site.model(),
+                    None,
+                    &prompt()?,
+                    &format!("{url}/{path}"),
+                )
+                .await
+                .err()
+                .context("a security page accepted a prompt")?;
+            assert_eq!(protection::status(&error), StatusCode::FORBIDDEN);
+            assert!(protection::check(root.path(), Site::ChatGPT).is_ok());
+            let restarted = Browsers::default();
+            assert!(!restarted.login_state(root.path(), site).await?);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            let ready = format!("{url}/ready");
+            let mut login = browsers.open_login_at(root.path(), site, &ready).await?;
+            login.verify_at(root.path(), &ready).await?;
+            login.close().await;
+            assert!(restarted.login_state(root.path(), site).await?);
+        }
+        let turn_url = format!("{url}/turn");
+        let turn = browsers
+            .start_at(
+                root.path(),
+                site,
+                "web",
+                site.model(),
+                None,
+                &prompt()?,
+                &turn_url,
+            )
+            .await?;
+        let concurrent = browsers
+            .start_at(
+                root.path(),
+                site,
+                "web",
+                site.model(),
+                None,
+                &prompt()?,
+                &turn_url,
+            )
+            .await
+            .err()
+            .context("a concurrent turn was accepted")?;
+        assert!(concurrent.is::<Busy>());
+        let slots = Arc::new(Semaphore::new(1));
+        let error = prompt()?
+            .answer(turn, Arc::new(slots.acquire_owned().await?), |_| {})
+            .await
+            .err()
+            .context("expected rate limiting during the reply")?;
+        assert_eq!(protection::status(&error), StatusCode::TOO_MANY_REQUESTS);
+        let error = Browsers::default()
+            .start_at(
+                root.path(),
+                site,
+                "web",
+                site.model(),
+                None,
+                &prompt()?,
+                &turn_url,
+            )
+            .await
+            .err()
+            .context("a restart resumed a paused profile")?;
+        assert_eq!(protection::status(&error), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn existing_login_is_detected_and_sign_out_and_switch_clear_site_data() -> Result<()> {
+        let page = r#"<!doctype html><main></main><script>
+            const signedIn = document.cookie.includes('test_session=on') && localStorage.getItem('test_session');
+            document.querySelector('main').innerHTML = signedIn
+                ? '<textarea placeholder="Message"></textarea>' : '<button>Sign in</button>';
+            document.querySelector('button')?.addEventListener('click', () => {
+                document.cookie = 'test_session=on; max-age=86400; path=/';
+                localStorage.setItem('test_session', 'on');
+                location.reload();
+            });
+        </script>"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let server = tokio::spawn(serve(
+            listener,
+            Router::new().route(
+                "/",
+                get(move |_| async move { ([("content-type", "text/html")], page) }),
+            ),
+        ));
+        let root = tempfile::tempdir()?;
+        let browsers = Browsers::default();
+        let site = Site::DeepSeek;
+        let login = browsers.open_login_at(root.path(), site, &url).await?;
+        let button = login.browser().elements("button").await?.remove(0);
+        login
+            .browser()
+            .command(
+                Method::POST,
+                &format!("/element/{button}/click"),
+                Some(json!({})),
+            )
+            .await?;
+        login.browser().verify_login_at(&url).await?;
+        login.close().await;
+
+        assert!(browsers.login_state_at(root.path(), site, &url).await?);
+        assert!(
+            Browsers::default()
+                .login_state_at(root.path(), site, &url)
+                .await?
+        );
+        assert!(
+            !browsers
+                .login_state_at(root.path(), Site::ChatGLM, &url)
+                .await?
+        );
+        let switched = browsers
+            .open_login_window(root.path(), site, &url, true)
+            .await?;
+        assert!(
+            switched
+                .browser()
+                .verify_login_at(&url)
+                .await
+                .unwrap_err()
+                .is::<SignInRequired>()
+        );
+        let button = switched.browser().elements("button").await?.remove(0);
+        switched
+            .browser()
+            .command(
+                Method::POST,
+                &format!("/element/{button}/click"),
+                Some(json!({})),
+            )
+            .await?;
+        switched.browser().verify_login_at(&url).await?;
+        switched.close().await;
+        browsers.sign_out_at(root.path(), site, &url).await?;
+        assert!(
+            !Browsers::default()
+                .login_state_at(root.path(), site, &url)
+                .await?
+        );
+        let login = browsers.open_login_at(root.path(), site, &url).await?;
+        assert!(
+            login
+                .browser()
+                .verify_login_at(&url)
+                .await
+                .unwrap_err()
+                .is::<SignInRequired>()
+        );
+        login.close().await;
+        server.abort();
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires installed Chrome and a matching ChromeDriver"]
@@ -664,6 +1049,9 @@ mod tests {
             )
             .await?;
         drop(response);
+        // A cancelled response has no terminal event to wait for. The lease
+        // continues to reject overlapping turns while its tab closes.
+        drop(browsers.profile(Site::DeepSeek).lock().await);
         let recovered = run("ses_a", history, Value::Null).await?;
         let recovered = recovered
             .pointer("/choices/0/message/content")

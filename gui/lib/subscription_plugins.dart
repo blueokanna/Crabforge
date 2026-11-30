@@ -206,7 +206,19 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                             final left = remaining == null
                                 ? strings.subscriptionQuotaUnknown
                                 : '${remaining.toStringAsFixed(1)}%';
-                            return '${quota['id']}  $left';
+                            final reset = quota['reset_at'] as int?;
+                            final label = '${quota['id']}  $left';
+                            if (reset == null) return label;
+                            final time = DateTime.fromMillisecondsSinceEpoch(
+                              reset * 1000,
+                              isUtc: true,
+                            ).toLocal();
+                            final localizations = MaterialLocalizations.of(
+                              context,
+                            );
+                            return '$label  ·  '
+                                '${localizations.formatShortDate(time)} '
+                                '${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(time))}';
                           })
                           .toSet()
                           .join('\n');
@@ -221,7 +233,8 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                                     ? strings.subscriptionQuotaUnknown
                                     : quotaText)
                               : status == null
-                              ? strings.subscriptionAccountUnavailable
+                              ? (row['error'] as String? ??
+                                    strings.subscriptionAccountUnavailable)
                               : strings.disconnected,
                         ),
                         trailing: TextButton(
