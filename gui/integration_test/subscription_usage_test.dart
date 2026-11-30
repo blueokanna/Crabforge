@@ -73,7 +73,9 @@ void main() {
         ('Grid view', 'List view'),
         ('List view', 'Grid view'),
       ]) {
-        await tester.tap(usage);
+        await Scrollable.ensureVisible(tester.element(usage), alignment: 0.5);
+        await tester.pumpAndSettle();
+        await tester.tap(usage.hitTestable());
         await waitFor(missing);
         expect(dialog, findsOneWidget);
         await tester.tap(layout(current));

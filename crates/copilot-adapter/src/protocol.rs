@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use nextjson::{Value, json};
 use std::{
     io::{self, Read, StdoutLock, Write},
     time::{SystemTime, UNIX_EPOCH},
@@ -54,7 +54,7 @@ pub fn read_input() -> Result<Value> {
         .take(MAX_INPUT + 1)
         .read_to_end(&mut input)?;
     ensure!(input.len() as u64 <= MAX_INPUT, Rejected::new(413));
-    serde_json::from_slice(&input).map_err(|_| Rejected::new(400).into())
+    nextjson::from_slice(&input).map_err(|_| Rejected::new(400).into())
 }
 
 pub struct Turn {
@@ -70,13 +70,14 @@ impl Turn {
         let object = value.as_object().ok_or_else(invalid)?;
         ensure!(
             object.keys().all(|key| matches!(
-                key.as_str(),
+                key,
                 "model" | "stream" | "stream_options" | "messages" | "reasoning_effort"
             )),
             invalid()
         );
-        let model = value["model"]
-            .as_str()
+        let model = value
+            .get("model")
+            .and_then(Value::as_str)
             .filter(|model| !model.is_empty())
             .ok_or_else(invalid)?;
         let stream = object
@@ -84,38 +85,42 @@ impl Turn {
             .map(|v| v.as_bool().ok_or_else(invalid))
             .transpose()?
             .unwrap_or(false);
-        let effort = if value["reasoning_effort"].is_null() {
-            None
-        } else {
-            let effort = value["reasoning_effort"].as_str().ok_or_else(invalid)?;
-            ensure!(
-                matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
-                invalid()
-            );
-            Some(effort.to_owned())
+        let effort = match value.get("reasoning_effort") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let effort = value.as_str().ok_or_else(invalid)?;
+                ensure!(
+                    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+                    invalid()
+                );
+                Some(effort.to_owned())
+            }
         };
-        let messages = value["messages"].as_array().ok_or_else(invalid)?;
+        let messages = value
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?;
         ensure!(
             messages
                 .last()
-                .is_some_and(|message| message["role"].as_str() == Some("user")),
+                .is_some_and(|message| text_field(message, "role") == Some("user")),
             invalid()
         );
         let messages = messages
             .iter()
             .map(|message| {
-                let role = message["role"].as_str().ok_or_else(invalid)?;
+                let role = text_field(message, "role").ok_or_else(invalid)?;
                 ensure!(
                     matches!(role, "system" | "developer" | "user" | "assistant"),
                     invalid()
                 );
-                let content = match &message["content"] {
-                    Value::String(text) => text.clone(),
-                    Value::Array(parts) => parts
+                let content = match message.get("content") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Array(parts)) => parts
                         .iter()
                         .map(|part| {
-                            if part["type"] == "text" {
-                                part["text"].as_str().ok_or_else(invalid)
+                            if text_field(part, "type") == Some("text") {
+                                text_field(part, "text").ok_or_else(invalid)
                             } else {
                                 Err(invalid())
                             }
@@ -147,6 +152,10 @@ impl Turn {
     }
 }
 
+pub(crate) fn text_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
 pub struct Output {
     writer: StdoutLock<'static>,
     started: bool,
@@ -173,7 +182,10 @@ impl Output {
         let mut header =
             json!({ "version": 1, "status": status.status, "retryable": status.retryable });
         if let Some(retry) = status.retry_after {
-            header["retry_after"] = retry.into();
+            header
+                .as_object_mut()
+                .expect("header object")
+                .insert("retry_after".into(), retry.into());
         }
         self.started = true;
         writeln!(self.writer, "{header}")?;

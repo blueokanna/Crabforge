@@ -24,7 +24,7 @@ const PICKER: &str = r#"
         [...button.querySelectorAll('svg use')].some(icon =>
             (icon.getAttribute('href') ?? icon.getAttribute('xlink:href') ?? '')
                 .startsWith('#pplx-icon-custom-brand-')) ||
-        /^(?:Best$|最佳$|(?:select |choose |switch )?(?:ai )?model\b)/i.test(button.getAttribute('aria-label') ?? ''));
+        /^(?:Best$|最佳$|模型$|(?:select |choose |switch )?(?:ai )?model\b)/i.test(button.getAttribute('aria-label') ?? ''));
     const matching = identified.length ? identified : buttons.filter(button =>
         button.innerText.trim() && button.innerText.trim() === button.getAttribute('aria-label'));
     if (matching.length !== 1) return null;
