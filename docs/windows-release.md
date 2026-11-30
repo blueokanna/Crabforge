@@ -4,6 +4,8 @@
 
 发行工作流从发行提交构建，要求 Windows、Linux、macOS 和 Android 的原生检查全部通过。Windows 构建暂存桌面应用、命令行工具及随应用提供的 Visual C++ 运行库，再打包为便携 EXE、MSI 和安装 EXE。发布任务验证 SHA-256 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
 
+Windows 暂存步骤会检查必需的二进制文件及 Flutter 的 `data/flutter_assets/NativeAssetsManifest.json`，并按 CMake 的 Release 安装清单复制文件，包括 Flutter 依赖提供的原生库。[暂存脚本](../.github/scripts/stage-windows.ps1)
+
 ## 验证与运行
 
 从同一发行版下载软件包和对应的 `.sha256` 文件。安装 GitHub CLI 并用 `gh auth login` 登录，然后按提示输入发行标签和下载路径。新版软件包及 v0.1.2 和更早版本的 ZIP 均可按此验证。[GitHub 发行版](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)

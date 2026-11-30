@@ -4,6 +4,8 @@
 
 The release workflow builds the release commit and requires native checks on Windows, Linux, macOS, and Android. Windows stages the desktop, CLI, and app-local Visual C++ runtime for the portable EXE, MSI, and setup EXE. The publish job verifies SHA-256 sidecars and GitHub build provenance, then checks uploaded asset digests before publishing. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
 
+Windows staging checks the required binaries and Flutter's `data/flutter_assets/NativeAssetsManifest.json`. It copies the files listed in CMake's Release install manifest, including any native libraries supplied by Flutter packages. [Staging script](../.github/scripts/stage-windows.ps1)
+
 ## Verify and run
 
 Download the package and its `.sha256` sidecar from the same release. Install GitHub CLI and sign in with `gh auth login`. Enter the release tag and package path when prompted. The provenance check applies to the new packages and the ZIP from v0.1.2 and earlier. [GitHub Releases](https://github.com/blueokanna/Crabforge/releases) · [GitHub CLI](https://cli.github.com/)
