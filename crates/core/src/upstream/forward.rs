@@ -30,6 +30,14 @@ pub(crate) struct ForwardClient {
 
 impl ForwardClient {
     pub(crate) fn new() -> Self {
+        Self::configured(None)
+    }
+
+    pub(crate) fn directory(deadline: Duration) -> Self {
+        Self::configured(Some(deadline))
+    }
+
+    fn configured(deadline: Option<Duration>) -> Self {
         let config = Agent::config_builder()
             .proxy(None)
             .http_status_as_error(false)
@@ -37,6 +45,7 @@ impl ForwardClient {
             .max_idle_connections(1)
             .timeout_resolve(Some(Duration::from_secs(10)))
             .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(deadline)
             .timeout_per_read(Some(Duration::from_secs(120)))
             .timeout_per_write(Some(Duration::from_secs(120)))
             .user_agent(AutoHeaderValue::None)

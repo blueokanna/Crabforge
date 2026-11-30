@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-bridge"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "crabforge-core",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -760,14 +760,14 @@ dependencies = [
 
 [[package]]
 name = "crabforge-runner"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "crabforge-test-support"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-verify"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-windows-portable"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "flate2",

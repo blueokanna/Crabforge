@@ -1144,10 +1144,67 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get loginHelp =>
-      'Sign in in the new Chrome window, then return here to close it.';
+      'Complete sign-in in Chrome, then verify the account here.';
 
   @override
-  String get closeLogin => 'Close sign-in window';
+  String get closeLogin => 'Verify sign-in';
+
+  @override
+  String get chatgptSubscription => 'ChatGPT subscription · Codex';
+
+  @override
+  String get chatgptSubscriptionHelp =>
+      'Connect an eligible ChatGPT account through the official Codex CLI.';
+
+  @override
+  String get chatgptConnect => 'Connect ChatGPT';
+
+  @override
+  String get chatgptConnected =>
+      'Signed in. Account models are available in Models.';
+
+  @override
+  String get chatgptDeviceHelp =>
+      'Open the verification address on a device you trust and enter this one-time code. Crabforge will detect when you finish.';
+
+  @override
+  String get chatgptBrowserHelp =>
+      'Finish signing in on OpenAI’s website. Crabforge will detect when you finish.';
+
+  @override
+  String get chatgptUseDeviceCode => 'Use a device code';
+
+  @override
+  String get chatgptOpenVerification => 'Open OpenAI sign-in';
+
+  @override
+  String get antigravitySubscription => 'Google Antigravity subscription';
+
+  @override
+  String get antigravitySubscriptionHelp =>
+      'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).';
+
+  @override
+  String get antigravityConnect => 'Sign in with Google';
+
+  @override
+  String get antigravityBrowserHelp =>
+      'Finish signing in on Google’s website. Crabforge will detect when you finish.';
+
+  @override
+  String get planConsole => 'Open subscription console';
+
+  @override
+  String get chatgptCopyUrl => 'Copy verification address';
+
+  @override
+  String get chatgptCopyCode => 'Copy device code';
+
+  @override
+  String get chatgptDisconnect => 'Sign out';
+
+  @override
+  String get mcpAddExecutable => 'Add native executable';
 
   @override
   String get duplicateGroup => 'This group ID already exists.';
@@ -1189,7 +1246,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webHelp =>
-      'Use Chrome and a matching ChromeDriver. Select an added provider to sign in with its own browser profile.';
+      'Requires Chrome and a matching ChromeDriver. Requests run in the background. Open a sign-in window only when a web profile needs authorization.';
 
   @override
   String get importOfflineModel => 'Import GGUF model';

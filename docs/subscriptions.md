@@ -2,18 +2,41 @@
 
 [简体中文](#订阅与客户端)
 
-Crabforge can route requests through a signed-in browser profile or an inference API with a plan key. Some subscriptions are accessed through the vendor’s own agent. That agent owns sign-in, model selection, and tool execution.
+Crabforge can route requests through Codex or Antigravity account authorization, a signed-in browser profile, or an inference API with a plan key.
+
+### Connect a ChatGPT subscription
+
+1. Install the official Codex CLI on the desktop gateway’s `PATH`, or set `CRABFORGE_CODEX` to the executable path. The integration uses the App Server protocol in Codex `0.172.0`.
+2. In **Providers**, select **Connect ChatGPT** and sign in on OpenAI’s website. To sign in from another device, select **Use device code**, enable device authorization in ChatGPT security settings if allowed, and enter the one-time code on OpenAI’s verification page. Crabforge detects completion and adds the `chatgpt-subscription` provider.
+3. Copy a model ID from **Models**. The subscription route supports text and client-side function calls. Streamed clients receive completion events when Codex finishes the turn. **Sign out** clears the managed Codex login. The saved model configuration remains available for reconnection.
+
+Codex uses a separate state directory under `CRABFORGE_HOME/codex-subscription` and manages its credentials there or in the OS credential store. Account access, device authorization and limits depend on the plan and workspace. [Codex authentication](https://developers.openai.com/codex/auth/)
+
+The Codex route uses the model’s advertised reasoning levels. Browser routes use the site’s generation settings. Both routes treat output length as a prompt instruction and support text input.
+
+### Connect Google Antigravity
+
+Install `agy` 1.5.17 or later on `PATH`, or set `CRABFORGE_AGY` to its executable. In **Providers**, select **Sign in with Google** and complete the authorization started by `agy`. Crabforge reads the model options returned by the account through ACP and lists them under `antigravity-subscription`. **Read models** updates the running gateway. **Sign out** clears this profile’s Google login through ACP. [Antigravity ACP setup](antigravity.md#use-an-antigravity-account-as-an-upstream)
+
+### Use a developer plan key
+
+- For Kimi K3, choose **Kimi Code** or **Kimi Code (China)**. Open the subscription console from the provider editor, create a Kimi Code key, and read the model directory. If you enter a model ID manually, use an ID your plan includes, such as `k3` or `k3-256k`. The presets support native Responses, Chat Completions and Messages. Crabforge identifies itself in requests to Kimi Code. Use the subscription for personal interactive work. [Kimi Code models and plan requirements](https://www.kimi.com/code/docs/en/kimi-code/models) · [Kimi Code usage guidelines](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines)
+- For GLM Coding Plan, choose **Z.ai / Coding Plan** or **Zhipu GLM / Coding Plan** according to the key issuer. Create a personal or team plan key in the corresponding console and select a model for your plan, such as `glm-5.4` where available. Use the provider’s supported tools and scenarios. [Z.ai key management](https://docs.z.ai/devpack/notice/api-key-management) · [Supported tools](https://docs.z.ai/devpack/tool/others)
+
+### Verify web sign-in
+
+Open **Web sign-in** on the provider card, complete sign-in in its Chrome window, and select **Verify sign-in** in Crabforge. If you already closed Chrome, verification reopens the same profile. If Chrome reports a TLS error, open the site in your regular Chrome and check the network, proxy, system clock or trusted certificates as indicated. HTTP `429` means the site asked the client to wait. Retry after the limit clears.
 
 For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher disables vendor-hosted search and namespaced tools when the selected route needs protocol translation.
 
 | Product | Account access and Crabforge setup |
 | --- | --- |
 | Perplexity Pro | Add **Perplexity Web** and sign in from its provider card. **Read models** refreshes the account’s selectable models and updates the running gateway. Copy the qualified ID from **Models**. |
-| ChatGPT | Add **ChatGPT Web** and sign in from its provider card. The `chatgpt-web` route uses the model selected in that Chrome profile. |
+| ChatGPT | Use **Connect ChatGPT** for the official Codex subscription route. The separate **ChatGPT Web** provider uses the model selected in its Chrome profile. |
 | ZCode | Z.ai sign-in applies GLM Coding Plan quota in ZCode. With a plan key, use **Zhipu GLM / Coding Plan** or **Z.ai / Coding Plan** as a Crabforge upstream. ZCode can also use Crabforge through **Model settings → Add provider → Create custom provider**. Choose **Chat Completions**, enter `http://127.0.0.1:3330/agent/zcode/v1`, paste the gateway key, and add the exact model ID. [ZCode model setup](https://zcode.z.ai/en/docs/configuration#custom-provider) |
 | Codex | Choose **Sign in with ChatGPT** in Codex to use an eligible ChatGPT plan. To use a model served by Crabforge, run `crabforge-cli agent codex <model-id>`. [Codex sign-in](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | Use `claude auth login` for subscription access in Claude Code. To use Crabforge’s Messages endpoint, run `crabforge-cli agent claude <model-id>`. [Claude Code authentication](https://code.claude.com/docs/en/authentication) |
-| Antigravity | Sign in within `agy` for account quotas. `crabforge-cli agent antigravity <model-id>` connects the CLI to Crabforge using Gemini API key mode. [Antigravity setup](antigravity.md) |
+| Antigravity | **Sign in with Google** adds an account-backed upstream. `crabforge-cli agent antigravity <model-id>` connects the CLI as a client using Gemini API key mode. [Antigravity setup](antigravity.md) |
 | GitHub Copilot | Sign in with GitHub for Copilot’s own models. `crabforge-cli agent copilot <model-id>` passes the Crabforge endpoint and key to Copilot CLI’s BYOK configuration. [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | Use `kiro-cli login` or Kiro’s ACP integration. Eligible paid plans can create a key for Kiro CLI headless runs. [Kiro authentication](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | Use the **xAI** preset with an xAI inference API key and models available to that key. Grok Build has its own account experience. [xAI developer docs](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
@@ -29,22 +52,45 @@ For an agent session, copy the exact model ID from **Models**, then choose the c
 | Xiaomi MiMo | In Crabforge, select the **Xiaomi MiMo / Plan** preset matching the region of your Token Plan key. `crabforge-cli agent mimocode <model-id>` connects MiMo Code to a Crabforge model. [MiMo platform](https://platform.xiaomimimo.com/) |
 | Zed | For Zed’s built-in agent, open **Settings → AI → LLM Providers** and add an OpenAI-compatible provider at `http://127.0.0.1:3330/agent/zed/v1`. Add the exact model ID and enter the Crabforge gateway key in the provider settings. Zed also provides its own ChatGPT subscription sign-in and can host external agents through ACP. [Gateway setup](https://zed.dev/docs/ai/use-api-access#openai-compatible) · [Subscription support](https://zed.dev/docs/ai/use-an-existing-subscription) |
 
-If you changed Crabforge’s listening port, use the saved port in the endpoint. Plan API access depends on the account and region tied to the key.
+The default gateway address is `127.0.0.1:3330`. Existing configurations use their saved port. Copy the `sk-forge-…` key from **Gateway** or run `crabforge-cli key`. An existing 32-byte `gateway.key` still authenticates clients configured with its original hexadecimal representation. Plan API access depends on the account and region tied to the plan key.
 
 ## 订阅与客户端
 
-Crabforge 可通过已登录的浏览器配置或使用套餐密钥的推理 API 转发请求。部分订阅通过供应商自己的智能体使用，由该智能体负责登录、模型选择和工具执行。
+Crabforge 可通过 Codex 或 Antigravity 账号授权、已登录的浏览器配置，或使用套餐密钥的推理 API 转发请求。
+
+### 连接 ChatGPT 订阅
+
+1. 将官方 Codex CLI 加入桌面网关的 `PATH`，或用 `CRABFORGE_CODEX` 指定可执行文件。集成使用 Codex `0.172.0` 的 App Server 协议。
+2. 在「供应商」中点击「连接 ChatGPT」，在 OpenAI 官网登录。若要在另一台设备授权，可选择「使用设备码」，在 ChatGPT 安全设置中启用组织允许的设备授权，再到 OpenAI 验证页输入一次性设备码。Crabforge 会检测授权结果并添加 `chatgpt-subscription` 供应商。
+3. 在「模型」页复制模型 ID。订阅路由支持文本和由客户端执行的函数调用。流式客户端会在 Codex 完成该轮时收到完成事件。「退出登录」会清除该 Codex 登录，已保存的模型配置可在重新连接后继续使用。
+
+Codex 使用 `CRABFORGE_HOME/codex-subscription` 下的独立状态目录，并自行在该目录或系统凭据存储中管理凭据。账号权限、设备授权和额度取决于订阅与工作区。[Codex 身份验证](https://developers.openai.com/codex/auth/)
+
+Codex 路由使用模型目录公布的推理级别。网页路由使用网站的生成设置。两类路由都接收文本输入，并以提示词约束输出长度。
+
+### 连接 Google Antigravity
+
+将 `agy` 1.5.17 或更新版本加入 `PATH`，或用 `CRABFORGE_AGY` 指定其可执行文件。在「供应商」中点击「使用 Google 登录」，完成 `agy` 发起的授权。Crabforge 通过 ACP 读取账号返回的模型选项，并添加 `antigravity-subscription`。「读取模型」会更新运行中的网关，「退出登录」会通过 ACP 清除该配置中的 Google 登录。[Antigravity ACP 配置](antigravity.md#用-antigravity-账号作为上游)
+
+### 使用开发者套餐密钥
+
+- 使用 Kimi K3 时，选择「Kimi Code」或「Kimi Code (China)」。在供应商编辑器中打开订阅控制台，创建 Kimi Code 密钥并读取模型目录。手动填写时，使用套餐支持的模型 ID，例如 `k3` 或 `k3-256k`。预设支持原生 Responses、Chat Completions 和 Messages。Crabforge 向 Kimi Code 发送请求时使用自己的客户端标识。请将订阅用于个人交互式开发。[Kimi Code 模型与套餐要求](https://www.kimi.com/code/docs/kimi-code/models) · [Kimi Code 使用规范](https://www.kimi.com/code/docs/kimi-code/community-guidelines)
+- 使用 GLM Coding Plan 时，根据密钥签发方选择「Z.ai / Coding Plan」或「Zhipu GLM / Coding Plan」。在对应控制台创建个人或团队套餐密钥，并选择套餐可用的模型，例如 `glm-5.4`。请在供应商支持的工具和场景中使用。[Z.ai 密钥管理](https://docs.z.ai/devpack/notice/api-key-management) · [支持工具](https://docs.z.ai/devpack/tool/others)
+
+### 验证网页登录
+
+在供应商卡片点击「网页登录」，在 Chrome 窗口完成登录，再回到 Crabforge 点击「验证登录」。如果已经关闭 Chrome 窗口，验证时会用同一配置重新打开。遇到 TLS 错误时，可用平时使用的 Chrome 打开同一站点，按提示检查网络、代理、系统时钟或受信任证书。收到 HTTP `429` 时，等站点限流解除后再试。
 
 运行智能体时，在「模型」页复制完整 ID，再到「快速客户端设置」选择客户端。OpenCode 等 Chat Completions 客户端使用 `/agent/<客户端>/v1`，Codex 使用 Responses，Claude Code 使用 Messages。工具由客户端执行。网页供应商支持文本和客户端函数工具，所选网页模型需要遵循工具调用指令。所选路由需要协议转换时，Codex 启动器会关闭供应商托管的搜索与命名空间工具。
 
 | 产品 | 账号接入与 Crabforge 配置 |
 | --- | --- |
 | Perplexity Pro | 添加「Perplexity 网页版」，通过供应商卡片登录。「读取模型」会刷新账号可选的模型并更新正在运行的网关。在「模型」页复制带供应商前缀的 ID。 |
-| ChatGPT | 添加「ChatGPT 网页版」，通过供应商卡片登录。`chatgpt-web` 使用对应 Chrome 配置中选中的模型。 |
+| ChatGPT | 「连接 ChatGPT」接入官方 Codex 订阅路由。「ChatGPT 网页版」使用其 Chrome 配置中选中的模型。 |
 | ZCode | 在 ZCode 中用 Z.ai 账号登录即可使用 GLM Coding Plan 额度。将套餐密钥填入 Crabforge 的「Zhipu GLM / Coding Plan」或「Z.ai / Coding Plan」预设即可接入。ZCode 也可连接 Crabforge。在「模型设置 → 添加供应商 → 创建自定义供应商」中选择 Chat Completions，填写 `http://127.0.0.1:3330/agent/zcode/v1`、网关密钥和完整模型 ID。[ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration#custom-provider) |
 | Codex | 在 Codex 中选择「使用 ChatGPT 登录」可使用符合条件的 ChatGPT 套餐。要使用 Crabforge 提供的模型，运行 `crabforge-cli agent codex <模型ID>`。[Codex 登录](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | 在 Claude Code 中用 `claude auth login` 登录订阅账号。运行 `crabforge-cli agent claude <模型ID>` 可连接 Crabforge 的 Messages 接口。[Claude Code 登录](https://code.claude.com/docs/en/authentication) |
-| Antigravity | 在 `agy` 中登录可使用账号额度。`crabforge-cli agent antigravity <模型ID>` 通过 Gemini API 密钥模式连接 Crabforge。[Antigravity 配置](antigravity.md#简体中文) |
+| Antigravity | 「使用 Google 登录」可添加账号上游。`crabforge-cli agent antigravity <模型ID>` 可让 CLI 以客户端身份通过 Gemini API 密钥模式连接 Crabforge。[Antigravity 配置](antigravity.md#简体中文) |
 | GitHub Copilot | 用 GitHub 账号登录可使用 Copilot 自带的模型。`crabforge-cli agent copilot <模型ID>` 通过 Copilot CLI 的 BYOK 配置传入 Crabforge 地址和密钥。[Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | 使用 `kiro-cli login` 或 Kiro 的 ACP 集成。符合条件的付费套餐可以创建密钥，用于 Kiro CLI 的非交互运行。[Kiro 登录](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | 在「xAI」预设中使用 xAI 推理 API 密钥及该密钥可用的模型。Grok Build 有自己的账号使用方式。[xAI 开发者文档](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
@@ -60,4 +106,4 @@ Crabforge 可通过已登录的浏览器配置或使用套餐密钥的推理 API
 | 小米 MiMo | 在 Crabforge 中选择与 Token Plan 密钥地区相符的「Xiaomi MiMo / Plan」预设。用 `crabforge-cli agent mimocode <模型ID>` 将 MiMo Code 接入 Crabforge 模型。[MiMo 开放平台](https://platform.xiaomimimo.com/) |
 | Zed | 若使用 Zed 的内置智能体，在「Settings → AI → LLM Providers」中添加 OpenAI 兼容供应商，地址为 `http://127.0.0.1:3330/agent/zed/v1`，填入完整模型 ID，并在供应商设置中填写 Crabforge 网关密钥。Zed 也有自己的 ChatGPT 订阅登录功能，并可通过 ACP 接入外部智能体。[网关配置](https://zed.dev/docs/ai/use-api-access#openai-compatible) · [订阅支持](https://zed.dev/docs/ai/use-an-existing-subscription) |
 
-如果更改过 Crabforge 的监听端口，请使用已保存的端口。套餐 API 权限取决于密钥所属的账号和地区。
+网关默认监听 `127.0.0.1:3330`，已有配置使用保存的端口。在「网关」页复制 `sk-forge-…` 密钥，也可运行 `crabforge-cli key` 获取。如果已有 32 字节的 `gateway.key`，配置过原十六进制密钥的客户端可以继续使用。套餐 API 权限取决于套餐密钥所属的账号和地区。

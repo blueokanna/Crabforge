@@ -1163,6 +1163,63 @@ class AppLocalizationsEs extends AppLocalizations {
   String get closeLogin => 'Cerrar ventana de acceso';
 
   @override
+  String get chatgptSubscription => 'ChatGPT subscription · Codex';
+
+  @override
+  String get chatgptSubscriptionHelp =>
+      'Connect an eligible ChatGPT account through the official Codex CLI.';
+
+  @override
+  String get chatgptConnect => 'Connect ChatGPT';
+
+  @override
+  String get chatgptConnected =>
+      'Signed in. Account models are available in Models.';
+
+  @override
+  String get chatgptDeviceHelp =>
+      'Open the verification address on a device you trust and enter this one-time code. Crabforge will detect when you finish.';
+
+  @override
+  String get chatgptBrowserHelp =>
+      'Finish signing in on OpenAI’s website. Crabforge will detect when you finish.';
+
+  @override
+  String get chatgptUseDeviceCode => 'Use a device code';
+
+  @override
+  String get chatgptOpenVerification => 'Open OpenAI sign-in';
+
+  @override
+  String get antigravitySubscription => 'Google Antigravity subscription';
+
+  @override
+  String get antigravitySubscriptionHelp =>
+      'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).';
+
+  @override
+  String get antigravityConnect => 'Sign in with Google';
+
+  @override
+  String get antigravityBrowserHelp =>
+      'Finish signing in on Google’s website. Crabforge will detect when you finish.';
+
+  @override
+  String get planConsole => 'Open subscription console';
+
+  @override
+  String get chatgptCopyUrl => 'Copy verification address';
+
+  @override
+  String get chatgptCopyCode => 'Copy device code';
+
+  @override
+  String get chatgptDisconnect => 'Sign out';
+
+  @override
+  String get mcpAddExecutable => 'Add native executable';
+
+  @override
   String get duplicateGroup => 'Este ID de grupo ya existe.';
 
   @override

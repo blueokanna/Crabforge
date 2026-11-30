@@ -64,6 +64,10 @@ pub struct Provider {
     pub catalog: String,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     pub web_site: Option<crate::webchat::Site>,
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_subscription: bool,
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    pub antigravity_subscription: bool,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     pub offline_gguf: Option<String>,
     #[njson(default)]
@@ -108,7 +112,23 @@ pub struct Provider {
     pub contexts: BTreeMap<String, u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountSubscription {
+    Codex,
+    Antigravity,
+}
+
 impl Provider {
+    pub fn subscription(&self) -> Option<AccountSubscription> {
+        if self.codex_subscription {
+            Some(AccountSubscription::Codex)
+        } else if self.antigravity_subscription {
+            Some(AccountSubscription::Antigravity)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn delisted(&self, model: &str) -> bool {
         self.model_directory
             .as_ref()
@@ -515,6 +535,7 @@ impl Config {
                 ensure!(
                     Path::new(path).is_absolute()
                         && p.web_site.is_none()
+                        && p.subscription().is_none()
                         && p.key_env.is_empty()
                         && p.endpoints == Endpoints::default()
                         && p.models.len() == 1
@@ -523,6 +544,22 @@ impl Config {
                         && p.refresh_every.is_empty()
                         && p.auto_include.is_empty(),
                     "{}: an offline provider requires one model and only a local GGUF path",
+                    p.id
+                );
+            } else if p.subscription().is_some() {
+                ensure!(
+                    !(p.codex_subscription && p.antigravity_subscription)
+                        && p.web_site.is_none()
+                        && p.key_env.is_empty()
+                        && p.endpoints == Endpoints::default()
+                        && !p.remote_gateway
+                        && p.refresh_every.is_empty()
+                        && p.auto_include.is_empty()
+                        && p.models.iter().all(|model| p
+                            .model_directory
+                            .as_ref()
+                            .is_some_and(|list| list.knows(model))),
+                    "{}: subscription models must come from the signed-in account's catalog",
                     p.id
                 );
             } else if let Some(site) = p.web_site {
@@ -1171,19 +1208,71 @@ pub(crate) fn private_file(
     }
 }
 
-pub fn token(dir: &Path) -> Result<String> {
+pub(crate) const GATEWAY_KEY_PREFIX: &str = "sk-forge-";
+
+#[derive(Clone)]
+pub(crate) struct GatewayKey {
+    pub value: String,
+    pub accept_legacy: bool,
+}
+
+impl From<String> for GatewayKey {
+    fn from(value: String) -> Self {
+        Self {
+            value,
+            accept_legacy: false,
+        }
+    }
+}
+
+pub(crate) fn gateway_key(dir: &Path) -> Result<GatewayKey> {
     let bytes = private_file(dir, "gateway.key", || {
         let mut b = [0; 32];
         getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("OS randomness: {e}"))?;
-        Ok(b.to_vec())
+        Ok(format!("{GATEWAY_KEY_PREFIX}{}", hex::encode(b)).into_bytes())
     })?;
-    ensure!(bytes.len() == 32, "invalid gateway.key");
-    Ok(hex::encode(bytes))
+    if bytes.len() == 32 {
+        return Ok(GatewayKey {
+            value: format!("{GATEWAY_KEY_PREFIX}{}", hex::encode(bytes)),
+            accept_legacy: true,
+        });
+    }
+    let value = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("invalid gateway.key"))?;
+    ensure!(
+        value
+            .strip_prefix(GATEWAY_KEY_PREFIX)
+            .is_some_and(|suffix| {
+                suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+        "invalid gateway.key"
+    );
+    Ok(value.into())
+}
+
+pub fn token(dir: &Path) -> Result<String> {
+    Ok(gateway_key(dir)?.value)
 }
 
 pub fn open_web(site: &str) -> Result<()> {
     open::that(crate::webchat::Site::from_name(site)?.url())?;
     Ok(())
+}
+
+pub fn open_plan_console(preset: &str) -> Result<()> {
+    let url = match preset {
+        "kimi-code" => "https://kimi.ai/code/console",
+        "kimi-code-cn" => "https://www.kimi.com/code/console",
+        "zai-coding" => "https://z.ai/manage-apikey/apikey-list",
+        "zhipu-coding" => "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        _ => anyhow::bail!("this provider has no subscription console"),
+    };
+    open::that_detached(url).context("open the provider's subscription console")
+}
+
+pub(crate) fn kimi_code(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("api.kimi.ai" | "api.kimi.com"))
+        && url.path().starts_with("/coding/")
 }
 
 #[cfg(test)]

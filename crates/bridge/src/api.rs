@@ -1,11 +1,24 @@
 use anyhow::{Context, Result, ensure};
-use crabforge_core::{config, peer, service::Service};
+use crabforge_core::{
+    config::{self, AccountSubscription},
+    peer,
+    service::Service,
+};
 use nextjson::{NsonDeserialize, NsonSerialize, json};
 use std::sync::LazyLock;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 static SERVER: LazyLock<Mutex<Option<Service>>> = LazyLock::new(|| Mutex::new(None));
 static LOGIN: Mutex<Option<crabforge_core::webchat::Browser>> = Mutex::const_new(None);
+static SUBSCRIPTION_LOGIN: Mutex<Option<SubscriptionLogin>> = Mutex::const_new(None);
+static ANTIGRAVITY_LOGIN: Mutex<Option<tokio::task::JoinHandle<Result<()>>>> =
+    Mutex::const_new(None);
+
+struct SubscriptionLogin {
+    authorization: crabforge_core::codex_subscription::Authorization,
+    cancel: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<()>>,
+}
 
 fn decode<'a, T: NsonDeserialize<'a>>(text: &'a str) -> Result<T> {
     nextjson::from_str(text).map_err(anyhow::Error::msg)
@@ -19,7 +32,12 @@ pub async fn web_login(site: String) -> Result<()> {
     let mut login = LOGIN.lock().await;
     ensure!(login.is_none(), "a sign-in window is already open");
     let site = crabforge_core::webchat::Site::from_name(&site)?;
-    let browser = crabforge_core::webchat::Browser::open(&config::data_dir()?, site).await?;
+    let browsers = SERVER.lock().await.as_ref().map(Service::browsers);
+    let root = config::data_dir()?;
+    let browser = match browsers {
+        Some(browsers) => browsers.open_login(&root, site).await?,
+        None => crabforge_core::webchat::Browser::open(&root, site).await?,
+    };
     if let Err(e) = browser.visit().await {
         browser.close().await;
         return Err(e);
@@ -29,20 +47,176 @@ pub async fn web_login(site: String) -> Result<()> {
 }
 
 pub async fn finish_web_login(verify: bool) -> Result<()> {
-    if let Some(browser) = LOGIN.lock().await.take() {
-        let status = if verify {
-            browser.sync_login(&config::data_dir()?).await
-        } else {
-            Ok(())
-        };
+    let mut login = LOGIN.lock().await;
+    ensure!(
+        !verify || login.is_some(),
+        "no web sign-in window is open; cancel and start sign-in again"
+    );
+    if verify && let Some(browser) = login.as_ref() {
+        if !browser.window_open().await? {
+            let root = config::data_dir()?;
+            let replacement = login.take().expect("open login").reopen(&root).await?;
+            *login = Some(replacement);
+        }
+        let browser = login.as_ref().expect("open login");
+        browser.sync_login(&config::data_dir()?).await?;
+    }
+    if let Some(browser) = login.take() {
         browser.close().await;
-        status?;
         if verify {
             reload_running_model_catalog().await?;
         }
     }
     Ok(())
 }
+
+pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
+    use crabforge_core::codex_subscription::{self, Connection};
+    let mut login = SUBSCRIPTION_LOGIN.lock().await;
+    if login.is_some() {
+        return chatgpt_login_result(&mut login).await;
+    }
+    match codex_subscription::connect(&config::data_dir()?, device_code).await? {
+        Connection::Ready(catalog) => {
+            complete_subscription(AccountSubscription::Codex, catalog).await?;
+            Ok("{}".to_owned())
+        }
+        Connection::Authorize(authorization, pending) => {
+            let response = chatgpt_authorization(&authorization)?;
+            let (cancel, cancelled) = oneshot::channel();
+            let task = tokio::spawn(async {
+                if let Some(catalog) = pending.finish(cancelled).await? {
+                    complete_subscription(AccountSubscription::Codex, catalog).await?;
+                }
+                Ok(())
+            });
+            *login = Some(SubscriptionLogin {
+                authorization,
+                cancel,
+                task,
+            });
+            Ok(response)
+        }
+    }
+}
+
+pub async fn poll_chatgpt_login() -> Result<String> {
+    let mut login = SUBSCRIPTION_LOGIN.lock().await;
+    chatgpt_login_result(&mut login).await
+}
+
+pub async fn open_chatgpt_login() -> Result<()> {
+    let login = SUBSCRIPTION_LOGIN.lock().await;
+    let pending = login
+        .as_ref()
+        .context("no ChatGPT authorization in progress")?;
+    pending.authorization.open()
+}
+
+fn chatgpt_authorization(
+    auth: &crabforge_core::codex_subscription::Authorization,
+) -> Result<String> {
+    if auth.code.is_some() {
+        encode(auth)
+    } else {
+        Ok(r#"{"browser":true}"#.to_owned())
+    }
+}
+
+async fn chatgpt_login_result(login: &mut Option<SubscriptionLogin>) -> Result<String> {
+    let pending = login
+        .as_mut()
+        .context("no ChatGPT authorization in progress")?;
+    if !pending.task.is_finished() {
+        return chatgpt_authorization(&pending.authorization);
+    }
+    let pending = login.take().expect("completed login");
+    pending.task.await??;
+    Ok("{}".to_owned())
+}
+
+async fn complete_subscription(
+    account: AccountSubscription,
+    catalog: crabforge_core::catalog::ModelCatalog,
+) -> Result<()> {
+    crabforge_core::catalog::sync_subscription_models(&config::data_dir()?, account, catalog)?;
+    reload_running_model_catalog().await
+}
+
+pub async fn cancel_chatgpt_login() {
+    let mut login = SUBSCRIPTION_LOGIN.lock().await;
+    cancel_pending_chatgpt(&mut login).await;
+}
+
+async fn cancel_pending_chatgpt(login: &mut Option<SubscriptionLogin>) {
+    if let Some(pending) = login.take() {
+        let _ = pending.cancel.send(());
+        let _ = pending.task.await;
+    }
+}
+
+pub async fn disconnect_chatgpt() -> Result<()> {
+    let mut login = SUBSCRIPTION_LOGIN.lock().await;
+    cancel_pending_chatgpt(&mut login).await;
+    if let Some(service) = SERVER.lock().await.as_ref() {
+        return service
+            .sign_out_subscription(AccountSubscription::Codex)
+            .await;
+    }
+    crabforge_core::codex_subscription::logout(&config::data_dir()?).await
+}
+
+pub async fn connect_antigravity() -> Result<()> {
+    let mut login = ANTIGRAVITY_LOGIN.lock().await;
+    if login.is_none() {
+        let root = config::data_dir()?;
+        *login = Some(tokio::spawn(async move {
+            let catalog = crabforge_core::antigravity_subscription::models(&root, true).await?;
+            complete_subscription(AccountSubscription::Antigravity, catalog).await
+        }));
+    }
+    Ok(())
+}
+
+pub async fn poll_antigravity_login() -> Result<bool> {
+    let mut login = ANTIGRAVITY_LOGIN.lock().await;
+    let task = login
+        .as_ref()
+        .context("no Antigravity authorization in progress")?;
+    if !task.is_finished() {
+        return Ok(false);
+    }
+    login.take().expect("completed Antigravity login").await??;
+    Ok(true)
+}
+
+pub async fn cancel_antigravity_login() {
+    let mut login = ANTIGRAVITY_LOGIN.lock().await;
+    cancel_pending_antigravity(&mut login).await;
+}
+
+async fn cancel_pending_antigravity(login: &mut Option<tokio::task::JoinHandle<Result<()>>>) {
+    if let Some(task) = login.take() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+pub async fn disconnect_antigravity() -> Result<()> {
+    let mut login = ANTIGRAVITY_LOGIN.lock().await;
+    cancel_pending_antigravity(&mut login).await;
+    if let Some(service) = SERVER.lock().await.as_ref() {
+        return service
+            .sign_out_subscription(AccountSubscription::Antigravity)
+            .await;
+    }
+    crabforge_core::antigravity_subscription::logout(&config::data_dir()?).await
+}
+
+pub fn open_plan_console(preset: String) -> Result<()> {
+    config::open_plan_console(&preset)
+}
+
 struct Tunnel {
     address: std::net::SocketAddr,
     task: tokio::task::JoinHandle<Result<()>>,
@@ -100,8 +274,10 @@ pub async fn import_offline_model(provider: String, model: String, file: String)
     .await?
 }
 
-pub fn rename_provider(previous: String, from: String, to: String) -> Result<()> {
-    config::rename_provider(&config::data_dir()?, &previous, &from, &to)
+pub async fn rename_provider(previous: String, from: String, to: String) -> Result<()> {
+    let result = config::rename_provider(&config::data_dir()?, &previous, &from, &to);
+    let reload = reload_running_model_catalog().await;
+    result.and(reload)
 }
 
 pub fn route_groups(configuration: String) -> Result<String> {
@@ -1222,7 +1398,12 @@ pub async fn discover_model_catalog(
 }
 
 pub async fn refresh_provider_catalog(id: String) -> Result<()> {
-    crabforge_core::catalog::refresh_provider(&config::data_dir()?, &id).await?;
+    let browsers = SERVER.lock().await.as_ref().map(Service::browsers);
+    if let Some(browsers) = browsers {
+        Service::refresh_provider(&config::data_dir()?, &id, &browsers).await?;
+    } else {
+        crabforge_core::catalog::refresh_provider(&config::data_dir()?, &id).await?;
+    }
     reload_running_model_catalog().await
 }
 
@@ -1260,9 +1441,19 @@ pub fn node_id() -> Result<String> {
 
 pub async fn save_configuration(previous: String, text: String) -> Result<()> {
     let guard = SERVER.lock().await;
-    if guard.as_ref().is_some_and(|s| s.running()) {
-        let mut allowed = config::Config::parse(&previous)?;
-        let updated = config::Config::parse(&text)?;
+    validate_live_save(guard.as_ref(), &previous, &text)?;
+    config::save(&config::data_dir()?, &previous, &text)?;
+    if let Some(service) = guard.as_ref().filter(|s| s.running()) {
+        service.reload_model_catalog()?;
+    }
+    Ok(())
+}
+
+fn validate_live_save(service: Option<&Service>, previous: &str, text: &str) -> Result<()> {
+    if service.is_some_and(Service::running) {
+        let mut allowed = config::Config::parse(previous)?;
+        let updated = config::Config::parse(text)?;
+        allowed.providers.clone_from(&updated.providers);
         for (group, pick) in &updated.group_picks {
             if allowed.group_picks.get(group) != Some(pick) {
                 allowed.pick_member(group, pick)?;
@@ -1270,10 +1461,10 @@ pub async fn save_configuration(previous: String, text: String) -> Result<()> {
         }
         ensure!(
             allowed.to_json()? == updated.to_json()?,
-            "stop the gateway before editing settings other than manual selections"
+            "stop the gateway before editing settings outside providers and manual selections"
         );
     }
-    config::save(&config::data_dir()?, &previous, &text)
+    Ok(())
 }
 
 pub async fn save_configuration_with_provider_key(
@@ -1284,11 +1475,12 @@ pub async fn save_configuration_with_provider_key(
 ) -> Result<()> {
     let key = zeroize::Zeroizing::new(key);
     let guard = SERVER.lock().await;
-    ensure!(
-        guard.as_ref().is_none_or(|service| !service.running()),
-        "stop the gateway before editing provider credentials"
-    );
-    config::save_with_provider_key(&config::data_dir()?, &previous, &text, &provider, &key)
+    validate_live_save(guard.as_ref(), &previous, &text)?;
+    config::save_with_provider_key(&config::data_dir()?, &previous, &text, &provider, &key)?;
+    if let Some(service) = guard.as_ref().filter(|s| s.running()) {
+        service.reload_model_catalog()?;
+    }
+    Ok(())
 }
 
 pub async fn set_running(on: bool) -> Result<()> {

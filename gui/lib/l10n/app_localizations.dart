@@ -2118,14 +2118,116 @@ abstract class AppLocalizations {
   /// No description provided for @loginHelp.
   ///
   /// In en, this message translates to:
-  /// **'Sign in in the new Chrome window, then return here to close it.'**
+  /// **'Complete sign-in in Chrome, then verify the account here.'**
   String get loginHelp;
 
   /// No description provided for @closeLogin.
   ///
   /// In en, this message translates to:
-  /// **'Close sign-in window'**
+  /// **'Verify sign-in'**
   String get closeLogin;
+
+  /// No description provided for @chatgptSubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT subscription · Codex'**
+  String get chatgptSubscription;
+
+  /// No description provided for @chatgptSubscriptionHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect an eligible ChatGPT account through the official Codex CLI.'**
+  String get chatgptSubscriptionHelp;
+
+  /// No description provided for @chatgptConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect ChatGPT'**
+  String get chatgptConnect;
+
+  /// No description provided for @chatgptConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in. Account models are available in Models.'**
+  String get chatgptConnected;
+
+  /// No description provided for @chatgptDeviceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the verification address on a device you trust and enter this one-time code. Crabforge will detect when you finish.'**
+  String get chatgptDeviceHelp;
+
+  /// No description provided for @chatgptBrowserHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish signing in on OpenAI’s website. Crabforge will detect when you finish.'**
+  String get chatgptBrowserHelp;
+
+  /// No description provided for @chatgptUseDeviceCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a device code'**
+  String get chatgptUseDeviceCode;
+
+  /// No description provided for @chatgptOpenVerification.
+  ///
+  /// In en, this message translates to:
+  /// **'Open OpenAI sign-in'**
+  String get chatgptOpenVerification;
+
+  /// No description provided for @antigravitySubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Google Antigravity subscription'**
+  String get antigravitySubscription;
+
+  /// No description provided for @antigravitySubscriptionHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).'**
+  String get antigravitySubscriptionHelp;
+
+  /// No description provided for @antigravityConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Google'**
+  String get antigravityConnect;
+
+  /// No description provided for @antigravityBrowserHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish signing in on Google’s website. Crabforge will detect when you finish.'**
+  String get antigravityBrowserHelp;
+
+  /// No description provided for @planConsole.
+  ///
+  /// In en, this message translates to:
+  /// **'Open subscription console'**
+  String get planConsole;
+
+  /// No description provided for @chatgptCopyUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy verification address'**
+  String get chatgptCopyUrl;
+
+  /// No description provided for @chatgptCopyCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy device code'**
+  String get chatgptCopyCode;
+
+  /// No description provided for @chatgptDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get chatgptDisconnect;
+
+  /// No description provided for @mcpAddExecutable.
+  ///
+  /// In en, this message translates to:
+  /// **'Add native executable'**
+  String get mcpAddExecutable;
 
   /// No description provided for @duplicateGroup.
   ///
@@ -2196,7 +2298,7 @@ abstract class AppLocalizations {
   /// No description provided for @webHelp.
   ///
   /// In en, this message translates to:
-  /// **'Use Chrome and a matching ChromeDriver. Select an added provider to sign in with its own browser profile.'**
+  /// **'Requires Chrome and a matching ChromeDriver. Requests run in the background. Open a sign-in window only when a web profile needs authorization.'**
   String get webHelp;
 
   /// No description provided for @importOfflineModel.

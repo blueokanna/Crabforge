@@ -35,7 +35,20 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
     }
   }
 
-  Future<void> _edit([_View? entry]) async {
+  Future<void> _addExecutable() async {
+    try {
+      final executable = await openFile();
+      if (mounted && executable != null) {
+        await _editServer(command: executable.path);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
+  }
+
+  Future<void> _edit([_View? entry]) => _editServer(entry: entry);
+
+  Future<void> _editServer({_View? entry, String? command}) async {
     final server = entry?['server'] as _View?;
     final result = await showDialog<_View>(
       context: context,
@@ -46,8 +59,10 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
           server?['config'] ??
               {
                 'transport': 'stdio',
-                'command': 'path-to-server',
+                'command': command ?? 'path-to-server',
                 'args': <String>[],
+                if (command != null && widget.agent == 'opencode')
+                  'opencode_protocol': 'legacy',
               },
         ),
         syntax: 'json',
@@ -135,6 +150,11 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                     onPressed: _busy ? null : _edit,
                     icon: const Icon(CrabforgeSymbols.add),
                     label: Text(strings.addMcpServer),
+                  ),
+                  TextButton.icon(
+                    onPressed: _busy ? null : _addExecutable,
+                    icon: const Icon(CrabforgeSymbols.folderOpen),
+                    label: Text(strings.mcpAddExecutable),
                   ),
                   TextButton.icon(
                     onPressed: _busy ? null : () => _load(api.syncMcpLibrary),

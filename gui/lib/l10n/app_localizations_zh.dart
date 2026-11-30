@@ -1113,10 +1113,63 @@ class AppLocalizationsZh extends AppLocalizations {
   String get webLogin => '网页登录';
 
   @override
-  String get loginHelp => '在新打开的 Chrome 窗口中完成登录，然后返回此处关闭窗口。';
+  String get loginHelp => '在 Chrome 中完成登录，然后回到这里验证账号。';
 
   @override
-  String get closeLogin => '关闭登录窗口';
+  String get closeLogin => '验证登录';
+
+  @override
+  String get chatgptSubscription => 'ChatGPT 订阅 · Codex';
+
+  @override
+  String get chatgptSubscriptionHelp => '通过官方 Codex CLI 连接符合条件的 ChatGPT 账号。';
+
+  @override
+  String get chatgptConnect => '连接 ChatGPT';
+
+  @override
+  String get chatgptConnected => '已登录。可在「模型」页查看账号可用的模型。';
+
+  @override
+  String get chatgptDeviceHelp =>
+      '在受信任的设备上打开验证地址并输入一次性验证码。Crabforge 会自动检测授权结果。';
+
+  @override
+  String get chatgptBrowserHelp => '在 OpenAI 网站完成登录。Crabforge 会自动检测授权结果。';
+
+  @override
+  String get chatgptUseDeviceCode => '使用设备码';
+
+  @override
+  String get chatgptOpenVerification => '打开 OpenAI 登录页';
+
+  @override
+  String get antigravitySubscription => 'Google Antigravity 订阅';
+
+  @override
+  String get antigravitySubscriptionHelp =>
+      '通过官方 Antigravity CLI（agy 1.5.17 或更新版本）连接 Google 账号。';
+
+  @override
+  String get antigravityConnect => '使用 Google 登录';
+
+  @override
+  String get antigravityBrowserHelp => '在 Google 网站完成登录。Crabforge 会自动检测授权结果。';
+
+  @override
+  String get planConsole => '打开订阅控制台';
+
+  @override
+  String get chatgptCopyUrl => '复制验证地址';
+
+  @override
+  String get chatgptCopyCode => '复制设备码';
+
+  @override
+  String get chatgptDisconnect => '退出登录';
+
+  @override
+  String get mcpAddExecutable => '添加原生可执行文件';
 
   @override
   String get duplicateGroup => '路由组 ID 已存在';
@@ -1156,7 +1209,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get webProviders => '网页供应商';
 
   @override
-  String get webHelp => '网页中转使用 Chrome 和匹配的 ChromeDriver。添加后，点击供应商登录其独立浏览器配置。';
+  String get webHelp =>
+      '需要 Chrome 和匹配的 ChromeDriver。请求在后台处理，仅在网页配置需要授权时手动打开登录窗口。';
 
   @override
   String get importOfflineModel => '导入 GGUF 模型';

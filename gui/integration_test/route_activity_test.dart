@@ -9,6 +9,7 @@ import 'package:crabforge/route_activity.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -107,6 +108,22 @@ void main() {
     await waitFor(find.text(strings.running));
     final status = jsonDecode(await native.status()) as Map<String, dynamic>;
     final token = await native.gatewayKey();
+    expect(token, matches(RegExp(r'^sk-forge-[0-9a-f]{64}$')));
+    final clipboard = Completer<String>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData' && !clipboard.isCompleted) {
+        clipboard.complete(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    await tester.tap(find.text(strings.copyKey));
+    await waitFor(find.text(strings.keyCopied));
+    expect(await clipboard.future, token);
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
 
     Future<HttpClientResponse> send(HttpClient client, String model) async {
       final request = await client.postUrl(

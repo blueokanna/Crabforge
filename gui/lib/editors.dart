@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'backend_error.dart';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import 'integration_icon.dart';
 import 'material_symbols.dart';
@@ -119,6 +122,21 @@ class ProviderEditor extends StatefulWidget {
 }
 
 class _ProviderEditorState extends State<ProviderEditor> {
+  static const planPresets = {
+    'kimi-code',
+    'kimi-code-cn',
+    'zai-coding',
+    'zhipu-coding',
+  };
+
+  Future<void> openPlanConsole() async {
+    try {
+      await api.openPlanConsole(preset: selectedPreset?['id'] ?? id.text);
+    } catch (failure) {
+      if (mounted) setState(() => discoveryMessage = backendError(failure));
+    }
+  }
+
   final form = GlobalKey<FormState>();
   final patience = GlobalKey<FormFieldState<String>>();
   bool loading = false;
@@ -209,7 +227,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
         discoveryMessage = context.strings.modelsRead(ids.length);
       }
     } catch (e) {
-      discoveryMessage = '$e';
+      discoveryMessage = backendError(e);
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -430,6 +448,19 @@ class _ProviderEditorState extends State<ProviderEditor> {
                       helperMaxLines: 2,
                       border: const OutlineInputBorder(),
                     ),
+                  ),
+                ),
+              if (const {
+                    TargetPlatform.windows,
+                    TargetPlatform.macOS,
+                    TargetPlatform.linux,
+                  }.contains(defaultTargetPlatform) &&
+                  planPresets.contains(selectedPreset?['id'] ?? id.text))
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: openPlanConsole,
+                    child: Text(context.strings.planConsole),
                   ),
                 ),
               if (vertexPreset)

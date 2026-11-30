@@ -64,7 +64,7 @@ fn target(agent: &str) -> Result<Target> {
             file: "opencode.json",
             alternate: Some("opencode.jsonc"),
             container: &["mcp"],
-            template: "{\n  \"type\": \"local\",\n  \"command\": [\"path-to-server\"],\n  \"enabled\": true\n}",
+            template: OPENCODE_STDIO,
         },
         "zcode" => Target {
             container: &["mcp", "servers"],
@@ -190,7 +190,7 @@ fn json_path(value: &Value, target: Target) -> &'static [&'static str] {
         && value
             .pointer("/mcp/servers")
             .and_then(Value::as_object)
-            .is_some_and(|servers| {
+            .is_none_or(|servers| {
                 ["type", "command", "url"]
                     .into_iter()
                     .all(|key| servers.get(key).is_none_or(Value::is_object))
@@ -441,11 +441,7 @@ fn edit_native(
         path: path.display().to_string(),
         syntax: if toml { "toml" } else { "json" },
         revision: version,
-        template: if target.file == "opencode.json" && keys.len() > 1 {
-            OPENCODE_STDIO
-        } else {
-            target.template
-        },
+        template: target.template,
         servers,
     };
     if let Some((server, source)) = update {

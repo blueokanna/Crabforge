@@ -35,9 +35,11 @@ macro_rules! string_enum {
 pub mod agent_files;
 pub mod agents;
 mod anthropic_auth;
+pub mod antigravity_subscription;
 mod bedrock;
 pub mod catalog;
 pub mod claude_plugins;
+pub mod codex_subscription;
 pub mod config;
 pub mod environment;
 pub mod gateway;
@@ -66,3 +68,4 @@ pub mod webchat;
 
 pub const APP_ID: &str = "com.blue.crabforge";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const USER_AGENT: &str = concat!("crabforge/", env!("CARGO_PKG_VERSION"));

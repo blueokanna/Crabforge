@@ -19,7 +19,7 @@ pub struct NativeProtocols {
 
 impl NativeProtocols {
     pub(super) fn model(p: &Provider, model: &str) -> Self {
-        if p.offline_gguf.is_some() || p.web_site.is_some() {
+        if p.offline_gguf.is_some() || p.web_site.is_some() || p.subscription().is_some() {
             return Self {
                 chat: true,
                 preferred: Some(Format::Chat),

@@ -59,7 +59,7 @@ impl Service {
             .iter()
             .map(|s| s.parse())
             .collect::<Result<Vec<_>, _>>()?;
-        let app = gateway::router(cfg.clone(), config::token(dir)?, history.clone(), dir)?;
+        let app = gateway::router_with_key(cfg, config::gateway_key(dir)?, history.clone(), dir)?;
         let listener = TcpListener::bind(addr).await?;
         let addr = listener.local_addr()?;
         let peer = if peer_listen.is_empty() {
@@ -78,8 +78,7 @@ impl Service {
         let http = tokio::spawn(serve_local(listener, app.clone()));
         let root = dir.to_owned();
         let catalog_app = app.clone();
-        let catalogs =
-            tokio::spawn(async move { catalog::maintain(&root, catalog_app, cfg).await });
+        let catalogs = tokio::spawn(async move { catalog::maintain(&root, catalog_app).await });
         let root = dir.to_owned();
         let memory = tokio::spawn(async move {
             tokio::join!(
@@ -110,6 +109,23 @@ impl Service {
 
     pub fn reload_model_catalog(&self) -> Result<()> {
         catalog::publish_catalog(&self.root, &self.app)
+    }
+
+    pub fn browsers(&self) -> Arc<crate::webchat::Browsers> {
+        self.app.browsers().clone()
+    }
+
+    pub async fn sign_out_subscription(&self, account: config::AccountSubscription) -> Result<()> {
+        self.app.sign_out_subscription(account).await
+    }
+
+    pub async fn refresh_provider(
+        dir: &Path,
+        id: &str,
+        browsers: &crate::webchat::Browsers,
+    ) -> Result<()> {
+        catalog::refresh_provider_using(dir, id, browsers).await?;
+        Ok(())
     }
 
     pub async fn wait(&mut self) -> Result<()> {

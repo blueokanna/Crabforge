@@ -16,6 +16,53 @@ fn ephemeral() -> SocketAddr {
 }
 
 #[tokio::test]
+async fn gateway_key_prefix_preserves_existing_clients() -> Result<()> {
+    let client = crabforge_test_support::Client::default();
+    for legacy in [false, true] {
+        let root = tempdir()?;
+        let file = root.path().join("gateway.key");
+        if legacy {
+            std::fs::write(&file, [42; 32])?;
+        }
+        std::fs::write(
+            root.path().join("settings.json"),
+            r#"{"listen":"127.0.0.1:0"}"#,
+        )?;
+        let service = Service::start(root.path()).await?;
+        let key = config::token(root.path())?;
+        let raw = key.strip_prefix("sk-forge-").expect("gateway key prefix");
+        assert_eq!(raw.len(), 64);
+        assert!(raw.bytes().all(|b| b.is_ascii_hexdigit()));
+        if legacy {
+            assert_eq!(std::fs::read(&file)?, [42; 32]);
+            assert_eq!(raw, "2a".repeat(32));
+        } else {
+            assert_eq!(std::fs::read(&file)?, key.as_bytes());
+        }
+        let url = format!("http://{}/v1/models", service.addr);
+        for (header, prefix) in [
+            ("authorization", "Bearer "),
+            ("x-api-key", ""),
+            ("x-goog-api-key", ""),
+        ] {
+            for (value, status) in [
+                (&*key, 200),
+                (raw, if legacy { 200 } else { 401 }),
+                ("sk-forge-invalid", 401),
+            ] {
+                let response = client
+                    .get(&url)
+                    .header(header, format!("{prefix}{value}"))
+                    .send()
+                    .await?;
+                assert_eq!(response.status().as_u16(), status);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() -> Result<()> {
     use crabforge_test_support::server::{IntoResponse, Json};
     let listener = TcpListener::bind(ephemeral()).await?;
@@ -583,6 +630,8 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
         free_models: Default::default(),
         catalog: String::new(),
         web_site: None,
+        codex_subscription: false,
+        antigravity_subscription: false,
         offline_gguf: None,
         id: id.into(),
         endpoints: Endpoints {

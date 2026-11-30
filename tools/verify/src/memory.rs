@@ -274,7 +274,13 @@ async fn measure(exe: &Path, round: u8, work: Workload, base: &str) -> Result<()
                 fs::read_to_string(&startup_log).unwrap_or_default()
             )
         })?;
-        let key = fs::read(root.join("gateway.key")).ok().map(hex::encode);
+        let key = fs::read(root.join("gateway.key")).ok().and_then(|bytes| {
+            if bytes.len() == 32 {
+                Some(hex::encode(bytes))
+            } else {
+                String::from_utf8(bytes).ok()
+            }
+        });
         if let Some(key) = key {
             match http.request(&catalog, Method::GET).bearer_auth(&key).send() {
                 Ok(res) if res.status.is_success() => {

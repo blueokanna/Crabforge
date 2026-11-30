@@ -29,7 +29,7 @@ libp2p = { version = "0.57.1", features = [
     "macros",
 ] }
 libp2p-stream = "0.5.0-alpha"
-tokio-util = { version = "0.7", features = ["compat", "rt"] }
+tokio-util = { version = "0.7", features = ["codec", "compat", "rt"] }
 axum-core = "0.5"
 bytes = "1"
 http = "1"

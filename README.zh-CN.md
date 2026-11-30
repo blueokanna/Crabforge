@@ -20,11 +20,11 @@ Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」
 
 ## 快速开始
 
-1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 可直接运行便携 EXE，或使用 MSI 和安装 EXE。使用 v0.1.2 的 Windows ZIP 时，完整解压后运行 `desktop\crabforge.exe`。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本可安装同时支持 `arm64-v8a` 和 `x86_64` 的 APK。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
+1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 可使用便携 EXE、MSI 或安装 EXE。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本支持 `arm64-v8a` 和 `x86_64`。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
 2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，可将密钥粘贴到「API 密钥（可选）」，或在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
-3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入网关的 API 基址（默认 `http://127.0.0.1:3330/v1`）、复制的客户端密钥，以及「模型」页中的完整 ID。已有配置继续使用保存的端口。
+3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。在兼容 OpenAI 的客户端中填入网关的 API 基址（默认 `http://127.0.0.1:3330/v1`）、以 `sk-forge-` 开头的密钥，以及「模型」页中的完整 ID。已有配置继续使用保存的端口，已配置的客户端也可以继续使用原来的十六进制密钥。
 
-Windows 软件包包含 `crabforge-cli.exe` 及其旧名称 `carbforge-cli.exe`。在安装或解压目录打开能读取上游凭据的终端，运行 `./crabforge-cli.exe serve`。在相同目录另开一个 PowerShell 窗口查询网关的模型列表。v0.1.2 的默认配置使用 `3425`。
+Windows 软件包包含 `crabforge-cli.exe` 及其旧名称 `carbforge-cli.exe`。在安装或解压目录运行 `./crabforge-cli.exe serve`，再在相同目录另开一个 PowerShell 窗口，用已保存的端口查询网关模型列表。
 
 ```powershell
 $gatewayKey = (./crabforge-cli.exe key).Trim()
@@ -40,20 +40,24 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 
 | 使用场景 | 操作方式 |
 | --- | --- |
-| 连接上游 | 通过预设添加供应商，或填写自定义 API 地址。在「模型」页搜索和复制桌面目录中的模型 ID。 |
+| 连接上游 | 桌面网关运行中可添加和编辑供应商。保存后的地址、凭据和模型选择适用于新请求。在「模型」页复制带供应商前缀的模型 ID。 |
 | 用一个模型 ID 调度多个上游 | 创建路由组，选择顺序回退、轮询、加权或手动选择。路由组可设置请求匹配规则、首段内容超时和重试时限。 |
 | 跟踪请求 | 在「路由」查看进行中和近期尝试的客户端、网关与上游模型。结果显示 HTTP 状态，或响应前取消。 |
 | 在不同安装之间迁移配置 | 使用 `import-backup` 从支持的加密备份中选择要导入的条目，或用 `group share` 和 `group import` 导出和导入路由组。 |
 
 网关提供 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini Developer API 接口，可转发原生请求，也可转换受支持的生成请求。模型目录刷新、订阅用量和语音、图像、视频及决策接口取决于上游支持情况。[操作手册](CRABFORGE.md)
 
-### 网页会话与离线模型
+使用 OpenAI API 密钥时，选择「OpenAI」预设并点击「读取模型目录」。网关会携带密钥请求 `https://api.openai.com/v1/models`。「高级设置」可覆盖目录地址、指定密钥环境变量，并配置定时刷新和模型纳入规则。网络或 HTTP 错误会显示在编辑器内。
 
-在桌面端安装 Chrome，并将匹配版本的 ChromeDriver 加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」中添加 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版，再打开供应商卡片登录。每个站点使用独立的 Crabforge 浏览器配置。Perplexity 登录后会读取当前账号可选的模型。权限变化时，在供应商卡片上点击「读取模型」。ChatGPT 网页版使用其浏览器配置中当前选中的模型。
+### 订阅与网页会话
 
-在 OpenCode 中，将 API 基址设为 `http://127.0.0.1:3330/agent/opencode/`，从「模型」页复制 ID。例如，账号可以使用 GPT-6.2 Sol 时，填入 `perplexity-web/gpt-6.2-sol`。网页请求会携带文本历史开启新对话。客户端执行模型请求的函数并回传结果。函数调用在网页回复完成后返回，模型可能拒绝调用或返回无效格式。使用 Chat Completions 时，成功的流以 `[DONE]` 结束，流开始后发生的错误会以 SSE 错误事件返回。
+使用符合条件的 ChatGPT 订阅时，将官方 Codex CLI 加入 `PATH`，或用 `CRABFORGE_CODEX` 指定其可执行文件。在「供应商 → 连接 ChatGPT」中打开 OpenAI 官网登录，也可选择设备授权。使用 Google Antigravity 账号时，安装 `agy` 后点击「使用 Google 登录」。Kimi Code 和 GLM Coding Plan 使用与地区和套餐类型匹配的预设及套餐密钥。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
 
-安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode perplexity-web/gpt-6.2-sol` 启动已配置的会话。请求账号模型目录中缺少的 ID 时，网关返回 `model_not_found`。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
+使用 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版时，安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。添加供应商后，界面会提示登录。日常请求在后台 Chrome 中处理。Perplexity 从账号的模型选择器读取模型。ChatGPT 网页版使用其 Chrome 配置中选中的模型。
+
+安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode '<模型ID>'`。手动配置时使用 `http://127.0.0.1:3330/agent/opencode/v1`。网关按客户端会话 ID 续接对话和工具结果，新会话独立运行。网关重启、后台对话被回收或历史被编辑后，网关根据客户端提供的历史重建上下文。网页、Codex 和 Antigravity 账号路由支持文本与客户端函数工具。网页和 Antigravity 路由的工具调用取决于模型能否返回约定格式。
+
+### 离线模型
 
 将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过点对点隧道连接桌面网关来使用这些模型。[llama.cpp](https://github.com/ggml-org/llama.cpp) · [点对点隧道配置](CRABFORGE.md#p2p)
 
@@ -76,6 +80,7 @@ crabforge-cli model import-hf local-hf smollm2 "./SmolLM2-135M-Instruct" "./smol
 - **快速连接客户端。** 打开「客户端连接 → 快速连接客户端」，先选择模型，再复制 Codex 或 Claude Code 的启动命令、DeepSeek Harness 的供应商设置，或 WorkBuddy 的自定义协议地址。套餐 API 和已登录的网页模型都可使用这套设置。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
 - **账号与余额。** 在「供应商 → 账号与余额」查询已配置密钥的 DeepSeek API 余额。点击「Antigravity CLI → 打开 Antigravity CLI」。在已登录的终端输入 `/usage` 查看模型额度和重置时间，或输入 `/credits` 查看 AI 积分余额。[模型额度](https://antigravity.google/docs/cli/commands/usage/) · [AI 积分](https://antigravity.google/docs/cli/commands/credits/)
 - **钩子与插件。** 打开「客户端连接 → 钩子」可添加命令钩子，或使用内置的 Rust 隐私钩子。将 `crabforge-cli` 加入客户端的 `PATH`，保存钩子并分配给支持的客户端。使用 Codex 时，在客户端通过 `/hooks` 审核并信任已分配的钩子。自定义 Rust 钩子可编译为可执行文件，从标准输入读取客户端的 JSON 事件，再将其路径填入钩子命令。「共享插件库」可导入包含该可执行文件的客户端原生插件包。
+- **原生 MCP 工具。** 在客户端的「项目 MCP → MCP 库」中选择「添加原生可执行文件」，再将工具分配给项目。Rust、C 或汇编程序需匹配客户端操作系统和架构，并通过标准输入和输出实现 MCP。对 OpenCode V2，此入口会写入 `mcp.servers`，并使用经典 MCP 握手。工具支持 `2026-07-28` 协议时，可在库条目中修改 `opencode_protocol`。[OpenCode MCP](https://opencode.ai/docs/mcp-servers)
 - **请求脱敏。** 停止网关后，在「网关」页开启「发往上游前脱敏」。网关在转发前遮盖 JSON 中已识别的密钥和邮箱地址。开启后，multipart 上传会收到 HTTP 415。
 - **本地会话与记忆。** 在「客户端连接」中管理项目指令、MCP 与记忆。可选任务包括提炼记忆、夜间整理、发布到客户端指令和 WebDAV 同步。命令行帮助见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
 

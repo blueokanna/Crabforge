@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 
 import 'material_symbols.dart';
 import 'appearance.dart';
+import 'backend_error.dart';
+import 'subscription_connection.dart';
 import 'agent_environment.dart';
 import 'agent_files.dart';
 import 'agent_hooks.dart';
@@ -53,10 +55,15 @@ Iterable<String> availableModels(JsonMap provider) {
 }
 
 bool managesModelDirectory(JsonMap provider) =>
+    accountSubscription(provider) ||
     provider['remote_gateway'] == true ||
     provider['refresh_every'] != null ||
     provider['auto_include'] != null ||
     provider['model_directory'] != null;
+
+bool accountSubscription(JsonMap provider) =>
+    provider['codex_subscription'] == true ||
+    provider['antigravity_subscription'] == true;
 
 class CrabforgeApp extends StatefulWidget {
   const CrabforgeApp({super.key});
@@ -307,8 +314,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final manualGroups = running && page == 2 && groupPicks.isNotEmpty;
-    final liveCatalog =
-        running && catalogPage && providers.any(managesModelDirectory);
+    final liveCatalog = running && catalogPage;
     if ((visible && (manualGroups || (running && page == 1))) ||
         (lifecycle == AppLifecycleState.resumed &&
             (liveCatalog ||
@@ -418,7 +424,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     try {
       await job();
     } catch (e) {
-      if (mounted) notice('$e');
+      if (mounted) notice(backendError(e));
     } finally {
       if (mounted) {
         setState(() => busy = false);
@@ -551,6 +557,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       false;
 
   Future<void> provider([JsonMap? old, JsonMap? initialPreset]) async {
+    final previous = snapshot!;
+    final original = settings;
+    final items = [...providers];
     final selection = await showDialog<ProviderSelection>(
       context: context,
       builder: (_) => ProviderEditor(
@@ -561,20 +570,19 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     );
     if (selection == null || !mounted) return;
     final p = selection.configuration;
-    final items = [...providers];
     if (old == null) {
       items.add(p);
     } else {
       items[items.indexOf(old)] = p;
     }
-    final updated = {...settings, 'providers': items};
+    final updated = jsonEncode({...original, 'providers': items});
     if (selection.key.isEmpty) {
-      await save(updated);
+      await act(() => persist(previous, updated));
     } else {
       await act(() async {
         await api.saveConfigurationWithProviderKey(
-          previous: snapshot!,
-          text: jsonEncode(updated),
+          previous: previous,
+          text: updated,
           provider: p['id'],
           key: selection.key,
         );
@@ -598,12 +606,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             for (final model in availableModels(p)) '${p['id']}/$model',
         }.toList(),
         root: clientOrigin?.toString(),
-        canAdd: !busy && !running,
+        canAdd: !busy,
         running: running,
         fixedPort: Uri.parse('http://${settings['listen']}').port != 0,
       ),
     );
-    if (!mounted || selection == null || running) return;
+    if (!mounted || selection == null) return;
     final preset = presets.where((item) => item['id'] == selection).firstOrNull;
     if (preset != null) await provider(null, preset);
   }
@@ -652,49 +660,50 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> login(String site) => act(() async {
+  String? webSignInSite;
+  bool webSignInOpen = false;
+
+  void login(String site) {
+    if (webSignInOpen) return;
+    setState(() => webSignInSite = site);
+  }
+
+  Future<void> openWebSignIn() => act(() async {
+    final site = webSignInSite;
+    if (site == null) return;
     await api.webLogin(site: site);
-    bool verify = false;
-    try {
-      if (!mounted) return;
-      verify =
-          await showDialog<bool>(
-            context: context,
-            barrierDismissible: false,
-            builder: (ctx) => AlertDialog(
-              title: Text(context.strings.webLogin),
-              content: Text(context.strings.loginHelp),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: Text(context.strings.cancel),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: Text(context.strings.closeLogin),
-                ),
-              ],
-            ),
-          ) ??
-          false;
-    } finally {
-      await api.finishWebLogin(verify: verify);
-    }
+    if (mounted) setState(() => webSignInOpen = true);
+  });
+
+  Future<void> closeWebSignIn(bool verify) => act(() async {
+    if (webSignInOpen) await api.finishWebLogin(verify: verify);
     if (verify) await reloadConfiguration();
+    if (mounted) {
+      setState(() {
+        webSignInOpen = false;
+        webSignInSite = null;
+      });
+    }
   });
 
   Future<void> addWeb(String site) async {
     final id = '$site-web';
-    await save({
-      ...settings,
-      'providers': [
-        ...providers,
-        {
-          'id': id,
-          'web_site': site,
-          'models': [id],
-        },
-      ],
+    await act(() async {
+      await persist(
+        snapshot!,
+        jsonEncode({
+          ...settings,
+          'providers': [
+            ...providers,
+            {
+              'id': id,
+              'web_site': site,
+              'models': [id],
+            },
+          ],
+        }),
+      );
+      if (mounted) login(site);
     });
   }
 
@@ -921,7 +930,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             onToggle: busy ? null : CollectionLayout.of(context).toggle,
             providers: providers,
             groupRefs: catalogGroupRefs,
-            canEdit: !running && !busy,
+            canEdit: !busy,
             onEdit: provider,
             onGroup: group,
           )
@@ -959,8 +968,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                               FilledButton.icon(
                                 onPressed:
                                     busy ||
-                                        running ||
-                                        (page == 2 && providers.isEmpty)
+                                        (page == 2 &&
+                                            (running || providers.isEmpty))
                                     ? null
                                     : () {
                                         if (page == 0) {
@@ -979,7 +988,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                             ],
                           ],
                         ),
-                        if (running && (page == 0 || page == 2)) ...[
+                        if (running && page == 2) ...[
                           note(
                             context.strings.stopToEdit,
                             CrabforgeSymbols.lock,
@@ -1211,6 +1220,29 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (desktop)
       SliverToBoxAdapter(
         child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: SubscriptionConnection(
+            configured: providers.any((p) => p['codex_subscription'] == true),
+            onConnected: reloadConfiguration,
+          ),
+        ),
+      ),
+    if (desktop)
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: SubscriptionConnection(
+            antigravity: true,
+            configured: providers.any(
+              (p) => p['antigravity_subscription'] == true,
+            ),
+            onConnected: reloadConfiguration,
+          ),
+        ),
+      ),
+    if (desktop)
+      SliverToBoxAdapter(
+        child: Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
@@ -1225,6 +1257,42 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (providers.isEmpty)
       SliverToBoxAdapter(
         child: note(context.strings.providerHelp, CrabforgeSymbols.link),
+      ),
+    if (webSignInSite case final String site)
+      SliverToBoxAdapter(
+        child: Card.outlined(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(context.strings.webSite(site)),
+                if (webSignInOpen) Text(context.strings.loginHelp),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.tonal(
+                      onPressed: busy
+                          ? null
+                          : webSignInOpen
+                          ? () => closeWebSignIn(true)
+                          : openWebSignIn,
+                      child: Text(
+                        webSignInOpen
+                            ? context.strings.closeLogin
+                            : context.strings.webLogin,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: busy ? null : () => closeWebSignIn(false),
+                      child: Text(context.strings.cancel),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     CollectionSliver.builder(
       grid: grid,
@@ -1246,7 +1314,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ? null
               : switch (p['web_site']) {
                   final String site when desktop => () => login(site),
-                  null when !running => () => provider(p),
+                  null when !accountSubscription(p) => () => provider(p),
                   _ => null,
                 },
           actions: [
@@ -1258,7 +1326,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ),
             if (p['web_site'] != null
                 ? desktop && p['web_site'] == 'perplexity'
-                : managesModelDirectory(p))
+                : managesModelDirectory(p) &&
+                      (desktop || !accountSubscription(p)))
               IconButton(
                 tooltip: context.strings.readModels,
                 icon: const Icon(CrabforgeSymbols.sync),
@@ -1272,11 +1341,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             IconButton(
               tooltip: context.strings.renameProvider,
               icon: const Icon(CrabforgeSymbols.editSquare),
-              onPressed: busy || running ? null : () => renameProvider(p['id']),
+              onPressed: busy ? null : () => renameProvider(p['id']),
             ),
             IconButton(
               tooltip: context.strings.removeProvider,
-              onPressed: busy || running
+              onPressed: busy
                   ? null
                   : () async {
                       if (await confirm(p['id']) && mounted) {
@@ -1321,9 +1390,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ])
                 OutlinedButton.icon(
                   onPressed:
-                      busy ||
-                          running ||
-                          providers.any((p) => p['id'] == '${s.$2}-web')
+                      busy || providers.any((p) => p['id'] == '${s.$2}-web')
                       ? null
                       : () => addWeb(s.$2),
                   icon: IntegrationIcon.provider(s.$2, web: true, size: 18),

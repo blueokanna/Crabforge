@@ -7,6 +7,22 @@ mod translation;
 pub(super) use gemini::thinking as gemini_thinking;
 pub(super) use translation::apply as translate;
 
+pub(super) fn subscription<'a>(
+    requested: &'a str,
+    rule: Option<&str>,
+    levels: &'a [String],
+) -> Option<&'a str> {
+    if matches!(requested, "off" | "none") {
+        return (levels.is_empty() || levels.iter().any(|level| level == "none")).then_some("none");
+    }
+    levels
+        .iter()
+        .find(|level| level.as_str() == rule.unwrap_or(requested))
+        .map(String::as_str)
+        .or_else(|| fitted(rule.unwrap_or(requested), levels.iter().map(String::as_str)))
+        .or_else(|| (levels.is_empty() && rank(requested).is_some()).then_some(requested))
+}
+
 pub(super) fn rewrite(
     format: Format,
     bytes: &[u8],

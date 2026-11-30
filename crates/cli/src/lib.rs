@@ -1110,7 +1110,11 @@ async fn dispatch(args: Args) -> Result<()> {
                 .iter_mut()
                 .find(|p| p.id == provider)
                 .context("provider not found")?;
-            let models = if let Some(site) = p.web_site {
+            let models = if p.subscription().is_some() && sync {
+                crabforge_core::catalog::refresh_provider(&dir, &p.id)
+                    .await?
+                    .models
+            } else if let Some(site) = p.web_site {
                 vec![site.model().to_owned()]
             } else {
                 if crabforge_core::catalog::fixed_models(&p.endpoints).is_some() {
@@ -1403,7 +1407,7 @@ async fn dispatch(args: Args) -> Result<()> {
         Command::Web { site, login: false } => config::open_web(&site)?,
         Command::Web { site, login: true } => {
             let site = Site::from_name(&site)?;
-            let browser = Browser::open(&dir, site).await?;
+            let mut browser = Browser::open(&dir, site).await?;
             let result = async {
                 browser.visit().await?;
                 eprintln!("Complete sign-in in the browser, then press Enter here.");
@@ -1412,9 +1416,16 @@ async fn dispatch(args: Args) -> Result<()> {
                     std::io::stdin().read_line(&mut line)? > 0,
                     "sign-in was cancelled"
                 );
-                browser.sync_login(&dir).await
+                Ok::<_, anyhow::Error>(())
             }
             .await;
+            if result.is_ok() && !browser.window_open().await? {
+                browser = browser.reopen(&dir).await?;
+            }
+            let result = match result {
+                Ok(()) => browser.sync_login(&dir).await,
+                Err(error) => Err(error),
+            };
             browser.close().await;
             result?;
         }

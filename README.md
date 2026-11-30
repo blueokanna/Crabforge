@@ -20,11 +20,11 @@ For provider setup on **v0.1.1**, see the archived README. [v0.1.1 README](https
 
 ## Get started
 
-1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, run the portable EXE directly, or use the MSI or setup EXE to install. For the v0.1.2 Windows ZIP, extract the full archive and run `desktop\crabforge.exe`. On Linux x64, extract the archive and run `crabforge/crabforge`. On macOS arm64, open `Crabforge.app` inside the extracted `crabforge` folder. On Android 7.0 or later, install the APK, which supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
+1. Download the package for your platform and its `.sha256` file from the same release. On Windows x64, use the portable EXE, MSI, or setup EXE. On Linux x64, run `crabforge/crabforge` from the extracted archive. On macOS arm64, open `Crabforge.app` in the extracted `crabforge` folder. Android 7.0 or later supports `arm64-v8a` and `x86_64`. [Releases](https://github.com/blueokanna/Crabforge/releases) · [Windows verification](docs/windows-release.en.md)
 2. In **Providers → Add provider**, choose a preset or enter a custom endpoint. If the provider requires a key, paste it into **API key (optional)** or set **API key environment variable** under **Advanced settings**. Use **Load model catalog** if supported, or enter the upstream model IDs manually.
-3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with the gateway base URL (`http://127.0.0.1:3330/v1` by default), the copied client key, and the exact ID from **Models**. Existing configurations keep their saved port.
+3. In **Gateway**, select **Start gateway**, then **Copy client key**. Configure your OpenAI-compatible client with the gateway base URL (`http://127.0.0.1:3330/v1` by default), the copied `sk-forge-…` key, and the exact ID from **Models**. Existing configurations keep their saved port. Previously configured clients can continue using their original hexadecimal key.
 
-The Windows package includes `crabforge-cli.exe` and its legacy alias `carbforge-cli.exe`. From the installed or extracted package directory, run `./crabforge-cli.exe serve` with the upstream credentials available to that process. In another PowerShell window in that directory, query the gateway’s authenticated model list. Use `3425` for the default v0.1.2 configuration.
+The Windows package includes `crabforge-cli.exe` and its legacy alias `carbforge-cli.exe`. Run `./crabforge-cli.exe serve` from the installed or extracted package directory. In another PowerShell window in that directory, query the gateway’s authenticated model list using the saved port.
 
 ```powershell
 $gatewayKey = (./crabforge-cli.exe key).Trim()
@@ -40,20 +40,24 @@ The HTTP gateway listens on loopback. Cross-origin browser clients need their or
 
 | Task | In Crabforge |
 | --- | --- |
-| Connect an upstream | Configure a provider from a preset or enter a custom API endpoint. Use **Models** to search and copy the IDs visible in the desktop catalog. |
+| Connect an upstream | Add or edit a provider while the desktop gateway is running. Saved endpoints, credentials and model selections apply to new requests. Use **Models** to copy a qualified model ID. |
 | Publish one model ID for multiple upstreams | Create a route group with ordered failover, rotation, weighted selection, or manual selection. Groups can set request-matching rules, first-content timeouts, and retry budgets. |
 | Follow a request | Open **Routes** to see the client, gateway, and upstream model for recent and in-flight attempts. The outcome shows HTTP status or cancellation before the response. |
 | Move configuration between installations | Import selected entries from a supported encrypted backup with `import-backup`. Export and import a route group with `group share` and `group import`. |
 
 The gateway serves OpenAI Chat Completions and Responses, Anthropic Messages, and Gemini Developer API endpoints. It forwards native requests and translates supported generation requests. Model catalog refresh, subscription usage, and audio, image, video, and decision endpoints depend on upstream support. [Operator guide (中文)](CRABFORGE.md)
 
-### Web sessions and offline models
+For an OpenAI API key, select the **OpenAI** preset and use **Load model catalog**. It requests `https://api.openai.com/v1/models` with your key. **Advanced settings** can override the catalog URL, set the key environment variable, and schedule refresh with model inclusion patterns. Discovery reports network and HTTP errors in the editor.
 
-On desktop, install Chrome and put a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. In **Providers**, add DeepSeek Web, ChatGLM Web, Perplexity Web, or ChatGPT Web and open the provider card to sign in. Each site uses its own Crabforge profile. Perplexity sign-in reads models selectable by that account. Use **Read models** on its provider card to update the list when access changes. ChatGPT Web uses the model selected in its browser profile.
+### Subscriptions and web sessions
 
-For OpenCode, use `http://127.0.0.1:3330/agent/opencode/` as the base URL and copy the model ID from **Models**. For example, use `perplexity-web/gpt-6.2-sol` when the account offers GPT-6.2 Sol. Browser-backed requests open a fresh conversation with the supplied text history. The client executes any requested functions and sends their results back. Function calls arrive after the browser turn completes, and models can decline or produce an invalid tool response. With Chat Completions, a successful stream ends with `[DONE]`. Failures after streaming begins arrive as SSE error events.
+For an eligible ChatGPT subscription, install the official Codex CLI on `PATH` or set `CRABFORGE_CODEX` to its executable. Select **Providers → Connect ChatGPT** to sign in on OpenAI’s website. Device authorization is also available. For a Google Antigravity account, install `agy` and use **Sign in with Google**. For Kimi Code and GLM Coding Plan, use the preset that matches the region and type of your plan key. [Subscription and client setup](docs/subscriptions.md)
 
-With OpenCode V2 installed and the gateway running, launch a configured session with `crabforge-cli agent opencode perplexity-web/gpt-6.2-sol`. A model ID missing from that account’s catalog returns `model_not_found`. [Subscription and client setup](docs/subscriptions.md)
+For DeepSeek Web, ChatGLM Web, Perplexity Web, and ChatGPT Web, install Chrome and a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. Adding a provider shows the sign-in action. Chrome runs in the background for requests. Perplexity exposes models found in the account’s picker. ChatGPT Web uses the model selected in its Chrome profile.
+
+With OpenCode V2 and the gateway running, launch with `crabforge-cli agent opencode '<model-id>'`. For manual configuration, use `http://127.0.0.1:3330/agent/opencode/v1`. The gateway associates turns and tool results with the client’s session ID. A new session starts a separate conversation. After a gateway restart, conversation eviction, or a history edit, the gateway rebuilds context from the history provided by the client. Browser, Codex and Antigravity account routes support text and client-side function tools. Browser and Antigravity routes depend on the model returning the expected tool-call format.
+
+### Offline models
 
 Install `llama-server` on `PATH`, or set `CRABFORGE_LLAMA_SERVER` to its executable. With the gateway stopped, use **Providers → Import GGUF model**, or run the first command below. Crabforge registers the file in place and starts `llama-server` on loopback when the route first receives a request. The second command converts a local Safetensors checkpoint supported by the installed llama.cpp converter. Android clients can use these models through a peer tunnel to a desktop gateway. [llama.cpp](https://github.com/ggml-org/llama.cpp) · [Peer tunnel setup (中文)](CRABFORGE.md#p2p)
 
@@ -76,6 +80,7 @@ The desktop uses Material 3 Expressive color schemes and Material Symbols Rounde
 - **Quick client setup.** Open **Client connections → Quick client setup** for Codex and Claude Code launch commands, DeepSeek Harness provider settings, and the WorkBuddy custom protocol URL. Choose the model first. The same setup accepts models served through plan APIs and signed-in browser profiles. [Subscription and client setup](docs/subscriptions.md)
 - **Accounts and balances.** In **Providers → Accounts and balances**, query the balance for a configured DeepSeek API key. Choose **Antigravity CLI → Open Antigravity CLI**. In the signed-in terminal, run `/usage` for model quotas and reset times or `/credits` for the AI credit balance. [Model quotas](https://antigravity.google/docs/cli/commands/usage/) · [AI credits](https://antigravity.google/docs/cli/commands/credits/)
 - **Hooks and plugins.** Open **Client connections → Hooks** to add a command hook or try the built-in Rust privacy hook. Put `crabforge-cli` on the client’s `PATH`, save the hook, and assign it to a supported client. In Codex, review and trust the assigned hook using `/hooks`. For a custom Rust hook, build an executable that reads the client’s JSON event from stdin and use its path as the hook command. **Shared plugin library** imports native bundles that can include the executable.
+- **Native MCP tools.** In the client’s **Project MCP → MCP library**, select **Add native executable** and assign the tool to the project. Build the Rust, C, or assembly executable for the client’s OS and architecture and implement MCP over stdin and stdout. For OpenCode V2, this imports the tool into `mcp.servers` with the classic MCP handshake. For tools that implement MCP `2026-07-28`, edit `opencode_protocol` in the library entry. [OpenCode MCP](https://opencode.ai/docs/mcp-servers)
 - **Request redaction.** Stop the gateway, then enable **Redact outgoing requests** on the **Gateway** page. The gateway masks recognized secrets and email addresses in JSON before forwarding. Multipart uploads return HTTP 415 while redaction is enabled.
 - **Local sessions and memory.** Open **Client connections** to manage project instructions, MCP, and memory. Optional memory tasks include extraction, nightly cleanup, publication to client instructions, and WebDAV sync. Run `crabforge-cli memory --help` for CLI controls. [Operator guide (中文)](CRABFORGE.md)
 

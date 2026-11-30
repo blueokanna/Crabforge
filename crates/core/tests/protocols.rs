@@ -187,6 +187,8 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                 id: name.to_string(),
                 catalog: String::new(),
                 web_site: None,
+                codex_subscription: false,
+                antigravity_subscription: false,
                 offline_gguf: None,
                 key_env: String::new(),
                 models: vec!["m".into()],

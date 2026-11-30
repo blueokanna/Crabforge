@@ -1,9 +1,8 @@
-use crate::config::{AuthHeader, Endpoints, api_base, api_key_headers};
+use crate::config::{AccountSubscription, AuthHeader, Endpoints, api_base, api_key_headers};
+use crate::upstream::ForwardClient;
 use anyhow::{Context, Result, bail, ensure};
-use courierust::{
-    courierust_client::Client,
-    courierust_http::{HeaderMap, HeaderName, HeaderValue, Method},
-};
+use http::{HeaderMap, HeaderName, HeaderValue, Request};
+use http_body_util::{BodyExt, Limited};
 use nextjson::NsonDeserialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -14,9 +13,11 @@ use url::Url;
 mod builtin;
 pub use builtin::fixed_models;
 mod refresh;
+pub use refresh::sync_subscription_models;
 pub use refresh::{ModelDirectory, RefreshedModels, refresh_provider};
 pub(crate) use refresh::{
-    maintain, on_save, publish_catalog, sync_perplexity_models, validate_refresh,
+    maintain, on_save, publish_catalog, refresh_provider_using, sync_perplexity_models,
+    validate_refresh,
 };
 
 /// Include the local lists in the catalog shown by both the CLI and Flutter.
@@ -290,6 +291,27 @@ fn list_url(mut url: Url, api: &str) -> Result<Url> {
 
 #[cfg(test)]
 #[test]
+fn openai_preset_uses_one_upstream_catalog() -> Result<()> {
+    let presets: Vec<nextjson::Value> =
+        nextjson::from_str(&presets()?).map_err(anyhow::Error::msg)?;
+    let entry = presets
+        .iter()
+        .find(|entry| entry.get("id").and_then(nextjson::Value::as_str) == Some("openai"))
+        .context("OpenAI preset missing")?;
+    let bases = nextjson::from_value(entry["endpoints"].clone()).map_err(anyhow::Error::msg)?;
+    assert!(fixed_models(&bases).is_none());
+    let locations = sources(&bases)?;
+    assert_eq!(locations.len(), 1);
+    assert_eq!(
+        locations[0].url.as_str(),
+        "https://api.openai.com/v1/models"
+    );
+    assert_eq!(locations[0].api, "chat");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn console_catalogs_deduplicate_by_plan_and_allow_an_explicit_override() -> Result<()> {
     let mut bases: Endpoints = nextjson::from_value(nextjson::json!({
             "chat":"https://opencode.ai/zen/go/v1", "gemini":"https://opencode.ai/inference/go/google/v1beta",
@@ -318,7 +340,7 @@ pub async fn discover(bases: &Endpoints, key_env: &str) -> Result<Vec<String>> {
     Ok(discover_catalog(bases, key_env).await?.models)
 }
 
-#[derive(Default, nextjson::NsonSerialize)]
+#[derive(Clone, Default, nextjson::NsonSerialize)]
 pub struct ModelCatalog {
     pub models: Vec<String>,
     pub free_models: std::collections::BTreeSet<String>,
@@ -448,7 +470,7 @@ pub async fn discover_with_key(
             Err(e) => {
                 let mut location = source.url;
                 location.set_query(None);
-                errors.push(format!("{} {}: {e}", source.api, location));
+                errors.push(format!("{} {}: {e:#}", source.api, location));
             }
         }
     }
@@ -479,6 +501,9 @@ pub async fn discover_provider(
     dir: &std::path::Path,
     provider: &crate::config::Provider,
 ) -> Result<Vec<String>> {
+    if let Some(account) = provider.subscription() {
+        return Ok(discover_account(dir, account).await?.models);
+    }
     let catalog = discover_with_key(
         dir,
         &provider.endpoints,
@@ -493,8 +518,17 @@ pub async fn discover_provider(
     Ok(catalog.models)
 }
 
+async fn discover_account(root: &Path, account: AccountSubscription) -> Result<ModelCatalog> {
+    match account {
+        AccountSubscription::Codex => crate::codex_subscription::models(root).await,
+        AccountSubscription::Antigravity => {
+            crate::antigravity_subscription::models(root, false).await
+        }
+    }
+}
+
 const MAX_CATALOG: usize = 4 * 1024 * 1024;
-const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct CatalogAuth<'a> {
     key: Option<&'a str>,
@@ -506,31 +540,28 @@ struct CatalogAuth<'a> {
 impl CatalogAuth<'_> {
     async fn page(
         &mut self,
-        client: &Client,
+        client: &ForwardClient,
         url: &Url,
         api: &str,
-    ) -> Result<(u16, courierust::Bytes)> {
+    ) -> Result<(u16, bytes::Bytes)> {
         let mut headers = HeaderMap::new();
-        if crate::opencode::Console::request(url).is_some() {
-            headers.insert(
-                "user-agent".into(),
-                crate::opencode::USER_AGENT_VALUE.into(),
-            );
+        if crate::opencode::Console::request(url).is_some() || crate::config::kimi_code(url) {
+            headers.insert("user-agent", HeaderValue::from_static(crate::USER_AGENT));
         }
         if api == "anthropic" {
-            headers.insert("anthropic-version".into(), "2023-06-01".into());
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
         }
         if matches!(api, "decisions" | "systemone") {
-            headers.insert("x-crabforge-deciders".into(), "true".into());
+            headers.insert("x-crabforge-deciders", HeaderValue::from_static("true"));
         }
         if api == "remote" {
-            headers.insert("x-magpie-drawers".into(), "1".into());
-            headers.insert("x-magpie-deciders".into(), "1".into());
-            headers.insert("x-magpie-videomakers".into(), "1".into());
+            headers.insert("x-magpie-drawers", HeaderValue::from_static("1"));
+            headers.insert("x-magpie-deciders", HeaderValue::from_static("1"));
+            headers.insert("x-magpie-videomakers", HeaderValue::from_static("1"));
         }
         if let Some(token) = self.bearer {
             headers.insert(
-                "authorization".into(),
+                "authorization",
                 HeaderValue::from_bytes(format!("Bearer {token}").as_bytes())?,
             );
         } else if let Some(key) = self.key {
@@ -545,7 +576,7 @@ impl CatalogAuth<'_> {
                 } else {
                     HeaderValue::from_bytes(key.as_bytes())?
                 };
-                headers.insert(name.into(), value);
+                headers.insert(name, value);
             }
         } else if crate::bedrock::scope(url).is_some() {
             for (name, value) in &crate::bedrock::catalog_headers(url)? {
@@ -582,25 +613,49 @@ impl CatalogAuth<'_> {
     }
 }
 
-async fn get(client: &Client, url: &Url, headers: HeaderMap) -> Result<(u16, courierust::Bytes)> {
-    let client = client.clone();
-    let url = url.to_string();
-    tokio::time::timeout(
-        PAGE_TIMEOUT,
-        tokio::task::spawn_blocking(move || {
-            let mut request = client.request(&url, Method::GET);
-            for (name, value) in headers.iter() {
-                request = request.header(name.clone(), value.clone());
+async fn get(client: &ForwardClient, url: &Url, headers: HeaderMap) -> Result<(u16, bytes::Bytes)> {
+    for attempt in 0..2 {
+        let mut request = Request::get(url.as_str()).body(Vec::new())?;
+        *request.headers_mut() = headers.clone();
+        let result = async {
+            let response = client.send(request).await?;
+            let status = response.status().as_u16();
+            let body = Limited::new(response.into_body(), MAX_CATALOG)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?
+                .to_bytes();
+            Ok::<_, anyhow::Error>((status, body))
+        }
+        .await;
+        match result {
+            Err(error)
+                if attempt == 0
+                    && matches!(
+                        error.downcast_ref::<ureq::Error>(),
+                        Some(
+                            ureq::Error::Timeout(_)
+                                | ureq::Error::ConnectionFailed
+                                | ureq::Error::Io(_)
+                        )
+                    ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            let response = request.send().context("model catalog request failed")?;
-            Ok((
-                response.status.as_u16(),
-                response.body.collect_limited(MAX_CATALOG)?,
-            ))
-        }),
-    )
-    .await
-    .context("model catalog request timed out")??
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::Timeout(_))
+                ) =>
+            {
+                bail!(
+                    "connection or response timed out; check the API address and network or HTTPS_PROXY settings"
+                );
+            }
+            result => return result.context("model catalog request failed"),
+        }
+    }
+    unreachable!("bounded retry returns on its final attempt")
 }
 
 async fn fetch(source: &Source, auth: &mut CatalogAuth<'_>) -> Result<ModelCatalog> {
@@ -609,11 +664,7 @@ async fn fetch(source: &Source, auth: &mut CatalogAuth<'_>) -> Result<ModelCatal
         api,
         deployments,
     } = *source;
-    let endpoint = url.clone();
-    let client = tokio::task::spawn_blocking(move || {
-        crate::upstream::client(&endpoint, MAX_CATALOG, PAGE_TIMEOUT)
-    })
-    .await??;
+    let client = ForwardClient::directory(PAGE_TIMEOUT);
     let mut budget = MAX_CATALOG;
     let mut cursors = HashSet::new();
     let mut catalog = ModelCatalog::default();
@@ -628,10 +679,17 @@ async fn fetch(source: &Source, auth: &mut CatalogAuth<'_>) -> Result<ModelCatal
             page = url.clone();
             continue;
         }
-        ensure!(
-            (200..300).contains(&status),
-            "model catalog returned HTTP {status}"
-        );
+        if !(200..300).contains(&status) {
+            let hint = match status {
+                401 => "; check the API key and the configured authentication method",
+                403 => "; check the key's project permissions and account access",
+                404 => "; check the API base or set an explicit model directory URL",
+                429 => "; wait for the provider's rate limit to reset",
+                300..=399 => "; configure the canonical model directory URL",
+                _ => "",
+            };
+            bail!("model catalog returned HTTP {status}{hint}");
+        }
         ensure!(bytes.len() <= budget, "model catalog exceeds 4 MiB");
         budget -= bytes.len();
         let entries: List = nextjson::from_slice(&bytes)

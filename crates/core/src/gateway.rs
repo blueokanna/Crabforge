@@ -40,7 +40,7 @@ mod session;
 mod telemetry;
 mod video;
 
-use crate::config::{Config, Provider};
+use crate::config::{AccountSubscription, Config, Provider};
 use crate::media::{self, ark, dashscope, minimax, modelscope, speech};
 use crate::translate::{self, Format};
 use crate::webchat::{Site, WebPrompt};
@@ -63,6 +63,7 @@ struct Target {
 
 pub struct Gateway {
     root: PathBuf,
+    source_config: Config,
     config: Config,
     routes: BTreeMap<String, Route>,
     group_ids: Vec<String>,
@@ -81,11 +82,14 @@ pub struct Gateway {
     vertex_tokens: BTreeMap<String, crate::vertex::auth::TokenCache>,
     modelscope_queues: Arc<modelscope::Queues>,
     video_key: Arc<tokio::sync::OnceCell<ring::hmac::Key>>,
-    token: String,
+    token: crate::config::GatewayKey,
     slots: Arc<Semaphore>,
     history: History,
     active: Arc<ActiveAttempts>,
     offline: Arc<crate::offline::Backends>,
+    browsers: Arc<crate::webchat::Browsers>,
+    subscriptions: Arc<crate::codex_subscription::Threads>,
+    antigravity: Arc<crate::antigravity_subscription::Sessions>,
     refreshed: RwLock<Option<Arc<Gateway>>>,
 }
 
@@ -142,7 +146,7 @@ impl Gateway {
             .write()
             .unwrap_or_else(|error| error.into_inner());
         let previous = snapshot.as_deref().unwrap_or(self);
-        let Some(config) = update(&previous.config)? else {
+        let Some(config) = update(&previous.source_config)? else {
             return Ok(());
         };
         let mut next = router_with_client(
@@ -156,6 +160,9 @@ impl Gateway {
         state.slots = self.slots.clone();
         state.active = self.active.clone();
         state.offline = self.offline.clone();
+        state.browsers = self.browsers.clone();
+        state.subscriptions = self.subscriptions.clone();
+        state.antigravity = self.antigravity.clone();
         state.modelscope_queues = self.modelscope_queues.clone();
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
@@ -180,6 +187,27 @@ impl Gateway {
                 .filter(|id| !self.skip_in_sorted_catalog.contains(*id)),
         )
     }
+
+    pub(crate) fn browsers(&self) -> &Arc<crate::webchat::Browsers> {
+        &self.browsers
+    }
+
+    pub(crate) async fn sign_out_subscription(&self, account: AccountSubscription) -> Result<()> {
+        match account {
+            AccountSubscription::Codex => self.subscriptions.logout(&self.root).await,
+            AccountSubscription::Antigravity => self.antigravity.logout(&self.root).await,
+        }
+    }
+
+    pub(crate) fn source_configuration(&self) -> Config {
+        self.refreshed
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_deref()
+            .unwrap_or(self)
+            .source_config
+            .clone()
+    }
     fn resolve(&self, id: &str) -> Option<(&String, &Route)> {
         self.routes
             .get_key_value(id)
@@ -198,22 +226,32 @@ pub fn router(
     history: History,
     root: &Path,
 ) -> Result<Arc<Gateway>> {
-    let client = ForwardClient::new();
-    router_with_client(config, token, history, root, client)
+    router_with_key(config, token.into(), history, root)
+}
+
+pub(crate) fn router_with_key(
+    config: Config,
+    token: crate::config::GatewayKey,
+    history: History,
+    root: &Path,
+) -> Result<Arc<Gateway>> {
+    router_with_client(config, token, history, root, ForwardClient::new())
 }
 
 fn router_with_client(
     mut config: Config,
-    token: String,
+    token: impl Into<crate::config::GatewayKey>,
     history: History,
     root: &Path,
     client: impl Into<Arc<ForwardClient>>,
 ) -> Result<Arc<Gateway>> {
     config.validate()?;
+    let source_config = config.clone();
     for p in &mut config.providers {
         crate::opencode::Console::fill_missing(&mut p.endpoints);
     }
-    anyhow::ensure!(!token.is_empty(), "empty gateway token");
+    let token = token.into();
+    anyhow::ensure!(!token.value.is_empty(), "empty gateway token");
     let mut routes = BTreeMap::new();
     let mut delisted = std::collections::BTreeSet::new();
     for (i, p) in config.providers.iter().enumerate() {
@@ -383,6 +421,7 @@ fn router_with_client(
         skip_in_sorted_catalog: hidden_aliases,
         ordered_group_refs,
         root: root.to_owned(),
+        source_config,
         config,
         routes,
         models: Bytes::new(),
@@ -392,6 +431,9 @@ fn router_with_client(
         history,
         active: Arc::default(),
         offline: Arc::default(),
+        browsers: Arc::default(),
+        subscriptions: Arc::default(),
+        antigravity: Arc::default(),
         refreshed: Default::default(),
     };
     state.models = Bytes::from(
@@ -418,8 +460,14 @@ enum Api<'a> {
 #[derive(Clone)]
 enum Destination<'a> {
     Upstream(Url, Api<'a>, Option<(Format, Format)>),
-    Browser(Site, Format),
+    Conversation(Conversation, Format),
     Offline(Option<(Format, Format)>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conversation {
+    Web(Site),
+    Subscription(AccountSubscription),
 }
 
 impl<'a> Api<'a> {
@@ -442,7 +490,12 @@ impl<'a> Api<'a> {
         if let Some(site) = p.web_site {
             return self
                 .format()
-                .map(|format| Destination::Browser(site, format));
+                .map(|format| Destination::Conversation(Conversation::Web(site), format));
+        }
+        if let Some(account) = p.subscription() {
+            return self.format().map(|format| {
+                Destination::Conversation(Conversation::Subscription(account), format)
+            });
         }
         if matches!(self, Self::Chat(video::CREATE)) {
             return media::video::route(p, model)
@@ -717,7 +770,7 @@ pub(crate) fn json_response(status: StatusCode, value: &impl NsonSerialize) -> R
     }
 }
 
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
+fn authorized(headers: &HeaderMap, token: &crate::config::GatewayKey) -> bool {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -731,7 +784,14 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
     ]
     .into_iter()
     .flatten()
-    .any(|v| v.ct_eq(token.as_bytes()).into())
+    .any(|v| {
+        bool::from(v.ct_eq(token.value.as_bytes()))
+            || token.accept_legacy
+                && token
+                    .value
+                    .strip_prefix(crate::config::GATEWAY_KEY_PREFIX)
+                    .is_some_and(|legacy| v.ct_eq(legacy.as_bytes()).into())
+    })
 }
 
 fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
@@ -1121,7 +1181,8 @@ async fn forward(
                     }
                 }
             }
-            Destination::Browser(site, format) => {
+            Destination::Conversation(conversation, format) => {
+                let levels = gw.config.model_levels(p, model);
                 let converted;
                 let body = if format == Format::Chat {
                     bytes.as_ref()
@@ -1132,7 +1193,23 @@ async fn forward(
                         &bytes,
                         &asked,
                         matches!(api, Api::Gemini("streamGenerateContent")),
-                        |_, _| Ok(()),
+                        |input, output| {
+                            if conversation
+                                == Conversation::Subscription(AccountSubscription::Codex)
+                                && !levels.is_empty()
+                            {
+                                effort::translate(
+                                    format,
+                                    Format::Chat,
+                                    input,
+                                    output,
+                                    model,
+                                    candidate.effort,
+                                    levels,
+                                )?;
+                            }
+                            Ok(())
+                        },
                     ) {
                         Ok(body) => body,
                         Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
@@ -1147,7 +1224,38 @@ async fn forward(
                     }
                 };
                 let stream = prompt.stream();
-                let response = match prompt.answer(&gw.root, site, model, permit.clone()).await {
+                let session = caller
+                    .session
+                    .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
+                let response = match conversation {
+                    Conversation::Web(site) => {
+                        async {
+                            let browser = gw
+                                .browsers
+                                .start_turn(&gw.root, site, &p.id, model, session, &prompt)
+                                .await?;
+                            prompt.answer(browser, permit.clone()).await
+                        }
+                        .await
+                    }
+                    Conversation::Subscription(AccountSubscription::Codex) => {
+                        let effort = prompt
+                            .reasoning_effort()
+                            .and_then(|requested| {
+                                effort::subscription(requested, candidate.effort, levels)
+                            })
+                            .map(str::to_owned);
+                        gw.subscriptions
+                            .answer(&gw.root, &p.id, model, session, prompt, effort.as_deref())
+                            .await
+                    }
+                    Conversation::Subscription(AccountSubscription::Antigravity) => {
+                        gw.antigravity
+                            .answer(&gw.root, &p.id, model, session, prompt)
+                            .await
+                    }
+                };
+                let response = match response {
                     Ok(resp) if format != Format::Chat => translate::convert_reply(
                         resp,
                         Format::Chat,
@@ -1165,10 +1273,10 @@ async fn forward(
                             .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
                         None => resp,
                     },
-                    Err(e) => failure(StatusCode::BAD_GATEWAY, &format!("web chat: {e:#}")),
+                    Err(e) => failure(StatusCode::BAD_GATEWAY, &format!("{e:#}")),
                 };
                 record(response.status().as_u16());
-                // The browser may already have submitted the turn when its page failed.
+                // The backend may already have submitted the turn when it failed.
                 return response;
             }
         };
@@ -1377,6 +1485,9 @@ async fn forward(
             None
         };
         let mut request = Request::post(url.as_str());
+        if crate::config::kimi_code(&url) {
+            request = request.header(header::USER_AGENT, crate::USER_AGENT);
+        }
         if video_kind == Some(media::video::Kind::DashScope) {
             request = request.header("x-dashscope-async", "enable");
         }
@@ -1397,7 +1508,14 @@ async fn forward(
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .or(caller.session);
-            request = crate::opencode::conversation(request, seed, &bytes, &gw.token);
+            let key = gw.token.value.as_str();
+            let seed_key = if gw.token.accept_legacy {
+                key.strip_prefix(crate::config::GATEWAY_KEY_PREFIX)
+                    .unwrap_or(key)
+            } else {
+                key
+            };
+            request = crate::opencode::conversation(request, seed, &bytes, seed_key);
         }
         if upload.is_none() || media_body.is_some() {
             request = request.header(header::CONTENT_TYPE, "application/json");
@@ -1887,6 +2005,8 @@ mod tests {
             id: "aws".into(),
             catalog: String::new(),
             web_site: None,
+            codex_subscription: false,
+            antigravity_subscription: false,
             offline_gguf: None,
             endpoints: nextjson::from_value(preset["endpoints"].clone())
                 .map_err(anyhow::Error::msg)?,

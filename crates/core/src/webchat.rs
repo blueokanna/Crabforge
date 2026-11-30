@@ -19,7 +19,10 @@ use tokio::{
 use url::Url;
 
 mod perplexity;
+mod sessions;
 mod tools;
+pub use sessions::Browsers;
+pub(crate) use sessions::Prefix;
 
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +62,7 @@ impl Site {
             ),
         }
     }
-    // These selectors require a finished turn in a fresh conversation. Text that
-    // has merely stopped growing can still be waiting for another token.
+    // Text that has stopped growing can still be waiting for another token.
     fn finished(self) -> &'static str {
         match self {
             Self::DeepSeek => {
@@ -108,6 +110,94 @@ const MAX_REPLY: usize = 2 * 1024 * 1024;
 mod tests {
     use super::*;
     use crabforge_test_support::server::{Router, get};
+
+    #[test]
+    fn chrome_driver_diagnostics_keep_network_codes_without_exposing_the_url() {
+        for (code, label) in [
+            ("ERR_SSL_PROTOCOL_ERROR", "could not establish TLS"),
+            (
+                "ERR_CERT_AUTHORITY_INVALID",
+                "rejected the site's TLS certificate",
+            ),
+            ("ERR_PROXY_CONNECTION_FAILED", "could not open the site"),
+        ] {
+            let value = json!({"error":"unknown error", "message":format!(
+                "unknown error: net::{code}\nhttps://example.invalid/?secret=local-fixture"
+            )});
+            let error = driver_error(500, &value).to_string();
+            assert!(error.contains(code) && error.contains(label));
+            assert!(!error.contains("local-fixture"));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn browser_diagnoses_rate_limits_and_keeps_the_login_profile_locked() -> Result<()> {
+        use crabforge_test_support::server::StatusCode;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let app = Router::new()
+            .route(
+                "/",
+                get(|_| async { (StatusCode::TOO_MANY_REQUESTS, "try later") }),
+            )
+            .route(
+                "/login",
+                get(|_| async {
+                    (
+                        [("content-type", "text/html")],
+                        "<button>Sign in</button><textarea placeholder='Message'></textarea>",
+                    )
+                }),
+            );
+        let page = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+        let root = tempfile::tempdir()?;
+        let browsers = Browsers::default();
+        let site = Site::DeepSeek;
+        let browser = browsers.open_login(root.path(), site).await?;
+        assert!(
+            browser
+                .navigate(&url)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("HTTP 429")
+        );
+        browser.navigate(&format!("{url}/login")).await?;
+        assert!(
+            browser
+                .composer(&Url::parse(&url)?)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("sign in to the web provider")
+        );
+        assert!(
+            browser
+                .composer(&Url::parse("https://example.invalid")?)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("redirected outside its chat site")
+        );
+        assert!(
+            Browser::start(root.path(), site, true)
+                .await
+                .err()
+                .context("profile lock was not held")?
+                .to_string()
+                .contains("profile is in use")
+        );
+        browser.command(Method::DELETE, "/window", None).await?;
+        assert!(!browser.window_open().await?);
+        let browser = browser.reopen(root.path()).await?;
+        assert!(browser.window_open().await?);
+        assert!(Browser::start(root.path(), site, true).await.is_err());
+        browser.close().await;
+        Browser::start(root.path(), site, true).await?.close().await;
+        page.abort();
+        Ok(())
+    }
 
     #[test]
     fn browser_prompt_keeps_system_instructions_after_a_user_turn() -> Result<()> {
@@ -278,10 +368,10 @@ mod tests {
         assert_eq!(answer?, "line one 第二行");
         let browser = Browser::open(root.path(), Site::ChatGLM).await?;
         {
-            let expected = browser
+            let (expected, previous) = browser
                 .send_prompt(&format!("{url}chatglm"), "第二行", None)
                 .await?;
-            let replies = browser.reply(expected, true, None);
+            let replies = browser.reply(expected, previous, true, None);
             pin_mut!(replies);
             assert_eq!(replies.next().await.transpose()?.as_deref(), Some("Answer"));
             assert_eq!(
@@ -292,10 +382,10 @@ mod tests {
         }
         browser.close().await;
         let browser = Browser::open(root.path(), Site::Perplexity).await?;
-        let expected = browser
+        let (expected, previous) = browser
             .send_prompt(&format!("{url}perplexity"), "第二行", None)
             .await?;
-        let replies = browser.reply(expected, true, None);
+        let replies = browser.reply(expected, previous, true, None);
         pin_mut!(replies);
         assert_eq!(
             replies.next().await.transpose()?.as_deref(),
@@ -335,13 +425,61 @@ mod tests {
     }
 }
 
-// The child driver accepts only local connections. Its one visible browser
-// gets a site-specific profile and never opens the user's existing browser.
+// ChromeDriver listens locally and uses a site-specific profile.
 pub struct Browser {
     driver: Option<(Child, File)>,
     session: String,
     client: Client,
     site: Site,
+}
+
+#[derive(Debug)]
+struct WindowClosed;
+
+impl std::fmt::Display for WindowClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Chrome window was closed")
+    }
+}
+
+impl std::error::Error for WindowClosed {}
+
+fn driver_error(status: u16, value: &Value) -> anyhow::Error {
+    let kind = value.get("error").and_then(Value::as_str);
+    if matches!(kind, Some("no such window" | "invalid session id")) {
+        return WindowClosed.into();
+    }
+    if kind == Some("session not created") {
+        return anyhow::anyhow!(
+            "ChromeDriver could not start Chrome; make sure their major versions match and the profile has closed"
+        );
+    }
+    let code = value
+        .get("message")
+        .and_then(Value::as_str)
+        .and_then(|message| message.split_once("net::"))
+        .map(|(_, detail)| {
+            detail
+                .split(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_')
+                .next()
+                .unwrap_or_default()
+        })
+        .filter(|code| code.starts_with("ERR_") && code.len() <= 80);
+    match code {
+        Some(code) if code.starts_with("ERR_CERT_") => anyhow::anyhow!(
+            "Chrome rejected the site's TLS certificate ({code}); check the system clock and trusted certificates in Chrome"
+        ),
+        _ if kind == Some("insecure certificate") => anyhow::anyhow!(
+            "Chrome rejected the site's TLS certificate; check the system clock and trusted certificates in Chrome"
+        ),
+        Some(code) if code.starts_with("ERR_SSL_") || code == "ERR_TLS13_DOWNGRADE_DETECTED" => {
+            anyhow::anyhow!(
+                "Chrome could not establish TLS ({code}); check the address in regular Chrome and review the network or proxy settings"
+            )
+        }
+        Some(code) => anyhow::anyhow!("Chrome could not open the site ({code})"),
+        None => anyhow::anyhow!("ChromeDriver returned HTTP {status}"),
+    }
 }
 
 async fn wire(client: &Client, method: Method, url: &str, body: Option<Value>) -> Result<Value> {
@@ -363,15 +501,9 @@ async fn wire(client: &Client, method: Method, url: &str, body: Option<Value>) -
                 .into_object()
                 .and_then(|mut obj| obj.remove("value"))
                 .unwrap_or(Value::Null);
-            ensure!(
-                response.status.is_success(),
-                "WebDriver HTTP {} ({})",
-                response.status.as_u16(),
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("command failed")
-            );
+            if !response.status.is_success() {
+                return Err(driver_error(response.status.as_u16(), &value));
+            }
             Ok(value)
         }),
     )
@@ -381,6 +513,10 @@ async fn wire(client: &Client, method: Method, url: &str, body: Option<Value>) -
 
 impl Browser {
     pub async fn open(root: &Path, site: Site) -> Result<Self> {
+        Self::start(root, site, false).await
+    }
+
+    async fn start(root: &Path, site: Site, headless: bool) -> Result<Self> {
         ensure!(
             !cfg!(target_os = "android"),
             "browser profiles require a desktop gateway"
@@ -393,18 +529,32 @@ impl Browser {
             .create(true)
             .truncate(false)
             .open(profile.join("crabforge.lock"))?;
-        lock.try_lock()
-            .context("this web chat profile is already in use")?;
-        let executable =
-            std::env::var_os("CRABFORGE_CHROMEDRIVER").unwrap_or_else(|| "chromedriver".into());
-        let mut driver = Command::new(executable)
+        lock.try_lock().context(
+            "the profile is in use; finish sign-in or close the other Crabforge instance",
+        )?;
+        Self::start_locked(&profile, site, headless, lock).await
+    }
+
+    async fn start_locked(profile: &Path, site: Site, headless: bool, lock: File) -> Result<Self> {
+        let executable = std::env::var_os("CRABFORGE_CHROMEDRIVER")
+            .or_else(|| {
+                let path = std::env::current_exe()
+                    .ok()?
+                    .with_file_name(format!("chromedriver{}", std::env::consts::EXE_SUFFIX));
+                path.is_file().then(|| path.into_os_string())
+            })
+            .unwrap_or_else(|| "chromedriver".into());
+        let mut command = Command::new(executable);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let mut driver = command
             .arg("--port=0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .context("start ChromeDriver (install it on PATH or set CRABFORGE_CHROMEDRIVER)")?;
+            .context("start ChromeDriver (place it beside Crabforge, install it on PATH, or set CRABFORGE_CHROMEDRIVER)")?;
         let mut lines =
             BufReader::new(driver.stdout.take().context("missing driver output")?).lines();
         let port = timeout(Duration::from_secs(10), async {
@@ -428,7 +578,7 @@ impl Browser {
             ..Default::default()
         });
         let url = format!("http://127.0.0.1:{port}/session");
-        let flags = vec![
+        let mut flags = vec![
             format!(
                 "--user-data-dir={}",
                 std::path::absolute(profile)?.display()
@@ -436,7 +586,10 @@ impl Browser {
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
         ];
-        let capabilities = json!({"capabilities":{"alwaysMatch":{"browserName":"chrome","goog:chromeOptions":{"args":flags},"pageLoadStrategy":"eager"}}});
+        if headless {
+            flags.push("--headless".into());
+        }
+        let capabilities = json!({"capabilities":{"alwaysMatch":{"browserName":"chrome","acceptInsecureCerts":false,"goog:chromeOptions":{"args":flags},"pageLoadStrategy":"eager"}}});
         let value = wire(&client, Method::POST, &url, Some(capabilities)).await?;
         let id = value
             .get("sessionId")
@@ -463,16 +616,57 @@ impl Browser {
     async fn navigate(&self, url: &str) -> Result<()> {
         self.command(Method::POST, "/url", Some(json!({"url":url})))
             .await?;
+        let page = self.command(Method::POST, "/execute/sync", Some(json!({
+            "script": "return {scheme: location.protocol, status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0}",
+            "args": []
+        }))).await?;
+        ensure!(
+            page.get("scheme").and_then(Value::as_str) != Some("chrome-error:"),
+            "Chrome stopped at an error page; open the same site in regular Chrome to inspect the connection"
+        );
+        match page.get("status").and_then(Value::as_u64) {
+            Some(429) => bail!(
+                "the web provider returned HTTP 429; wait before retrying or check access in regular Chrome"
+            ),
+            Some(status @ 400..=599) => {
+                bail!("the web provider returned HTTP {status}; check access in regular Chrome")
+            }
+            _ => (),
+        }
         Ok(())
     }
     pub async fn visit(&self) -> Result<()> {
         self.navigate(self.site.url()).await
     }
 
+    pub async fn reopen(mut self, root: &Path) -> Result<Self> {
+        let lock = close_driver(
+            self.client.clone(),
+            self.session.clone(),
+            self.driver
+                .take()
+                .context("Chrome session already closed")?,
+        )
+        .await;
+        let profile = root.join("web-profiles").join(self.site.model());
+        Self::start_locked(&profile, self.site, false, lock).await
+    }
+
     pub async fn verify_login(&self) -> Result<()> {
         self.navigate(self.site.url()).await?;
         self.composer(&Url::parse(self.site.url())?).await?;
         Ok(())
+    }
+
+    pub async fn window_open(&self) -> Result<bool> {
+        match self.command(Method::GET, "/window/handles", None).await {
+            Ok(handles) => Ok(!handles
+                .as_array()
+                .context("invalid browser window list")?
+                .is_empty()),
+            Err(error) if error.is::<WindowClosed>() => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn sync_login(&self, root: &Path) -> Result<()> {
@@ -483,6 +677,7 @@ impl Browser {
         }
     }
 
+    #[cfg(test)]
     async fn elements(&self, css: &str) -> Result<Vec<String>> {
         let values = self
             .command(
@@ -506,14 +701,22 @@ impl Browser {
     async fn composer(&self, expected: &Url) -> Result<String> {
         const STATE: &str = r#"
             const [origin, selector, site] = arguments;
-            if (location.origin !== origin) return {signedOut: true};
-            const signIn = site === 'perplexity' ? 'nav button'
-                : site === 'chatgpt' ? 'a, button, [role=button]' : 'button';
-            const signedOut = /^\/(?:auth\/)?(sign[_-]?in|login)\/?$/.test(location.pathname) ||
+            if (location.protocol === 'chrome-error:') return {connectionError: true};
+            if (location.origin !== origin) {
+                const loginHost = {
+                    deepseek: 'platform.deepseek.com',
+                    chatglm: 'login.chatglm.cn',
+                    chatgpt: 'auth.openai.com',
+                }[site];
+                return location.protocol === 'https:' && location.hostname === loginHost
+                    ? {signedOut: true} : {unexpectedOrigin: true};
+            }
+            const signIn = site === 'perplexity' ? 'nav button' : 'a, button, [role=button]';
+            const signedOut = /^\/(?:auth\/)?(sign[_-]?in|login)(?:\/|$)/i.test(location.pathname) ||
                 (site === 'chatgpt' && [...document.querySelectorAll('[data-testid=login-button], a[href^="/auth/login"]')]
                     .some(button => button.getClientRects().length)) ||
-                (site !== 'deepseek' && Array.from(document.querySelectorAll(signIn)).some((button) =>
-                    button.getClientRects().length && /^(登录|登入|登入帳戶|sign in|log in)$/i.test(button.innerText.trim())));
+                Array.from(document.querySelectorAll(signIn)).some((button) =>
+                    button.getClientRects().length && /^(登录|立即登录|登入|登入帳戶|sign in|log in)$/i.test((button.innerText ?? button.textContent ?? '').trim()));
             return {signedOut, input: Array.from(document.querySelectorAll(selector)).find(
                 element => element.getClientRects().length && !element.disabled) ?? null};
         "#;
@@ -522,6 +725,10 @@ impl Browser {
                 let state = self.command(Method::POST, "/execute/sync", Some(json!({
                     "script": STATE, "args": [expected.origin().ascii_serialization(), self.site.composer(), self.site.model().trim_end_matches("-web")]
                 }))).await?;
+                ensure!(state.get("connectionError").and_then(Value::as_bool) != Some(true),
+                    "Chrome stopped at an error page; check the site connection in regular Chrome");
+                ensure!(state.get("unexpectedOrigin").and_then(Value::as_bool) != Some(true),
+                    "the web provider redirected outside its chat site; review the page in Chrome, then verify sign-in again");
                 ensure!(state.get("signedOut").and_then(Value::as_bool) == Some(false),
                     "sign in to the web provider in its Crabforge browser profile");
                 if let Some(el) = state.get("input").and_then(|el| el.get(ELEMENT)).and_then(Value::as_str) {
@@ -532,26 +739,39 @@ impl Browser {
         })
         .await
         .context(
-            "composer unavailable; sign in to the web provider or check its current layout",
+            "the web provider opened, but Chrome could not find an active chat input",
         )?
     }
 
-    async fn send_prompt(&self, url: &str, prompt: &str, model: Option<&str>) -> Result<Url> {
+    #[cfg(test)]
+    async fn send_prompt(
+        &self,
+        url: &str,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<(Url, u64)> {
         self.navigate(url).await?;
         let expected = Url::parse(url)?;
-        let mut input = self.composer(&expected).await?;
+        let previous = self.send_turn(&expected, prompt, model, true).await?;
+        Ok((expected, previous))
+    }
+
+    async fn send_turn(
+        &self,
+        expected: &Url,
+        prompt: &str,
+        model: Option<&str>,
+        fresh: bool,
+    ) -> Result<u64> {
+        let mut input = self.composer(expected).await?;
         if let Some(model) = model {
             ensure!(
                 self.site == Site::Perplexity,
                 "web provider has no model picker"
             );
-            self.select_perplexity_model(&expected, model).await?;
-            input = self.composer(&expected).await?;
+            self.select_perplexity_model(expected, model).await?;
+            input = self.composer(expected).await?;
         }
-        ensure!(
-            self.elements(self.site.reply()).await?.is_empty(),
-            "web provider did not open a new conversation"
-        );
         self.command(
             Method::POST,
             &format!("/element/{input}/click"),
@@ -559,15 +779,17 @@ impl Browser {
         )
         .await?;
         const INSERT: &str = r#"
-            const [origin, input, text] = arguments;
-            if (location.origin !== origin || document.activeElement !== input) return false;
+            const [origin, input, text, replies, fresh] = arguments;
+            if (location.origin !== origin || document.activeElement !== input) return null;
+            const previous = document.querySelectorAll(replies).length;
+            if (fresh && previous) return null;
             if (input.isContentEditable) {
                 const selection = getSelection();
                 selection.selectAllChildren(input);
             } else {
                 input.select();
             }
-            return document.execCommand('insertText', false, text);
+            return document.execCommand('insertText', false, text) ? previous : null;
         "#;
         let inserted = self
             .command(
@@ -575,35 +797,36 @@ impl Browser {
                 "/execute/sync",
                 Some(json!({
                     "script": INSERT,
-                    "args": [expected.origin().ascii_serialization(), {(ELEMENT): &input}, prompt],
+                    "args": [expected.origin().ascii_serialization(), {(ELEMENT): &input}, prompt, self.site.reply(), fresh],
                 })),
             )
             .await?;
-        ensure!(
-            inserted.as_bool() == Some(true),
-            "could not enter the prompt in the web provider's composer"
-        );
+        let previous = inserted
+            .as_u64()
+            .context("could not enter the prompt in the expected web conversation")?;
         self.command(
             Method::POST,
             &format!("/element/{input}/value"),
             Some(json!({"text":"\u{e007}"})),
         )
         .await?;
-        Ok(expected)
+        Ok(previous)
     }
 
     fn reply<'a>(
         &'a self,
         expected: Url,
+        previous: u64,
         incremental: bool,
         marker: Option<&'a str>,
     ) -> impl Stream<Item = Result<String>> + 'a {
         // Read the text and completion signal in the same document snapshot. A
         // separate WebDriver element request can race a streaming DOM update.
         const SNAPSHOT: &str = r#"
-            const [origin, reply, finished, fragmented, marker] = arguments;
+            const [origin, reply, finished, fragmented, marker, previous] = arguments;
             if (location.origin !== origin) return null;
-            const answer = Array.from(document.querySelectorAll(reply)).at(-1);
+            const replies = Array.from(document.querySelectorAll(reply));
+            const answer = replies.length > previous ? replies.at(-1) : undefined;
             const code = marker && answer && [...answer.querySelectorAll('pre code, pre')]
                 .map(element => element.textContent.trim())
                 .find(text => text.startsWith(marker + '\n'));
@@ -622,7 +845,7 @@ impl Browser {
             loop {
                 let snapshot = timeout_at(deadline, self.command(
                     Method::POST, "/execute/sync",
-                    Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished(), self.site == Site::Perplexity, marker]})),
+                    Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished(), self.site == Site::Perplexity, marker, previous]})),
                 )).await.context("no completed web chat reply within 180 seconds")??;
                 let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
                     .context("web chat redirected; open its sign-in window")?;
@@ -642,6 +865,7 @@ impl Browser {
         }
     }
 
+    #[cfg(test)]
     async fn submit(
         &self,
         url: &str,
@@ -649,8 +873,8 @@ impl Browser {
         model: Option<&str>,
         marker: Option<&str>,
     ) -> Result<String> {
-        let expected = self.send_prompt(url, prompt, model).await?;
-        let replies = self.reply(expected, false, marker);
+        let (expected, previous) = self.send_prompt(url, prompt, model).await?;
+        let replies = self.reply(expected, previous, false, marker);
         pin_mut!(replies);
         replies.next().await.context("web chat produced no reply")?
     }
@@ -698,13 +922,14 @@ impl ReplyText {
     }
 }
 
-async fn close_driver(client: Client, session: String, (mut driver, _lock): (Child, File)) {
+async fn close_driver(client: Client, session: String, (mut driver, lock): (Child, File)) -> File {
     let _ = timeout(
         Duration::from_secs(5),
         wire(&client, Method::DELETE, &session, None),
     )
     .await;
     let _ = driver.kill().await;
+    lock
 }
 
 impl Drop for Browser {
@@ -764,9 +989,12 @@ fn null_content() -> Value {
 
 pub struct WebPrompt {
     prompt: String,
+    messages: Vec<Message>,
+    instructions: String,
     model: String,
     stream: bool,
     tools: Option<tools::ToolTurn>,
+    reasoning_effort: Option<String>,
 }
 impl WebPrompt {
     pub fn parse(body: &[u8]) -> Result<Self> {
@@ -799,8 +1027,8 @@ impl WebPrompt {
         let output_limit = request.max_completion_tokens.or(request.max_tokens);
         // These controls have no browser equivalents. The output limit can be
         // conveyed as a prompt instruction but is not a token quota.
-        let _ = (request.temperature, request.top_p, request.reasoning_effort);
-        let mut prompt = if messages.len() == 1 && tools.is_none() {
+        let _ = (request.temperature, request.top_p);
+        let prompt = if messages.len() == 1 && tools.is_none() {
             messages[0]
                 .content
                 .as_str()
@@ -812,21 +1040,24 @@ impl WebPrompt {
                 nextjson::to_string(&messages).map_err(anyhow::Error::msg)?
             )
         };
+        let mut instructions = instructions.map_or_else(String::new, |v| format!("{v}\n\n"));
         if let Some(limit) = output_limit {
-            prompt = format!("Keep the reply within approximately {limit} tokens.\n\n{prompt}");
-        }
-        if let Some(instructions) = instructions {
-            prompt = format!("{instructions}\n\n{prompt}");
+            instructions.push_str(&format!(
+                "Keep the reply within approximately {limit} tokens.\n\n"
+            ));
         }
         ensure!(
-            !prompt.trim().is_empty() && prompt.len() <= 128 * 1024,
+            !prompt.trim().is_empty(),
             "web chat prompt must be 1 to 131072 bytes"
         );
         Ok(Self {
             prompt,
+            messages,
+            instructions,
             model: request.model,
             stream: request.stream,
             tools,
+            reasoning_effort: request.reasoning_effort,
         })
     }
 
@@ -834,60 +1065,70 @@ impl WebPrompt {
         self.stream
     }
 
-    pub async fn answer(
+    pub(crate) fn reasoning_effort(&self) -> Option<&str> {
+        self.reasoning_effort.as_deref()
+    }
+
+    pub(crate) fn decode_reply(&self, text: &str) -> Result<(Value, &'static str)> {
+        match &self.tools {
+            Some(tools) => tools.decode(text),
+            None => Ok((json!({"role":"assistant","content":text}), "stop")),
+        }
+    }
+
+    pub(crate) fn response(
         self,
-        root: &Path,
-        site: Site,
-        upstream_model: &str,
+        message: Value,
+        finish: &str,
+    ) -> Result<axum_core::response::Response> {
+        use axum_core::response::IntoResponse;
+        let completion = Completion::new(self.model)?;
+        if self.stream {
+            let events = completion.events(message, finish)?;
+            return Ok(([("content-type", "text/event-stream")], events).into_response());
+        }
+        let body = completion.encode(
+            "chat.completion",
+            json!([{"index":0,"message":message,"finish_reason":finish}]),
+        )?;
+        Ok(([("content-type", "application/json")], body).into_response())
+    }
+
+    pub(crate) async fn answer(
+        self,
+        browser: sessions::Turn,
         permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<axum_core::response::Response> {
         use axum_core::response::IntoResponse;
-        let browser = Browser::open(root, site).await?;
-        let selection = (site == Site::Perplexity).then_some(upstream_model);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
-        let reply = Completion {
-            id: format!("chatcmpl-web-{}", now.as_nanos()),
-            created: now.as_secs(),
-            model: self.model,
-        };
         if self.stream {
-            let expected = browser
-                .send_prompt(site.url(), &self.prompt, selection)
-                .await?;
-            let tools = self.tools;
+            let reply = Completion::new(self.model.clone())?;
+            let mut browser = browser;
             let stream = async_stream::try_stream! {
                 let _permit = permit;
-                if let Some(tools) = tools {
+                if let Some(tools) = &self.tools {
                     let answer = {
-                        let messages = browser.reply(expected, false, Some(tools.marker()));
+                        let messages = browser.reply(false, Some(tools.marker()));
                         pin_mut!(messages);
                         messages.next().await.context("web chat produced no reply").and_then(|result| result)
                     };
-                    browser.close().await;
-                    let (message, finish) = match answer.and_then(|text| tools.decode(&text)) {
-                        Ok(response) => response,
+                    let (message, finish) = match answer.and_then(|text| self.decode_reply(&text)) {
+                        Ok((message, finish)) => {
+                            browser.complete(&self, &message)?;
+                            (message, finish)
+                        }
                         Err(error) => {
+                            drop(browser);
                             yield Completion::error(error)?;
                             return;
                         }
                     };
-                    yield reply.chunk(json!({"role":"assistant"}), Value::Null)?;
-                    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-                        for (index, call) in calls.iter().enumerate() {
-                            let mut call = call.as_object().context("invalid tool call")?.clone();
-                            call.insert("index".into(), json!(index));
-                            yield reply.chunk(json!({"tool_calls":[call]}), Value::Null)?;
-                        }
-                    } else {
-                        yield reply.chunk(json!({"content":message["content"]}), Value::Null)?;
-                    }
-                    yield reply.chunk(json!({}), json!(finish))?;
-                    yield "data: [DONE]\n\n".to_owned();
+                    drop(browser);
+                    yield reply.events(message, finish)?;
                     return;
                 }
-                let mut first = true;
+                let mut text = String::new();
                 let failure = {
-                    let messages = browser.reply(expected, true, None);
+                    let messages = browser.reply(true, None);
                     pin_mut!(messages);
                     loop {
                         let delta = match messages.next().await {
@@ -895,17 +1136,19 @@ impl WebPrompt {
                             Some(Err(error)) => break Some(error),
                             None => break None,
                         };
-                        let chunk = if first {
-                            first = false;
+                        let chunk = if text.is_empty() {
                             json!({"role":"assistant","content":delta})
                         } else {
                             json!({"content":delta})
                         };
+                        text.push_str(&delta);
                         yield reply.chunk(chunk, Value::Null)?;
                     }
                 };
-                // Release the profile before the client starts its next turn.
-                browser.close().await;
+                if failure.is_none() {
+                    browser.complete(&self, &json!({"role":"assistant","content":text}))?;
+                }
+                drop(browser);
                 if let Some(error) = failure {
                     yield Completion::error(error)?;
                     return;
@@ -919,25 +1162,18 @@ impl WebPrompt {
             )
                 .into_response());
         }
-        let answer = browser
-            .submit(
-                site.url(),
-                &self.prompt,
-                selection,
-                self.tools.as_ref().map(tools::ToolTurn::marker),
-            )
-            .await;
-        browser.close().await;
-        let text = answer?;
-        let (message, finish) = match self.tools {
-            Some(tools) => tools.decode(&text)?,
-            None => (json!({"role":"assistant","content":text}), "stop"),
+        let mut browser = browser;
+        let text = {
+            let messages = browser.reply(false, self.tools.as_ref().map(tools::ToolTurn::marker));
+            pin_mut!(messages);
+            messages
+                .next()
+                .await
+                .context("web chat produced no reply")??
         };
-        let body = reply.encode(
-            "chat.completion",
-            json!([{"index":0,"message":message,"finish_reason":finish}]),
-        )?;
-        Ok(([("content-type", "application/json")], body).into_response())
+        let (message, finish) = self.decode_reply(&text)?;
+        browser.complete(&self, &message)?;
+        self.response(message, finish)
     }
 }
 
@@ -948,6 +1184,31 @@ struct Completion {
 }
 
 impl Completion {
+    fn events(&self, message: Value, finish: &str) -> Result<String> {
+        let mut events = self.chunk(json!({"role":"assistant"}), Value::Null)?;
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            for (index, call) in calls.iter().enumerate() {
+                let mut call = call.as_object().context("invalid tool call")?.clone();
+                call.insert("index".into(), json!(index));
+                events.push_str(&self.chunk(json!({"tool_calls":[call]}), Value::Null)?);
+            }
+        } else {
+            events.push_str(&self.chunk(json!({"content":message["content"]}), Value::Null)?);
+        }
+        events.push_str(&self.chunk(json!({}), json!(finish))?);
+        events.push_str("data: [DONE]\n\n");
+        Ok(events)
+    }
+
+    fn new(model: String) -> Result<Self> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        Ok(Self {
+            id: format!("chatcmpl-{}", now.as_nanos()),
+            created: now.as_secs(),
+            model,
+        })
+    }
+
     fn error(error: anyhow::Error) -> Result<String> {
         let body = nextjson::to_string(
             &json!({"error":{"message":error.to_string(),"type":"upstream_error"}}),

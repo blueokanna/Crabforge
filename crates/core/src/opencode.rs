@@ -121,8 +121,6 @@ impl Console {
     }
 }
 
-pub(crate) const USER_AGENT_VALUE: &str = concat!("crabforge/", env!("CARGO_PKG_VERSION"));
-
 // Existing conversation IDs hash the opening turn with its object keys sorted.
 fn ordered_turn(value: &Value) -> Value {
     match value {
@@ -143,7 +141,7 @@ pub(crate) fn conversation(
     body: &[u8],
     key: &str,
 ) -> RequestBuilder {
-    let request = request.header(USER_AGENT, USER_AGENT_VALUE);
+    let request = request.header(USER_AGENT, crate::USER_AGENT);
     if let Some(id) = session {
         return request.header("x-opencode-session", id);
     }
@@ -213,7 +211,7 @@ mod tests {
         let later = build(None, br#"{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"again"}]}"#)?;
         assert_eq!(first["x-opencode-session"], later["x-opencode-session"]);
         assert_eq!(first["authorization"], "Bearer provider-key");
-        assert_eq!(first[USER_AGENT], USER_AGENT_VALUE);
+        assert_eq!(first[USER_AGENT], crate::USER_AGENT);
         assert!(!first.contains_key("x-goog-api-key"));
         let other = build(None, br#"{"messages":[{"role":"user","content":"else"}]}"#)?;
         assert_ne!(first["x-opencode-session"], other["x-opencode-session"]);

@@ -16,6 +16,7 @@ impl<'a> Caller<'a> {
         };
         let native_session = [
             "x-opencode-session",
+            "x-opencode-session-id",
             "x-session-affinity",
             "x-session-id",
             "session_id",

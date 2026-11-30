@@ -25,10 +25,18 @@ struct Config {
     env: Option<BTreeMap<String, String>>,
     url: Option<String>,
     headers: Option<BTreeMap<String, String>>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    opencode_protocol: Option<String>,
 }
 
 impl Config {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.opencode_protocol.as_deref().is_none_or(|protocol| {
+                self.transport == "stdio" && matches!(protocol, "auto" | "legacy" | "2026-07-28")
+            }),
+            "OpenCode protocol for stdio must be auto, legacy or 2026-07-28"
+        );
         match self.transport.as_str() {
             "stdio" => ensure!(
                 self.command
@@ -90,13 +98,13 @@ impl Config {
             let command = std::iter::once(command)
                 .chain(args.iter().map(String::as_str))
                 .collect::<Vec<_>>();
-            let mut entry = nextjson::Map::from_iter([
-                ("type", json!("local")),
-                ("command", json!(command)),
-                ("enabled", json!(true)),
-            ]);
+            let mut entry =
+                nextjson::Map::from_iter([("type", json!("local")), ("command", json!(command))]);
             if let Some(env) = &self.env {
                 entry.insert("environment".into(), json!(env));
+            }
+            if let Some(protocol) = &self.opencode_protocol {
+                entry.insert("protocol".into(), json!(protocol));
             }
             entry
         } else if stdio {
@@ -117,7 +125,6 @@ impl Config {
             let mut entry = nextjson::Map::from_iter([(key, json!(url))]);
             if agent == "opencode" {
                 entry.insert("type".into(), json!("remote"));
-                entry.insert("enabled".into(), json!(true));
             } else if typed || matches!(agent, "qoder" | "qoder-cn") {
                 entry.insert("type".into(), json!(self.transport));
             }

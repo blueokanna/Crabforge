@@ -88,10 +88,7 @@ async fn console_go_forwards_untranslatable_input_in_its_original_protocol() -> 
             "/inference/go/openai/v1/chat/completions",
             post(|Incoming { headers, body, .. }| async move {
                 assert_eq!(headers["x-opencode-session"], "test-turn");
-                assert_eq!(
-                    headers[header::USER_AGENT],
-                    crate::opencode::USER_AGENT_VALUE
-                );
+                assert_eq!(headers[header::USER_AGENT], crate::USER_AGENT);
                 assert!(!headers.contains_key(header::AUTHORIZATION));
                 assert_eq!(body, BODY.replace("go/minimax-m2.7", "minimax-m2.7"));
                 ([("connection", "close")], REPLY)
@@ -106,7 +103,7 @@ async fn console_go_forwards_untranslatable_input_in_its_original_protocol() -> 
     let root = tempfile::tempdir()?;
     let router = router_with_client(
         cfg,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         Default::default(),
         root.path(),
         client,
@@ -170,7 +167,7 @@ async fn minimax_gateway_retries_a_vendor_rate_limit_on_the_next_group_member() 
     let history = History::default();
     let router = router_with_client(
         config,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         history.clone(),
         root.path(),
         client,
@@ -261,7 +258,7 @@ async fn ark_gateway_rewrites_multipart_edits_and_keeps_successful_draws() -> Re
     let root = tempfile::tempdir()?;
     let router = router_with_client(
         config,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         Default::default(),
         root.path(),
         client,
@@ -381,7 +378,7 @@ async fn ark_video_maps_seedance_tasks_and_streams_the_signed_result() -> Result
     let root = tempfile::tempdir()?;
     let router = router_with_client(
         config,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         Default::default(),
         root.path(),
         client,
@@ -546,7 +543,7 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
         let root = tempfile::tempdir()?;
         let router = router_with_client(
             config,
-            "gateway-key".into(),
+            "gateway-key".to_owned(),
             Default::default(),
             root.path(),
             forward,
@@ -691,7 +688,7 @@ async fn gateway_redacts_json_before_forwarding_and_fallback() -> Result<()> {
     assert!(!saved.contains("fixture-provider-key"));
     let router = router_with_client(
         Config::parse(&saved)?,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         Default::default(),
         root.path(),
         client,
@@ -870,7 +867,7 @@ async fn modelscope_gateway_polls_images_and_keeps_partial_results() -> Result<(
     let root = tempfile::tempdir()?;
     let router = router_with_client(
         config,
-        "gateway-key".into(),
+        "gateway-key".to_owned(),
         Default::default(),
         root.path(),
         client,

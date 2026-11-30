@@ -7,14 +7,44 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode`, `edit_project_plugin_bundles`, `encode`, `read_preference`, `write_preference`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Tunnel`
+// These functions are ignored because they are not marked as `pub`: `cancel_pending_antigravity`, `cancel_pending_chatgpt`, `chatgpt_authorization`, `chatgpt_login_result`, `complete_subscription`, `decode`, `edit_project_plugin_bundles`, `encode`, `read_preference`, `reload_running_model_catalog`, `validate_live_save`, `write_preference`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SubscriptionLogin`, `Tunnel`
 
 Future<void> webLogin({required String site}) =>
     RustLib.instance.api.crateApiWebLogin(site: site);
 
 Future<void> finishWebLogin({required bool verify}) =>
     RustLib.instance.api.crateApiFinishWebLogin(verify: verify);
+
+Future<String> connectChatgpt({required bool deviceCode}) =>
+    RustLib.instance.api.crateApiConnectChatgpt(deviceCode: deviceCode);
+
+Future<String> pollChatgptLogin() =>
+    RustLib.instance.api.crateApiPollChatgptLogin();
+
+Future<void> openChatgptLogin() =>
+    RustLib.instance.api.crateApiOpenChatgptLogin();
+
+Future<void> cancelChatgptLogin() =>
+    RustLib.instance.api.crateApiCancelChatgptLogin();
+
+Future<void> disconnectChatgpt() =>
+    RustLib.instance.api.crateApiDisconnectChatgpt();
+
+Future<void> connectAntigravity() =>
+    RustLib.instance.api.crateApiConnectAntigravity();
+
+Future<bool> pollAntigravityLogin() =>
+    RustLib.instance.api.crateApiPollAntigravityLogin();
+
+Future<void> cancelAntigravityLogin() =>
+    RustLib.instance.api.crateApiCancelAntigravityLogin();
+
+Future<void> disconnectAntigravity() =>
+    RustLib.instance.api.crateApiDisconnectAntigravity();
+
+Future<void> openPlanConsole({required String preset}) =>
+    RustLib.instance.api.crateApiOpenPlanConsole(preset: preset);
 
 Future<void> connectPeer({
   required String remote,
