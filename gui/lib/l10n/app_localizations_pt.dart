@@ -78,6 +78,13 @@ class AppLocalizationsPt extends AppLocalizations {
   String get clientNotDetected => 'CLI not detected';
 
   @override
+  String get clientInstallGuide => 'Installation guide';
+
+  @override
+  String get subscriptionCliMissing =>
+      'The official CLI was not found. Install it, then select Reload to connect your account.';
+
+  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1177,11 +1184,18 @@ class AppLocalizationsPt extends AppLocalizations {
   String get webLogin => 'Login na web';
 
   @override
-  String get loginHelp =>
-      'Entre na nova janela do Chrome e volte aqui para fechá-la.';
+  String get loginHelp => 'Entre no Chrome e depois verifique o login aqui.';
 
   @override
-  String get closeLogin => 'Fechar janela de login';
+  String get closeLogin => 'Verificar login';
+
+  @override
+  String get webLoginVerified => 'Login na web verificado';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return 'Login verificado. Não foi possível atualizar os modelos: $reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT subscription · Codex';

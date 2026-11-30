@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'material_symbols.dart';
 import 'language.dart';
 
@@ -131,9 +132,24 @@ class CollectionSliver extends StatelessWidget {
     final count = data?.length ?? itemCount!;
     final builder = itemBuilder ?? (_, index) => data![index];
     if (!grid) {
+      final tileTheme = ListTileTheme.of(context);
       return SliverList.separated(
         itemCount: count,
-        itemBuilder: builder,
+        itemBuilder: (context, index) => ListTileTheme(
+          data: tileTheme.copyWith(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: index == 0
+                    ? MaterialShape.large.topLeft
+                    : MaterialShape.extraSmall.topLeft,
+                bottom: index == count - 1
+                    ? MaterialShape.large.bottomLeft
+                    : MaterialShape.extraSmall.bottomLeft,
+              ),
+            ),
+          ),
+          child: Builder(builder: (context) => builder(context, index)),
+        ),
         separatorBuilder: (_, _) => const SizedBox(height: 6),
       );
     }
@@ -171,7 +187,7 @@ class CollectionGlyph extends StatelessWidget {
         color: highlighted
             ? colors.surfaceContainerLowest
             : colors.secondaryContainer,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        shape: const RoundedRectangleBorder(borderRadius: MaterialShape.medium),
       ),
       child: SizedBox.square(
         dimension: 40,
@@ -210,7 +226,9 @@ class CollectionTile extends StatelessWidget {
   Widget build(BuildContext context) => Card.filled(
     clipBehavior: Clip.hardEdge,
     color: Theme.of(context).colorScheme.surfaceContainerLow,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    shape: grid
+        ? Theme.of(context).cardTheme.shape
+        : ListTileTheme.of(context).shape,
     child: LayoutBuilder(
       builder: (context, bounds) {
         if (!grid) {

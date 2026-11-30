@@ -6,8 +6,8 @@ class _RouteFlight {
   _RouteFlight(this.start, {required bool pending})
     : resolved = pending ? null : start;
 
-  static const travel = Duration(milliseconds: 1180);
-  static const settle = Duration(milliseconds: 340);
+  static const travel = Duration(milliseconds: 1060);
+  static const settle = Duration(milliseconds: 420);
 
   final Duration start;
   Duration? resolved;
@@ -58,7 +58,7 @@ class _RoutePlayback extends ChangeNotifier {
       final flight = _flights[lane.id];
       if (flight == null) {
         if (lane.pending || arrivals.contains(lane.id)) {
-          final start = now + Duration(milliseconds: index * 100);
+          final start = now + Duration(milliseconds: index * 70);
           _flights[lane.id] = _RouteFlight(start, pending: lane.pending);
         }
       } else if (!lane.pending) {
@@ -96,7 +96,8 @@ class _RouteGeometry {
     this.size,
     this.horizontal,
     this.rowHeight,
-    this.count,
+    this.counts,
+    this.slots,
     double gap,
     double hub,
     double verticalGap,
@@ -105,42 +106,59 @@ class _RouteGeometry {
       final left = (size.width - hub) / 2;
       final right = left + hub;
       final center = size.height / 2 + 27;
-      for (var i = 0; i < count; i++) {
-        final y = (i + .5) * rowHeight;
+      final drawnCallers = <int>{};
+      final drawnProviders = <int>{};
+      for (final (caller, provider) in slots) {
+        final start =
+            size.height / 2 + (caller + .5 - counts.$1 / 2) * rowHeight;
+        final end =
+            size.height / 2 + (provider + .5 - counts.$2 / 2) * rowHeight;
         final path = Path()
-          ..moveTo(left - gap + 2, y)
-          ..cubicTo(left - gap * .36, y, left - gap * .64, center, left, center)
+          ..moveTo(left - gap + 2, start)
+          ..cubicTo(
+            left - gap * .36,
+            start,
+            left - gap * .64,
+            center,
+            left,
+            center,
+          )
           ..lineTo(right, center)
           ..cubicTo(
             right + gap * .64,
             center,
             right + gap * .36,
-            y,
+            end,
             right + gap - 2,
-            y,
+            end,
           );
         tracks.add(path.computeMetrics().first);
-        rails.add(
-          Path()
-            ..moveTo(left - gap + 2, y)
+        final rail = Path();
+        if (drawnCallers.add(caller)) {
+          rail
+            ..moveTo(left - gap + 2, start)
             ..cubicTo(
               left - gap * .36,
-              y,
+              start,
               left - gap * .64,
               center,
               left,
               center,
-            )
+            );
+        }
+        if (drawnProviders.add(provider)) {
+          rail
             ..moveTo(right, center)
             ..cubicTo(
               right + gap * .64,
               center,
               right + gap * .36,
-              y,
+              end,
               right + gap - 2,
-              y,
-            ),
-        );
+              end,
+            );
+        }
+        rails.add(rail);
       }
       trunk = Path()
         ..moveTo(left, center)
@@ -158,16 +176,24 @@ class _RouteGeometry {
   final Size size;
   final bool horizontal;
   final double rowHeight;
-  final int count;
+  final (int, int) counts;
+  final List<(int, int)> slots;
   final rails = <Path>[];
   final tracks = <PathMetric>[];
   Path? trunk;
 
-  bool matches(Size size, bool horizontal, double rowHeight, int count) =>
+  bool matches(
+    Size size,
+    bool horizontal,
+    double rowHeight,
+    (int, int) counts,
+    List<(int, int)> slots,
+  ) =>
       this.size == size &&
       this.horizontal == horizontal &&
       this.rowHeight == rowHeight &&
-      this.count == count;
+      this.counts == counts &&
+      listEquals(this.slots, slots);
 }
 
 class _RouteRail extends CustomPainter {
@@ -192,7 +218,8 @@ class _RouteRail extends CustomPainter {
         ..color = colors.onPrimaryContainer.withValues(alpha: .32);
       canvas.drawPath(trunk, ink);
     }
-    for (var i = lanes.length - 1; i >= 0; i--) {
+    final providers = <int>{};
+    for (var i = 0; i < lanes.length; i++) {
       final lane = lanes[i];
       final rail = geometry.rails[i];
       ink
@@ -206,6 +233,7 @@ class _RouteRail extends CustomPainter {
           colors.outlineVariant,
         );
       canvas.drawPath(rail, ink);
+      if (!providers.add(geometry.slots[i].$2)) continue;
       final track = geometry.tracks[i];
       final end = track.getTangentForOffset(track.length)!.position;
       canvas.drawCircle(
@@ -233,6 +261,7 @@ class _RouteCrabs extends CustomPainter {
   final ColorScheme colors;
   final _RoutePlayback playback;
   final _ink = Paint()..strokeCap = StrokeCap.round;
+  final _wake = Path();
 
   static final _shell = RRect.fromRectAndRadius(
     const Rect.fromLTRB(-7.5, -4.5, 7.5, 5),
@@ -258,7 +287,7 @@ class _RouteCrabs extends CustomPainter {
       final track = geometry.tracks[i];
       final progress = flight.position(now);
       final distance =
-          Curves.easeInOutSine.transform(progress) * (track.length - 6);
+          Curves.easeInOutCubic.transform(progress) * (track.length - 6);
       final position = track.getTangentForOffset(distance)!;
       final color = Color.lerp(
         colors.primary,
@@ -272,23 +301,28 @@ class _RouteCrabs extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2
           ..color = color.withValues(alpha: .7 * remaining);
-        canvas.drawCircle(
-          end,
-          4 + 13 * WorkspaceMotion.spatial.transform(arrival),
-          _ink,
-        );
+        final expansion = WorkspaceMotion.spatial.transform(arrival);
+        canvas.drawCircle(end, 4 + 14 * expansion, _ink);
+        _ink.color = color.withValues(alpha: .26 * remaining);
+        canvas.drawCircle(end, 4 + 22 * expansion, _ink);
         _ink.style = PaintingStyle.fill;
       } else if (progress < 1) {
-        for (var dot = 2; dot > 0; dot--) {
-          final tail = distance - dot * 12;
-          if (tail <= 0) continue;
-          final point = track.getTangentForOffset(tail)!.position;
-          canvas.drawCircle(
-            point,
-            3.0 - dot * .65,
-            _ink..color = color.withValues(alpha: .48 / dot),
-          );
+        final wake = math.min(distance, 38 * math.sin(math.pi * progress));
+        _wake
+          ..reset()
+          ..moveTo(position.position.dx, position.position.dy);
+        for (var step = 1; step <= 4; step++) {
+          final point = track
+              .getTangentForOffset(distance - wake * step / 4)!
+              .position;
+          _wake.lineTo(point.dx, point.dy);
         }
+        _ink
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5
+          ..color = color.withValues(alpha: .24 * math.sin(math.pi * progress));
+        canvas.drawPath(_wake, _ink);
+        _ink.style = PaintingStyle.fill;
       }
       final swing =
           math.sin(progress * math.pi * 12) * (1 - progress * progress);

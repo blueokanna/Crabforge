@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
-use crabforge_core::agents::{omp_catalog, omp_profiles, pi_model};
+use crabforge_core::agents::{DesktopClient, omp_catalog, omp_profiles, pi_model};
 use crabforge_core::config;
 use crabforge_core::gateway::{NativeProtocols, native_protocols};
 use nextjson::{Map, Value, json};
@@ -57,9 +57,10 @@ impl Agent {
     }
     fn command(self, binary: &str) -> Result<Command> {
         let package = match self {
-            Self::Codex => "@openai/codex",
+            Self::Codex => return DesktopClient::Codex.command(),
             Self::Copilot => "@github/copilot",
-            Self::Claude => "@anthropic-ai/claude-code",
+            Self::Claude => return DesktopClient::Claude.command(),
+            Self::Antigravity => return DesktopClient::Antigravity.command(),
             Self::Deveco => "@deveco/deveco-code",
             Self::Mimocode => "@mimo-ai/cli",
             Self::Kimi => "@moonshot-ai/kimi-code",
@@ -68,12 +69,7 @@ impl Agent {
             Self::Omo => "omo-ai",
             Self::Omp => return omp_profiles::installed(),
             Self::Opencode => "@opencode/cli",
-            Self::Antigravity
-            | Self::Goose
-            | Self::Vibe
-            | Self::Crush
-            | Self::Nanobot
-            | Self::Prime => "",
+            Self::Goose | Self::Vibe | Self::Crush | Self::Nanobot | Self::Prime => "",
             Self::Qwen => "@qwen-code/qwen-code",
         };
         crabforge_core::agents::installed_command(binary, package, "node")
@@ -157,6 +153,7 @@ impl Agent {
         let mut command = self.command(binary)?;
         let mut args = args.into_iter();
         let mut session_guard = None;
+        let claude_settings;
         let nanobot_config;
         let opencode_config;
         let mut codex_catalog;
@@ -305,7 +302,46 @@ impl Agent {
                 command
                     .env("ANTHROPIC_BASE_URL", root)
                     .env("ANTHROPIC_AUTH_TOKEN", key)
-                    .env_remove("ANTHROPIC_API_KEY");
+                    .env("ANTHROPIC_DEFAULT_MODEL", model)
+                    .env("ANTHROPIC_CUSTOM_MODEL_OPTION", model)
+                    .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME")
+                    .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION")
+                    .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES")
+                    .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1")
+                    .env_remove("ANTHROPIC_API_KEY")
+                    .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+                for flag in [
+                    "CLAUDE_CODE_USE_BEDROCK",
+                    "CLAUDE_CODE_USE_FOUNDRY",
+                    "CLAUDE_CODE_USE_MANTLE",
+                    "CLAUDE_CODE_USE_VERTEX",
+                ] {
+                    command.env_remove(flag);
+                }
+                let custom_settings =
+                    args.as_slice()
+                        .iter()
+                        .take_while(|arg| *arg != "--")
+                        .any(|arg| {
+                            arg == "--settings" || arg.to_string_lossy().starts_with("--settings=")
+                        });
+                if !custom_settings {
+                    // Discovery filters out IDs that don't contain Claude or Anthropic.
+                    // Use the full gateway catalog so translated providers appear as well.
+                    let options = ids
+                        .iter()
+                        .map(|id| json!({"model":id,"label":id}))
+                        .collect::<Vec<_>>();
+                    let settings = json!({
+                        "modelPicker": {"options":options,"replaceBuiltInOptions":true}
+                    });
+                    // A file keeps Windows command lines short, even with large model catalogs.
+                    claude_settings = tempfile::Builder::new().suffix(".json").tempfile()?;
+                    claude_settings
+                        .as_file()
+                        .write_all(&nextjson::to_vec(&settings).map_err(anyhow::Error::msg)?)?;
+                    command.arg("--settings").arg(claude_settings.path());
+                }
             }
             Self::Pi | Self::Mu | Self::Omo | Self::Prime => {
                 let profile_var = match self {
@@ -414,7 +450,7 @@ impl Agent {
         let status = command
             .args(args)
             .status()
-            .with_context(|| format!("start {binary} from PATH"))?;
+            .with_context(|| format!("start {binary}"))?;
         drop(session_guard);
         if let Some(server) = crush_server {
             server.finish()?;

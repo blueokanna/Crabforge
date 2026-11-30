@@ -1,15 +1,17 @@
 use crate::{
-    agents::NativeAgent, native_settings, project_instructions::replace, project_mcp::jsonc,
+    agents::{DesktopClient, NativeAgent},
+    native_settings,
+    project_instructions::replace,
+    project_mcp::jsonc,
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -475,20 +477,9 @@ pub(crate) fn run_plugin_command(
     args: &[&str],
     target: Option<&str>,
 ) -> Result<std::fs::File> {
-    let path = env::var_os("PATH").context("PATH is unavailable")?;
-    let names: &[&str] = if cfg!(windows) {
-        &["claude.exe", "claude.cmd"]
-    } else {
-        &["claude"]
-    };
-    let executable = env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
-        .context("Claude Code must be on PATH to manage marketplaces and installations")?;
+    let mut command = DesktopClient::Claude.command()?;
     let mut stdout = tempfile::tempfile()?;
     let stderr = tempfile::tempfile()?;
-    let mut command = Command::new(executable);
     if let Some(project) = project {
         command.current_dir(native_settings::conventional_path(project));
     }

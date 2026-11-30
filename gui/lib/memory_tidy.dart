@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'language.dart';
 import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
@@ -90,6 +91,7 @@ class _MemoryTidySettingsState extends State<MemoryTidySettings> {
                     : (value) => setState(() => enabled = value),
               ),
               DropdownButtonFormField<String>(
+                borderRadius: MaterialShape.large,
                 key: ValueKey(saved?['model']),
                 icon: const Icon(CrabforgeSymbols.arrowDropDown),
                 initialValue: model,

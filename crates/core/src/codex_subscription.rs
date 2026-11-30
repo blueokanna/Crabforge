@@ -1,6 +1,7 @@
 //! Managed ChatGPT authorization and thread execution over Codex App Server stdio.
 
 use crate::{
+    agents::DesktopClient,
     catalog::ModelCatalog,
     webchat::{Prefix, WebPrompt},
 };
@@ -44,8 +45,7 @@ impl Server {
         let home = std::path::absolute(root.join("codex-subscription"))?;
         let workspace = home.join("workspace");
         std::fs::create_dir_all(&workspace)?;
-        let codex = std::env::var_os("CRABFORGE_CODEX").unwrap_or_else(|| "codex".into());
-        let mut command = Command::new(codex);
+        let mut command = Command::from(DesktopClient::Codex.command()?);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = command

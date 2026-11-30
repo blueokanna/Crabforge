@@ -78,6 +78,13 @@ class AppLocalizationsFr extends AppLocalizations {
   String get clientNotDetected => 'CLI not detected';
 
   @override
+  String get clientInstallGuide => 'Installation guide';
+
+  @override
+  String get subscriptionCliMissing =>
+      'The official CLI was not found. Install it, then select Reload to connect your account.';
+
+  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1184,10 +1191,18 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get loginHelp =>
-      'Connectez-vous dans la nouvelle fenêtre Chrome, puis revenez ici pour la fermer.';
+      'Connectez-vous dans Chrome, puis vérifiez la connexion ici.';
 
   @override
-  String get closeLogin => 'Fermer la fenêtre de connexion';
+  String get closeLogin => 'Vérifier la connexion';
+
+  @override
+  String get webLoginVerified => 'Connexion web vérifiée';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return 'Connexion vérifiée. Échec de l’actualisation des modèles : $reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT subscription · Codex';

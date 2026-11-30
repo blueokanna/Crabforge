@@ -147,6 +147,10 @@ fn gemini_model(id: &str) -> nextjson::Value {
 }
 
 impl Gateway {
+    pub(crate) fn use_browsers(gateway: &mut Arc<Self>, browsers: Arc<crate::webchat::Browsers>) {
+        Arc::get_mut(gateway).expect("new gateway state").browsers = browsers;
+    }
+
     pub(crate) fn update_catalog(
         &self,
         update: impl FnOnce(&Config) -> Result<Option<Config>>,
@@ -1329,35 +1333,7 @@ async fn forward(
                 let session = caller
                     .session
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
-                let response = match conversation {
-                    Conversation::Web(site) => {
-                        async {
-                            let browser = gw
-                                .browsers
-                                .start_turn(&gw.root, site, &p.id, model, session, &prompt)
-                                .await?;
-                            prompt.answer(browser, permit.clone()).await
-                        }
-                        .await
-                    }
-                    Conversation::Subscription(AccountSubscription::Codex) => {
-                        let effort = prompt
-                            .reasoning_effort()
-                            .and_then(|requested| {
-                                effort::subscription(requested, candidate.effort, levels)
-                            })
-                            .map(str::to_owned);
-                        gw.subscriptions
-                            .answer(&gw.root, &p.id, model, session, prompt, effort.as_deref())
-                            .await
-                    }
-                    Conversation::Subscription(AccountSubscription::Antigravity) => {
-                        gw.antigravity
-                            .answer(&gw.root, &p.id, model, session, prompt)
-                            .await
-                    }
-                };
-                let response = match response {
+                let convert = async |response: Result<Response>| match response {
                     Ok(resp) if format != Format::Chat => translate::convert_reply(
                         resp,
                         Format::Chat,
@@ -1377,6 +1353,44 @@ async fn forward(
                     },
                     Err(e) => failure(StatusCode::BAD_GATEWAY, &format!("{e:#}")),
                 };
+                let response = match conversation {
+                    Conversation::Web(site) => {
+                        let browser = match gw
+                            .browsers
+                            .start_turn(&gw.root, site, &p.id, model, session, &prompt)
+                            .await
+                        {
+                            Ok(browser) => browser,
+                            Err(error) => {
+                                record(502);
+                                return convert(Err(error)).await;
+                            }
+                        };
+                        let response = prompt
+                            .answer(browser, permit.clone(), move |status| {
+                                attempt.record(status)
+                            })
+                            .await;
+                        return convert(response).await;
+                    }
+                    Conversation::Subscription(AccountSubscription::Codex) => {
+                        let effort = prompt
+                            .reasoning_effort()
+                            .and_then(|requested| {
+                                effort::subscription(requested, candidate.effort, levels)
+                            })
+                            .map(str::to_owned);
+                        gw.subscriptions
+                            .answer(&gw.root, &p.id, model, session, prompt, effort.as_deref())
+                            .await
+                    }
+                    Conversation::Subscription(AccountSubscription::Antigravity) => {
+                        gw.antigravity
+                            .answer(&gw.root, &p.id, model, session, prompt)
+                            .await
+                    }
+                };
+                let response = convert(response).await;
                 record(response.status().as_u16());
                 // The backend may already have submitted the turn when it failed.
                 return response;

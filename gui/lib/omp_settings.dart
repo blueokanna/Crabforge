@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
+import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
 import 'src/rust/api.dart' as api;
@@ -338,6 +339,7 @@ class _EditorState extends State<_Editor> {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: DropdownButtonFormField<String>(
+        borderRadius: MaterialShape.large,
         icon: const Icon(CrabforgeSymbols.arrowDropDown),
         key: ValueKey('omp-${widget.editor.name}-$key'),
         initialValue: selected,

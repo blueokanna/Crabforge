@@ -2,15 +2,15 @@ use std::io;
 use tokio::process::{Child, Command};
 
 #[cfg(unix)]
-pub(super) struct ProcessGroup(libc::pid_t);
+pub(crate) struct ProcessGroup(libc::pid_t);
 
 #[cfg(unix)]
 impl ProcessGroup {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let child = command.process_group(0).spawn()?;
         let pid = child
             .id()
-            .ok_or_else(|| io::Error::other("missing plugin process ID"))?;
+            .ok_or_else(|| io::Error::other("missing child process ID"))?;
         Ok((child, Self(pid as libc::pid_t)))
     }
 }
@@ -24,13 +24,13 @@ impl Drop for ProcessGroup {
 }
 
 #[cfg(windows)]
-pub(super) struct ProcessGroup {
+pub(crate) struct ProcessGroup {
     _job: std::os::windows::io::OwnedHandle,
 }
 
 #[cfg(windows)]
 impl ProcessGroup {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         use std::{mem::size_of_val, os::windows::io::FromRawHandle, ptr};
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -64,7 +64,7 @@ impl ProcessGroup {
         let mut child = command.spawn()?;
         let process = child
             .raw_handle()
-            .ok_or_else(|| io::Error::other("missing plugin process handle"))?;
+            .ok_or_else(|| io::Error::other("missing child process handle"))?;
         // SAFETY: Both handles are live and owned by group and child for this call.
         if unsafe { AssignProcessToJobObject(handle, process) } == 0 {
             let error = io::Error::last_os_error();
@@ -77,11 +77,11 @@ impl ProcessGroup {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) struct ProcessGroup;
+pub(crate) struct ProcessGroup;
 
 #[cfg(not(any(unix, windows)))]
 impl ProcessGroup {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         Ok((command.spawn()?, Self))
     }
 }

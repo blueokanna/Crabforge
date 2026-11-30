@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'material_symbols.dart';
+import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
 import 'memory.dart';
@@ -130,6 +131,7 @@ class _AgentSessionsState extends State<AgentSessions> {
                 children: [
                   Expanded(
                     child: DropdownButton<String>(
+                      borderRadius: MaterialShape.large,
                       icon: const Icon(CrabforgeSymbols.arrowDropDown),
                       value: agent,
                       isExpanded: true,
@@ -335,6 +337,7 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
               ),
               if (enabled) ...[
                 DropdownButtonFormField<String>(
+                  borderRadius: MaterialShape.large,
                   key: ValueKey<String?>(saved?['model'] as String?),
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   initialValue: model,
@@ -354,6 +357,7 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<int>(
+                  borderRadius: MaterialShape.large,
                   key: ValueKey<int?>(saved?['days'] as int?),
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   initialValue: days,
@@ -507,6 +511,7 @@ class _SessionMemoryPreviewState extends State<_SessionMemoryPreview> {
                     Text(strings.distillPreview),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
+                      borderRadius: MaterialShape.large,
                       icon: const Icon(CrabforgeSymbols.arrowDropDown),
                       initialValue: model,
                       isExpanded: true,

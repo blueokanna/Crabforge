@@ -29,6 +29,17 @@ enum WorkspaceFont {
 const systemAccentChannel = 'com.blue.crabforge/system-accent';
 const workspaceWideBreakpoint = 820.0;
 
+abstract final class MaterialShape {
+  static const none = BorderRadius.zero;
+  static const extraSmall = BorderRadius.all(Radius.circular(4));
+  static const small = BorderRadius.all(Radius.circular(8));
+  static const medium = BorderRadius.all(Radius.circular(12));
+  static const large = BorderRadius.all(Radius.circular(16));
+  static const largeIncreased = BorderRadius.all(Radius.circular(20));
+  static const extraLarge = BorderRadius.all(Radius.circular(28));
+  static const full = StadiumBorder();
+}
+
 Color? decodeSystemAccent(ByteData? bytes) {
   if (bytes == null || bytes.lengthInBytes != 4) return null;
   final argb = bytes.getUint32(0, Endian.little);
@@ -47,6 +58,26 @@ ThemeData workspaceTheme(
     dynamicSchemeVariant: DynamicSchemeVariant.expressive,
     contrastLevel: highContrast ? 1 : 0,
   );
+  const cardShape = RoundedRectangleBorder(borderRadius: MaterialShape.medium);
+  const menuShape = RoundedRectangleBorder(borderRadius: MaterialShape.large);
+  const menuItemShape = RoundedRectangleBorder(
+    borderRadius: MaterialShape.extraSmall,
+  );
+  const fieldBorder = OutlineInputBorder(
+    borderRadius: MaterialShape.extraSmall,
+  );
+  final buttonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
+    (states) => states.contains(WidgetState.pressed)
+        ? const RoundedRectangleBorder(borderRadius: MaterialShape.small)
+        : cardShape,
+  );
+  final roundButtonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
+    (states) => states.contains(WidgetState.pressed)
+        ? const RoundedRectangleBorder(borderRadius: MaterialShape.small)
+        : states.contains(WidgetState.selected)
+        ? cardShape
+        : MaterialShape.full,
+  );
   final theme = ThemeData(
     useMaterial3: true,
     colorScheme: colors,
@@ -61,47 +92,75 @@ ThemeData workspaceTheme(
       drawerButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.menu),
       endDrawerButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.menu),
     ),
-    cardTheme: const CardThemeData(margin: EdgeInsets.zero),
-    drawerTheme: const DrawerThemeData(shape: RoundedRectangleBorder()),
+    cardTheme: const CardThemeData(margin: EdgeInsets.zero, shape: cardShape),
+    listTileTheme: const ListTileThemeData(
+      shape: RoundedRectangleBorder(borderRadius: MaterialShape.large),
+    ),
+    drawerTheme: const DrawerThemeData(
+      shape: RoundedRectangleBorder(borderRadius: MaterialShape.none),
+    ),
     navigationDrawerTheme: NavigationDrawerThemeData(
       backgroundColor: colors.surfaceContainerLow,
       elevation: 0,
       tileHeight: 52,
       indicatorSize: const Size(double.infinity, 48),
+      indicatorShape: MaterialShape.full,
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: colors.surfaceContainerLow,
       elevation: 0,
+      indicatorShape: MaterialShape.full,
     ),
     searchBarTheme: SearchBarThemeData(
       elevation: const WidgetStatePropertyAll(0),
       backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerHigh),
       constraints: const BoxConstraints(minHeight: 48),
+      shape: const WidgetStatePropertyAll(MaterialShape.full),
     ),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
       fillColor: colors.surfaceContainerLowest,
-      border: const OutlineInputBorder(),
+      border: fieldBorder,
+    ),
+    dropdownMenuTheme: const DropdownMenuThemeData(
+      menuStyle: MenuStyle(shape: WidgetStatePropertyAll(menuShape)),
+    ),
+    menuTheme: const MenuThemeData(
+      style: MenuStyle(shape: WidgetStatePropertyAll(menuShape)),
+    ),
+    menuButtonTheme: MenuButtonThemeData(
+      style: ButtonStyle(
+        shape: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.selected) ? cardShape : menuItemShape,
+        ),
+      ),
+    ),
+    popupMenuTheme: const PopupMenuThemeData(shape: menuShape),
+    chipTheme: const ChipThemeData(
+      shape: RoundedRectangleBorder(borderRadius: MaterialShape.small),
+    ),
+    snackBarTheme: const SnackBarThemeData(shape: menuItemShape),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(
+      // Flutter still requires an explicit opt-in for the updated indicators.
+      // ignore: deprecated_member_use
+      year2023: false,
     ),
     tooltipTheme: const TooltipThemeData(
       waitDuration: Duration(milliseconds: 400),
       preferBelow: false,
     ),
   );
-  // These controls use the Expressive extra-small button corner tokens.
-  final buttonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
-    (states) => RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(
-        states.contains(WidgetState.pressed) ? 8 : 12,
-      ),
-    ),
-  );
+  final button = ButtonStyle(shape: buttonShape);
   return theme.copyWith(
-    filledButtonTheme: FilledButtonThemeData(
-      style: ButtonStyle(shape: buttonShape),
+    elevatedButtonTheme: ElevatedButtonThemeData(style: button),
+    filledButtonTheme: FilledButtonThemeData(style: button),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: button),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(shape: roundButtonShape),
     ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: ButtonStyle(shape: buttonShape),
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(shape: roundButtonShape),
     ),
     appBarTheme: theme.appBarTheme.copyWith(
       backgroundColor: colors.surfaceContainerLow,
@@ -111,6 +170,9 @@ ThemeData workspaceTheme(
       ),
     ),
     dialogTheme: theme.dialogTheme.copyWith(
+      shape: const RoundedRectangleBorder(
+        borderRadius: MaterialShape.extraLarge,
+      ),
       titleTextStyle: theme.textTheme.headlineSmall?.copyWith(
         fontWeight: FontWeight.w500,
       ),

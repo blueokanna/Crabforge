@@ -7,7 +7,6 @@ members = [
     "crates/runner",
     "crates/test-support",
     "crates/peer-address",
-    "tools/verify",
     "tools/windows-portable",
 ]
 resolver = "2"

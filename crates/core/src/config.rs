@@ -897,8 +897,7 @@ impl Config {
             crate::peer::listen_address(&self.peer_listen)?;
         }
         for id in &self.allowed_peers {
-            id.parse::<libp2p::PeerId>()
-                .context("invalid allowed peer ID")?;
+            crate::peer::allowed_peer_id(id)?;
         }
         Ok(())
     }

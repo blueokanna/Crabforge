@@ -238,6 +238,18 @@ abstract class AppLocalizations {
   /// **'CLI not detected'**
   String get clientNotDetected;
 
+  /// No description provided for @clientInstallGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Installation guide'**
+  String get clientInstallGuide;
+
+  /// No description provided for @subscriptionCliMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The official CLI was not found. Install it, then select Reload to connect your account.'**
+  String get subscriptionCliMissing;
+
   /// No description provided for @configureProvider.
   ///
   /// In en, this message translates to:
@@ -2174,6 +2186,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Verify sign-in'**
   String get closeLogin;
+
+  /// No description provided for @webLoginVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Web sign-in verified'**
+  String get webLoginVerified;
+
+  /// No description provided for @webLoginCatalogWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in verified. Model refresh failed: {reason}'**
+  String webLoginCatalogWarning(String reason);
 
   /// No description provided for @chatgptSubscription.
   ///

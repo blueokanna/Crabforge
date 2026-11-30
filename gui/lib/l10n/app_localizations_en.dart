@@ -78,6 +78,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientNotDetected => 'CLI not detected';
 
   @override
+  String get clientInstallGuide => 'Installation guide';
+
+  @override
+  String get subscriptionCliMissing =>
+      'The official CLI was not found. Install it, then select Reload to connect your account.';
+
+  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1174,6 +1181,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get closeLogin => 'Verify sign-in';
+
+  @override
+  String get webLoginVerified => 'Web sign-in verified';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return 'Sign-in verified. Model refresh failed: $reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT subscription · Codex';

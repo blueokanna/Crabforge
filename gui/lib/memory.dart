@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
+import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
 import 'memory_sync.dart';
@@ -108,6 +109,7 @@ class _MemoryLibraryState extends State<MemoryLibrary> {
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: DropdownButton<String>(
+                  borderRadius: MaterialShape.large,
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   value: status,
                   items: [
@@ -388,6 +390,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
             ],
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
+              borderRadius: MaterialShape.large,
               icon: const Icon(CrabforgeSymbols.arrowDropDown),
               initialValue: kind,
               decoration: InputDecoration(labelText: strings.memoryKindLabel),
@@ -402,6 +405,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
+              borderRadius: MaterialShape.large,
               icon: const Icon(CrabforgeSymbols.arrowDropDown),
               initialValue: status,
               decoration: InputDecoration(labelText: strings.memoryStateLabel),

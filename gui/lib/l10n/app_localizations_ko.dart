@@ -78,6 +78,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get clientNotDetected => 'CLI not detected';
 
   @override
+  String get clientInstallGuide => 'Installation guide';
+
+  @override
+  String get subscriptionCliMissing =>
+      'The official CLI was not found. Install it, then select Reload to connect your account.';
+
+  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1156,10 +1163,18 @@ class AppLocalizationsKo extends AppLocalizations {
   String get webLogin => '웹 로그인';
 
   @override
-  String get loginHelp => '새 Chrome 창에서 로그인한 뒤 여기로 돌아와 창을 닫으세요.';
+  String get loginHelp => 'Chrome에서 로그인한 뒤 여기에서 로그인을 확인하세요.';
 
   @override
-  String get closeLogin => '로그인 창 닫기';
+  String get closeLogin => '로그인 확인';
+
+  @override
+  String get webLoginVerified => '웹 로그인이 확인되었습니다';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return '로그인이 확인되었습니다. 모델 목록을 갱신하지 못했습니다: $reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT subscription · Codex';

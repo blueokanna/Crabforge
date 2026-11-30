@@ -47,6 +47,14 @@ pub fn listen_address(s: &str) -> Result<Multiaddr> {
     Ok(addr)
 }
 
+pub(crate) fn allowed_peer_id(value: &str) -> Result<PeerId> {
+    value
+        .strip_prefix("/p2p/")
+        .unwrap_or(value)
+        .parse()
+        .context("invalid allowed peer ID")
+}
+
 fn validate_listener(addr: &Multiaddr) -> Result<()> {
     let mut parts = addr.iter();
     ensure!(

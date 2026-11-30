@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'backend_error.dart';
 import 'integration_icon.dart';
 import 'language.dart';
 import 'material_symbols.dart';
@@ -70,19 +71,15 @@ const localClients = [
 
 typedef ClientLocation = ({String? executable, bool profile});
 
+const _nativeCliClients = {'codex', 'agy', 'claude'};
+
 Future<Map<String, ClientLocation>> detectLocalClients() async {
   final env = Platform.environment;
   final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
   final directories = {
     ...?env['PATH']?.split(Platform.isWindows ? ';' : ':'),
-    if (home != null) ...[
-      '$home/.local/bin',
-      '$home/.antigravity/bin',
-      '$home/.gemini/antigravity/bin',
-      '$home/.cargo/bin',
-    ],
+    if (home != null) ...['$home/.local/bin', '$home/.cargo/bin'],
     if (env['APPDATA'] case final appData?) '$appData/npm',
-    if (env['LOCALAPPDATA'] case final local?) '$local/agy/bin',
   };
   final harness = Platform.isWindows
       ? _findHarnessDesktop()
@@ -90,9 +87,12 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
   return Map.fromEntries(
     await Future.wait(
       localClients.map((client) async {
-        final executable =
-            await _findExecutable(client.id, directories) ??
-            (client.id == 'dsh' ? await harness : null);
+        final executable = _nativeCliClients.contains(client.id)
+            ? await api
+                  .desktopClientExecutable(client: client.id)
+                  .onError((error, stackTrace) => null)
+            : await _findExecutable(client.id, directories) ??
+                  (client.id == 'dsh' ? await harness : null);
         final profilePath =
             env[switch (client.id) {
               'codex' => 'CODEX_HOME',
@@ -201,7 +201,7 @@ class QuickClientSetup extends StatefulWidget {
 }
 
 class _QuickClientSetupState extends State<QuickClientSetup> {
-  late final locations = detectLocalClients();
+  late var locations = detectLocalClients();
   String? selectedModel;
 
   String _quote(String value) => Platform.isWindows
@@ -224,6 +224,9 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
         ? ''
         : ' --data-dir ${_quote(directoryOverride)}';
     final command = '$launcher$dataDir agent $client ${_quote(model)}';
+    if (_nativeCliClients.contains(client) || client == 'antigravity') {
+      return command;
+    }
     final directory = File(executable).parent.path;
     final onPath =
         Platform.environment['PATH']?.split(Platform.isWindows ? ';' : ':').any(
@@ -324,7 +327,31 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                 }),
                               ),
                               Wrap(
+                                spacing: 8,
                                 children: [
+                                  if (_nativeCliClients.contains(client.id) &&
+                                      found[client.id]?.executable == null)
+                                    TextButton(
+                                      onPressed: () async {
+                                        try {
+                                          await api.openClientInstallation(
+                                            client: client.id,
+                                          );
+                                        } catch (error) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      backendError(error),
+                                                    ),
+                                                  ),
+                                                );
+                                          }
+                                        }
+                                      },
+                                      child: Text(strings.clientInstallGuide),
+                                    ),
                                   if (widget.providers[client.preset]
                                       case final name? when widget.canAdd)
                                     TextButton.icon(
@@ -393,6 +420,10 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
         ),
       ),
       actions: [
+        TextButton(
+          onPressed: () => setState(() => locations = detectLocalClients()),
+          child: Text(strings.reload),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(MaterialLocalizations.of(context).closeButtonLabel),

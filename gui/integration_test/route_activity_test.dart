@@ -99,12 +99,15 @@ void main() {
     }
 
     await waitFor(find.text(strings.addProvider));
-    await tester.tap(
-      find.widgetWithText(NavigationDrawerDestination, strings.gateway),
-    );
-    await tester.pumpAndSettle();
-    final start = find.widgetWithText(FilledButton, strings.start);
-    await tester.tap(start);
+    Future<void> gatewayAction(String label) async {
+      await tester.tap(find.byKey(const ValueKey('gateway-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, label));
+      await tester.pumpAndSettle();
+    }
+
+    await gatewayAction(strings.start);
+    await gatewayAction(strings.gateway);
     await waitFor(find.text(strings.running));
     final status = jsonDecode(await native.status()) as Map<String, dynamic>;
     final token = await native.gatewayKey();
@@ -156,7 +159,7 @@ void main() {
     expect(inGraph('503 Service Unavailable'), findsOneWidget);
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('openai'), findsOneWidget);
-    expect(inGraph('Antigravity CLI'), findsNWidgets(2));
+    expect(inGraph('Antigravity CLI'), findsOneWidget);
     final antigravityIcons = find.descendant(
       of: graph,
       matching: find.byWidgetPredicate(
@@ -167,7 +170,7 @@ void main() {
                 'brands/antigravity-color.svg',
       ),
     );
-    expect(antigravityIcons, findsNWidgets(2));
+    expect(antigravityIcons, findsOneWidget);
 
     dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
       disableAnimations: true,
@@ -215,18 +218,26 @@ void main() {
     expect(response.statusCode, HttpStatus.ok);
     await response.drain<void>();
     await waitFor(inGraph('200 OK'));
-    expect(antigravityIcons, findsNWidgets(2));
+    expect(antigravityIcons, findsOneWidget);
 
-    final disconnected = HttpClient();
-    addTearDown(() => disconnected.close(force: true));
-    final cancelled = send(disconnected, 'google/review-model').then<void>(
-      (_) => fail('Cancelled client received a response'),
-      onError: (Object _) {},
-    );
-    await waitFor(inGraph(strings.routeAwaiting));
-    disconnected.close(force: true);
-    await cancelled;
-    await waitFor(inGraph(strings.routeCancelled));
+    for (var i = 0; i < 2; i++) {
+      final disconnected = HttpClient();
+      addTearDown(() => disconnected.close(force: true));
+      final cancelled = send(disconnected, 'google/review-model').then<void>(
+        (_) => fail('Cancelled client received a response'),
+        onError: (Object _) {},
+      );
+      await waitFor(inGraph(strings.routeAwaiting));
+      disconnected.close(force: true);
+      await cancelled;
+      await waitFor(inGraph(strings.routeCancelled));
+    }
+    expect(find.text(strings.recentAttempts(4)), findsOneWidget);
+    expect(inGraph('deepseek'), findsOneWidget);
+    expect(inGraph('google'), findsOneWidget);
+    expect(antigravityIcons, findsOneWidget);
+    await gatewayAction(strings.stop);
+    await waitFor(find.text(strings.stopped));
     expect(tester.takeException(), isNull);
   });
 }

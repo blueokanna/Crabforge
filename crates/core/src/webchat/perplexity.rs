@@ -11,15 +11,25 @@ struct ModelRow {
 // Locked plans appear as menuitem links to the upgrade flow. Only the radio
 // rows inside the menu controlled by the model button can select a model.
 const PICKER: &str = r#"
-    const [origin] = arguments;
+    const [origin, composer] = arguments;
     if (location.origin !== origin) return null;
     const visible = element => element.getClientRects().length > 0;
-    const buttons = [...document.querySelectorAll('main button[aria-haspopup=menu]')]
-        .filter(button => visible(button) && button.innerText.trim() &&
-            button.innerText.trim() === button.getAttribute('aria-label'));
-    if (buttons.length !== 1) return null;
-    const button = buttons[0];
-    const menu = document.getElementById(button.getAttribute('aria-controls'));
+    const input = [...document.querySelectorAll(composer)].find(visible);
+    const main = input?.closest('main');
+    if (!main) return null;
+    const menuFor = button => document.getElementById(button.getAttribute('aria-controls'));
+    const buttons = [...main.querySelectorAll('button[aria-haspopup=menu]')].filter(visible);
+    const identified = buttons.filter(button =>
+        menuFor(button)?.querySelector('[role=menuitemradio]') ||
+        [...button.querySelectorAll('svg use')].some(icon =>
+            (icon.getAttribute('href') ?? icon.getAttribute('xlink:href') ?? '')
+                .startsWith('#pplx-icon-custom-brand-')) ||
+        /^(?:Best$|最佳$|(?:select |choose |switch )?(?:ai )?model\b)/i.test(button.getAttribute('aria-label') ?? ''));
+    const matching = identified.length ? identified : buttons.filter(button =>
+        button.innerText.trim() && button.innerText.trim() === button.getAttribute('aria-label'));
+    if (matching.length !== 1) return null;
+    const button = matching[0];
+    const menu = menuFor(button);
     const rows = menu && [...menu.querySelectorAll('[role=menuitemradio]')]
         .filter(row => visible(row) && !row.matches('[aria-disabled=true], [data-disabled]'))
         .map(row => ({name: row.innerText.split('\n')[0].trim(),
@@ -43,7 +53,7 @@ impl Browser {
         self.command(
             Method::POST,
             "/execute/sync",
-            Some(json!({"script":PICKER,"args":[expected.origin().ascii_serialization()]})),
+            Some(json!({"script":PICKER,"args":[expected.origin().ascii_serialization(), self.site.composer()]})),
         )
         .await
     }
@@ -63,7 +73,7 @@ impl Browser {
     }
 
     async fn perplexity_rows(&self, expected: &Url) -> Result<BTreeMap<String, ModelRow>> {
-        let rows = timeout(Duration::from_secs(5), async {
+        let rows = timeout(Duration::from_secs(8), async {
             let mut opened = false;
             loop {
                 let state = self.perplexity_picker(expected).await?;
@@ -128,16 +138,24 @@ impl Browser {
     }
 
     pub async fn account_models(&self) -> Result<Vec<String>> {
-        self.verify_login().await?;
         ensure!(
             self.site == Site::Perplexity,
             "provider has no account model directory"
         );
+        self.verify_login().await?;
+        self.perplexity_models().await
+    }
+
+    async fn perplexity_models(&self) -> Result<Vec<String>> {
         Ok(self
             .perplexity_rows(&Url::parse(self.site.url())?)
             .await?
             .into_keys()
             .collect())
+    }
+
+    pub(super) async fn sync_perplexity_catalog(&self, root: &Path) -> Result<()> {
+        crate::catalog::sync_perplexity_models(root, self.perplexity_models().await?)
     }
 }
 

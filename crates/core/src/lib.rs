@@ -55,6 +55,7 @@ pub mod offline_agent;
 mod opencode;
 pub mod peer;
 pub mod plugin_bundles;
+mod process_group;
 pub mod project_instructions;
 pub mod project_mcp;
 pub mod redaction;

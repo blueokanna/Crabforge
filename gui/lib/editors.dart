@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'appearance.dart';
 import 'backend_error.dart';
 
 import 'package:flutter/material.dart';
@@ -446,7 +447,6 @@ class _ProviderEditorState extends State<ProviderEditor> {
                       labelText: context.strings.providerApiKey,
                       helperText: context.strings.providerApiKeyHelp,
                       helperMaxLines: 2,
-                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ),
@@ -510,7 +510,6 @@ class _ProviderEditorState extends State<ProviderEditor> {
                     decoration: InputDecoration(
                       labelText: context.strings.resourceRoot,
                       hintText: resource!['hint'],
-                      border: const OutlineInputBorder(),
                     ),
                     onChanged: (raw) {
                       final base = raw.trim().replaceFirst(RegExp(r'/+$'), '');
@@ -767,11 +766,7 @@ Widget field(
     minLines: lines,
     maxLines: lines == 1 ? 1 : 6,
     enabled: enabled,
-    decoration: InputDecoration(
-      labelText: label,
-      hintText: hint,
-      border: const OutlineInputBorder(),
-    ),
+    decoration: InputDecoration(labelText: label, hintText: hint),
     validator: (s) => required && (s == null || s.trim().isEmpty)
         ? context.strings.requiredField
         : null,
@@ -948,7 +943,6 @@ class _GroupEditorState extends State<GroupEditor> {
                     labelText: context.strings.memberPatterns,
                     hintText: 'free:workbuddy/*',
                     errorText: patternError,
-                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -960,6 +954,7 @@ class _GroupEditorState extends State<GroupEditor> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<GroupStrategy>(
+                borderRadius: MaterialShape.large,
                 icon: const Icon(CrabforgeSymbols.arrowDropDown),
                 decoration: InputDecoration(
                   labelText: context.strings.routingStrategy,
@@ -1002,7 +997,6 @@ class _GroupEditorState extends State<GroupEditor> {
                   enableSuggestions: false,
                   decoration: InputDecoration(
                     labelText: context.strings.groupRoutingRules,
-                    border: const OutlineInputBorder(),
                   ),
                   validator: (value) => readRoutingRules(value) == null
                       ? context.strings.invalidGroupRoutingRules
@@ -1238,7 +1232,6 @@ class _SecondsField extends StatelessWidget {
         labelText: label,
         helperText: hint,
         helperMaxLines: 3,
-        border: const OutlineInputBorder(),
       ),
       validator: (text) {
         final value = int.tryParse(text?.trim() ?? '', radix: 10);

@@ -13,11 +13,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<void> webLogin({required String site}) =>
     RustLib.instance.api.crateApiWebLogin(site: site);
 
-Future<void> finishWebLogin({required bool verify}) =>
+Future<String?> finishWebLogin({required bool verify}) =>
     RustLib.instance.api.crateApiFinishWebLogin(verify: verify);
 
 Future<String> connectChatgpt({required bool deviceCode}) =>
     RustLib.instance.api.crateApiConnectChatgpt(deviceCode: deviceCode);
+
+Future<String?> desktopClientExecutable({required String client}) =>
+    RustLib.instance.api.crateApiDesktopClientExecutable(client: client);
+
+Future<void> openClientInstallation({required String client}) =>
+    RustLib.instance.api.crateApiOpenClientInstallation(client: client);
 
 Future<String> pollChatgptLogin() =>
     RustLib.instance.api.crateApiPollChatgptLogin();

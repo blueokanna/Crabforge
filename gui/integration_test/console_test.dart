@@ -45,6 +45,16 @@ void main() {
       );
     }
 
+    Future<void> revealProviderHeader() async {
+      final scrollable = find.descendant(
+        of: find.byKey(const PageStorageKey(0)),
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(scrollable).position;
+      position.jumpTo(position.minScrollExtent);
+      await tester.pumpAndSettle();
+    }
+
     if (Platform.environment['CRABFORGE_RESTART_CHECK'] == '1') {
       app.main();
       await waitFor(find.text('renamed-local'));
@@ -186,7 +196,17 @@ void main() {
     }
 
     Future<void> openPage(String label) async {
-      await tester.tap(find.widgetWithText(NavigationDrawerDestination, label));
+      final destination = find.widgetWithText(
+        NavigationDrawerDestination,
+        label,
+      );
+      if (destination.evaluate().isEmpty) {
+        await tester.tap(find.byKey(const ValueKey('gateway-menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(MenuItemButton, label));
+      } else {
+        await tester.tap(destination);
+      }
       await tester.pumpAndSettle();
     }
 
@@ -220,6 +240,7 @@ void main() {
       await tester.ensureVisible(item);
       await tester.tap(item);
       await tester.pumpAndSettle();
+      await revealProviderHeader();
       final strings = lookupAppLocalizations(Locale(code));
       await waitFor(find.text(strings.addProvider));
       expect(await native.uiLanguage(), code);
@@ -811,7 +832,7 @@ void main() {
     await waitFor(find.text('renamed-local'));
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     addTearDown(dispatcher.clearPlatformBrightnessTestValue);
-    await tester.ensureVisible(find.byTooltip(zh.gridView));
+    await revealProviderHeader();
     await tester.tap(find.byTooltip(zh.gridView));
     await waitFor(find.byType(SliverGrid));
     expect(

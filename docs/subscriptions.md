@@ -31,6 +31,8 @@ Kimi Code CLI’s own `/login` uses device authorization. Its standalone executa
 
 Open **Web sign-in** on the provider card, complete sign-in in its Chrome window, and select **Verify sign-in** in Crabforge. If you already closed Chrome, verification reopens the same profile. If Chrome reports a TLS error, open the site in your regular Chrome and check the network, proxy, system clock or trusted certificates as indicated. HTTP `429` means the site asked the client to wait. Retry after the limit clears.
 
+Perplexity sign-in and model discovery have separate outcomes. If sign-in succeeds and the model menu cannot be read, use **Read models** on the provider card to retry discovery with the saved session. Crabforge closes the conversation tab after a failed or cancelled turn. The next request can start a fresh conversation with the history supplied by the client, without resubmitting the failed turn on its own.
+
 For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher disables vendor-hosted search and namespaced tools when the selected route needs protocol translation.
 
 | Product | Account access and Crabforge setup |
@@ -109,6 +111,8 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 ### 验证网页登录
 
 在供应商卡片点击「网页登录」，在 Chrome 窗口完成登录，再回到 Crabforge 点击「验证登录」。如果已经关闭 Chrome 窗口，验证时会用同一配置重新打开。遇到 TLS 错误时，可用平时使用的 Chrome 打开同一站点，按提示检查网络、代理、系统时钟或受信任证书。收到 HTTP `429` 时，等站点限流解除后再试。
+
+Perplexity 单独报告登录验证和模型读取的结果。登录成功但模型菜单读取失败时，可从供应商卡片点击「读取模型」，用现有登录会话重试。请求失败或取消后，Crabforge 会关闭对应的对话标签页。下一次请求可用客户端提供的历史重建对话，失败的请求由客户端决定是否重试。
 
 运行智能体时，在「模型」页复制完整 ID，再到「快速客户端设置」选择客户端。OpenCode 等 Chat Completions 客户端使用 `/agent/<客户端>/v1`，Codex 使用 Responses，Claude Code 使用 Messages。工具由客户端执行。网页供应商支持文本和客户端函数工具，所选网页模型需要遵循工具调用指令。所选路由需要协议转换时，Codex 启动器会关闭供应商托管的搜索与命名空间工具。
 

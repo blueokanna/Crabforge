@@ -240,6 +240,8 @@ class Console extends StatefulWidget {
 
 class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   int page = 0;
+  int primaryPage = 0;
+  static const primaryPages = [0, 1, 2, 4];
   String? snapshot, error;
   JsonMap settings = {}, status = {};
   List<RouteAttempt> routeAttempts = const [];
@@ -595,6 +597,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (index == page) return;
     setState(() {
       page = index;
+      if (primaryPages.contains(index)) primaryPage = index;
       routeArrivals = const {};
     });
     schedule();
@@ -740,13 +743,24 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   });
 
   Future<void> closeWebSignIn(bool verify) => act(() async {
-    if (webSignInOpen) await api.finishWebLogin(verify: verify);
-    if (verify) await reloadConfiguration();
+    final warning = webSignInOpen
+        ? await api.finishWebLogin(verify: verify)
+        : null;
     if (mounted) {
       setState(() {
         webSignInOpen = false;
         webSignInSite = null;
       });
+    }
+    if (!verify) return;
+    await reloadConfiguration();
+    if (mounted) {
+      final strings = context.strings;
+      notice(
+        warning == null
+            ? strings.webLoginVerified
+            : strings.webLoginCatalogWarning(warning),
+      );
     }
   });
 
@@ -976,6 +990,46 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (data != null && mounted) await save({...settings, ...data});
   }
 
+  Future<void> toggleGateway() => act(() async {
+    await api.setRunning(on_: !running);
+    final value = await api.status();
+    if (mounted) setState(() => applyStatus(value));
+  });
+
+  Widget gatewayMenu(bool compact) {
+    final strings = context.strings;
+    return MenuAnchor(
+      menuChildren: [
+        MenuItemButton(
+          onPressed: busy ? null : toggleGateway,
+          leadingIcon: Icon(
+            running ? CrabforgeSymbols.stop : CrabforgeSymbols.playArrow,
+          ),
+          child: Text(running ? strings.stop : strings.start),
+        ),
+        MenuItemButton(
+          onPressed: () => navigate(3),
+          leadingIcon: const Icon(CrabforgeSymbols.dns),
+          child: Text(strings.gateway),
+        ),
+        MenuItemButton(
+          onPressed: () => navigate(5),
+          leadingIcon: const Icon(CrabforgeSymbols.devices),
+          child: Text(strings.clients),
+        ),
+      ],
+      builder: (context, controller, _) => WorkspaceStatus(
+        key: const ValueKey('gateway-menu'),
+        running: running,
+        label: running ? strings.running : strings.stopped,
+        tooltip: strings.gateway,
+        compact: compact,
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -1004,8 +1058,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             slivers: [
               SliverPadding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: wide ? 38 : 18,
-                  vertical: 28,
+                  horizontal: wide ? 36 : 16,
+                  vertical: wide ? 30 : 22,
                 ),
                 sliver: SliverMainAxisGroup(
                   slivers: [
@@ -1122,9 +1176,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           style: TextButton.styleFrom(
             foregroundColor: colors.onSurface,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
           ),
           onPressed: () => showAboutDialog(
             context: context,
@@ -1141,17 +1192,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           child: const WorkspaceBrand(),
         ),
         actions: [
-          if (ready &&
-              MediaQuery.sizeOf(context).width >= 560 &&
-              MediaQuery.textScalerOf(context).scale(16) < 22 &&
-              page != 3)
-            WorkspaceStatus(
-              running: running,
-              label: running
-                  ? context.strings.running
-                  : context.strings.stopped,
-              onPressed: () => navigate(3),
-            ),
           languageMenu,
           PopupMenuButton<WorkspaceFont>(
             key: const ValueKey('font-picker'),
@@ -1184,20 +1224,27 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               onPressed: busy ? null : load,
               icon: const Icon(CrabforgeSymbols.refresh),
             ),
-          const SizedBox(width: 12),
+          if (ready) ...[
+            const SizedBox(width: 4),
+            gatewayMenu(
+              MediaQuery.sizeOf(context).width < 640 ||
+                  MediaQuery.textScalerOf(context).scale(16) >= 22,
+            ),
+          ],
+          SizedBox(width: wide ? 16 : 8),
         ],
       ),
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
-              selectedIndex: page,
-              onDestinationSelected: navigate,
+              selectedIndex: primaryPages.indexOf(primaryPage),
+              onDestinationSelected: (index) => navigate(primaryPages[index]),
               destinations: [
-                for (final p in pages)
+                for (final index in primaryPages)
                   NavigationDestination(
-                    icon: Icon(p.$2),
-                    selectedIcon: Icon(p.$2, fill: 1),
-                    label: p.$1,
+                    icon: Icon(pages[index].$2),
+                    selectedIcon: Icon(pages[index].$2, fill: 1),
+                    label: pages[index].$1,
                   ),
               ],
             ),
@@ -1212,18 +1259,21 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 SizedBox(
                   width: 224,
                   child: NavigationDrawer(
-                    selectedIndex: page,
-                    onDestinationSelected: navigate,
+                    selectedIndex: primaryPages.contains(page)
+                        ? primaryPages.indexOf(page)
+                        : null,
+                    onDestinationSelected: (index) =>
+                        navigate(primaryPages[index]),
                     children: [
                       const SizedBox(height: 16),
-                      for (final p in pages)
+                      for (final index in primaryPages)
                         NavigationDrawerDestination(
-                          icon: Icon(p.$2),
-                          selectedIcon: Icon(p.$2, fill: 1),
+                          icon: Icon(pages[index].$2),
+                          selectedIcon: Icon(pages[index].$2, fill: 1),
                           label: SizedBox(
                             width: 136,
                             child: Text(
-                              p.$1,
+                              pages[index].$1,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -1236,8 +1286,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 child: Material(
                   color: colors.surface,
                   borderRadius: wide
-                      ? BorderRadius.circular(28)
-                      : BorderRadius.zero,
+                      ? MaterialShape.extraLarge
+                      : MaterialShape.none,
                   clipBehavior: Clip.antiAlias,
                   child: Center(
                     child: ConstrainedBox(
@@ -1356,15 +1406,24 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (webSignInSite case final String site)
       SliverToBoxAdapter(
         child: Card.outlined(
+          margin: const EdgeInsets.only(bottom: 16),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(context.strings.webSite(site)),
-                if (webSignInOpen) Text(context.strings.loginHelp),
+                Text(
+                  context.strings.webSite(site),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (webSignInOpen) ...[
+                  const SizedBox(height: 8),
+                  Text(context.strings.loginHelp),
+                ],
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton.tonal(
                       onPressed: busy
@@ -1613,6 +1672,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 Text(note),
               if (groupPicks.containsKey(e.key))
                 DropdownButton<String>(
+                  borderRadius: MaterialShape.large,
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   isExpanded: true,
                   hint: Text(context.strings.selectMember),
@@ -1842,12 +1902,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final selected = visible
         .where((attempt) => attempt.id == selectedAttempt)
         .firstOrNull;
-    final map = [
-      ?selected,
-      ...visible
-          .where((attempt) => attempt.id != selectedAttempt)
-          .take(selected == null ? 4 : 3),
-    ];
+    final paths = <(String?, String), RouteAttempt>{};
+    for (final attempt in [?selected, ...visible]) {
+      final path = (attempt.agent, attempt.provider);
+      paths.putIfAbsent(path, () => attempt);
+      if (paths.length == 4) break;
+    }
     void select(int id) =>
         setState(() => selectedAttempt = selectedAttempt == id ? null : id);
     return [
@@ -1874,7 +1934,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ],
               onChanged: (_) => setState(() {}),
             ),
-            if (map.isEmpty)
+            if (paths.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: note(
@@ -1885,7 +1945,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             else ...[
               const SizedBox(height: 18),
               RouteActivity(
-                attempts: map,
+                attempts: paths.values.toList(growable: false),
                 arrivals: routeArrivals,
                 clients: Map.fromEntries(
                   agents.map((agent) => MapEntry(agent.$1, agent.$2)),
@@ -1942,8 +2002,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         children: [
           Card.filled(
             color: colors.primaryContainer,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(28),
+            shape: const RoundedRectangleBorder(
+              borderRadius: MaterialShape.extraLarge,
             ),
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -1991,13 +2051,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () => act(() async {
-                                await api.setRunning(on_: !running);
-                                final s = await api.status();
-                                if (mounted) setState(() => applyStatus(s));
-                              }),
+                        onPressed: busy ? null : toggleGateway,
                         icon: Icon(
                           running
                               ? CrabforgeSymbols.stop
@@ -2049,11 +2103,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             grid: grid,
             leading: const Icon(CrabforgeSymbols.vpnKey),
             title: collectionTitle(context.strings.localPeer),
-            detail: SelectableText(peerId),
+            detail: SelectableText('/p2p/$peerId'),
             actions: [
               IconButton(
                 tooltip: context.strings.copyPeer,
-                onPressed: () => copy(peerId, context.strings.peerCopied),
+                onPressed: () =>
+                    copy('/p2p/$peerId', context.strings.peerCopied),
                 icon: const Icon(CrabforgeSymbols.contentCopy),
               ),
             ],
@@ -2345,8 +2400,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             color: selected
                 ? colors.secondaryContainer
                 : colors.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
+            shape: const RoundedRectangleBorder(
+              borderRadius: MaterialShape.large,
             ),
             clipBehavior: Clip.antiAlias,
             child: ListTile(

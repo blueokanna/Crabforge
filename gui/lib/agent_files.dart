@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
+import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
 import 'project_picker.dart';
@@ -1119,6 +1120,7 @@ class _EntryEditorState extends State<_EntryEditor> {
                 if (subagents) ...[
                   field(_model, 'Codex · ${strings.roleModelId}'),
                   DropdownButtonFormField<String>(
+                    borderRadius: MaterialShape.large,
                     icon: const Icon(CrabforgeSymbols.arrowDropDown),
                     initialValue: _effort ?? '',
                     isExpanded: true,

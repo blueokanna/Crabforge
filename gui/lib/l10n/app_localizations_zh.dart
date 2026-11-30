@@ -73,6 +73,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientNotDetected => '未检测到 CLI';
 
   @override
+  String get clientInstallGuide => '安装指南';
+
+  @override
+  String get subscriptionCliMissing => '未找到官方 CLI。安装后重新检测即可连接账号。';
+
+  @override
   String configureProvider(String name) {
     return '配置 $name';
   }
@@ -1141,6 +1147,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get closeLogin => '验证登录';
+
+  @override
+  String get webLoginVerified => '已验证网页登录';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return '登录已验证，模型刷新失败：$reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT 订阅 · Codex';

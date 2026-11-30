@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'material_symbols.dart';
 import 'workspace_motion.dart';
 
@@ -37,7 +38,7 @@ class WorkspaceBrand extends StatelessWidget {
         DecoratedBox(
           decoration: BoxDecoration(
             color: colors.primaryContainer,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: MaterialShape.medium,
           ),
           child: SizedBox.square(
             dimension: 36,
@@ -246,29 +247,50 @@ class WorkspaceStatus extends StatelessWidget {
     super.key,
     required this.running,
     required this.label,
+    required this.tooltip,
+    required this.compact,
     required this.onPressed,
   });
 
   final bool running;
   final String label;
+  final String tooltip;
+  final bool compact;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return TextButton.icon(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        backgroundColor: running
-            ? colors.tertiaryContainer
-            : colors.surfaceContainerHigh,
-        foregroundColor: running
-            ? colors.onTertiaryContainer
-            : colors.onSurfaceVariant,
+    final background = running
+        ? colors.tertiaryContainer
+        : colors.surfaceContainerHigh;
+    final foreground = running
+        ? colors.onTertiaryContainer
+        : colors.onSurfaceVariant;
+    final icon = Icon(CrabforgeSymbols.dns, fill: running ? 1 : 0);
+    if (compact) {
+      return IconButton.filledTonal(
+        tooltip: '$tooltip · $label',
+        style: IconButton.styleFrom(
+          backgroundColor: background,
+          foregroundColor: foreground,
+        ),
+        onPressed: onPressed,
+        icon: icon,
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      child: TextButton.icon(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          backgroundColor: background,
+          foregroundColor: foreground,
+        ),
+        icon: icon,
+        label: Text(label),
       ),
-      icon: Icon(CrabforgeSymbols.circle, fill: running ? 1 : 0, size: 12),
-      label: Text(label),
     );
   }
 }

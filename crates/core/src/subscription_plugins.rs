@@ -1,7 +1,6 @@
 //! Account-backed providers implemented by locally registered executables.
 
-mod process;
-
+use crate::process_group::ProcessGroup;
 use crate::{catalog::ModelCatalog, config, webchat::WebPrompt};
 use anyhow::{Context, Result, ensure};
 use axum_core::{body::Body, response::Response};
@@ -9,7 +8,6 @@ use bytes::Bytes;
 use futures_util::future::join_all;
 use http::{StatusCode, header};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
-use process::ProcessGroup;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,

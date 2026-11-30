@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'language.dart';
 import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
@@ -147,6 +148,7 @@ class _LocalAgentState extends State<LocalAgent> {
     return ListView(
       children: [
         DropdownButtonFormField<String>(
+          borderRadius: MaterialShape.large,
           initialValue: _model,
           isExpanded: true,
           icon: const Icon(CrabforgeSymbols.arrowDropDown),

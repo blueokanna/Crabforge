@@ -78,6 +78,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get clientNotDetected => 'CLI not detected';
 
   @override
+  String get clientInstallGuide => 'Installation guide';
+
+  @override
+  String get subscriptionCliMissing =>
+      'The official CLI was not found. Install it, then select Reload to connect your account.';
+
+  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1173,11 +1180,18 @@ class AppLocalizationsHi extends AppLocalizations {
   String get webLogin => 'वेब साइन-इन';
 
   @override
-  String get loginHelp =>
-      'नई Chrome विंडो में साइन इन करें, फिर उसे बंद करने के लिए यहाँ लौटें।';
+  String get loginHelp => 'Chrome में साइन इन करें, फिर यहाँ उसकी पुष्टि करें।';
 
   @override
-  String get closeLogin => 'साइन-इन विंडो बंद करें';
+  String get closeLogin => 'साइन-इन की पुष्टि करें';
+
+  @override
+  String get webLoginVerified => 'वेब साइन-इन की पुष्टि हुई';
+
+  @override
+  String webLoginCatalogWarning(String reason) {
+    return 'साइन-इन की पुष्टि हुई। मॉडल सूची अपडेट नहीं हो सकी: $reason';
+  }
 
   @override
   String get chatgptSubscription => 'ChatGPT subscription · Codex';

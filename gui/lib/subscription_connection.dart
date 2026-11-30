@@ -33,8 +33,30 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
   bool browser = false;
   bool? connected;
   String? url, code, error;
+  bool? cliAvailable;
 
   bool get waiting => browser || code != null;
+  String get client => widget.antigravity ? 'agy' : 'codex';
+
+  @override
+  void initState() {
+    super.initState();
+    checkCli();
+  }
+
+  Future<void> checkCli() async {
+    try {
+      final executable = await api.desktopClientExecutable(client: client);
+      if (mounted) setState(() => cliAvailable = executable != null);
+    } catch (failure) {
+      if (mounted) {
+        setState(() {
+          cliAvailable = false;
+          error = backendError(failure);
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -105,6 +127,8 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
     if (mounted && browser) await api.openChatgptLogin();
   });
 
+  Future<void> retryDetection() => action(checkCli);
+
   Future<void> action(Future<void> Function() run) async {
     if (busy) return;
     revision++;
@@ -161,6 +185,10 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                   ? strings.antigravitySubscriptionHelp
                   : strings.chatgptSubscriptionHelp,
             ),
+            if (cliAvailable == false && error == null && !waiting) ...[
+              const SizedBox(height: 8),
+              Text(strings.subscriptionCliMissing),
+            ],
             if (browser) ...[
               const SizedBox(height: 12),
               Text(
@@ -200,27 +228,46 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                 message,
                 style: TextStyle(color: theme.colorScheme.error),
               ),
-            if (busy) const LinearProgressIndicator(),
+            if (busy || (cliAvailable == null && error == null))
+              const LinearProgressIndicator(),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
+              runSpacing: 4,
               children: [
                 if (!waiting) ...[
-                  FilledButton.tonal(
-                    onPressed: busy ? null : () => connect(deviceCode: false),
-                    child: Text(
-                      connected == true
-                          ? strings.readModels
-                          : widget.antigravity
-                          ? strings.antigravityConnect
-                          : strings.chatgptConnect,
+                  if (cliAvailable == false) ...[
+                    FilledButton.tonal(
+                      onPressed: busy
+                          ? null
+                          : () => action(
+                              () => api.openClientInstallation(client: client),
+                            ),
+                      child: Text(strings.clientInstallGuide),
                     ),
-                  ),
-                  if (!widget.antigravity && connected != true)
                     TextButton(
-                      onPressed: busy ? null : () => connect(deviceCode: true),
-                      child: Text(strings.chatgptUseDeviceCode),
+                      onPressed: busy ? null : retryDetection,
+                      child: Text(strings.reload),
                     ),
+                  ] else if (cliAvailable == true) ...[
+                    FilledButton.tonal(
+                      onPressed: busy ? null : () => connect(deviceCode: false),
+                      child: Text(
+                        connected == true
+                            ? strings.readModels
+                            : widget.antigravity
+                            ? strings.antigravityConnect
+                            : strings.chatgptConnect,
+                      ),
+                    ),
+                    if (!widget.antigravity && connected != true)
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => connect(deviceCode: true),
+                        child: Text(strings.chatgptUseDeviceCode),
+                      ),
+                  ],
                 ] else ...[
                   if (!widget.antigravity)
                     FilledButton.tonal(
@@ -243,7 +290,9 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                     child: Text(strings.cancel),
                   ),
                 ],
-                if (!waiting && (connected ?? widget.configured))
+                if (!waiting &&
+                    cliAvailable == true &&
+                    (connected ?? widget.configured))
                   TextButton(
                     onPressed: busy
                         ? null

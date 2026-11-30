@@ -1,3 +1,4 @@
+use crate::process_group::ProcessGroup;
 use anyhow::{Context, Result, bail, ensure};
 use courierust::{
     courierust_client::{Client, ClientConfig},
@@ -21,8 +22,8 @@ use url::Url;
 mod perplexity;
 mod sessions;
 mod tools;
-pub use sessions::Browsers;
 pub(crate) use sessions::Prefix;
+pub use sessions::{Browsers, Login};
 
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +155,11 @@ mod tests {
         let root = tempfile::tempdir()?;
         let browsers = Browsers::default();
         let site = Site::DeepSeek;
-        let browser = browsers.open_login(root.path(), site).await?;
+        let login_url = format!("{url}/login");
+        let mut login = browsers
+            .open_login_at(root.path(), site, &login_url)
+            .await?;
+        let browser = login.browser();
         assert!(
             browser
                 .navigate(&url)
@@ -163,7 +168,7 @@ mod tests {
                 .to_string()
                 .contains("HTTP 429")
         );
-        browser.navigate(&format!("{url}/login")).await?;
+        browser.navigate(&login_url).await?;
         assert!(
             browser
                 .composer(&Url::parse(&url)?)
@@ -190,10 +195,10 @@ mod tests {
         );
         browser.command(Method::DELETE, "/window", None).await?;
         assert!(!browser.window_open().await?);
-        let browser = browser.reopen(root.path()).await?;
-        assert!(browser.window_open().await?);
+        login.ensure_window(root.path()).await?;
+        assert!(login.browser().window_open().await?);
         assert!(Browser::start(root.path(), site, true).await.is_err());
-        browser.close().await;
+        login.close().await;
         Browser::start(root.path(), site, true).await?.close().await;
         page.abort();
         Ok(())
@@ -295,12 +300,14 @@ mod tests {
         };
         </script>"#;
         const PERPLEXITY: &str = r#"<!doctype html><main><div role="textbox" contenteditable="true" data-lexical-editor="true"></div>
-        <button aria-haspopup="menu" aria-label="Best" aria-controls="models" onclick="document.getElementById('models').hidden = false">Best</button>
+        <button aria-haspopup="menu" aria-label="Apps and more">Apps and more</button>
+        <button aria-haspopup="menu" aria-label="GPT-6.2 Sol" onclick="this.setAttribute('aria-controls','models'); document.getElementById('models').hidden = false"><svg width="16" height="16"><use href='#pplx-icon-custom-brand-openai'></use></svg></button>
+        </main>
         <div id="models" role="menu" hidden>
             <button role="menuitemradio" aria-checked="true">Best</button>
             <button role="menuitemradio" aria-checked="false">GPT-6.2 Sol</button>
             <a role="menuitem" href="/upgrade">GPT-6.2 Astra</a>
-        </div></main><script>
+        </div><script>
         const input = document.querySelector('[role=textbox]');
         input.onkeydown = e => {
             if (e.key !== 'Enter') return;
@@ -427,7 +434,7 @@ mod tests {
 
 // ChromeDriver listens locally and uses a site-specific profile.
 pub struct Browser {
-    driver: Option<(Child, File)>,
+    driver: Option<(Child, ProcessGroup, File)>,
     session: String,
     client: Client,
     site: Site,
@@ -547,13 +554,13 @@ impl Browser {
         let mut command = Command::new(executable);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        let mut driver = command
+        command
             .arg("--port=0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
+            .kill_on_drop(true);
+        let (mut driver, group) = ProcessGroup::spawn(&mut command)
             .context("start ChromeDriver (place it beside Crabforge, install it on PATH, or set CRABFORGE_CHROMEDRIVER)")?;
         let mut lines =
             BufReader::new(driver.stdout.take().context("missing driver output")?).lines();
@@ -596,7 +603,7 @@ impl Browser {
             .and_then(Value::as_str)
             .context("missing browser session id")?;
         let browser = Self {
-            driver: Some((driver, lock)),
+            driver: Some((driver, group, lock)),
             client,
             session: format!("{url}/{id}"),
             site,
@@ -640,14 +647,14 @@ impl Browser {
     }
 
     pub async fn reopen(mut self, root: &Path) -> Result<Self> {
-        let lock = close_driver(
+        let lock = tokio::spawn(close_driver(
             self.client.clone(),
             self.session.clone(),
             self.driver
                 .take()
                 .context("Chrome session already closed")?,
-        )
-        .await;
+        ))
+        .await?;
         let profile = root.join("web-profiles").join(self.site.model());
         Self::start_locked(&profile, self.site, false, lock).await
     }
@@ -670,11 +677,11 @@ impl Browser {
     }
 
     pub async fn sync_login(&self, root: &Path) -> Result<()> {
+        self.verify_login().await?;
         if self.site == Site::Perplexity {
-            crate::catalog::sync_perplexity_models(root, self.account_models().await?)
-        } else {
-            self.verify_login().await
+            self.sync_perplexity_catalog(root).await?;
         }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -825,6 +832,8 @@ impl Browser {
         const SNAPSHOT: &str = r#"
             const [origin, reply, finished, fragmented, marker, previous] = arguments;
             if (location.origin !== origin) return null;
+            const status = performance.getEntriesByType('navigation')[0]?.responseStatus;
+            if (status >= 400) return {status};
             const replies = Array.from(document.querySelectorAll(reply));
             const answer = replies.length > previous ? replies.at(-1) : undefined;
             const code = marker && answer && [...answer.querySelectorAll('pre code, pre')]
@@ -847,8 +856,11 @@ impl Browser {
                     Method::POST, "/execute/sync",
                     Some(json!({"script":SNAPSHOT,"args":[expected.origin().ascii_serialization(), self.site.reply(), self.site.finished(), self.site == Site::Perplexity, marker, previous]})),
                 )).await.context("no completed web chat reply within 180 seconds")??;
+                if let Some(status) = snapshot.get("status").and_then(Value::as_u64) {
+                    Err(anyhow::anyhow!("the web provider returned HTTP {status}"))?;
+                }
                 let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
-                    .context("web chat redirected; open its sign-in window")?;
+                    .context("the web conversation redirected outside the expected site")?;
                 let finished = snapshot.get("finished").and_then(Value::as_bool) == Some(true);
                 if self.site == Site::Perplexity && reply == "Sign up and repeat your request." {
                     Err(anyhow::anyhow!("Perplexity requires a signed-in profile"))?;
@@ -881,7 +893,12 @@ impl Browser {
 
     pub async fn close(mut self) {
         if let Some(driver) = self.driver.take() {
-            close_driver(self.client.clone(), self.session.clone(), driver).await;
+            let _ = tokio::spawn(close_driver(
+                self.client.clone(),
+                self.session.clone(),
+                driver,
+            ))
+            .await;
         }
     }
 }
@@ -922,12 +939,17 @@ impl ReplyText {
     }
 }
 
-async fn close_driver(client: Client, session: String, (mut driver, lock): (Child, File)) -> File {
+async fn close_driver(
+    client: Client,
+    session: String,
+    (mut driver, group, lock): (Child, ProcessGroup, File),
+) -> File {
     let _ = timeout(
         Duration::from_secs(5),
         wire(&client, Method::DELETE, &session, None),
     )
     .await;
+    drop(group);
     let _ = driver.kill().await;
     lock
 }
@@ -1121,6 +1143,7 @@ impl WebPrompt {
         self,
         browser: sessions::Turn,
         permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+        record: impl Fn(u16) + Send + 'static,
     ) -> Result<axum_core::response::Response> {
         use axum_core::response::IntoResponse;
         if self.stream {
@@ -1140,12 +1163,14 @@ impl WebPrompt {
                             (message, finish)
                         }
                         Err(error) => {
-                            drop(browser);
-                            yield Completion::error(error)?;
+                            browser.discard().await;
+                            record(502);
+                            Err(error)?;
                             return;
                         }
                     };
                     drop(browser);
+                    record(200);
                     yield reply.events(message, finish)?;
                     return;
                 }
@@ -1171,14 +1196,27 @@ impl WebPrompt {
                 if failure.is_none() {
                     browser.complete(&self, &json!({"role":"assistant","content":text}))?;
                 }
-                drop(browser);
                 if let Some(error) = failure {
+                    browser.discard().await;
+                    record(502);
+                    if text.is_empty() {
+                        Err(error)?;
+                        return;
+                    }
                     yield Completion::error(error)?;
                     return;
                 }
+                drop(browser);
+                record(200);
                 yield reply.chunk(json!({}), json!("stop"))?;
                 yield "data: [DONE]\n\n".to_owned();
             };
+            let mut stream = Box::pin(stream);
+            let first = stream
+                .next()
+                .await
+                .context("web chat produced no reply")??;
+            let stream = futures_util::stream::iter([Ok(first)]).chain(stream);
             return Ok((
                 [("content-type", "text/event-stream")],
                 axum_core::body::Body::from_stream(stream.map(|event: Result<String>| event)),
@@ -1186,17 +1224,27 @@ impl WebPrompt {
                 .into_response());
         }
         let mut browser = browser;
-        let text = {
+        let answer = {
             let messages = browser.reply(false, self.tools.as_ref().map(tools::ToolTurn::marker));
             pin_mut!(messages);
             messages
                 .next()
                 .await
-                .context("web chat produced no reply")??
+                .context("web chat produced no reply")
+                .and_then(|result| result)
         };
-        let (message, finish) = self.decode_reply(&text)?;
-        browser.complete(&self, &message)?;
-        self.response(message, finish)
+        let response = answer.and_then(|text| {
+            let (message, finish) = self.decode_reply(&text)?;
+            browser.complete(&self, &message)?;
+            self.response(message, finish)
+        });
+        if response.is_err() {
+            browser.discard().await;
+            record(502);
+        } else {
+            record(200);
+        }
+        response
     }
 }
 

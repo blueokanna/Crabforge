@@ -4,6 +4,7 @@ import 'dart:ui' show PathMetric;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'integration_icon.dart';
 import 'language.dart';
 import 'workspace_motion.dart';
@@ -123,7 +124,7 @@ class _RouteActivityState extends State<RouteActivity> {
     final textScaler = MediaQuery.textScalerOf(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: MaterialShape.extraLarge,
         border: Border.all(color: colors.outlineVariant),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -140,12 +141,31 @@ class _RouteActivityState extends State<RouteActivity> {
             final attempts = widget.attempts
                 .take(horizontal ? 4 : 1)
                 .toList(growable: false);
+            final callers = <String, RouteAttempt>{};
+            final providers = <String, RouteAttempt>{};
+            for (final attempt in attempts) {
+              callers.putIfAbsent(
+                attempt.clientId(widget.clients),
+                () => attempt,
+              );
+              providers.putIfAbsent(attempt.provider, () => attempt);
+            }
+            final callerIds = callers.keys.toList(growable: false);
+            final providerIds = providers.keys.toList(growable: false);
+            final slots = [
+              for (final attempt in attempts)
+                (
+                  callerIds.indexOf(attempt.clientId(widget.clients)),
+                  providerIds.indexOf(attempt.provider),
+                ),
+            ];
+            final counts = (callers.length, providers.length);
             final rowHeight = math.max(92.0, textScaler.scale(52) + 32);
             const gap = 54.0;
             const hubWidth = 150.0;
             const verticalGap = 30.0;
             final height = horizontal
-                ? rowHeight * attempts.length
+                ? rowHeight * math.max(counts.$1, counts.$2)
                 : rowHeight * 3 + verticalGap * 2;
             final size = Size(bounds.maxWidth, height);
             final geometry =
@@ -153,7 +173,8 @@ class _RouteActivityState extends State<RouteActivity> {
                       size,
                       horizontal,
                       rowHeight,
-                      attempts.length,
+                      counts,
+                      slots,
                     ) ==
                     true
                 ? _geometry!
@@ -161,7 +182,8 @@ class _RouteActivityState extends State<RouteActivity> {
                     size,
                     horizontal,
                     rowHeight,
-                    attempts.length,
+                    counts,
+                    slots,
                     gap,
                     hubWidth,
                     verticalGap,
@@ -178,7 +200,9 @@ class _RouteActivityState extends State<RouteActivity> {
             Widget node(RouteAttempt attempt, {required bool caller}) {
               final client = attempt.agent;
               return _RouteNode(
-                key: ValueKey((attempt.id, caller)),
+                key: ValueKey(
+                  caller ? attempt.clientId(widget.clients) : attempt.provider,
+                ),
                 selected: widget.selected == attempt.id,
                 color: attempt.color(colors),
                 icon: caller
@@ -219,12 +243,20 @@ class _RouteActivityState extends State<RouteActivity> {
                   : const EdgeInsets.only(right: 50),
             );
 
-            Widget column(bool caller) => Expanded(
+            Widget column(
+              Iterable<RouteAttempt> nodes, {
+              required bool caller,
+            }) => Expanded(
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  for (final attempt in attempts)
+                  for (final attempt in nodes)
                     SizedBox(
-                      key: ValueKey(attempt.id),
+                      key: ValueKey(
+                        caller
+                            ? attempt.clientId(widget.clients)
+                            : attempt.provider,
+                      ),
                       height: rowHeight,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -243,7 +275,7 @@ class _RouteActivityState extends State<RouteActivity> {
                     Row(
                       textDirection: TextDirection.ltr,
                       children: [
-                        column(true),
+                        column(callers.values, caller: true),
                         const SizedBox(width: gap),
                         SizedBox(
                           width: hubWidth,
@@ -251,7 +283,7 @@ class _RouteActivityState extends State<RouteActivity> {
                           child: hub,
                         ),
                         const SizedBox(width: gap),
-                        column(false),
+                        column(providers.values, caller: false),
                       ],
                     )
                   else
@@ -328,7 +360,11 @@ class _RouteNode extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final radius = BorderRadius.circular(hub ? 26 : (selected ? 18 : 14));
+    final radius = hub
+        ? MaterialShape.extraLarge
+        : selected
+        ? MaterialShape.largeIncreased
+        : MaterialShape.large;
     return Semantics(
       selected: onTap == null ? null : selected,
       child: Material(
@@ -364,7 +400,7 @@ class _RouteNode extends StatelessWidget {
                   DecoratedBox(
                     decoration: BoxDecoration(
                       color: colors.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: MaterialShape.medium,
                     ),
                     child: SizedBox.square(
                       dimension: 36,

@@ -1,6 +1,7 @@
 //! Account-backed Antigravity sessions through the vendor's ACP process.
 
 use crate::{
+    agents::DesktopClient,
     catalog::ModelCatalog,
     config::valid_model_id,
     webchat::{Prefix, WebPrompt},
@@ -79,8 +80,7 @@ impl Client {
         let agent = workspace.join(".agents/agents/crabforge");
         fs::create_dir_all(&agent)?;
         crate::config::replace_contents(&agent.join("agent.md"), AGENT.as_bytes(), None)?;
-        let executable = std::env::var_os("CRABFORGE_AGY").unwrap_or_else(|| "agy".into());
-        let mut command = Command::new(executable);
+        let mut command = Command::from(DesktopClient::Antigravity.command()?);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = command

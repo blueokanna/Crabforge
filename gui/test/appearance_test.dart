@@ -56,9 +56,10 @@ void main() {
     expect(CrabforgeSymbols.formatSize.fontPackage, 'crabforge_assets');
   });
 
-  test('Expressive buttons and titles use the small component tokens', () {
+  test('Expressive controls and surfaces use the workspace shape scale', () {
     final theme = workspaceTheme(Brightness.light, WorkspaceFont.googleSans);
     for (final style in [
+      theme.elevatedButtonTheme.style!,
       theme.filledButtonTheme.style!,
       theme.outlinedButtonTheme.style!,
     ]) {
@@ -68,6 +69,46 @@ void main() {
       expect(rest.borderRadius, BorderRadius.circular(12));
       expect(pressed.borderRadius, BorderRadius.circular(8));
     }
+    for (final style in [
+      theme.iconButtonTheme.style!,
+      theme.textButtonTheme.style!,
+    ]) {
+      expect(style.shape!.resolve({}), isA<StadiumBorder>());
+      expect(
+        style.shape!.resolve({WidgetState.pressed}),
+        const RoundedRectangleBorder(borderRadius: MaterialShape.small),
+      );
+    }
+    expect(
+      theme.cardTheme.shape,
+      const RoundedRectangleBorder(borderRadius: MaterialShape.medium),
+    );
+    expect(
+      theme.listTileTheme.shape,
+      const RoundedRectangleBorder(borderRadius: MaterialShape.large),
+    );
+    expect(
+      theme.dialogTheme.shape,
+      const RoundedRectangleBorder(borderRadius: MaterialShape.extraLarge),
+    );
+    expect(theme.navigationBarTheme.indicatorShape, MaterialShape.full);
+    expect(
+      theme.dropdownMenuTheme.menuStyle!.shape!.resolve({}),
+      const RoundedRectangleBorder(borderRadius: MaterialShape.large),
+    );
+    final menuItemShape = theme.menuButtonTheme.style!.shape!;
+    expect(
+      menuItemShape.resolve({}),
+      const RoundedRectangleBorder(borderRadius: MaterialShape.extraSmall),
+    );
+    expect(
+      menuItemShape.resolve({WidgetState.selected}),
+      theme.cardTheme.shape,
+    );
+    expect(
+      theme.inputDecorationTheme.border,
+      const OutlineInputBorder(borderRadius: MaterialShape.extraSmall),
+    );
     expect(theme.appBarTheme.titleTextStyle!.fontWeight, FontWeight.w500);
     expect(theme.dialogTheme.titleTextStyle!.fontWeight, FontWeight.w500);
   });

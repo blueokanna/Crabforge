@@ -35,15 +35,15 @@ pub type History = Arc<Mutex<VecDeque<Attempt>>>;
 pub(super) struct ActiveAttempts(Mutex<BTreeMap<u64, (Instant, Attempt)>>);
 
 impl ActiveAttempts {
-    pub(super) fn begin<'a>(
-        &'a self,
-        history: &'a History,
+    pub(super) fn begin(
+        self: &Arc<Self>,
+        history: &History,
         caller: &Caller<'_>,
         model: &str,
         provider: &str,
         upstream_model: &str,
         via: &[&str],
-    ) -> PendingAttempt<'a> {
+    ) -> PendingAttempt {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let attempt = Attempt {
@@ -68,8 +68,8 @@ impl ActiveAttempts {
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, (Instant::now(), attempt));
         PendingAttempt {
-            active: self,
-            history,
+            active: self.clone(),
+            history: history.clone(),
             id,
         }
     }
@@ -90,13 +90,13 @@ impl ActiveAttempts {
     }
 }
 
-pub(super) struct PendingAttempt<'a> {
-    active: &'a ActiveAttempts,
-    history: &'a History,
+pub(super) struct PendingAttempt {
+    active: Arc<ActiveAttempts>,
+    history: History,
     id: u64,
 }
 
-impl PendingAttempt<'_> {
+impl PendingAttempt {
     pub(super) fn record(&self, status: u16) {
         let mut active = self.active.0.lock().unwrap_or_else(|p| p.into_inner());
         let Some((started, mut attempt)) = active.remove(&self.id) else {
@@ -117,7 +117,7 @@ impl PendingAttempt<'_> {
     }
 }
 
-impl Drop for PendingAttempt<'_> {
+impl Drop for PendingAttempt {
     fn drop(&mut self) {
         self.record(0);
     }

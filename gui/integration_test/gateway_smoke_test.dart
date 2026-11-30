@@ -37,7 +37,17 @@ void main() {
         // starts with an empty application sandbox.
         final original = await native.configuration();
         final config = Map<String, dynamic>.from(jsonDecode(original));
-        final test = jsonEncode({...config, 'listen': '127.0.0.1:0'});
+        final test = jsonEncode({
+          ...config,
+          'listen': '127.0.0.1:0',
+          'providers': [
+            {
+              'id': 'smoke-test',
+              'models': ['fixture-model'],
+              'endpoints': {'chat': 'http://127.0.0.1:1/v1'},
+            },
+          ],
+        });
         await native.saveConfiguration(previous: original, text: test);
         addTearDown(() async {
           await native.setRunning(on_: false);
@@ -64,6 +74,26 @@ void main() {
           expect(response.statusCode, HttpStatus.ok);
           final catalog = jsonDecode(await utf8.decoder.bind(response).join());
           expect(catalog['object'], 'list');
+          final claude = uri.replace(
+            path: '/agent/claude/v1/models',
+            query: 'limit=1000',
+          );
+          final denied = await (await client.getUrl(claude)).close();
+          expect(denied.statusCode, HttpStatus.unauthorized);
+          await denied.drain<void>();
+          final discovery = await client.getUrl(claude);
+          discovery.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer $token',
+          );
+          final discovered = await discovery.close();
+          expect(discovered.statusCode, HttpStatus.ok);
+          final models = jsonDecode(await utf8.decoder.bind(discovered).join());
+          expect(models['data'], catalog['data']);
+          expect(
+            (models['data'] as List).map((model) => model['id']),
+            contains('smoke-test/fixture-model'),
+          );
         } finally {
           client.close(force: true);
         }

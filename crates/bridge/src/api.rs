@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use crabforge_core::{
+    agents::DesktopClient,
     config::{self, AccountSubscription},
     peer,
     service::Service,
@@ -9,7 +10,8 @@ use std::sync::{Arc, LazyLock};
 use tokio::sync::{Mutex, Notify, oneshot};
 
 static SERVER: LazyLock<Mutex<Option<Service>>> = LazyLock::new(|| Mutex::new(None));
-static LOGIN: Mutex<Option<crabforge_core::webchat::Browser>> = Mutex::const_new(None);
+static WEB_BROWSERS: LazyLock<Arc<crabforge_core::webchat::Browsers>> = LazyLock::new(Arc::default);
+static LOGIN: Mutex<Option<crabforge_core::webchat::Login>> = Mutex::const_new(None);
 static SUBSCRIPTION_LOGIN: Mutex<Option<SubscriptionLogin>> = Mutex::const_new(None);
 static ANTIGRAVITY_LOGIN: Mutex<Option<tokio::task::JoinHandle<Result<()>>>> =
     Mutex::const_new(None);
@@ -33,42 +35,33 @@ pub async fn web_login(site: String) -> Result<()> {
     let mut login = LOGIN.lock().await;
     ensure!(login.is_none(), "a sign-in window is already open");
     let site = crabforge_core::webchat::Site::from_name(&site)?;
-    let browsers = SERVER.lock().await.as_ref().map(Service::browsers);
     let root = config::data_dir()?;
-    let browser = match browsers {
-        Some(browsers) => browsers.open_login(&root, site).await?,
-        None => crabforge_core::webchat::Browser::open(&root, site).await?,
-    };
-    if let Err(e) = browser.visit().await {
-        browser.close().await;
-        return Err(e);
-    }
-    *login = Some(browser);
+    *login = Some(WEB_BROWSERS.open_login(&root, site).await?);
     Ok(())
 }
 
-pub async fn finish_web_login(verify: bool) -> Result<()> {
+pub async fn finish_web_login(verify: bool) -> Result<Option<String>> {
     let mut login = LOGIN.lock().await;
     ensure!(
         !verify || login.is_some(),
         "no web sign-in window is open; cancel and start sign-in again"
     );
-    if verify && let Some(browser) = login.as_ref() {
-        if !browser.window_open().await? {
-            let root = config::data_dir()?;
-            let replacement = login.take().expect("open login").reopen(&root).await?;
-            *login = Some(replacement);
-        }
-        let browser = login.as_ref().expect("open login");
-        browser.sync_login(&config::data_dir()?).await?;
-    }
+    let warning = if verify {
+        login
+            .as_mut()
+            .expect("open login")
+            .verify(&config::data_dir()?)
+            .await?
+    } else {
+        None
+    };
     if let Some(browser) = login.take() {
         browser.close().await;
-        if verify {
-            reload_running_model_catalog().await?;
+        if verify && let Err(error) = reload_running_model_catalog().await {
+            return Ok(Some(format!("{error:#}")));
         }
     }
-    Ok(())
+    Ok(warning)
 }
 
 pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
@@ -99,6 +92,27 @@ pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
             Ok(response)
         }
     }
+}
+
+pub async fn desktop_client_executable(client: String) -> Result<Option<String>> {
+    let client = DesktopClient::from_id(&client).context("unknown desktop client")?;
+    match client.command() {
+        Ok(command) => Ok(Some(command.get_program().to_string_lossy().into_owned())),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn open_client_installation(client: String) -> Result<()> {
+    DesktopClient::from_id(&client)
+        .context("unknown desktop client")?
+        .open_installation()
 }
 
 pub async fn poll_chatgpt_login() -> Result<String> {
@@ -1466,12 +1480,7 @@ pub async fn discover_model_catalog(
 }
 
 pub async fn refresh_provider_catalog(id: String) -> Result<()> {
-    let browsers = SERVER.lock().await.as_ref().map(Service::browsers);
-    if let Some(browsers) = browsers {
-        Service::refresh_provider(&config::data_dir()?, &id, &browsers).await?;
-    } else {
-        crabforge_core::catalog::refresh_provider(&config::data_dir()?, &id).await?;
-    }
+    Service::refresh_provider(&config::data_dir()?, &id, &WEB_BROWSERS).await?;
     reload_running_model_catalog().await
 }
 
@@ -1604,7 +1613,8 @@ pub async fn set_running(on: bool) -> Result<()> {
         if let Some(previous) = server.take() {
             previous.stop().await;
         }
-        *server = Some(Service::start(&config::data_dir()?).await?);
+        *server =
+            Some(Service::start_with_browsers(&config::data_dir()?, WEB_BROWSERS.clone()).await?);
     }
     if !on && let Some(previous) = server.take() {
         previous.stop().await;

@@ -50,6 +50,13 @@ pub struct Service {
 
 impl Service {
     pub async fn start(dir: &Path) -> Result<Self> {
+        Self::start_with_browsers(dir, Arc::default()).await
+    }
+
+    pub async fn start_with_browsers(
+        dir: &Path,
+        browsers: Arc<crate::webchat::Browsers>,
+    ) -> Result<Self> {
         let cfg = config::load(dir)?;
         let history = History::default();
         let addr = cfg.listen;
@@ -57,9 +64,11 @@ impl Service {
         let allowed = cfg
             .allowed_peers
             .iter()
-            .map(|s| s.parse())
+            .map(|s| peer::allowed_peer_id(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let app = gateway::router_with_key(cfg, config::gateway_key(dir)?, history.clone(), dir)?;
+        let mut app =
+            gateway::router_with_key(cfg, config::gateway_key(dir)?, history.clone(), dir)?;
+        Gateway::use_browsers(&mut app, browsers);
         let listener = TcpListener::bind(addr).await?;
         let addr = listener.local_addr()?;
         let peer = if peer_listen.is_empty() {

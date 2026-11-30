@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:crabforge/appearance.dart';
+import 'package:crabforge/collection_view.dart';
 import 'package:crabforge/integration_icon.dart';
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/language.dart';
 import 'package:crabforge/main.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
+import 'package:crabforge/subscription_connection.dart';
 import 'package:crabforge/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -142,30 +144,62 @@ void main() {
     }
 
     final strings = lookupAppLocalizations(const Locale('en'));
+    for (final (client, isAntigravity, connect) in [
+      ('codex', false, strings.chatgptConnect),
+      ('agy', true, strings.antigravityConnect),
+    ]) {
+      final card = find.byWidgetPredicate(
+        (widget) =>
+            widget is SubscriptionConnection &&
+            widget.antigravity == isAntigravity,
+      );
+      final installed = await native.desktopClientExecutable(client: client);
+      final action = find.descendant(
+        of: card,
+        matching: find.widgetWithText(
+          FilledButton,
+          installed == null ? strings.clientInstallGuide : connect,
+        ),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (action.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
+    }
     Finder artwork(String name) => find.byWidgetPredicate(
       (widget) =>
           widget is SvgPicture &&
           (widget.bytesLoader as SvgAssetLoader).assetName == 'brands/$name',
     );
     for (final icon in ['openai.svg', 'claude-color.svg', 'gemini-color.svg']) {
-      expect(artwork(icon), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(CollectionTile),
+          matching: artwork(icon),
+        ),
+        findsOneWidget,
+      );
     }
     List<String> labels(AppLocalizations strings) => [
       strings.providers,
       strings.routes,
       strings.groups,
-      strings.gateway,
       strings.models,
-      strings.clients,
     ];
     final pages = labels(strings);
     Finder navigation(int width) => find.byType(
       width >= workspaceWideBreakpoint ? NavigationDrawer : NavigationBar,
     );
     Future<void> openPage(Finder nav, String label) async {
-      await tester.tap(
-        find.descendant(of: nav, matching: find.text(label)).first,
-      );
+      final destination = find.descendant(of: nav, matching: find.text(label));
+      if (destination.evaluate().isEmpty) {
+        await tester.tap(find.byKey(const ValueKey('gateway-menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(MenuItemButton, label));
+      } else {
+        await tester.tap(destination.first);
+      }
       await tester.pumpAndSettle(const Duration(milliseconds: 16));
     }
 
@@ -235,6 +269,8 @@ void main() {
     expect(tester.widget<IconButton>(copyRoot).onPressed, isNull);
     expect(find.text(strings.clientAddressPending), findsOneWidget);
     await openPage(wideNav, strings.gateway);
+    final localPeer = await native.nodeId();
+    expect(find.text('/p2p/$localPeer'), findsOneWidget);
     expect(find.byTooltip(strings.copyBase), findsNothing);
     final gatewayButton = find.widgetWithText(FilledButton, strings.start);
     await tester.tap(gatewayButton);
@@ -732,6 +768,7 @@ void main() {
         await openPage(narrowNav, label);
         expect(tester.takeException(), isNull, reason: '$code / $label');
       }
+      await openPage(narrowNav, translated.clients);
       final dialog = await openDistillation(translated);
       expect(
         tester.takeException(),

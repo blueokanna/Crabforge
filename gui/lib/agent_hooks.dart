@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
+import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
 import 'project_picker.dart';
@@ -757,6 +758,7 @@ class _HookEditorState extends State<_HookEditor> {
                 Text(_eventName(context, _event))
               else
                 DropdownButtonFormField<String>(
+                  borderRadius: MaterialShape.large,
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   initialValue: _event,
                   isExpanded: true,
@@ -781,6 +783,7 @@ class _HookEditorState extends State<_HookEditor> {
                 ),
               if (_matchTools)
                 DropdownButtonFormField<String>(
+                  borderRadius: MaterialShape.large,
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   key: ValueKey(_event),
                   initialValue: _matcher.text,
