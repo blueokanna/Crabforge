@@ -32,21 +32,41 @@ test -s "$apk"
 
 adb_device=("$adb" -s emulator-5554)
 emulator_pid=''
-stop_emulator() {
-  if [[ -n "$emulator_pid" ]]; then
-    timeout 10 "${adb_device[@]}" emu kill >/dev/null 2>&1 || true
-    kill "$emulator_pid" 2>/dev/null || true
-    wait "$emulator_pid" 2>/dev/null || true
-    emulator_pid=''
-  fi
+wait_for_emulator_exit() {
+  local deadline=$((SECONDS + $1))
+  while kill -0 "$emulator_pid" 2>/dev/null; do
+    (( SECONDS < deadline )) || return 1
+    sleep 1
+  done
 }
-trap stop_emulator EXIT
+
+stop_emulator() {
+  [[ -n "$emulator_pid" ]] || return 0
+  echo 'Stopping the Android emulator.'
+  timeout --kill-after=2s 10s "${adb_device[@]}" emu kill >/dev/null 2>&1 || true
+  if ! wait_for_emulator_exit 5; then
+    kill -TERM -- "-$emulator_pid" 2>/dev/null || true
+    if ! wait_for_emulator_exit 5; then
+      echo 'Android emulator did not exit after SIGTERM. Sending SIGKILL.'
+      kill -KILL -- "-$emulator_pid" 2>/dev/null || true
+      if ! wait_for_emulator_exit 5; then
+        echo 'Android emulator did not exit within the shutdown deadline.' >&2
+        tail -n 60 "$emulator_log" >&2
+        return 1
+      fi
+    fi
+  fi
+  wait "$emulator_pid" 2>/dev/null || true
+  emulator_pid=''
+  echo 'Android emulator stopped.'
+}
+trap 'stop_emulator || exit 1' EXIT
 
 wait_for_boot() {
-  timeout 300 "${adb_device[@]}" wait-for-device || return 1
+  timeout --kill-after=5s 300s "${adb_device[@]}" wait-for-device || return 1
   for ((i = 0; i < 90; i++)); do
-    if [[ "$(timeout 5 "${adb_device[@]}" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
-      timeout 10 "${adb_device[@]}" shell input keyevent 82
+    if [[ "$(timeout --kill-after=2s 5s "${adb_device[@]}" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+      timeout --kill-after=2s 10s "${adb_device[@]}" shell input keyevent 82
       return $?
     fi
     sleep 2
@@ -57,16 +77,17 @@ wait_for_boot() {
 for attempt in 1 2; do
   emulator_log="$RUNNER_TEMP/android-emulator-$attempt.log"
   drive_log="$RUNNER_TEMP/android-driver-$attempt.log"
-  "$sdk/emulator/emulator" -avd crabforge-ci -port 5554 -no-window -no-audio \
+  # Give this attempt its own process group so escalation only targets its emulator.
+  setsid "$sdk/emulator/emulator" -avd crabforge-ci -port 5554 -no-window -no-audio \
     -gpu swiftshader_indirect -no-boot-anim -no-snapshot -wipe-data > "$emulator_log" 2>&1 &
   emulator_pid=$!
   if wait_for_boot; then
-    if timeout 300 flutter drive -d emulator-5554 --debug --no-dds --no-pub \
+    if timeout --kill-after=10s 300s flutter drive -d emulator-5554 --debug --no-dds --no-pub \
         --use-application-binary="$apk" --driver=integration_test/driver.dart --target="$target" \
         2>&1 | tee "$drive_log"; then
       exit 0
     fi
-    timeout 10 "${adb_device[@]}" logcat -d -t 160 -s AndroidRuntime Flutter flutter ActivityTaskManager >&2 || true
+    timeout --kill-after=2s 10s "${adb_device[@]}" logcat -d -t 160 -s AndroidRuntime Flutter flutter ActivityTaskManager >&2 || true
     if grep -Fq 'Failure Details:' "$drive_log" ||
         ! grep -Eq 'device offline|Service connection disposed|Lost connection to device' "$drive_log"; then
       exit 1

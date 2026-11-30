@@ -145,6 +145,7 @@ jobs:
           sudo udevadm settle
       - name: Verify the native gateway on the Android emulator
         working-directory: gui
+        timeout-minutes: 40
         run: |
           flutter config --no-analytics
           flutter pub get --enforce-lockfile
