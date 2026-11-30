@@ -963,6 +963,7 @@ struct ChatRequest {
     temperature: Option<f64>,
     top_p: Option<f64>,
     reasoning_effort: Option<String>,
+    service_tier: Option<String>,
 }
 
 #[derive(NsonDeserialize)]
@@ -995,12 +996,25 @@ pub struct WebPrompt {
     stream: bool,
     tools: Option<tools::ToolTurn>,
     reasoning_effort: Option<String>,
+    service_tier: Option<String>,
 }
 impl WebPrompt {
     pub fn parse(body: &[u8]) -> Result<Self> {
+        Self::parse_request(body, false)
+    }
+
+    pub(crate) fn parse_codex(body: &[u8]) -> Result<Self> {
+        Self::parse_request(body, true)
+    }
+
+    fn parse_request(body: &[u8], supports_service_tier: bool) -> Result<Self> {
         let request: ChatRequest = nextjson::from_slice(body)
             .map_err(anyhow::Error::msg)
             .context("unsupported web chat request")?;
+        ensure!(
+            supports_service_tier || request.service_tier.is_none(),
+            "service_tier is unsupported for this conversation backend"
+        );
         let mut messages = request.messages;
         ensure!(
             messages
@@ -1058,6 +1072,7 @@ impl WebPrompt {
             stream: request.stream,
             tools,
             reasoning_effort: request.reasoning_effort,
+            service_tier: request.service_tier,
         })
     }
 
@@ -1067,6 +1082,14 @@ impl WebPrompt {
 
     pub(crate) fn reasoning_effort(&self) -> Option<&str> {
         self.reasoning_effort.as_deref()
+    }
+
+    pub(crate) fn service_tier(&self) -> Option<&str> {
+        self.service_tier.as_deref()
+    }
+
+    pub(crate) fn has_tools(&self) -> bool {
+        self.tools.is_some()
     }
 
     pub(crate) fn decode_reply(&self, text: &str) -> Result<(Value, &'static str)> {

@@ -26,6 +26,8 @@ pub struct ModelDirectory {
     available: BTreeSet<String>,
     #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) delisted: BTreeSet<String>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) service_tiers: BTreeMap<String, Vec<super::ServiceTier>>,
 }
 
 impl ModelDirectory {
@@ -108,6 +110,7 @@ fn patterns(rules: &[String]) -> Result<Vec<Regex>> {
 
 fn owns_directory(provider: &Provider) -> bool {
     provider.subscription().is_some()
+        || provider.subscription_plugin.is_some()
         || provider.web_site == Some(Site::Perplexity)
         || (provider.web_site.is_none()
             && super::fixed_models(&provider.endpoints).is_none()
@@ -146,7 +149,7 @@ pub(crate) fn validate_refresh(provider: &Provider) -> Result<()> {
     patterns(&provider.auto_include)?;
     if let Some(list) = &provider.model_directory {
         ensure!(
-            !list.available.is_empty()
+            (!list.available.is_empty() || provider.subscription_plugin.is_some())
                 && list.available.iter().all(|id| config::valid_model_id(id)),
             "invalid cached model directory"
         );
@@ -176,6 +179,7 @@ fn same_source(a: &Provider, b: &Provider) -> bool {
         && a.remote_gateway == b.remote_gateway
         && a.web_site == b.web_site
         && a.subscription() == b.subscription()
+        && a.subscription_plugin == b.subscription_plugin
         && bare(a) == bare(b)
 }
 
@@ -204,7 +208,7 @@ pub(super) fn apply_catalog(
     fetched.models.retain(|id| config::valid_model_id(id));
     let available: BTreeSet<_> = fetched.models.iter().cloned().collect();
     ensure!(
-        !available.is_empty(),
+        !available.is_empty() || provider.subscription_plugin.is_some(),
         "upstream returned no valid model IDs"
     );
     let (before, mut delisted) = provider
@@ -261,6 +265,11 @@ pub(super) fn apply_catalog(
     }
     provider.model_directory = Some(ModelDirectory {
         fetched_at: now(),
+        service_tiers: fetched
+            .model_service_tiers
+            .into_iter()
+            .filter(|(id, tiers)| available.contains(id) && !tiers.is_empty())
+            .collect(),
         available,
         delisted,
     });
@@ -405,6 +414,9 @@ async fn refresh(root: &Path, provider: &Provider, browsers: &Browsers) -> Resul
         "this provider does not manage a model directory"
     );
     let fetched = tokio::time::timeout(FETCH_TIMEOUT, async {
+        if let Some(plugin) = &provider.subscription_plugin {
+            return crate::subscription_plugins::models(root, plugin).await;
+        }
         if let Some(account) = provider.subscription() {
             return discover_account(root, account).await;
         }
@@ -437,7 +449,18 @@ async fn refresh(root: &Path, provider: &Provider, browsers: &Browsers) -> Resul
     {
         bail!("provider changed during catalog refresh");
     }
-    let report = if p.subscription().is_some() || p.web_site.is_some() {
+    let report = if p.subscription_plugin.is_some() {
+        let mut fetched = fetched;
+        if fetched.partial {
+            let mut models: BTreeSet<_> = fetched.models.into_iter().collect();
+            if let Some(previous) = &p.model_directory {
+                models.extend(previous.available.iter().cloned());
+            }
+            fetched.models = models.into_iter().collect();
+            fetched.partial = false;
+        }
+        apply_account_catalog(p, fetched)?
+    } else if p.subscription().is_some() || p.web_site.is_some() {
         apply_account_catalog(p, fetched)?
     } else {
         apply_catalog(p, fetched)?
@@ -494,22 +517,30 @@ pub(crate) fn publish_catalog(root: &Path, app: &Gateway) -> Result<()> {
 }
 
 pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>) {
-    let mut attempted = BTreeMap::new();
-    let mut ticks = tokio::time::interval_at(
-        Instant::now() + Duration::from_secs(30),
-        Duration::from_secs(60),
+    tokio::join!(
+        async {
+            let mut ticks = tokio::time::interval(Duration::from_secs(5));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                if let Err(error) = publish_catalog(root, &app) {
+                    eprintln!("Could not update the gateway model directory: {error:#}");
+                }
+            }
+        },
+        async {
+            let mut attempted = BTreeMap::new();
+            let mut ticks = tokio::time::interval_at(
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_secs(60),
+            );
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                refresh_due(root, &app.source_configuration(), &mut attempted).await;
+            }
+        }
     );
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        ticks.tick().await;
-        if let Err(error) = publish_catalog(root, &app) {
-            eprintln!("Could not update the gateway model directory: {error:#}");
-        }
-        refresh_due(root, &app.source_configuration(), &mut attempted).await;
-        if let Err(error) = publish_catalog(root, &app) {
-            eprintln!("Could not update the gateway model directory: {error:#}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -524,6 +555,107 @@ mod tests {
     use nextjson::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{net::TcpListener, sync::Notify};
+
+    #[tokio::test]
+    async fn account_tiers_follow_the_live_model_directory() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("settings.json"),
+            r#"{"listen":"127.0.0.1:0"}"#,
+        )?;
+        let catalog = ModelCatalog {
+            models: vec!["alpha".into(), "beta".into()],
+            model_service_tiers: BTreeMap::from([(
+                "alpha".into(),
+                vec![super::super::ServiceTier {
+                    id: "ultrafast".into(),
+                    name: "Ultrafast".into(),
+                    description: String::new(),
+                }],
+            )]),
+            ..Default::default()
+        };
+        sync_subscription_models(root.path(), AccountSubscription::Codex, catalog)?;
+        let service = service::Service::start(root.path()).await?;
+        let client = Client::default();
+        let key = config::token(root.path())?;
+        let get = || async {
+            let response = client
+                .get(format!("http://{}/v1/models", service.addr))
+                .bearer_auth(&key)
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            nextjson::from_str::<Value>(&response.text().await?).map_err(anyhow::Error::msg)
+        };
+        let first = get().await?;
+        let rows = first["data"].as_array().unwrap();
+        assert_eq!(rows[0]["id"].as_str(), Some("alpha"));
+        assert_eq!(
+            rows[0]["service_tiers"][0]["id"].as_str(),
+            Some("ultrafast")
+        );
+        assert!(rows[1].get("service_tiers").is_none());
+        sync_subscription_models(
+            root.path(),
+            AccountSubscription::Codex,
+            ModelCatalog {
+                models: vec!["alpha".into(), "beta".into()],
+                ..Default::default()
+            },
+        )?;
+        service.reload_model_catalog()?;
+        assert!(get().await?["data"][0].get("service_tiers").is_none());
+        service.stop().await;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnected_plugin_delists_models_in_the_running_gateway() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut cfg = Config::parse(
+            r#"{"providers":[{"id":"plugin","subscription_plugin":"plugin","models":[]}]}"#,
+        )?;
+        apply_account_catalog(
+            &mut cfg.providers[0],
+            ModelCatalog {
+                models: vec!["demo".to_owned()],
+                ..Default::default()
+            },
+        )?;
+        config::write_settings(root.path(), &cfg)?;
+        let app = gateway::router(
+            cfg.clone(),
+            "fixture-key".into(),
+            Default::default(),
+            root.path(),
+        )?;
+        let path = root.path().to_owned();
+        let running = app.clone();
+        let maintenance = tokio::spawn(async move { maintain(&path, running).await });
+        tokio::task::yield_now().await;
+
+        let report = apply_account_catalog(&mut cfg.providers[0], ModelCatalog::default())?;
+        assert_eq!(report.delisted, ["demo"]);
+        cfg.validate()?;
+        config::write_settings(root.path(), &cfg)?;
+        assert!(
+            app.source_configuration().providers[0]
+                .model_directory
+                .as_ref()
+                .unwrap()
+                .available
+                .contains("demo")
+        );
+
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let active = app.source_configuration();
+        let directory = active.providers[0].model_directory.as_ref().unwrap();
+        assert!(directory.available.is_empty());
+        assert!(directory.delisted.contains("demo"));
+        maintenance.abort();
+        Ok(())
+    }
 
     #[tokio::test]
     async fn live_provider_save_routes_with_credentials_and_preserves_renamed_references()

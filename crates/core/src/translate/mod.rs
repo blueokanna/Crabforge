@@ -52,6 +52,25 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .with_context(|| format!("expected string {key}"))
 }
+
+fn responses_finish(v: &Value) -> Result<&str> {
+    match text(v, "status")? {
+        "completed" => Ok("stop"),
+        "incomplete" => {
+            let reason = v
+                .pointer("/incomplete_details/reason")
+                .and_then(Value::as_str)
+                .context("upstream incomplete response omitted its reason")?;
+            ensure!(
+                matches!(reason, "max_output_tokens" | "content_filter"),
+                "upstream incomplete response: {reason}"
+            );
+            Ok(reason)
+        }
+        other => bail!("upstream response status {other}"),
+    }
+}
+
 fn array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
     field(v, key)
         .as_array()

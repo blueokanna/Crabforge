@@ -90,6 +90,7 @@ pub struct Gateway {
     browsers: Arc<crate::webchat::Browsers>,
     subscriptions: Arc<crate::codex_subscription::Threads>,
     antigravity: Arc<crate::antigravity_subscription::Sessions>,
+    subscription_plugins: Arc<crate::subscription_plugins::Pool>,
     refreshed: RwLock<Option<Arc<Gateway>>>,
 }
 
@@ -106,19 +107,27 @@ struct Model<'a> {
     preferred_endpoint: Option<&'static str>,
     #[njson(skip_serializing_if = "Option::is_none")]
     reasoning_levels: Option<&'a [String]>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    service_tiers: Option<&'a [crate::catalog::ServiceTier]>,
 }
 
 fn listed_model<'a>(id: &'a str, route: Route, config: &'a Config) -> Model<'a> {
     let protocols = route.protocols().expect("listed route");
-    let (free, reasoning_levels) = if let Route::Model(t) = route {
+    let (free, reasoning_levels, service_tiers) = if let Route::Model(t) = route {
         let provider = &config.providers[t.provider];
         let model = &provider.models[t.model];
         (
             provider.free_models.contains(model),
             config.model_levels(provider, model),
+            provider
+                .model_directory
+                .as_ref()
+                .and_then(|directory| directory.service_tiers.get(model))
+                .filter(|tiers| !tiers.is_empty())
+                .map(Vec::as_slice),
         )
     } else {
-        (false, &[][..])
+        (false, &[][..], None)
     };
     Model {
         id,
@@ -129,6 +138,7 @@ fn listed_model<'a>(id: &'a str, route: Route, config: &'a Config) -> Model<'a> 
         native_endpoints: protocols.endpoints(),
         preferred_endpoint: protocols.preferred_endpoint(),
         reasoning_levels: (!reasoning_levels.is_empty()).then_some(reasoning_levels),
+        service_tiers,
     }
 }
 
@@ -163,6 +173,7 @@ impl Gateway {
         state.browsers = self.browsers.clone();
         state.subscriptions = self.subscriptions.clone();
         state.antigravity = self.antigravity.clone();
+        state.subscription_plugins = self.subscription_plugins.clone();
         state.modelscope_queues = self.modelscope_queues.clone();
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
@@ -434,6 +445,7 @@ fn router_with_client(
         browsers: Arc::default(),
         subscriptions: Arc::default(),
         antigravity: Arc::default(),
+        subscription_plugins: Arc::default(),
         refreshed: Default::default(),
     };
     state.models = Bytes::from(
@@ -461,6 +473,7 @@ enum Api<'a> {
 enum Destination<'a> {
     Upstream(Url, Api<'a>, Option<(Format, Format)>),
     Conversation(Conversation, Format),
+    SubscriptionPlugin(Format),
     Offline(Option<(Format, Format)>),
 }
 
@@ -496,6 +509,9 @@ impl<'a> Api<'a> {
             return self.format().map(|format| {
                 Destination::Conversation(Conversation::Subscription(account), format)
             });
+        }
+        if p.subscription_plugin.is_some() {
+            return self.format().map(Destination::SubscriptionPlugin);
         }
         if matches!(self, Self::Chat(video::CREATE)) {
             return media::video::route(p, model)
@@ -1181,8 +1197,92 @@ async fn forward(
                     }
                 }
             }
+            Destination::SubscriptionPlugin(format) => {
+                use crate::subscription_plugins::Answer;
+                let plugin = p
+                    .subscription_plugin
+                    .as_deref()
+                    .expect("subscription plugin route");
+                let converted = translate::convert_request(
+                    format,
+                    Format::Chat,
+                    &bytes,
+                    model,
+                    matches!(api, Api::Gemini("streamGenerateContent")),
+                    |input, output| {
+                        effort::translate(
+                            format,
+                            Format::Chat,
+                            input,
+                            output,
+                            model,
+                            candidate.effort,
+                            gw.config.model_levels(p, model),
+                        )
+                    },
+                );
+                let converted = match converted {
+                    Ok(body) => body,
+                    Err(error) => {
+                        record(400);
+                        return failure(StatusCode::BAD_REQUEST, &error.to_string());
+                    }
+                };
+                let response = match gw
+                    .subscription_plugins
+                    .answer(&gw.root, plugin, model, &converted.body, converted.stream)
+                    .await
+                {
+                    Ok(Answer::Reply(response)) if format != Format::Chat => {
+                        translate::convert_reply(
+                            response,
+                            Format::Chat,
+                            format,
+                            &asked,
+                            converted.stream,
+                            permit.clone(),
+                        )
+                        .await
+                        .unwrap_or_else(|error| {
+                            failure(StatusCode::BAD_GATEWAY, &error.to_string())
+                        })
+                    }
+                    Ok(Answer::Reply(response)) => match ollama {
+                        Some(out) => out.convert(response).await.unwrap_or_else(|error| {
+                            failure(StatusCode::BAD_GATEWAY, &error.to_string())
+                        }),
+                        None => upstream_response(response, permit.clone()),
+                    },
+                    Ok(Answer::Rejected(status)) => {
+                        failure(status, "subscription plugin rejected the request")
+                    }
+                    Ok(Answer::Unavailable {
+                        status,
+                        retry_after,
+                    }) => {
+                        record(status.as_u16());
+                        if candidates.advance().await {
+                            continue;
+                        }
+                        let mut response = failure(
+                            status,
+                            "no subscription account is available for this model",
+                        );
+                        if let Some(seconds) = retry_after {
+                            response
+                                .headers_mut()
+                                .insert(header::RETRY_AFTER, seconds.into());
+                        }
+                        return response;
+                    }
+                    Err(error) => failure(StatusCode::BAD_GATEWAY, &format!("{error:#}")),
+                };
+                record(response.status().as_u16());
+                return response;
+            }
             Destination::Conversation(conversation, format) => {
                 let levels = gw.config.model_levels(p, model);
+                let codex = conversation == Conversation::Subscription(AccountSubscription::Codex);
                 let converted;
                 let body = if format == Format::Chat {
                     bytes.as_ref()
@@ -1194,10 +1294,7 @@ async fn forward(
                         &asked,
                         matches!(api, Api::Gemini("streamGenerateContent")),
                         |input, output| {
-                            if conversation
-                                == Conversation::Subscription(AccountSubscription::Codex)
-                                && !levels.is_empty()
-                            {
+                            if codex && !levels.is_empty() {
                                 effort::translate(
                                     format,
                                     Format::Chat,
@@ -1216,7 +1313,12 @@ async fn forward(
                     };
                     &converted.body
                 };
-                let prompt = match WebPrompt::parse(body) {
+                let prompt = if codex {
+                    WebPrompt::parse_codex(body)
+                } else {
+                    WebPrompt::parse(body)
+                };
+                let prompt = match prompt {
                     Ok(prompt) => prompt,
                     Err(e) => {
                         record(400);
@@ -2007,6 +2109,7 @@ mod tests {
             web_site: None,
             codex_subscription: false,
             antigravity_subscription: false,
+            subscription_plugin: None,
             offline_gguf: None,
             endpoints: nextjson::from_value(preset["endpoints"].clone())
                 .map_err(anyhow::Error::msg)?,

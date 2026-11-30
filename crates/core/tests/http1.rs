@@ -61,6 +61,41 @@ async fn pending_upload_checks_credentials_and_size_before_continue() -> Result<
         assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
         assert!(reply.contains("connection: close"));
     }
+    // Hold one admissible upload open, then reject the reported 103 MiB
+    // upload at its headers and accept a separate 1 MiB request.
+    let mut slow = BufReader::new(TcpStream::connect(gateway.addr).await?);
+    let headers = format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\nContent-Length: 8388608\r\nExpect: 100-continue\r\n\r\n"
+    );
+    slow.get_mut().write_all(headers.as_bytes()).await?;
+    let mut prelude = [0; 25];
+    timeout(Duration::from_secs(3), slow.read_exact(&mut prelude)).await??;
+    assert_eq!(&prelude, b"HTTP/1.1 100 Continue\r\n\r\n");
+    slow.get_mut().write_all(b"{").await?;
+    let mut oversized = TcpStream::connect(gateway.addr).await?;
+    oversized
+        .write_all(headers.replace("8388608", "108176386").as_bytes())
+        .await?;
+    let mut reply = String::new();
+    timeout(Duration::from_secs(3), oversized.read_to_string(&mut reply)).await??;
+    assert!(reply.starts_with("HTTP/1.1 413 "), "{reply}");
+    let mut probe = TcpStream::connect(gateway.addr).await?;
+    let mut body = br#"{"model":"unknown","input":"fixture"}"#.to_vec();
+    body.resize(1024 * 1024, b' ');
+    let probe_headers = headers
+        .replace("8388608", "1048576")
+        .replace("Expect: 100-continue", "Connection: close");
+    timeout(Duration::from_secs(3), async {
+        probe.write_all(probe_headers.as_bytes()).await?;
+        probe.write_all(&body).await?;
+        reply.clear();
+        probe.read_to_string(&mut reply).await?;
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
+    assert!(reply.starts_with("HTTP/1.1 404 "), "{reply}");
+    assert!(reply.contains("model_not_found"), "{reply}");
+    drop(slow);
     gateway.stop().await;
     Ok(())
 }

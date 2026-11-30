@@ -517,6 +517,25 @@ pub fn library(dir: &Path, edit: Edit) -> Result<String> {
     library_in(dir, &homes(dir)?, edit)
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn local_agent_skill(dir: &Path, name: &str) -> Result<String> {
+    let library = dir.join("skills");
+    let store = Store::load(&library.join("library.json"))?;
+    let skill = store
+        .skills
+        .get(name)
+        .context("skill is not in the library")?;
+    let folder = snapshot_path(&library, &skill.content)?;
+    let tree = Tree::read(&folder)?;
+    ensure!(tree.hash() == skill.content, "skill snapshot was modified");
+    let document = tree.document()?;
+    ensure!(
+        document.len() <= MAX_FRONT_MATTER,
+        "skill document exceeds 64 KiB"
+    );
+    Ok(document.to_owned())
+}
+
 pub fn discover(dir: &Path) -> Result<String> {
     let store = Store::load(&dir.join("skills/library.json"))?;
     encode(&discover_in(&store, &homes(dir)?)?)

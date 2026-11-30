@@ -414,9 +414,10 @@ pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
     models.dedup();
     ensure!(!models.is_empty(), "Antigravity returned no account models");
     client.close(session_id(&session)?).await?;
-    let mut catalog = ModelCatalog::default();
-    catalog.models = models;
-    Ok(catalog)
+    Ok(ModelCatalog {
+        models,
+        ..Default::default()
+    })
 }
 
 pub async fn logout(root: &Path) -> Result<()> {

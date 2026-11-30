@@ -61,6 +61,15 @@ sha2 = "0.11"
 hex = "0.4"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cap-std = "4.0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 crabforge-test-support = { path = "../test-support" }
 aws-lc-rs = "1"

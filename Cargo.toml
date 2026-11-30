@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/cli",
+    "crates/copilot-adapter",
     "crates/bridge",
     "crates/runner",
     "crates/test-support",

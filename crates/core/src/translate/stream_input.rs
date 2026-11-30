@@ -1,4 +1,4 @@
-use super::{Format, Part, array, field, read_reply_parts, read_turn, text};
+use super::{Format, Part, array, field, read_reply_parts, read_turn, responses_finish, text};
 use crate::json::unsigned;
 use anyhow::{Context, Result, bail, ensure};
 use nextjson::Value;
@@ -200,14 +200,7 @@ impl Decoder {
                     self.completed_item(i as u64, item, &mut parts)?;
                 }
                 self.usage(field(reply, "usage"), "input_tokens", "output_tokens");
-                self.reason = Some(
-                    match text(reply, "status")? {
-                        "completed" => "stop",
-                        "incomplete" => text(field(reply, "incomplete_details"), "reason")?,
-                        other => bail!("upstream response status {other}"),
-                    }
-                    .into(),
-                );
+                self.reason = Some(responses_finish(reply)?.into());
                 self.done = true;
             }
             "response.created"

@@ -632,6 +632,7 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
         web_site: None,
         codex_subscription: false,
         antigravity_subscription: false,
+        subscription_plugin: None,
         offline_gguf: None,
         id: id.into(),
         endpoints: Endpoints {
@@ -965,6 +966,7 @@ async fn opted_in_sse_wait_keeps_first_content_fallback_and_late_errors() -> Res
 
 #[tokio::test]
 async fn patience_retries_busy_members_within_group_or_direct_provider_budgets() -> Result<()> {
+    use crabforge_test_support::server::IntoResponse;
     use std::sync::{Arc, Mutex};
     use tokio::time::Instant;
 
@@ -995,7 +997,15 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
                     ),
                     _ => (StatusCode::OK, "0", "ready"),
                 };
-                (status, [("retry-after", delay)], body)
+                if model == "undated" {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Rate limited. Please retry later.",
+                    )
+                        .into_response()
+                } else {
+                    (status, [("retry-after", delay)], body).into_response()
+                }
             }
         }),
     );
@@ -1006,7 +1016,7 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
     let cfg = json!({
         "listen":"127.0.0.1:0",
         "providers":[
-            {"id":"fixture","models":["first","second","quota","future","direct"],
+            {"id":"fixture","models":["first","second","quota","future","direct","undated"],
              "patience":3,"endpoints":{"chat":format!("http://{addr}/v1")}},
             {"id":"legacy","models":["legacy"],"endpoints":{"chat":format!("http://{addr}/v1")}}
         ],
@@ -1016,7 +1026,8 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
             "no-retry":["fixture/second"],
             "direct-off":["fixture/direct"],
             "quota":["fixture/quota"],
-            "future":["fixture/future"]
+            "future":["fixture/future"],
+            "undated":["fixture/undated"]
         },
         "default_group_patience":3,
         "group_patience":{"no-retry":-1,"direct-off":-1}
@@ -1040,6 +1051,9 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
     let exhausted = send("group/quota").await?;
     assert_eq!(exhausted.status(), 429);
     assert_eq!(exhausted.text().await?, "insufficient_quota");
+    let undated = send("group/undated").await?;
+    assert_eq!(undated.status(), 429);
+    assert_eq!(undated.text().await?, "Rate limited. Please retry later.");
     let future = send("group/future").await?;
     assert_eq!(future.status(), 503);
     assert_eq!(future.text().await?, "future retry");
@@ -1058,12 +1072,12 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
         [
-            "second", "quota", "future", "first", "second", "first", "second", "direct", "direct",
-            "direct", "legacy"
+            "second", "quota", "undated", "future", "first", "second", "first", "second", "direct",
+            "direct", "direct", "legacy"
         ],
     );
-    assert!(calls[5].1.duration_since(calls[4].1) >= Duration::from_secs(2));
-    assert!(calls[9].1.duration_since(calls[8].1) >= Duration::from_secs(2));
+    assert!(calls[6].1.duration_since(calls[5].1) >= Duration::from_secs(2));
+    assert!(calls[10].1.duration_since(calls[9].1) >= Duration::from_secs(2));
     assert_eq!(
         service
             .history
@@ -1072,7 +1086,7 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
             .iter()
             .map(|attempt| attempt.status)
             .collect::<Vec<_>>(),
-        [503, 429, 503, 429, 503, 429, 200, 503, 503, 200, 503],
+        [503, 429, 429, 503, 429, 503, 429, 200, 503, 503, 200, 503],
     );
     service.stop().await;
     upstream.abort();

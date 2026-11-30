@@ -69,6 +69,8 @@ pub struct Provider {
     #[njson(default, skip_serializing_if = "std::ops::Not::not")]
     pub antigravity_subscription: bool,
     #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_plugin: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
     pub offline_gguf: Option<String>,
     #[njson(default)]
     pub endpoints: Endpoints,
@@ -536,6 +538,7 @@ impl Config {
                     Path::new(path).is_absolute()
                         && p.web_site.is_none()
                         && p.subscription().is_none()
+                        && p.subscription_plugin.is_none()
                         && p.key_env.is_empty()
                         && p.endpoints == Endpoints::default()
                         && p.models.len() == 1
@@ -546,14 +549,17 @@ impl Config {
                     "{}: an offline provider requires one model and only a local GGUF path",
                     p.id
                 );
-            } else if p.subscription().is_some() {
+            } else if p.subscription().is_some() || p.subscription_plugin.is_some() {
                 ensure!(
                     !(p.codex_subscription && p.antigravity_subscription)
+                        && p.subscription_plugin.as_deref().is_none_or(|id| {
+                            p.subscription().is_none() && crate::subscription_plugins::valid_id(id)
+                        })
                         && p.web_site.is_none()
                         && p.key_env.is_empty()
                         && p.endpoints == Endpoints::default()
                         && !p.remote_gateway
-                        && p.refresh_every.is_empty()
+                        && (p.subscription_plugin.is_some() || p.refresh_every.is_empty())
                         && p.auto_include.is_empty()
                         && p.models.iter().all(|model| p
                             .model_directory
@@ -608,7 +614,9 @@ impl Config {
             }
             crate::catalog::validate_refresh(p).with_context(|| format!("provider {}", p.id))?;
             ensure!(
-                !p.models.is_empty() || !p.auto_include.is_empty(),
+                !p.models.is_empty()
+                    || !p.auto_include.is_empty()
+                    || p.subscription_plugin.is_some(),
                 "{} has no models or automatic inclusion rules",
                 p.id
             );

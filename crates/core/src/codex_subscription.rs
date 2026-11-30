@@ -236,6 +236,10 @@ impl Server {
                     continue;
                 }
                 catalog.models.push(model.to_owned());
+                let tiers = service_tiers(entry);
+                if !tiers.is_empty() {
+                    catalog.model_service_tiers.insert(model.to_owned(), tiers);
+                }
                 if let Some(levels) = entry
                     .get("supportedReasoningEfforts")
                     .and_then(Value::as_array)
@@ -268,6 +272,35 @@ impl Server {
         }
         bail!("Codex model directory exceeds its page limit")
     }
+}
+
+fn service_tiers(entry: &Value) -> Vec<crate::catalog::ServiceTier> {
+    let Some(tiers) = entry.get("serviceTiers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    tiers
+        .iter()
+        .filter_map(|tier| {
+            let id = tier.get("id")?.as_str()?.trim();
+            if id.is_empty() || !seen.insert(id) {
+                return None;
+            }
+            Some(crate::catalog::ServiceTier {
+                id: id.to_owned(),
+                name: tier
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .into(),
+                description: tier
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+            })
+        })
+        .collect()
 }
 
 pub async fn models(root: &Path) -> Result<ModelCatalog> {
@@ -493,7 +526,12 @@ impl Threads {
                 None => runtime.open_thread(model).await?,
             };
             let output = runtime
-                .turn(&id, &text, effort.or(default_effort.as_deref()))
+                .turn(
+                    &id,
+                    &text,
+                    effort.or(default_effort.as_deref()),
+                    prompt.service_tier(),
+                )
                 .await?;
             let (message, finish) = prompt.decode_reply(&output)?;
             if let Some(key) = key {
@@ -545,7 +583,13 @@ impl Runtime {
         Ok((id, effort))
     }
 
-    async fn turn(&mut self, thread: &str, text: &str, effort: Option<&str>) -> Result<String> {
+    async fn turn(
+        &mut self,
+        thread: &str,
+        text: &str,
+        effort: Option<&str>,
+        service_tier: Option<&str>,
+    ) -> Result<String> {
         const FINISHED: &str = "turn/completed";
         let mut params =
             json!({"threadId":thread,"input":[{"type":"text","text":text,"text_elements":[]}]});
@@ -554,6 +598,12 @@ impl Runtime {
                 .as_object_mut()
                 .expect("turn parameters")
                 .insert("effort".into(), effort.into());
+        }
+        if let Some(tier) = service_tier {
+            params
+                .as_object_mut()
+                .expect("turn parameters")
+                .insert("serviceTierForTurn".into(), tier.into());
         }
         let result = self
             .server

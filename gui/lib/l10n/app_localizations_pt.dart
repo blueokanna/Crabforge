@@ -13,6 +13,32 @@ class AppLocalizationsPt extends AppLocalizations {
   String get subscriptionUsage => 'Utilização da subscrição';
 
   @override
+  String get registerSubscriptionPlugin => 'Register subscription plugin';
+
+  @override
+  String get connectCopilot => 'Connect GitHub Copilot';
+
+  @override
+  String get copilotAdapterFile => 'Select the Crabforge Copilot adapter';
+
+  @override
+  String get copilotRuntimeFile =>
+      'Select the official Copilot runtime executable';
+
+  @override
+  String get subscriptionPluginTrust =>
+      'Register only a local executable you trust.';
+
+  @override
+  String get subscriptionPluginBrowser => 'Complete sign-in in your browser.';
+
+  @override
+  String get subscriptionQuotaUnknown => 'Remaining quota unavailable';
+
+  @override
+  String get subscriptionAccountUnavailable => 'Account status unavailable';
+
+  @override
   String get providerAdvanced => 'Advanced settings';
 
   @override
@@ -1258,6 +1284,43 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get importOfflineModel => 'Import GGUF model';
+
+  @override
+  String get localAgent => 'Local agent';
+
+  @override
+  String get localAgentSetup =>
+      'Choose any skills or a folder the agent may read in this session.';
+
+  @override
+  String get localAgentFolder => 'Choose read-only folder';
+
+  @override
+  String get localAgentSkillLabel => 'Skills';
+
+  @override
+  String get localAgentBegin => 'Start session';
+
+  @override
+  String get localAgentReset => 'New session';
+
+  @override
+  String get localAgentPrompt => 'Message the local agent';
+
+  @override
+  String get localAgentSend => 'Send';
+
+  @override
+  String get localAgentStop => 'Stop response';
+
+  @override
+  String get localAgentOutputLimit => 'The model reached its output limit.';
+
+  @override
+  String get localAgentYou => 'You';
+
+  @override
+  String get localAgentClose => 'Close session';
 
   @override
   String get offlineModelId => 'Model ID';

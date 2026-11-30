@@ -50,6 +50,8 @@ pub mod memory;
 mod model_name;
 mod native_settings;
 pub mod offline;
+#[cfg(not(target_os = "android"))]
+pub mod offline_agent;
 mod opencode;
 pub mod peer;
 pub mod plugin_bundles;
@@ -60,6 +62,7 @@ pub mod rules;
 pub mod service;
 pub mod sessions;
 pub mod skills;
+pub mod subscription_plugins;
 mod translate;
 mod upstream;
 pub mod usage;

@@ -13,6 +13,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get subscriptionUsage => '订阅用量';
 
   @override
+  String get registerSubscriptionPlugin => '注册订阅插件';
+
+  @override
+  String get connectCopilot => '连接 GitHub Copilot';
+
+  @override
+  String get copilotAdapterFile => '选择 Crabforge Copilot 适配器';
+
+  @override
+  String get copilotRuntimeFile => '选择 Copilot 官方运行时可执行文件';
+
+  @override
+  String get subscriptionPluginTrust => '请注册你信任的本地可执行文件。';
+
+  @override
+  String get subscriptionPluginBrowser => '请在浏览器中完成登录。';
+
+  @override
+  String get subscriptionQuotaUnknown => '暂未获取剩余额度';
+
+  @override
+  String get subscriptionAccountUnavailable => '暂未获取账号状态';
+
+  @override
   String get providerAdvanced => '高级设置';
 
   @override
@@ -1214,6 +1238,42 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get importOfflineModel => '导入 GGUF 模型';
+
+  @override
+  String get localAgent => '本地智能体';
+
+  @override
+  String get localAgentSetup => '可为本次会话选择技能或允许智能体读取的文件夹。';
+
+  @override
+  String get localAgentFolder => '选择只读文件夹';
+
+  @override
+  String get localAgentSkillLabel => '技能';
+
+  @override
+  String get localAgentBegin => '开始会话';
+
+  @override
+  String get localAgentReset => '新建会话';
+
+  @override
+  String get localAgentPrompt => '给本地智能体发送消息';
+
+  @override
+  String get localAgentSend => '发送';
+
+  @override
+  String get localAgentStop => '停止回复';
+
+  @override
+  String get localAgentOutputLimit => '模型已达到输出上限。';
+
+  @override
+  String get localAgentYou => '你';
+
+  @override
+  String get localAgentClose => '关闭会话';
 
   @override
   String get offlineModelId => '模型 ID';

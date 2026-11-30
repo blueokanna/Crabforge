@@ -4,6 +4,8 @@
 
 Crabforge can route requests through Codex or Antigravity account authorization, a signed-in browser profile, or an inference API with a plan key.
 
+For GitHub Copilot setup, native C, Zig, assembly or Rust adapters, and the status of Gemini CLI access, see [Subscription plugins](subscription-plugins.md).
+
 ### Connect a ChatGPT subscription
 
 1. Install the official Codex CLI on the desktop gateway’s `PATH`, or set `CRABFORGE_CODEX` to the executable path. The integration uses the App Server protocol in Codex `0.172.0`.
@@ -12,7 +14,7 @@ Crabforge can route requests through Codex or Antigravity account authorization,
 
 Codex uses a separate state directory under `CRABFORGE_HOME/codex-subscription` and manages its credentials there or in the OS credential store. Account access, device authorization and limits depend on the plan and workspace. [Codex authentication](https://developers.openai.com/codex/auth/)
 
-The Codex route uses the model’s advertised reasoning levels. Browser routes use the site’s generation settings. Both routes treat output length as a prompt instruction and support text input.
+The Codex route uses the model’s advertised reasoning levels. If the signed-in account advertises service tiers, `GET /v1/models` includes `service_tiers` on those model entries. Set `service_tier` to an advertised ID in a Chat Completions or Responses request to select it for that turn. Browser routes use the site’s generation settings. Both routes treat output length as a prompt instruction and support text input.
 
 ### Connect Google Antigravity
 
@@ -22,6 +24,8 @@ Install `agy` 1.5.17 or later on `PATH`, or set `CRABFORGE_AGY` to its executabl
 
 - For Kimi K3, choose **Kimi Code** or **Kimi Code (China)**. Open the subscription console from the provider editor, create a Kimi Code key, and read the model directory. If you enter a model ID manually, use an ID your plan includes, such as `k3` or `k3-256k`. The presets support native Responses, Chat Completions and Messages. Crabforge identifies itself in requests to Kimi Code. Use the subscription for personal interactive work. [Kimi Code models and plan requirements](https://www.kimi.com/code/docs/en/kimi-code/models) · [Kimi Code usage guidelines](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines)
 - For GLM Coding Plan, choose **Z.ai / Coding Plan** or **Zhipu GLM / Coding Plan** according to the key issuer. Create a personal or team plan key in the corresponding console and select a model for your plan, such as `glm-5.4` where available. Use the provider’s supported tools and scenarios. [Z.ai key management](https://docs.z.ai/devpack/notice/api-key-management) · [Supported tools](https://docs.z.ai/devpack/tool/others)
+
+Kimi Code CLI’s own `/login` uses device authorization. Its standalone executable bundles Node.js, so Crabforge uses the official Kimi Code plan API for native upstream access. ZCode documents account sign-in within ZCode and plan keys for external API access. [Kimi Code login](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/slash-commands.html#account-configuration) · [Kimi Code binary build](https://github.com/MoonshotAI/kimi-code/blob/main/apps/kimi-code/scripts/native/03-inject.mjs) · [ZCode model setup](https://zcode.z.ai/en/docs/configuration)
 
 ### Verify web sign-in
 
@@ -33,11 +37,13 @@ For an agent session, copy the exact model ID from **Models**, then choose the c
 | --- | --- |
 | Perplexity Pro | Add **Perplexity Web** and sign in from its provider card. **Read models** refreshes the account’s selectable models and updates the running gateway. Copy the qualified ID from **Models**. |
 | ChatGPT | Use **Connect ChatGPT** for the official Codex subscription route. The separate **ChatGPT Web** provider uses the model selected in its Chrome profile. |
+| OpenAI API | Select **OpenAI**, enter a Platform API key, and use **Load model catalog**. The catalog and billing use the API account attached to the key. [OpenAI models API](https://platform.openai.com/docs/api-reference/models/list) |
+| Claude | Use a Claude Console API key with the Anthropic Messages endpoint at `https://api.anthropic.com`. Third-party Claude.ai login and personal subscription routing require Anthropic’s approval. [Anthropic authentication policy](https://code.claude.com/docs/en/legal-and-compliance) |
 | ZCode | Z.ai sign-in applies GLM Coding Plan quota in ZCode. With a plan key, use **Zhipu GLM / Coding Plan** or **Z.ai / Coding Plan** as a Crabforge upstream. ZCode can also use Crabforge through **Model settings → Add provider → Create custom provider**. Choose **Chat Completions**, enter `http://127.0.0.1:3330/agent/zcode/v1`, paste the gateway key, and add the exact model ID. [ZCode model setup](https://zcode.z.ai/en/docs/configuration#custom-provider) |
 | Codex | Choose **Sign in with ChatGPT** in Codex to use an eligible ChatGPT plan. To use a model served by Crabforge, run `crabforge-cli agent codex <model-id>`. [Codex sign-in](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | Use `claude auth login` for subscription access in Claude Code. To use Crabforge’s Messages endpoint, run `crabforge-cli agent claude <model-id>`. [Claude Code authentication](https://code.claude.com/docs/en/authentication) |
 | Antigravity | **Sign in with Google** adds an account-backed upstream. `crabforge-cli agent antigravity <model-id>` connects the CLI as a client using Gemini API key mode. [Antigravity setup](antigravity.md) |
-| GitHub Copilot | Sign in with GitHub for Copilot’s own models. `crabforge-cli agent copilot <model-id>` passes the Crabforge endpoint and key to Copilot CLI’s BYOK configuration. [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
+| GitHub Copilot | **Connect GitHub Copilot** registers the native upstream adapter and opens account sign-in. To use Copilot CLI as a client instead, `crabforge-cli agent copilot <model-id>` configures its BYOK endpoint. [Native adapter](subscription-plugins.md#github-copilot) · [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | Use `kiro-cli login` or Kiro’s ACP integration. Eligible paid plans can create a key for Kiro CLI headless runs. [Kiro authentication](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | Use the **xAI** preset with an xAI inference API key and models available to that key. Grok Build has its own account experience. [xAI developer docs](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
 | WorkBuddy | In **Settings → Models → Add Model**, choose **Custom** and enable **Custom Protocol** in advanced settings. Use `http://127.0.0.1:3330/agent/workbuddy/v1/chat/completions`, the exact model ID, and the gateway key. Enable tool calling for agent tasks. For a subscription upstream, enter the plan key in its matching Crabforge preset, such as GLM Coding Plan. [WorkBuddy model setup](https://cloud.tencent.com/document/product/1831/134445) |
@@ -54,9 +60,30 @@ For an agent session, copy the exact model ID from **Models**, then choose the c
 
 The default gateway address is `127.0.0.1:3330`. Existing configurations use their saved port. Copy the `sk-forge-…` key from **Gateway** or run `crabforge-cli key`. An existing 32-byte `gateway.key` still authenticates clients configured with its original hexadecimal representation. Plan API access depends on the account and region tied to the plan key.
 
+### 0.1.4 verification on Windows x64
+
+The Release build was exercised with C, Zig, Rust and x64 assembly subscription fixtures, official authentication runtimes, and OpenCode V2 multi-turn sessions with native MCP tools. Qwen3 4B ran through both the gateway and the local agent. The local agent called a skill, cancelled a turn, and recalled the previous completed reply on retry. [Windows screenshots and setup](../README.md)
+
+With a controlled browser launch, the official Copilot runtime opened its OAuth callback listener twice. Cancelling via the desktop bridge closed the listener and runtime on both attempts. The quota screenshot uses test accounts, and the Copilot screenshots show executable selection and the browser authorization prompt. End-to-end inference billed to a real subscription or plan remains unverified. [Copilot setup](subscription-plugins.md#github-copilot)
+
+### Gateway regression checks
+
+| Magpie report | Crabforge result |
+| --- | --- |
+| Long `Retry-After` delays fallback [#5371](https://github.com/yetone/magpie/issues/5371) | A plugin reset of 19,821 seconds keeps that model in cooldown locally. The gateway returns `429` without a `Retry-After` header. |
+| A quota limit blocks other models on the same account [#7972](https://github.com/yetone/magpie/issues/7972) | After a plugin returns `429` for one model, the same account can still serve a different model. |
+| `429` with no reset time spins through retries [#6318](https://github.com/yetone/magpie/issues/6318) | The gateway tries available candidates and returns `429` when none succeeds. The HTTP test covers direct routes and groups. |
+| Slow oversized upload blocks other callers [#6495](https://github.com/yetone/magpie/issues/6495) | A 108,176,386-byte upload is refused at its headers with `413`. A separate 1 MiB request reaches model routing while an allowed upload is still open. |
+| An unknown incomplete reason becomes `max_output_tokens` [#6902](https://github.com/yetone/magpie/issues/6902) | A translated JSON or SSE response with `upstream_truncated` before any output returns a `502` that includes the original reason. |
+| A group route drops the upstream length limit [#6115](https://github.com/yetone/magpie/issues/6115) | A group fallback from Chat Completions to a Responses client delivers `response.incomplete` with `max_output_tokens` for `finish_reason: length`. |
+| A keepalive closes a cut SSE frame [#7012](https://github.com/yetone/magpie/issues/7012) | A redacting gateway preserves the incomplete frame bytes even after the keepalive interval passes. The preceding complete event remains readable. |
+| Account model catalog omits service tiers [#7493](https://github.com/yetone/magpie/issues/7493) | A Codex App Server fixture verified `priority` and `ultrafast` on the model advertising them. It also verified tier removal on refresh and single-turn forwarding on a reused thread. |
+
 ## 订阅与客户端
 
 Crabforge 可通过 Codex 或 Antigravity 账号授权、已登录的浏览器配置，或使用套餐密钥的推理 API 转发请求。
+
+GitHub Copilot 接入、Gemini CLI 支持状态，以及 C、Zig、汇编或 Rust 原生适配器配置，见[订阅插件](subscription-plugins.md#订阅插件)。
 
 ### 连接 ChatGPT 订阅
 
@@ -66,7 +93,7 @@ Crabforge 可通过 Codex 或 Antigravity 账号授权、已登录的浏览器�
 
 Codex 使用 `CRABFORGE_HOME/codex-subscription` 下的独立状态目录，并自行在该目录或系统凭据存储中管理凭据。账号权限、设备授权和额度取决于订阅与工作区。[Codex 身份验证](https://developers.openai.com/codex/auth/)
 
-Codex 路由使用模型目录公布的推理级别。网页路由使用网站的生成设置。两类路由都接收文本输入，并以提示词约束输出长度。
+Codex 路由使用模型目录公布的推理级别。如果登录账号公布了服务档位，`GET /v1/models` 会在对应模型条目中返回 `service_tiers`。在 Chat Completions 或 Responses 请求中将 `service_tier` 设为其中一个 ID，即可为该轮选择档位。网页路由使用网站的生成设置。两类路由都接收文本输入，并以提示词约束输出长度。
 
 ### 连接 Google Antigravity
 
@@ -76,6 +103,8 @@ Codex 路由使用模型目录公布的推理级别。网页路由使用网站�
 
 - 使用 Kimi K3 时，选择「Kimi Code」或「Kimi Code (China)」。在供应商编辑器中打开订阅控制台，创建 Kimi Code 密钥并读取模型目录。手动填写时，使用套餐支持的模型 ID，例如 `k3` 或 `k3-256k`。预设支持原生 Responses、Chat Completions 和 Messages。Crabforge 向 Kimi Code 发送请求时使用自己的客户端标识。请将订阅用于个人交互式开发。[Kimi Code 模型与套餐要求](https://www.kimi.com/code/docs/kimi-code/models) · [Kimi Code 使用规范](https://www.kimi.com/code/docs/kimi-code/community-guidelines)
 - 使用 GLM Coding Plan 时，根据密钥签发方选择「Z.ai / Coding Plan」或「Zhipu GLM / Coding Plan」。在对应控制台创建个人或团队套餐密钥，并选择套餐可用的模型，例如 `glm-5.4`。请在供应商支持的工具和场景中使用。[Z.ai 密钥管理](https://docs.z.ai/devpack/notice/api-key-management) · [支持工具](https://docs.z.ai/devpack/tool/others)
+
+Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件内嵌 Node.js，因此 Crabforge 通过官方套餐 API 接入 Kimi Code。ZCode 官方文档提供应用内账号登录和供外部调用的套餐密钥配置。[Kimi Code 登录](https://www.kimi.com/code/docs/kimi-code-cli/reference/slash-commands.html) · [Kimi Code 二进制构建](https://github.com/MoonshotAI/kimi-code/blob/main/apps/kimi-code/scripts/native/03-inject.mjs) · [ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration)
 
 ### 验证网页登录
 
@@ -87,11 +116,13 @@ Codex 路由使用模型目录公布的推理级别。网页路由使用网站�
 | --- | --- |
 | Perplexity Pro | 添加「Perplexity 网页版」，通过供应商卡片登录。「读取模型」会刷新账号可选的模型并更新正在运行的网关。在「模型」页复制带供应商前缀的 ID。 |
 | ChatGPT | 「连接 ChatGPT」接入官方 Codex 订阅路由。「ChatGPT 网页版」使用其 Chrome 配置中选中的模型。 |
+| OpenAI API | 选择「OpenAI」，填入 Platform API 密钥并点击「读取模型目录」。目录与计费取决于密钥所属的 API 账号。[OpenAI 模型 API](https://platform.openai.com/docs/api-reference/models/list) |
+| Claude | 用 Claude Console API 密钥连接 `https://api.anthropic.com` 的 Anthropic Messages 接口。第三方 Claude.ai 登录及个人订阅转发需要 Anthropic 许可。[Anthropic 授权政策](https://code.claude.com/docs/en/legal-and-compliance) |
 | ZCode | 在 ZCode 中用 Z.ai 账号登录即可使用 GLM Coding Plan 额度。将套餐密钥填入 Crabforge 的「Zhipu GLM / Coding Plan」或「Z.ai / Coding Plan」预设即可接入。ZCode 也可连接 Crabforge。在「模型设置 → 添加供应商 → 创建自定义供应商」中选择 Chat Completions，填写 `http://127.0.0.1:3330/agent/zcode/v1`、网关密钥和完整模型 ID。[ZCode 模型配置](https://zcode.z.ai/cn/docs/configuration#custom-provider) |
 | Codex | 在 Codex 中选择「使用 ChatGPT 登录」可使用符合条件的 ChatGPT 套餐。要使用 Crabforge 提供的模型，运行 `crabforge-cli agent codex <模型ID>`。[Codex 登录](https://github.com/openai/codex#using-codex-with-your-chatgpt-plan) |
 | Claude Code | 在 Claude Code 中用 `claude auth login` 登录订阅账号。运行 `crabforge-cli agent claude <模型ID>` 可连接 Crabforge 的 Messages 接口。[Claude Code 登录](https://code.claude.com/docs/en/authentication) |
 | Antigravity | 「使用 Google 登录」可添加账号上游。`crabforge-cli agent antigravity <模型ID>` 可让 CLI 以客户端身份通过 Gemini API 密钥模式连接 Crabforge。[Antigravity 配置](antigravity.md#简体中文) |
-| GitHub Copilot | 用 GitHub 账号登录可使用 Copilot 自带的模型。`crabforge-cli agent copilot <模型ID>` 通过 Copilot CLI 的 BYOK 配置传入 Crabforge 地址和密钥。[Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
+| GitHub Copilot | 「连接 GitHub Copilot」可注册原生适配器并打开账号登录。若将 Copilot CLI 作为客户端，运行 `crabforge-cli agent copilot <模型ID>` 配置其 BYOK 入口。[原生适配器](subscription-plugins.md#订阅插件) · [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli) |
 | Kiro | 使用 `kiro-cli login` 或 Kiro 的 ACP 集成。符合条件的付费套餐可以创建密钥，用于 Kiro CLI 的非交互运行。[Kiro 登录](https://kiro.dev/docs/getting-started/authentication/) · [ACP](https://kiro.dev/docs/acp/) |
 | Grok | 在「xAI」预设中使用 xAI 推理 API 密钥及该密钥可用的模型。Grok Build 有自己的账号使用方式。[xAI 开发者文档](https://docs.x.ai/) · [Grok Build](https://grok.com/build) |
 | WorkBuddy | 在「设置 → 模型 → 添加模型」中选择「自定义」，并在高级设置中开启「自定义协议」。填写 `http://127.0.0.1:3330/agent/workbuddy/v1/chat/completions`、完整模型 ID 和网关密钥。运行智能体任务时开启工具调用。上游套餐密钥填入 Crabforge 的对应预设，例如 GLM Coding Plan。[WorkBuddy 模型配置](https://cloud.tencent.com/document/product/1831/134445) |
@@ -107,3 +138,22 @@ Codex 路由使用模型目录公布的推理级别。网页路由使用网站�
 | Zed | 若使用 Zed 的内置智能体，在「Settings → AI → LLM Providers」中添加 OpenAI 兼容供应商，地址为 `http://127.0.0.1:3330/agent/zed/v1`，填入完整模型 ID，并在供应商设置中填写 Crabforge 网关密钥。Zed 也有自己的 ChatGPT 订阅登录功能，并可通过 ACP 接入外部智能体。[网关配置](https://zed.dev/docs/ai/use-api-access#openai-compatible) · [订阅支持](https://zed.dev/docs/ai/use-an-existing-subscription) |
 
 网关默认监听 `127.0.0.1:3330`，已有配置使用保存的端口。在「网关」页复制 `sk-forge-…` 密钥，也可运行 `crabforge-cli key` 获取。如果已有 32 字节的 `gateway.key`，配置过原十六进制密钥的客户端可以继续使用。套餐 API 权限取决于套餐密钥所属的账号和地区。
+
+### 0.1.4 Windows x64 实机验证
+
+Release 构建已验证 C、Zig、Rust 和 x64 汇编订阅夹具、官方授权运行时，以及 OpenCode V2 使用原生 MCP 的多轮会话。真实 Qwen3 4B 已通过网关和本地智能体运行。本地智能体调用了技能，并在取消一轮后继续使用上一轮已完成的对话。[Windows 实机截图与配置](../README.zh-CN.md)
+
+在受控的浏览器启动测试中，Copilot 官方运行时两次启动 OAuth 回环监听。通过桌面桥接取消后，两次均回收了监听和运行时进程。额度截图使用测试账号，Copilot 截图展示了可执行文件选择和等待浏览器授权的界面。使用真实订阅或套餐计费的端到端推理仍待验证。[Copilot 配置](subscription-plugins.md#订阅插件)
+
+### 网关回归验证
+
+| Magpie 问题 | Crabforge 验证结果 |
+| --- | --- |
+| 长 `Retry-After` 延迟回退 [#5371](https://github.com/yetone/magpie/issues/5371) | 插件报告 19,821 秒重置时间时，对应模型在网关内部冷却，客户端收到的 `429` 省略 `Retry-After`。 |
+| 同一账号的其他模型被一并暂停 [#7972](https://github.com/yetone/magpie/issues/7972) | 插件的一个模型返回 `429` 后，同一账号仍可为另一个模型提供推理。 |
+| 没有重置时间的 `429` 反复重试 [#6318](https://github.com/yetone/magpie/issues/6318) | 网关尝试可用候选，均失败时返回 `429`。HTTP 测试覆盖直连路由和路由组。 |
+| 超大慢上传阻塞其他调用 [#6495](https://github.com/yetone/magpie/issues/6495) | 108,176,386 字节的上传在请求头阶段返回 `413`。另一笔允许的上传悬挂时，独立的 1 MiB 请求仍能进入模型路由。 |
+| 未知终止原因被改写为 `max_output_tokens` [#6902](https://github.com/yetone/magpie/issues/6902) | 转换上游 JSON 或 SSE 时，若首次输出前取得 `upstream_truncated`，网关返回保留该原因的 `502`。 |
+| 路由组丢失上游长度终止 [#6115](https://github.com/yetone/magpie/issues/6115) | 路由组回退到 Chat Completions 上游后，Responses 客户端收到 `response.incomplete`，其原因为与 `finish_reason: length` 对应的 `max_output_tokens`。 |
+| 保活注释封闭了截断的 SSE 事件 [#7012](https://github.com/yetone/magpie/issues/7012) | 开启脱敏的网关在经过保活间隔后仍保留截断帧的原字节，前一个完整事件可正常读取。 |
+| 账号模型目录丢失服务档位 [#7493](https://github.com/yetone/magpie/issues/7493) | Codex App Server 夹具验证了 `priority` 和 `ultrafast` 的目录显示、刷新时移除，以及复用同一会话时仅影响指定轮次。 |

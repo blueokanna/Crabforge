@@ -65,14 +65,9 @@ impl Reply {
                     }
                     parts.extend(read_turn(format, item)?.parts);
                 }
-                let end = match text(v, "status")? {
-                    "completed" => "stop",
-                    "incomplete" => text(field(v, "incomplete_details"), "reason")?,
-                    s => bail!("upstream response status {s}"),
-                };
                 (
                     parts,
-                    end,
+                    responses_finish(v)?,
                     v.pointer("/usage/input_tokens"),
                     v.pointer("/usage/output_tokens"),
                 )
@@ -245,4 +240,43 @@ pub async fn convert_reply(
     };
     encoder.finish(reason, reply.input, reply.output)?;
     Ok((SSE_HEADERS, encoder.drain()).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unknown_responses_incomplete_reason_does_not_become_a_normal_stop_or_limit() {
+        for (reason, message) in [
+            ("upstream_truncated", "upstream_truncated"),
+            ("stop", "upstream incomplete response: stop"),
+        ] {
+            let response =
+                json!({"status":"incomplete","incomplete_details":{"reason":reason},"output":[]});
+            let frame = json!({"type":"response.incomplete","response":response});
+            for (wire, streamed) in [
+                (("application/json", response.to_string()), false),
+                (("text/event-stream", format!("data: {frame}\n\n")), true),
+            ] {
+                let permit = std::sync::Arc::new(
+                    std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+                        .try_acquire_owned()
+                        .unwrap(),
+                );
+                let upstream = ([("content-type", wire.0)], wire.1).into_response();
+                let error = convert_reply(
+                    upstream,
+                    Format::Responses,
+                    Format::Chat,
+                    "m",
+                    streamed,
+                    permit,
+                )
+                .await
+                .unwrap_err();
+                assert!(error.to_string().contains(message), "{error}");
+            }
+        }
+    }
 }

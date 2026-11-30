@@ -138,8 +138,11 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         let Some(candidate) = candidate.filter(|_| self.rounds < MAX_ROUNDS) else {
             return response;
         };
-        let now = Instant::now();
-        let ready = now + retry_after(response.headers());
+        let delay = retry_after(response.headers());
+        if response.status() == StatusCode::TOO_MANY_REQUESTS && delay.is_zero() {
+            return response;
+        }
+        let ready = Instant::now() + delay;
         let (response, busy) = inspect(response).await;
         if busy {
             self.waiting.push(Waiting { candidate, ready });

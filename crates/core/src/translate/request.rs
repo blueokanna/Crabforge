@@ -161,6 +161,7 @@ pub fn convert_request(
             "store",
             "n",
             "reasoning_effort",
+            "service_tier",
         ],
         Format::Messages => &[
             "model",
@@ -195,6 +196,7 @@ pub fn convert_request(
             "prompt_cache_key",
             "include",
             "text",
+            "service_tier",
         ],
         Format::Gemini => &[
             "contents",
@@ -313,6 +315,14 @@ pub fn convert_request(
     }
     let messages = write_turns(to, &turns)?;
     ensure!(!messages.is_empty(), "empty conversation");
+    if let Some(tier) = v.get("service_tier").filter(|tier| !tier.is_null()) {
+        ensure!(
+            matches!(to, Format::Chat | Format::Responses),
+            "cannot translate service_tier"
+        );
+        ensure!(tier.as_str().is_some(), "service_tier must be a string");
+        out.insert("service_tier".into(), tier.clone());
+    }
     let message_key = match to {
         Format::Responses => "input",
         Format::Gemini => "contents",

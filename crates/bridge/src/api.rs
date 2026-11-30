@@ -5,14 +5,15 @@ use crabforge_core::{
     service::Service,
 };
 use nextjson::{NsonDeserialize, NsonSerialize, json};
-use std::sync::LazyLock;
-use tokio::sync::{Mutex, oneshot};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{Mutex, Notify, oneshot};
 
 static SERVER: LazyLock<Mutex<Option<Service>>> = LazyLock::new(|| Mutex::new(None));
 static LOGIN: Mutex<Option<crabforge_core::webchat::Browser>> = Mutex::const_new(None);
 static SUBSCRIPTION_LOGIN: Mutex<Option<SubscriptionLogin>> = Mutex::const_new(None);
 static ANTIGRAVITY_LOGIN: Mutex<Option<tokio::task::JoinHandle<Result<()>>>> =
     Mutex::const_new(None);
+static PLUGIN_LOGIN: Mutex<Option<Arc<Notify>>> = Mutex::const_new(None);
 
 struct SubscriptionLogin {
     authorization: crabforge_core::codex_subscription::Authorization,
@@ -272,6 +273,73 @@ pub async fn import_offline_model(provider: String, model: String, file: String)
         )
     })
     .await?
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct LocalAgentSession {
+    #[cfg(not(target_os = "android"))]
+    session: Mutex<crabforge_core::offline_agent::Session>,
+    cancel: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+}
+
+pub async fn open_local_agent(
+    model: String,
+    workspace: Option<String>,
+    skills: Vec<String>,
+) -> Result<LocalAgentSession> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (model, workspace, skills);
+        anyhow::bail!("the local agent requires a desktop host");
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let session = tokio::task::spawn_blocking(move || {
+            crabforge_core::offline_agent::Session::open(
+                &config::data_dir()?,
+                &model,
+                workspace.as_deref().map(std::path::Path::new),
+                &skills,
+            )
+        })
+        .await??;
+        Ok(LocalAgentSession {
+            session: Mutex::new(session),
+            cancel: Default::default(),
+        })
+    }
+}
+
+impl LocalAgentSession {
+    pub async fn ask(&self, prompt: String) -> Result<Option<String>> {
+        #[cfg(target_os = "android")]
+        {
+            let _ = prompt;
+            anyhow::bail!("the local agent requires a desktop host");
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut session = self
+                .session
+                .try_lock()
+                .context("a turn is already running")?;
+            let (stop, stopped) = oneshot::channel();
+            *self.cancel.lock().unwrap() = Some(stop);
+            let reply = tokio::select! {
+                biased;
+                _ = stopped => Ok(None),
+                reply = session.ask(&prompt) => reply.and_then(|reply| encode(&reply)).map(Some),
+            };
+            self.cancel.lock().unwrap().take();
+            reply
+        }
+    }
+
+    pub fn cancel(&self) {
+        if let Some(cancel) = self.cancel.lock().unwrap().take() {
+            let _ = cancel.send(());
+        }
+    }
 }
 
 pub async fn rename_provider(previous: String, from: String, to: String) -> Result<()> {
@@ -1412,6 +1480,53 @@ async fn reload_running_model_catalog() -> Result<()> {
         service.reload_model_catalog()?;
     }
     Ok(())
+}
+
+pub async fn register_subscription_plugin(id: String, manifest: String) -> Result<()> {
+    crabforge_core::subscription_plugins::register(
+        &config::data_dir()?,
+        &id,
+        std::path::Path::new(&manifest),
+    )?;
+    reload_running_model_catalog().await
+}
+
+pub async fn subscription_plugin_accounts(plugin: String) -> Result<String> {
+    encode(&crabforge_core::subscription_plugins::accounts(&config::data_dir()?, &plugin).await?)
+}
+
+pub async fn authorize_subscription_plugin(
+    plugin: String,
+    account: String,
+    sign_in: bool,
+) -> Result<bool> {
+    let root = config::data_dir()?;
+    let operation =
+        crabforge_core::subscription_plugins::authorize(&root, &plugin, &account, sign_in);
+    if !sign_in {
+        return operation.await.map(|()| true);
+    }
+    let cancel = Arc::new(Notify::new());
+    {
+        let mut pending = PLUGIN_LOGIN.lock().await;
+        ensure!(
+            pending.is_none(),
+            "a subscription plugin sign-in is already open"
+        );
+        *pending = Some(cancel.clone());
+    }
+    let result = tokio::select! {
+        result = operation => result.map(|()| true),
+        _ = cancel.notified() => Ok(false),
+    };
+    *PLUGIN_LOGIN.lock().await = None;
+    result
+}
+
+pub async fn cancel_subscription_plugin_login() {
+    if let Some(pending) = PLUGIN_LOGIN.lock().await.as_ref() {
+        pending.notify_one();
+    }
 }
 
 pub fn subscription_usage_providers(configuration: String) -> Result<Vec<String>> {

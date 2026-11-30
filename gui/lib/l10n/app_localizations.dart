@@ -118,6 +118,54 @@ abstract class AppLocalizations {
   /// **'Subscription usage'**
   String get subscriptionUsage;
 
+  /// No description provided for @registerSubscriptionPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Register subscription plugin'**
+  String get registerSubscriptionPlugin;
+
+  /// No description provided for @connectCopilot.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect GitHub Copilot'**
+  String get connectCopilot;
+
+  /// No description provided for @copilotAdapterFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the Crabforge Copilot adapter'**
+  String get copilotAdapterFile;
+
+  /// No description provided for @copilotRuntimeFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the official Copilot runtime executable'**
+  String get copilotRuntimeFile;
+
+  /// No description provided for @subscriptionPluginTrust.
+  ///
+  /// In en, this message translates to:
+  /// **'Register only a local executable you trust.'**
+  String get subscriptionPluginTrust;
+
+  /// No description provided for @subscriptionPluginBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete sign-in in your browser.'**
+  String get subscriptionPluginBrowser;
+
+  /// No description provided for @subscriptionQuotaUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Remaining quota unavailable'**
+  String get subscriptionQuotaUnknown;
+
+  /// No description provided for @subscriptionAccountUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Account status unavailable'**
+  String get subscriptionAccountUnavailable;
+
   /// No description provided for @providerAdvanced.
   ///
   /// In en, this message translates to:
@@ -2306,6 +2354,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Import GGUF model'**
   String get importOfflineModel;
+
+  /// No description provided for @localAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Local agent'**
+  String get localAgent;
+
+  /// No description provided for @localAgentSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose any skills or a folder the agent may read in this session.'**
+  String get localAgentSetup;
+
+  /// No description provided for @localAgentFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose read-only folder'**
+  String get localAgentFolder;
+
+  /// No description provided for @localAgentSkillLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills'**
+  String get localAgentSkillLabel;
+
+  /// No description provided for @localAgentBegin.
+  ///
+  /// In en, this message translates to:
+  /// **'Start session'**
+  String get localAgentBegin;
+
+  /// No description provided for @localAgentReset.
+  ///
+  /// In en, this message translates to:
+  /// **'New session'**
+  String get localAgentReset;
+
+  /// No description provided for @localAgentPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Message the local agent'**
+  String get localAgentPrompt;
+
+  /// No description provided for @localAgentSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get localAgentSend;
+
+  /// No description provided for @localAgentStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop response'**
+  String get localAgentStop;
+
+  /// No description provided for @localAgentOutputLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'The model reached its output limit.'**
+  String get localAgentOutputLimit;
+
+  /// No description provided for @localAgentYou.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get localAgentYou;
+
+  /// No description provided for @localAgentClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close session'**
+  String get localAgentClose;
 
   /// No description provided for @offlineModelId.
   ///

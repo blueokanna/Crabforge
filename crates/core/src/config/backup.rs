@@ -262,6 +262,7 @@ impl BackupProvider {
             web_site: None,
             codex_subscription: false,
             antigravity_subscription: false,
+            subscription_plugin: None,
             offline_gguf: None,
             endpoints: Endpoints {
                 chat: self.chat,

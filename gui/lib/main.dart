@@ -11,6 +11,7 @@ import 'material_symbols.dart';
 import 'appearance.dart';
 import 'backend_error.dart';
 import 'subscription_connection.dart';
+import 'subscription_plugins.dart';
 import 'agent_environment.dart';
 import 'agent_files.dart';
 import 'agent_hooks.dart';
@@ -23,6 +24,7 @@ import 'collection_view.dart';
 import 'editors.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'local_agent.dart';
 import 'local_clients.dart';
 import 'omp_settings.dart';
 import 'project_instructions.dart';
@@ -63,7 +65,8 @@ bool managesModelDirectory(JsonMap provider) =>
 
 bool accountSubscription(JsonMap provider) =>
     provider['codex_subscription'] == true ||
-    provider['antigravity_subscription'] == true;
+    provider['antigravity_subscription'] == true ||
+    provider['subscription_plugin'] != null;
 
 class CrabforgeApp extends StatefulWidget {
   const CrabforgeApp({super.key});
@@ -448,6 +451,67 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       setState(() => applyConfiguration(s, details));
     }
   }
+
+  Future<void> registerSubscriptionPlugin() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'JSON', extensions: ['json']),
+      ],
+    );
+    if (file == null || !mounted) return;
+    final id = await subscriptionPluginId(context);
+    if (id == null || id.isEmpty || !mounted) return;
+    await act(() async {
+      await api.registerSubscriptionPlugin(id: id, manifest: file.path);
+      await reloadConfiguration();
+    });
+  }
+
+  Future<void> connectCopilot() async {
+    const id = 'copilot-subscription';
+    final configured = providers.any((p) => p['subscription_plugin'] == id);
+    if (!configured) {
+      final paths = await copilotExecutables(context);
+      if (paths == null || !mounted) return;
+      await act(() async {
+        final directory = await Directory.systemTemp.createTemp('crabforge-');
+        try {
+          final manifest = await File('${directory.path}/copilot.json')
+              .writeAsString(
+                jsonEncode({
+                  'version': 1,
+                  'command': [paths.$1, paths.$2],
+                  'text_prompt': true,
+                  'accounts': [
+                    {'id': 'main'},
+                  ],
+                }),
+              );
+          await api.registerSubscriptionPlugin(id: id, manifest: manifest.path);
+          await reloadConfiguration();
+        } finally {
+          await directory.delete(recursive: true);
+        }
+      });
+    }
+    if (!mounted) return;
+    for (final provider in providers) {
+      if (provider['subscription_plugin'] == id) {
+        await openSubscriptionAccounts(provider);
+        break;
+      }
+    }
+  }
+
+  Future<void> openSubscriptionAccounts(JsonMap provider) => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => SubscriptionPluginAccounts(
+      plugin: provider['subscription_plugin'] as String,
+      provider: provider['id'] as String,
+      onChanged: reloadConfiguration,
+    ),
+  );
 
   Future<(JsonMap, Set<String>)> configurationDetails(String saved) async {
     final subscriptions = api.subscriptionUsageProviders(configuration: saved);
@@ -1216,6 +1280,21 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       ),
     ),
   );
+  Future<void> openLocalAgent() async {
+    final models = [
+      for (final provider in providers)
+        if (provider['offline_gguf'] is String)
+          for (final model in availableModels(provider))
+            '${provider['id']}/$model',
+    ];
+    if (models.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => LocalAgent(models: models),
+    );
+  }
+
   List<Widget> providerPage() => [
     if (desktop)
       SliverToBoxAdapter(
@@ -1246,10 +1325,26 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           padding: const EdgeInsets.only(bottom: 12),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton.icon(
-              onPressed: busy ? null : quickClientSetup,
-              icon: const Icon(CrabforgeSymbols.devices),
-              label: Text(context.strings.quickClientSetup),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: busy ? null : quickClientSetup,
+                  icon: const Icon(CrabforgeSymbols.devices),
+                  label: Text(context.strings.quickClientSetup),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : connectCopilot,
+                  icon: const IntegrationIcon.client('copilot', size: 18),
+                  label: Text(context.strings.connectCopilot),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : registerSubscriptionPlugin,
+                  icon: const Icon(CrabforgeSymbols.add),
+                  label: Text(context.strings.registerSubscriptionPlugin),
+                ),
+              ],
             ),
           ),
         ),
@@ -1312,6 +1407,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           leading: IntegrationIcon.configuredProvider(p),
           onTap: busy || p['offline_gguf'] != null
               ? null
+              : p['subscription_plugin'] is String && desktop
+              ? () => openSubscriptionAccounts(p)
               : switch (p['web_site']) {
                   final String site when desktop => () => login(site),
                   null when !accountSubscription(p) => () => provider(p),
@@ -1365,13 +1462,24 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       SliverList.list(
         children: [
           const SizedBox(height: 16),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton.icon(
-              onPressed: busy || running ? null : importOfflineModel,
-              icon: const Icon(CrabforgeSymbols.fileDownload),
-              label: Text(context.strings.importOfflineModel),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busy || running ? null : importOfflineModel,
+                icon: const Icon(CrabforgeSymbols.fileDownload),
+                label: Text(context.strings.importOfflineModel),
+              ),
+              OutlinedButton.icon(
+                onPressed:
+                    busy || !providers.any((p) => p['offline_gguf'] is String)
+                    ? null
+                    : openLocalAgent,
+                icon: const Icon(CrabforgeSymbols.terminal),
+                label: Text(context.strings.localAgent),
+              ),
+            ],
           ),
           heading(context.strings.webProviders),
           Padding(

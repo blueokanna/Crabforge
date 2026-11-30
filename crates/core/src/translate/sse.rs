@@ -56,7 +56,7 @@ impl Parser {
         Ok(None)
     }
 
-    fn finish(self) -> Result<()> {
+    pub(crate) fn finish(self) -> Result<()> {
         if !self.line.is_empty() || !self.data.is_empty() {
             return Err(anyhow!("incomplete SSE frame"));
         }

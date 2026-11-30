@@ -10,10 +10,13 @@ mod environment;
 mod groups;
 mod hooks;
 mod memory;
+#[cfg(not(target_os = "android"))]
+mod offline_agent;
 mod plugin_bundles;
 mod project_mcp;
 mod rules;
 mod skills;
+mod subscription_plugins;
 
 #[derive(Parser)]
 #[command(
@@ -153,6 +156,11 @@ enum Command {
         #[command(subcommand)]
         command: plugin_bundles::Command,
     },
+    /// Register executable subscription providers and manage their accounts.
+    SubscriptionPlugin {
+        #[command(subcommand)]
+        command: subscription_plugins::Command,
+    },
     /// Discover recent local Claude Code, Codex, Grok Build, Oh My Pi and Pi sessions.
     Sessions {
         #[arg(long, value_enum)]
@@ -227,6 +235,20 @@ enum Command {
         profile: Option<String>,
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
+    },
+    /// Run the Crabforge agent with an imported GGUF model.
+    #[cfg(not(target_os = "android"))]
+    LocalAgent {
+        /// Imported model ID in provider/model form.
+        model: String,
+        /// Optional message. Omit to start an interactive session.
+        prompt: Option<String>,
+        /// Allow read-only tools in this directory.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Allow the model to load a skill from the Crabforge library.
+        #[arg(long = "skill")]
+        skills: Vec<String>,
     },
     /// List model IDs from a provider's live catalog or its built-in list.
     Models {
@@ -1102,6 +1124,15 @@ async fn dispatch(args: Args) -> Result<()> {
             profile,
             args,
         } => client.launch(&dir, &model, profile.as_deref(), args)?,
+        #[cfg(not(target_os = "android"))]
+        Command::LocalAgent {
+            model,
+            prompt,
+            workspace,
+            skills,
+        } => {
+            offline_agent::run(&dir, &model, prompt, workspace.as_deref(), &skills).await?;
+        }
         Command::Models { provider, sync } => {
             let previous = config::snapshot(&dir)?;
             let mut cfg = config::Config::parse(&previous)?;
@@ -1110,7 +1141,8 @@ async fn dispatch(args: Args) -> Result<()> {
                 .iter_mut()
                 .find(|p| p.id == provider)
                 .context("provider not found")?;
-            let models = if p.subscription().is_some() && sync {
+            let models = if (p.subscription().is_some() || p.subscription_plugin.is_some()) && sync
+            {
                 crabforge_core::catalog::refresh_provider(&dir, &p.id)
                     .await?
                     .models
@@ -1342,6 +1374,7 @@ async fn dispatch(args: Args) -> Result<()> {
             claude_plugins::run(&dir, project.as_deref(), command)?
         }
         Command::PluginBundles { command } => plugin_bundles::run(&dir, command)?,
+        Command::SubscriptionPlugin { command } => subscription_plugins::run(&dir, command).await?,
         Command::Subagents { project, command } => agent_files::run(
             &dir,
             crabforge_core::agent_files::Kind::Subagent,

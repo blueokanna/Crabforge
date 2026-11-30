@@ -346,10 +346,19 @@ pub struct ModelCatalog {
     pub free_models: std::collections::BTreeSet<String>,
     pub model_protocols: BTreeMap<String, RelayProtocols>,
     pub model_reasoning_levels: BTreeMap<String, Vec<String>>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) model_service_tiers: BTreeMap<String, Vec<ServiceTier>>,
     #[njson(skip)]
     pub learned_auth: Option<crate::config::AuthHeader>,
     #[njson(skip)]
-    partial: bool,
+    pub(crate) partial: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, nextjson::NsonDeserialize, nextjson::NsonSerialize)]
+pub(crate) struct ServiceTier {
+    pub id: String,
+    pub name: String,
+    pub description: String,
 }
 
 pub async fn discover_catalog(bases: &Endpoints, key_env: &str) -> Result<ModelCatalog> {
@@ -501,6 +510,11 @@ pub async fn discover_provider(
     dir: &std::path::Path,
     provider: &crate::config::Provider,
 ) -> Result<Vec<String>> {
+    if let Some(plugin) = &provider.subscription_plugin {
+        return Ok(crate::subscription_plugins::models(dir, plugin)
+            .await?
+            .models);
+    }
     if let Some(account) = provider.subscription() {
         return Ok(discover_account(dir, account).await?.models);
     }

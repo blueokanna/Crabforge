@@ -189,6 +189,7 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                 web_site: None,
                 codex_subscription: false,
                 antigravity_subscription: false,
+                subscription_plugin: None,
                 offline_gguf: None,
                 key_env: String::new(),
                 models: vec!["m".into()],
@@ -862,5 +863,68 @@ async fn translated_streams_recover_before_output_and_release_slots_after_discon
     .await??;
     service.stop().await;
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn incomplete_responses_and_cut_chat_streams_keep_their_wire_diagnostics() -> Result<()> {
+    const COMPLETE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    const CUT: &str = "data: {\"id\":\"chat";
+    let upstream = Router::new()
+        .route(
+            "/reason/responses",
+            post(|input: Incoming| async move {
+                let request: Value = nextjson::from_slice(&input.body).unwrap();
+                let response = json!({"status":"incomplete","incomplete_details":{"reason":"upstream_truncated"},"output":[]});
+                if request.get("stream").and_then(Value::as_bool) == Some(true) {
+                    let frame = json!({"type":"response.incomplete","response":response});
+                    ([("content-type", "text/event-stream")], format!("data: {frame}\n\n"))
+                        .into_response()
+                } else {
+                    Json(response).into_response()
+                }
+            }),
+        )
+        .route(
+            "/cut/chat/completions",
+            post(|_: Incoming| async move {
+                let body = async_stream::stream! {
+                    yield Ok::<_, Infallible>(COMPLETE);
+                    yield Ok(CUT);
+                    tokio::time::sleep(Duration::from_secs(16)).await;
+                };
+                ([("content-type", "text/event-stream")], Body::from_stream(body))
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, upstream));
+    let dir = tempfile::tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","redact_requests":true,"providers":[
+        {"id":"reason","models":["m"],"endpoints":{"responses":format!("http://{addr}/reason")}},
+        {"id":"cut","models":["m"],"endpoints":{"chat":format!("http://{addr}/cut")}}
+    ]});
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
+    let service = Service::start(dir.path()).await?;
+    let key = config::token(dir.path())?;
+    let http = crabforge_test_support::Client::with_timeout(Duration::from_secs(25));
+    let ask = |model, stream| {
+        let (path, body) = request("chat", model, stream);
+        http.post(format!("http://{}{path}", service.addr))
+            .bearer_auth(&key)
+            .header("x-crabforge-keepalive", "true")
+            .body(body.to_string())
+            .send()
+    };
+    for stream in [false, true] {
+        let response = ask("reason/m", stream).await?;
+        assert_eq!(response.status(), 502);
+        let body = response.text().await?;
+        assert!(body.contains("upstream_truncated"), "{body}");
+    }
+    let body = ask("cut/m", true).await?.error_for_status()?.text().await?;
+    assert_eq!(body, format!("{COMPLETE}{CUT}"));
+    service.stop().await;
+    upstream.abort();
     Ok(())
 }

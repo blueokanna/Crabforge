@@ -70,6 +70,16 @@ Future<void> importOfflineModel({
   file: file,
 );
 
+Future<LocalAgentSession> openLocalAgent({
+  required String model,
+  String? workspace,
+  required List<String> skills,
+}) => RustLib.instance.api.crateApiOpenLocalAgent(
+  model: model,
+  workspace: workspace,
+  skills: skills,
+);
+
 Future<void> renameProvider({
   required String previous,
   required String from,
@@ -795,6 +805,30 @@ Future<String> discoverModelCatalog({
 Future<void> refreshProviderCatalog({required String id}) =>
     RustLib.instance.api.crateApiRefreshProviderCatalog(id: id);
 
+Future<void> registerSubscriptionPlugin({
+  required String id,
+  required String manifest,
+}) => RustLib.instance.api.crateApiRegisterSubscriptionPlugin(
+  id: id,
+  manifest: manifest,
+);
+
+Future<String> subscriptionPluginAccounts({required String plugin}) =>
+    RustLib.instance.api.crateApiSubscriptionPluginAccounts(plugin: plugin);
+
+Future<bool> authorizeSubscriptionPlugin({
+  required String plugin,
+  required String account,
+  required bool signIn,
+}) => RustLib.instance.api.crateApiAuthorizeSubscriptionPlugin(
+  plugin: plugin,
+  account: account,
+  signIn: signIn,
+);
+
+Future<void> cancelSubscriptionPluginLogin() =>
+    RustLib.instance.api.crateApiCancelSubscriptionPluginLogin();
+
 Future<List<String>> subscriptionUsageProviders({
   required String configuration,
 }) => RustLib.instance.api.crateApiSubscriptionUsageProviders(
@@ -835,5 +869,12 @@ Future<void> setRunning({required bool on_}) =>
     RustLib.instance.api.crateApiSetRunning(on_: on_);
 
 Future<String> status() => RustLib.instance.api.crateApiStatus();
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LocalAgentSession>>
+abstract class LocalAgentSession implements RustOpaqueInterface {
+  Future<String?> ask({required String prompt});
+
+  Future<void> cancel();
+}
 
 enum ProjectPluginAgent { pi, claude, codex, antigravity }

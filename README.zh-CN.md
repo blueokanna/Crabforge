@@ -2,7 +2,7 @@
 
 <h1 align="center">Crabforge</h1>
 
-<p align="center">面向 AI 客户端的本地模型网关与控制台。</p>
+<p align="center">本地模型网关、订阅控制台与 GGUF 智能体。</p>
 
 <p align="center">
   <a href="https://github.com/blueokanna/Crabforge/releases/latest">下载</a> ·
@@ -10,7 +10,7 @@
   <a href="README.md">English</a>
 </p>
 
-Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」中配置上游，在「路由组」中为客户端提供固定的模型 ID，再到「路由」查看每次上游请求的结果。Flutter 控制台和命令行工具共用 Rust 核心和配置。
+Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」接入 API 和订阅账号，在「路由组」发布固定的模型 ID，在「路由」查看每次上游请求的结果。桌面端和 CLI 也能用导入的 GGUF 运行本地智能体，调用选定的技能和只读工作区工具。两者共用 Rust 核心及配置。
 
 如需在 **v0.1.1** 中配置供应商，请参阅该版本的 README。[v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.zh-CN.md)
 
@@ -51,22 +51,44 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
 
 ### 订阅与网页会话
 
-使用符合条件的 ChatGPT 订阅时，将官方 Codex CLI 加入 `PATH`，或用 `CRABFORGE_CODEX` 指定其可执行文件。在「供应商 → 连接 ChatGPT」中打开 OpenAI 官网登录，也可选择设备授权。使用 Google Antigravity 账号时，安装 `agy` 后点击「使用 Google 登录」。Kimi Code 和 GLM Coding Plan 使用与地区和套餐类型匹配的预设及套餐密钥。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
+| 接入方式 | 配置 |
+| --- | --- |
+| ChatGPT 订阅 | 安装官方 Codex CLI 或设置 `CRABFORGE_CODEX`，在「连接 ChatGPT」选择 OpenAI 网页或设备授权。 |
+| OpenAI API | 选择「OpenAI」预设，填入 OpenAI Platform 签发的 API 密钥。 |
+| Claude | 用 Claude Console 密钥连接 Anthropic Messages。Claude Code 支持自身的订阅登录，第三方 Claude.ai 登录需 Anthropic 许可。 |
+| GitHub Copilot | 选择「连接 GitHub Copilot」，选取 Rust 适配器和官方运行时，再在浏览器授权。 |
+| Antigravity | 安装 `agy` 或设置 `CRABFORGE_AGY`，点击「使用 Google 登录」。 |
+| Gemini | API 密钥使用「Gemini」预设。Gemini CLI 当前发布包依赖 Node.js，Crabforge 暂未提供其原生订阅适配器。 |
+| Kimi Code 与 GLM Coding Plan | 选择与套餐密钥的服务及地区匹配的预设。 |
+| 自定义订阅 | 点击「注册订阅插件」，导入 C、Zig、Rust 或汇编可执行文件的清单。 |
+
+订阅插件可提供实时模型目录和可选的账号级或模型级额度。Crabforge 按剩余额度选择可用账号，登录和退出后会更新目录，正在运行的网关无需重启。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端) · [原生插件协议和 Copilot 配置](docs/subscription-plugins.md#订阅插件)
+
+![Crabforge 0.1.4 Windows 实机显示两个测试账号的剩余额度及一个额度未知的账号](docs/screenshots/windows-0.1.4/subscription-accounts-zh.png)
+
+*Windows Release 构建，使用 Rust 原生订阅插件提供的三个测试账号。*
 
 使用 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版时，安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。添加供应商后，界面会提示登录。日常请求在后台 Chrome 中处理。Perplexity 从账号的模型选择器读取模型。ChatGPT 网页版使用其 Chrome 配置中选中的模型。
 
 安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode '<模型ID>'`。手动配置时使用 `http://127.0.0.1:3330/agent/opencode/v1`。网关按客户端会话 ID 续接对话和工具结果，新会话独立运行。网关重启、后台对话被回收或历史被编辑后，网关根据客户端提供的历史重建上下文。网页、Codex 和 Antigravity 账号路由支持文本与客户端函数工具。网页和 Antigravity 路由的工具调用取决于模型能否返回约定格式。
 
-### 离线模型
+### 本地 GGUF 智能体
 
-将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，可用「供应商 → 导入 GGUF 模型」，或运行下方第一条命令。Crabforge 就地登记文件，在路由收到首次请求时启动回环地址上的 `llama-server`。第二条命令使用已安装的 llama.cpp 转换器，将受支持的本地 Safetensors 检查点转成 GGUF。Android 客户端可通过点对点隧道连接桌面网关来使用这些模型。[llama.cpp](https://github.com/ggml-org/llama.cpp) · [点对点隧道配置](CRABFORGE.md#p2p)
+将 `llama-server` 加入 `PATH`，或将 `CRABFORGE_LLAMA_SERVER` 指向可执行文件。停止网关后，在「供应商 → 导入 GGUF 模型」就地登记模型。进入「本地智能体」，选择模型、要启用的技能或允许读取的文件夹，再点击「开始会话」。智能体可读取选定技能、列出工作区目录、打开 UTF-8 文本文件，并在后续轮次保留对话。「停止回复」可取消当前轮次。此功能可在网关停止时使用。[llama.cpp](https://github.com/ggml-org/llama.cpp)
 
-Windows 测试已从 DeepSeek R1 Distill Qwen 1.5B、Qwen3 4B 和转换后的 SmolLM2-135M-Instruct 检查点收到流式答复。原生文件选择器测试验证了就地登记，以及网关停止后推理进程退出、监听端口关闭。
+启动网关后，同一 GGUF 也可作为 API 模型使用，Android 客户端可通过点对点隧道连接桌面网关。CLI 的 `model import-hf` 支持通过已安装的 llama.cpp 转换器导入兼容的 Safetensors 检查点。[点对点隧道配置](CRABFORGE.md#p2p)
 
 ```sh
 crabforge-cli model import offline qwen3-4b "./Qwen3-4B-Q4_K_M.gguf"
-crabforge-cli model import-hf local-hf smollm2 "./SmolLM2-135M-Instruct" "./smollm2.gguf" --converter "./llama.cpp/convert_hf_to_gguf.py" --python python
+crabforge-cli skills import ./my-review-skill
+crabforge-cli local-agent offline/qwen3-4b --workspace . --skill my-review-skill
 ```
+
+Windows 上的 Qwen3 4B 实测调用了 `read_file` 和 `read_skill`，并在后续轮次复述了工具返回的值。工具调用取决于模型及其对话模板。
+
+![Crabforge 0.1.4 Windows 本地智能体显示 Qwen3 4B 调用 read_skill 并返回审核代码](docs/screenshots/windows-0.1.4/local-agent-zh.png)
+
+*网关停止时，导入的 Qwen3 4B GGUF 通过 `read_skill` 读取所选技能。*
 
 ## 桌面界面与客户端
 
