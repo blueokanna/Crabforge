@@ -66,7 +66,7 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace --no-fail-fast
 
-      - name: Check Flutter and build the desktop
+      - name: Check Flutter sources and unit tests
         working-directory: gui
         shell: pwsh
         run: |
@@ -79,12 +79,40 @@ jobs:
           git diff --exit-code -- lib/l10n pubspec.lock
           flutter analyze --no-pub
           flutter test --no-pub
+
+      - name: Test authenticated desktop gateway
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-smoke'
           flutter test -d windows integration_test/gateway_smoke_test.dart --no-pub
+
+      - name: Test route activity and fallback
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-gui-test-routes'
           flutter test -d windows integration_test/route_activity_test.dart --no-pub
+
+      - name: Test provider setup and browser proxy controls
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-gui-test-web'
           flutter test -d windows integration_test/provider_artwork_test.dart --no-pub
+
+      - name: Build the Windows release desktop
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           flutter build windows --release --no-pub
 
       - name: Build and stage the Windows distribution

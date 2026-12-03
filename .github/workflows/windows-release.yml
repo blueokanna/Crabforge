@@ -24,6 +24,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.version.outputs.commit }}
+      already_published: ${{ steps.version.outputs.already_published }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -34,6 +35,7 @@ jobs:
         shell: pwsh
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -55,17 +57,39 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
             throw "The release tag must match $tag."
           }
+          $existingTag = git tag --list $tag
+          if ($existingTag -and (git rev-parse "refs/tags/${tag}^{commit}") -cne $commit) {
+            throw "$tag already points to a different commit. Choose a new release version."
+          }
+          $existing = Invoke-RestMethod -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } `
+            -SkipHttpErrorCheck -StatusCodeVariable httpStatus -TimeoutSec 30
+          if ($httpStatus -notin 200, 404) { throw "Release lookup failed with HTTP $httpStatus." }
+          $alreadyPublished = $httpStatus -eq 200 -and !$existing.draft
+          if ($alreadyPublished) {
+            $marker = '<!-- crabforge-release-run:[0-9]+ commit:' + $commit + ' -->'
+            $incomplete = @($existing.assets | Where-Object {
+              $_.state -ne 'uploaded' -or $_.size -le 0 -or $_.digest -cnotmatch '^sha256:[0-9a-f]{64}$'
+            })
+            if (!$existingTag -or $existing.body -cnotmatch $marker -or $existing.prerelease -or $existing.assets.Count -ne 14 -or $incomplete.Count) {
+              throw "$tag has a published release that does not match this build. Review the existing release before continuing."
+            }
+            "::notice::$tag is already published for $commit with all 14 verified attachments."
+          }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "commit=$commit" >> $env:GITHUB_OUTPUT
+          "already_published=$($alreadyPublished.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
   build:
     needs: identify
+    if: needs.identify.outputs.already_published == 'false'
     uses: ./.github/workflows/windows-build.yml
     with:
       revision: ${{ needs.identify.outputs.commit }}
 
   platforms:
     needs: identify
+    if: needs.identify.outputs.already_published == 'false'
     uses: ./.github/workflows/platform-build.yml
     with:
       revision: ${{ needs.identify.outputs.commit }}
