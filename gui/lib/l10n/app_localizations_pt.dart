@@ -1002,6 +1002,31 @@ class AppLocalizationsPt extends AppLocalizations {
   String get installPlugin => 'Instalar plugin';
 
   @override
+  String get nativePluginRegistry => 'Native plugin registry';
+
+  @override
+  String get nativePluginOpenIndex => 'Open registry file';
+
+  @override
+  String get nativePluginSearch => 'Search plugins';
+
+  @override
+  String get nativePluginNoResults => 'No matching plugins';
+
+  @override
+  String get nativePluginUnavailable => 'No executable for this platform';
+
+  @override
+  String get nativePluginDigest => 'SHA-256 from the publisher’s release';
+
+  @override
+  String get nativePluginRuntime => 'Select the local runtime';
+
+  @override
+  String get nativePluginTrust =>
+      'This executable will run with your user permissions. Verify the publisher before installing.';
+
+  @override
   String get updatePlugin => 'Atualizar plugin';
 
   @override
@@ -1353,7 +1378,11 @@ class AppLocalizationsPt extends AppLocalizations {
   String get localAgentPrompt => 'Message the local agent';
 
   @override
-  String get localAgentWebModel => 'Web model';
+  String get localAgentWebModel => 'Web consultation model';
+
+  @override
+  String get localAgentWebPrimaryHelp =>
+      'This website can receive the conversation and results from the files and skills you allow below.';
 
   @override
   String get localAgentWebOff => 'Off';

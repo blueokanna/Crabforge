@@ -10,6 +10,23 @@ const max_reply = 2 * 1024 * 1024;
 
 const Operation = enum { login, logout, inspect, complete };
 
+const CompletionRequest = struct {
+    model: []const u8,
+    prompt: []const u8,
+    stream: bool,
+
+    fn parse(request: Value) !CompletionRequest {
+        const model = text(field(request, "model"));
+        const stream = field(request, "stream");
+        const messages = acp.items(field(request, "messages"));
+        if (!acp.validModel(model) or (stream != .null and stream != .bool)) return error.InvalidRequest;
+        if (messages.len != 1 or !acp.is(field(messages[0], "role"), "user")) return error.InvalidRequest;
+        const prompt = text(field(messages[0], "content"));
+        if (std.mem.trim(u8, prompt, " \t\r\n").len == 0 or prompt.len > max_prompt) return error.InvalidRequest;
+        return .{ .model = model, .prompt = prompt, .stream = stream == .bool and stream.bool };
+    }
+};
+
 pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     var buffer: [8192]u8 = undefined;
@@ -36,11 +53,16 @@ const Server = struct {
         if (!std.fs.path.isAbsolute(root) or !std.fs.path.isAbsolute(args[1])) return error.InvalidInvocation;
         var buffer: [8192]u8 = undefined;
         var reader = Io.File.stdin().readerStreaming(init.io, &buffer);
-        const input = try reader.interface.allocRemaining(self.allocator, .limited(max_prompt * 6 + 4096));
+        const input = reader.interface.allocRemaining(self.allocator, .limited(max_prompt * 6 + 4096)) catch |err| switch (err) {
+            error.StreamTooLong => return error.InvalidRequest,
+            else => return err,
+        };
         const request = acp.parse(self.allocator, input) catch return error.InvalidRequest;
         if (request != .object) return error.InvalidRequest;
+        const completion = if (operation == .complete) try CompletionRequest.parse(request) else null;
 
         const runtime = try acp.Runtime.init(init.io, self.allocator, init.environ_map, args[1], root);
+        defer runtime.deinit();
         var client = try runtime.open();
         defer client.close();
         const capabilities = try client.initialize();
@@ -81,20 +103,20 @@ const Server = struct {
                 client.close();
                 const ids = try self.allocator.alloc([]const u8, models.len);
                 for (ids, models) |*model_id, model| model_id.* = model.id;
-                const report = runtime.usage() catch Value.null;
-                try self.success(.{ .connected = true, .models = ids, .quotas = try usage.quotas(self.allocator, report, models) });
+                const catalog_only = std.mem.eql(u8, init.environ_map.get("CRABFORGE_SUBSCRIPTION_CATALOG_ONLY") orelse "", "1");
+                const report = if (catalog_only) Value.null else runtime.usage() catch Value.null;
+                const quotas = usage.quotas(self.allocator, report, models) catch |err| switch (err) {
+                    error.TooManyQuotaWindows => &.{},
+                    else => return err,
+                };
+                try self.success(.{ .connected = true, .models = ids, .quotas = quotas });
             },
-            .complete => try self.complete(&client, id, selector, models, request),
+            .complete => try self.complete(&client, id, selector, models, completion.?),
         }
     }
 
-    fn complete(self: *Server, client: *acp.Client, id: []const u8, selector: Value, models: []const acp.Model, request: Value) !void {
-        const model = text(field(request, "model"));
-        const stream = field(request, "stream");
-        const messages = acp.items(field(request, "messages"));
-        if (messages.len != 1 or !acp.is(field(messages[0], "role"), "user")) return error.InvalidRequest;
-        const prompt = text(field(messages[0], "content"));
-        if (prompt.len == 0 or prompt.len > max_prompt) return error.InvalidRequest;
+    fn complete(self: *Server, client: *acp.Client, id: []const u8, selector: Value, models: []const acp.Model, request: CompletionRequest) !void {
+        const model = request.model;
         for (models) |entry| {
             if (std.mem.eql(u8, entry.id, model)) break;
         } else return error.ModelUnavailable;
@@ -107,28 +129,29 @@ const Server = struct {
         }
         var response = Completion{
             .server = self,
-            .stream = stream == .bool and stream.bool,
+            .stream = request.stream,
             .model = model,
-            .created = @intCast(Io.Clock.real.now(client.runtime.io).toSeconds()),
+            .created = @intCast(@max(0, Io.Clock.real.now(client.runtime.io).toSeconds())),
         };
         var random: [12]u8 = undefined;
         client.runtime.io.random(&random);
         response.id = try std.fmt.allocPrint(self.allocator, "chatcmpl-{x}", .{&random});
         self.submitted = true;
-        const result = try client.exchange("session/prompt", .{ .sessionId = id, .prompt = .{.{ .type = "text", .text = prompt }} }, id, .{
+        const result = try client.exchange("session/prompt", .{ .sessionId = id, .prompt = .{.{ .type = "text", .text = request.prompt }} }, id, .{
             .context = &response,
             .write = Completion.append,
         });
         if (response.warning()) |err| return err;
+        if (response.count == 0 or (!self.head_sent and std.mem.trim(u8, response.pending.items, " \t\r\n").len == 0)) return error.IncompleteTurn;
         const stop = field(result, "stopReason");
         const finish = if (acp.is(stop, "max_tokens")) "length" else if (acp.is(stop, "end_turn")) "stop" else return error.IncompleteTurn;
         try response.finish(finish);
     }
 
     fn head(self: *Server, status: u16, retryable: bool, retry_after: ?u32) !void {
+        self.head_sent = true;
         try self.line(.{ .version = 1, .status = status, .retryable = retryable, .retry_after = retry_after });
         try self.writer.flush();
-        self.head_sent = true;
     }
 
     fn line(self: *Server, value: anytype) !void {
@@ -143,7 +166,7 @@ const Server = struct {
 
     fn reject(self: *Server, err: anyerror) !void {
         const detail: struct { status: u16, message: []const u8, code: ?[]const u8 = null, retry: bool = false, delay: ?u32 = null } = switch (err) {
-            error.UnsupportedLocation => .{ .status = 400, .code = "antigravity_unsupported_location", .message = "FAILED_PRECONDITION (code 400): User location is not supported for the API use." },
+            error.UnsupportedLocation => .{ .status = 400, .code = "antigravity_unsupported_location", .message = "User location is not supported by Antigravity. Check Google account eligibility and the configured network, or use another upstream.", .retry = true },
             error.InvalidArgument => .{ .status = 400, .code = "antigravity_invalid_argument", .message = "Antigravity returned INVALID_ARGUMENT for this turn." },
             error.SignInRequired => .{ .status = 401, .message = "Sign in to this Antigravity account.", .retry = true },
             error.AccessDenied => .{ .status = 403, .message = "Google denied access to Antigravity for this account.", .retry = true },
@@ -153,7 +176,8 @@ const Server = struct {
             error.AgyUnavailable => .{ .status = 503, .message = "The official Antigravity CLI could not be started." },
             error.BrowserAuthUnavailable => .{ .status = 503, .message = "This Antigravity CLI does not expose browser authorization over ACP." },
             error.LogoutUnavailable => .{ .status = 503, .message = "This Antigravity CLI does not expose sign-out over ACP." },
-            error.InvalidInvocation, error.InvalidRequest, error.StreamTooLong => .{ .status = 400, .message = "Invalid Antigravity plugin command or text prompt." },
+            error.InvalidInvocation, error.InvalidRequest => .{ .status = 400, .message = "Invalid Antigravity plugin command or text prompt." },
+            error.InvalidAcpFrame => .{ .status = 502, .message = "Antigravity returned an invalid or oversized ACP frame." },
             else => .{ .status = 502, .message = "Antigravity did not complete the ACP operation." },
         };
         try self.head(detail.status, detail.retry and !self.submitted, detail.delay);
@@ -203,8 +227,21 @@ const Completion = struct {
 
     fn warning(self: *const Completion) ?anyerror {
         const pending = std.mem.trimStart(u8, self.pending.items, " \r\n\t");
-        if (!std.mem.startsWith(u8, pending, "⚠")) return null;
-        return acp.failure(pending);
+        const warning_sign = "⚠";
+        if (!std.mem.startsWith(u8, pending, warning_sign)) return null;
+        var message = pending[warning_sign.len..];
+        if (std.mem.startsWith(u8, message, "\u{fe0f}")) message = message["\u{fe0f}".len..];
+        message = std.mem.trimStart(u8, message, " \t");
+        for ([_][]const u8{
+            "FAILED_PRECONDITION",                            "User location is not supported",     "UNSUPPORTED_LOCATION",
+            "Your location is not eligible for this service", "Authentication required",            "Authentication expired",
+            "UNAUTHENTICATED",                                "RESOURCE_EXHAUSTED",                 "Individual quota reached",
+            "Third-party quota reached",                      "Your AI credits balance is too low", "PERMISSION_DENIED",
+            "You do not have a valid license",                "INVALID_ARGUMENT",
+        }) |prefix| {
+            if (std.mem.startsWith(u8, message, prefix)) return acp.failure(message);
+        }
+        return null;
     }
 
     fn finish(self: *Completion, reason: []const u8) !void {
@@ -246,4 +283,44 @@ test "terminal SSE chunk has an empty delta object" {
     try completion.finish("stop");
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"delta\":{},\"finish_reason\":\"stop\"") != null);
     try std.testing.expect(std.mem.endsWith(u8, output.written(), "data: [DONE]\n\n"));
+}
+
+test "invalid completion payload is rejected before starting a runtime" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const request = try acp.parse(arena.allocator(),
+        \\{"model":"model","stream":"true","messages":[{"role":"user","content":"prompt"}]}
+    );
+    try std.testing.expectError(error.InvalidRequest, CompletionRequest.parse(request));
+}
+
+test "a normal answer mentioning regional errors does not block the account" {
+    var output = Io.Writer.Allocating.init(std.testing.allocator);
+    defer output.deinit();
+    var server = Server{ .allocator = std.testing.allocator, .writer = &output.writer };
+    var completion = Completion{ .server = &server, .stream = false, .model = "model", .created = 0 };
+    defer completion.pending.deinit(std.testing.allocator);
+    try Completion.append(&completion, "⚠ For reference, User location is not supported is a Google error.");
+    try std.testing.expectEqual(null, completion.warning());
+    completion.pending.clearRetainingCapacity();
+    try Completion.append(&completion, "⚠️ FAILED_PRECONDITION: User location is not supported");
+    try std.testing.expectEqual(@as(?anyerror, error.UnsupportedLocation), completion.warning());
+}
+
+test "location rejection permits fallback only before the adapter submits a prompt" {
+    const allocator = std.testing.allocator;
+    for ([_]bool{ false, true }) |submitted| {
+        var output = Io.Writer.Allocating.init(allocator);
+        defer output.deinit();
+        var server = Server{ .allocator = allocator, .writer = &output.writer, .submitted = submitted };
+        try server.reject(error.UnsupportedLocation);
+        var lines = std.mem.splitScalar(u8, output.written(), '\n');
+        const head = try std.json.parseFromSlice(Value, allocator, lines.next().?, .{});
+        defer head.deinit();
+        const body = try std.json.parseFromSlice(Value, allocator, lines.next().?, .{});
+        defer body.deinit();
+        try std.testing.expectEqual(@as(i64, 400), field(head.value, "status").integer);
+        try std.testing.expectEqual(!submitted, field(head.value, "retryable").bool);
+        try std.testing.expect(acp.is(field(field(body.value, "error"), "code"), "antigravity_unsupported_location"));
+    }
 }

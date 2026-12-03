@@ -1833,6 +1833,54 @@ abstract class AppLocalizations {
   /// **'Install plugin'**
   String get installPlugin;
 
+  /// No description provided for @nativePluginRegistry.
+  ///
+  /// In en, this message translates to:
+  /// **'Native plugin registry'**
+  String get nativePluginRegistry;
+
+  /// No description provided for @nativePluginOpenIndex.
+  ///
+  /// In en, this message translates to:
+  /// **'Open registry file'**
+  String get nativePluginOpenIndex;
+
+  /// No description provided for @nativePluginSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search plugins'**
+  String get nativePluginSearch;
+
+  /// No description provided for @nativePluginNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching plugins'**
+  String get nativePluginNoResults;
+
+  /// No description provided for @nativePluginUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No executable for this platform'**
+  String get nativePluginUnavailable;
+
+  /// No description provided for @nativePluginDigest.
+  ///
+  /// In en, this message translates to:
+  /// **'SHA-256 from the publisher’s release'**
+  String get nativePluginDigest;
+
+  /// No description provided for @nativePluginRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the local runtime'**
+  String get nativePluginRuntime;
+
+  /// No description provided for @nativePluginTrust.
+  ///
+  /// In en, this message translates to:
+  /// **'This executable will run with your user permissions. Verify the publisher before installing.'**
+  String get nativePluginTrust;
+
   /// No description provided for @updatePlugin.
   ///
   /// In en, this message translates to:
@@ -2478,8 +2526,14 @@ abstract class AppLocalizations {
   /// No description provided for @localAgentWebModel.
   ///
   /// In en, this message translates to:
-  /// **'Web model'**
+  /// **'Web consultation model'**
   String get localAgentWebModel;
+
+  /// No description provided for @localAgentWebPrimaryHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'This website can receive the conversation and results from the files and skills you allow below.'**
+  String get localAgentWebPrimaryHelp;
 
   /// No description provided for @localAgentWebOff.
   ///

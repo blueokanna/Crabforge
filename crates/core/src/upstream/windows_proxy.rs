@@ -8,6 +8,11 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn for_url(url: &Url) -> Option<String> {
+    let (proxy, bypass) = settings()?;
+    manual_proxy(url, &proxy, &bypass)
+}
+
+fn settings() -> Option<(String, String)> {
     let mut settings = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG {
         fAutoDetect: 0,
         lpszAutoConfigUrl: null_mut(),
@@ -22,11 +27,35 @@ pub(super) fn for_url(url: &Url) -> Option<String> {
     if !ok {
         return None;
     }
-    manual_proxy(
-        url,
-        proxy.as_deref()?,
-        bypass.as_deref().unwrap_or_default(),
-    )
+    Some((proxy?, bypass.unwrap_or_default()))
+}
+
+pub(crate) fn apply_antigravity_proxy(command: &mut tokio::process::Command) {
+    let configured = |key| std::env::var_os(key).filter(|value| !value.is_empty());
+    if configured("HTTPS_PROXY").is_some() {
+        return;
+    }
+    if let Some(proxy) = configured("ALL_PROXY") {
+        command.env("HTTPS_PROXY", proxy);
+        return;
+    }
+    let Some((proxy, bypass)) = settings() else {
+        return;
+    };
+    let upstream = Url::parse("https://daily-cloudcode-pa.googleapis.com/").expect("valid ACP URL");
+    // Let the child apply the exclusions per request, including OAuth hosts.
+    if let Some(proxy) = manual_proxy(&upstream, &proxy, "") {
+        command.env("HTTPS_PROXY", proxy);
+        if std::env::var_os("NO_PROXY").is_none() {
+            let exclusions = bypass
+                .split([';', ',', ' ', '\t'])
+                .filter(|rule| !rule.is_empty() && !rule.eq_ignore_ascii_case("<local>"))
+                .chain(["localhost", "127.0.0.1", "::1"])
+                .collect::<Vec<_>>()
+                .join(",");
+            command.env("NO_PROXY", exclusions);
+        }
+    }
 }
 
 fn take(value: *mut u16) -> Option<String> {

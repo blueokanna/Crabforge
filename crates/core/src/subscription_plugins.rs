@@ -26,6 +26,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+mod registry;
+pub use registry::{browse_registry, install_from_registry};
+
 const VERSION: u32 = 1;
 const MAX_ACCOUNTS: usize = 16;
 const MAX_CATALOG: u64 = 1024 * 1024;
@@ -38,6 +41,26 @@ const FRESH: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(30);
 const BUSY: Duration = Duration::from_secs(1);
 const SESSION_AFFINITY_LIMIT: usize = 128;
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Login,
+    Logout,
+    Catalog,
+    Inspect,
+    Complete,
+}
+
+impl Operation {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Logout => "logout",
+            Self::Catalog | Self::Inspect => "inspect",
+            Self::Complete => "complete",
+        }
+    }
+}
 
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -150,20 +173,49 @@ fn profile(root: &Path, plugin: &str, account: &Account) -> PathBuf {
 }
 
 pub fn register(root: &Path, plugin: &str, source: &Path) -> Result<()> {
-    let path = manifest_path(root, plugin)?;
     let bytes = config::read_limited(source, config::MAX_CONFIG)?;
-    let manifest = Manifest::parse(&bytes)?;
-    ensure!(
-        Path::new(&manifest.command[0]).is_file(),
-        "subscription plugin executable is missing"
-    );
+    register_manifest(root, plugin, &bytes, None)
+}
+
+fn register_manifest(
+    root: &Path,
+    plugin: &str,
+    bytes: &[u8],
+    adapter: Option<registry::InstallArtifact<'_>>,
+) -> Result<()> {
+    let path = manifest_path(root, plugin)?;
+    let manifest = Manifest::parse(bytes)?;
+    let executable = Path::new(&manifest.command[0]);
+    if adapter
+        .as_ref()
+        .is_none_or(|adapter| adapter.path != executable)
+    {
+        ensure!(
+            executable.is_file(),
+            "subscription plugin executable is missing"
+        );
+    }
     let _lock = config::settings_lock(root)?;
+    let mut registered = false;
+    if adapter.is_some() {
+        match config::read_limited(&path, config::MAX_CONFIG) {
+            Ok(existing) => {
+                ensure!(
+                    Manifest::parse(&existing)? == manifest,
+                    "a different plugin is already registered under this ID"
+                );
+                registered = true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
     let mut settings = config::load(root)?;
-    if !settings
+    let provider_exists = settings
         .providers
         .iter()
-        .any(|p| p.subscription_plugin.as_deref() == Some(plugin))
-    {
+        .any(|p| p.subscription_plugin.as_deref() == Some(plugin));
+    if !provider_exists {
         ensure!(
             !settings.providers.iter().any(|p| p.id == plugin),
             "provider ID already in use"
@@ -176,8 +228,15 @@ pub fn register(root: &Path, plugin: &str, source: &Path) -> Result<()> {
         );
     }
     settings.validate()?;
-    fs::create_dir_all(path.parent().context("missing plugin directory")?)?;
-    config::replace_contents(&path, &bytes, None)?;
+    if let Some(adapter) = adapter {
+        adapter.publish(root)?;
+    }
+    if !registered {
+        fs::create_dir_all(path.parent().context("missing plugin directory")?)?;
+        config::replace_contents(&path, bytes, None)?;
+    } else if provider_exists {
+        return Ok(());
+    }
     config::write_settings(root, &settings)
 }
 
@@ -275,7 +334,7 @@ async fn start(
     plugin: &str,
     manifest: &Manifest,
     account: &Account,
-    operation: &str,
+    operation: Operation,
     request: &[u8],
     deadline: Instant,
 ) -> Result<Exchange> {
@@ -312,7 +371,10 @@ async fn start(
         "TMP",
         "TMPDIR",
         "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
         "DISPLAY",
+        "XAUTHORITY",
         "WAYLAND_DISPLAY",
         "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",
@@ -321,16 +383,42 @@ async fn start(
             command.env(key, value);
         }
     }
+    // Keep the environment allowlist for third-party adapters. The bundled
+    // executable also needs the user's transport settings on existing installs.
+    if plugin == "antigravity-plugin"
+        && Path::new(&manifest.command[0])
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"))
+    {
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
     for key in &account.env {
         command.env_remove(key);
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
     }
+    if matches!(operation, Operation::Catalog) {
+        command.env("CRABFORGE_SUBSCRIPTION_CATALOG_ONLY", "1");
+    }
     command
         .args(&manifest.command[1..])
         .args(&account.args)
-        .arg(operation)
+        .arg(operation.command())
         .current_dir(&profile)
         .env("CRABFORGE_SUBSCRIPTION_ACCOUNT", &account.id)
         .env("CRABFORGE_SUBSCRIPTION_DIRECTORY", &profile)
@@ -388,7 +476,7 @@ async fn start(
         child,
         output,
         status,
-        retryable: can_pause && head.retryable,
+        retryable: head.retryable && (can_pause || status == StatusCode::BAD_REQUEST),
         cooldown,
         deadline,
     })
@@ -399,9 +487,9 @@ async fn control(
     plugin: &str,
     manifest: &Manifest,
     a: &Account,
-    operation: &str,
+    operation: Operation,
 ) -> Result<Value> {
-    let limit = if operation == "login" {
+    let limit = if matches!(operation, Operation::Login) {
         LOGIN_TIMEOUT
     } else {
         INSPECT_TIMEOUT
@@ -421,7 +509,7 @@ async fn control(
         if let Some(error) = exchange.antigravity_rejection().await {
             return Err(error.into());
         }
-        anyhow::bail!("subscription plugin {operation}: HTTP {status}");
+        anyhow::bail!("subscription plugin {}: HTTP {status}", operation.command());
     }
     let mut body = Vec::new();
     timeout_at(exchange.deadline, async {
@@ -443,7 +531,7 @@ async fn control(
     .context("subscription account response timed out")??;
     let result = nextjson::from_slice(&body)
         .map_err(|_| anyhow::anyhow!("invalid subscription account response"))?;
-    if operation != "inspect" {
+    if matches!(operation, Operation::Login | Operation::Logout) {
         config::replace_contents(&profile(root, plugin, a).join(".crabforge-auth"), b"", None)?;
     }
     Ok(result)
@@ -456,7 +544,11 @@ pub async fn authorize(root: &Path, plugin: &str, account: &str, sign_in: bool) 
         !sign_in || !account.disabled,
         "subscription account is disabled"
     );
-    let operation = if sign_in { "login" } else { "logout" };
+    let operation = if sign_in {
+        Operation::Login
+    } else {
+        Operation::Logout
+    };
     control(root, plugin, &manifest, account, operation).await?;
     Ok(())
 }
@@ -466,8 +558,9 @@ async fn inspect(
     plugin: &str,
     manifest: &Manifest,
     account: &Account,
+    operation: Operation,
 ) -> Result<AccountStatus> {
-    AccountStatus::read(control(root, plugin, manifest, account, "inspect").await?)
+    AccountStatus::read(control(root, plugin, manifest, account, operation).await?)
 }
 
 pub async fn accounts(root: &Path, plugin: &str) -> Result<Value> {
@@ -476,7 +569,7 @@ pub async fn accounts(root: &Path, plugin: &str) -> Result<Value> {
         let (status, error) = if account.disabled {
             (None, None)
         } else {
-            match inspect(root, plugin, &manifest, account).await {
+            match inspect(root, plugin, &manifest, account, Operation::Inspect).await {
                 Ok(status) => (Some(status), None),
                 Err(error) => (None, Some(error.to_string())),
             }
@@ -494,7 +587,7 @@ pub(crate) async fn models(root: &Path, plugin: &str) -> Result<ModelCatalog> {
             .accounts
             .iter()
             .filter(|a| !a.disabled)
-            .map(|account| inspect(root, plugin, &manifest, account)),
+            .map(|account| inspect(root, plugin, &manifest, account, Operation::Catalog)),
     )
     .await;
     let partial = results.iter().any(Result::is_err);
@@ -560,24 +653,25 @@ struct Reading {
     auth_modified: Option<SystemTime>,
     refresh_at: Option<Instant>,
     pause: Option<(Instant, StatusCode)>,
-    model_pauses: BTreeMap<String, Instant>,
+    model_pauses: BTreeMap<String, (Instant, StatusCode)>,
 }
 
 impl Reading {
     fn pause_for(&mut self, model: &str) -> Option<(Instant, StatusCode)> {
         let now = Instant::now();
-        self.model_pauses.retain(|_, until| *until > now);
-        self.pause.filter(|(until, _)| *until > now).or_else(|| {
-            self.model_pauses
-                .get(model)
-                .map(|&until| (until, StatusCode::TOO_MANY_REQUESTS))
-        })
+        self.model_pauses.retain(|_, (until, _)| *until > now);
+        self.pause
+            .filter(|(until, _)| *until > now)
+            .or_else(|| self.model_pauses.get(model).copied())
     }
 
     fn pause(&mut self, model: &str, status: StatusCode, delay: Duration) {
         let until = Instant::now() + delay;
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            self.model_pauses.insert(model.to_owned(), until);
+        if matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_REQUEST
+        ) {
+            self.model_pauses.insert(model.to_owned(), (until, status));
         } else {
             self.pause = Some((until, status));
         }
@@ -588,6 +682,10 @@ impl Reading {
 pub(crate) enum Answer {
     Reply(Response),
     Rejected(StatusCode, String),
+    AntigravityRejected {
+        rejection: AntigravityRejection,
+        before_submit: bool,
+    },
     Unavailable {
         status: StatusCode,
         retry_after: Option<u64>,
@@ -633,7 +731,7 @@ impl Pool {
                     account.try_lock().map_or(true, |cached| {
                         let now = Instant::now();
                         cached.pause.is_some_and(|(until, _)| until > now)
-                            || cached.model_pauses.values().any(|until| *until > now)
+                            || cached.model_pauses.values().any(|(until, _)| *until > now)
                     })
                 })
         });
@@ -736,6 +834,9 @@ impl Pool {
                     };
                 }
                 if let Some((until, status)) = cached.pause_for(model) {
+                    if status == StatusCode::BAD_REQUEST {
+                        return Some(Err(AntigravityRejection::UnsupportedLocation));
+                    }
                     return Some(Ok((
                         a,
                         state,
@@ -745,15 +846,16 @@ impl Pool {
                 }
                 if cached.refresh_at.is_none_or(|at| at <= Instant::now()) {
                     cached.rejection = None;
-                    cached.status = match inspect(root, plugin, manifest, a).await {
-                        Ok(status) => Some(status),
-                        Err(error) if error.is::<AccountInUse>() => return busy(),
-                        Err(error) => {
-                            cached.rejection =
-                                error.downcast_ref::<AntigravityRejection>().copied();
-                            None
-                        }
-                    };
+                    cached.status =
+                        match inspect(root, plugin, manifest, a, Operation::Inspect).await {
+                            Ok(status) => Some(status),
+                            Err(error) if error.is::<AccountInUse>() => return busy(),
+                            Err(error) => {
+                                cached.rejection =
+                                    error.downcast_ref::<AntigravityRejection>().copied();
+                                None
+                            }
+                        };
                     let now = unix_seconds();
                     let delay = cached.status.as_ref().map_or(COOLDOWN, |status| {
                         status
@@ -845,6 +947,10 @@ impl Pool {
                 continue;
             };
             if let Some((until, code)) = cached.pause_for(model) {
+                if code == StatusCode::BAD_REQUEST {
+                    rejection = Some(AntigravityRejection::UnsupportedLocation);
+                    continue;
+                }
                 let seconds = until
                     .saturating_duration_since(Instant::now())
                     .as_secs()
@@ -856,7 +962,13 @@ impl Pool {
                 continue;
             }
             let exchange = match start(
-                root, plugin, &manifest, account, "complete", request, deadline,
+                root,
+                plugin,
+                &manifest,
+                account,
+                Operation::Complete,
+                request,
+                deadline,
             )
             .await
             {
@@ -871,7 +983,6 @@ impl Pool {
             if let Some(delay) = exchange.cooldown {
                 cached.pause(model, exchange.status, delay);
             }
-            drop(cached);
             if exchange.retryable
                 && let Some(delay) = exchange.cooldown
             {
@@ -881,6 +992,7 @@ impl Pool {
                     status = exchange.status;
                 }
             } else if exchange.status == StatusCode::OK {
+                drop(cached);
                 let response = if let Some(prompt) = decode_tools {
                     let body = complete_json(exchange).await?;
                     let text = body
@@ -904,17 +1016,35 @@ impl Pool {
             } else {
                 // An error after submission must not replay this request on another account.
                 let status = exchange.status;
-                let message = exchange.antigravity_rejection().await.map_or_else(
-                    || "subscription plugin rejected the request".to_owned(),
-                    |error| error.to_string(),
-                );
-                return Ok(Answer::Rejected(status, message));
+                let retryable = exchange.retryable;
+                if let Some(error) = exchange.antigravity_rejection().await {
+                    if error == AntigravityRejection::UnsupportedLocation {
+                        // A later turn can skip this account and model before
+                        // sending anything. Auth changes invalidate the reading.
+                        cached.pause(model, StatusCode::BAD_REQUEST, COOLDOWN);
+                        if retryable {
+                            rejection = Some(error);
+                            continue;
+                        }
+                    }
+                    return Ok(Answer::AntigravityRejected {
+                        rejection: error,
+                        before_submit: false,
+                    });
+                }
+                return Ok(Answer::Rejected(
+                    status,
+                    "subscription plugin rejected the request".into(),
+                ));
             }
         }
         if retry_after.is_none()
             && let Some(error) = rejection
         {
-            return Ok(Answer::Rejected(StatusCode::BAD_REQUEST, error.to_string()));
+            return Ok(Answer::AntigravityRejected {
+                rejection: error,
+                before_submit: true,
+            });
         }
         Ok(Answer::Unavailable {
             status,

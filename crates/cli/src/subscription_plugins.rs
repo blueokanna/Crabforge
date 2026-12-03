@@ -6,6 +6,19 @@ use crabforge_core::{catalog, subscription_plugins};
 
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Browse a publisher's native adapter registry without running any executable.
+    Browse { index: PathBuf },
+    /// Install a native adapter from a local registry using a separately trusted digest.
+    Install {
+        index: PathBuf,
+        id: String,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        runtime: Option<PathBuf>,
+        #[arg(long = "env")]
+        environment: Vec<String>,
+    },
     /// Register a trusted local manifest and create its provider.
     Register { id: String, manifest: PathBuf },
     /// Read account connection status, models and remaining quota.
@@ -18,6 +31,28 @@ pub(super) enum Command {
 
 pub(super) async fn run(root: &Path, command: Command) -> Result<()> {
     match command {
+        Command::Browse { index } => {
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&subscription_plugins::browse_registry(&index)?)
+                    .map_err(anyhow::Error::msg)?
+            );
+            Ok(())
+        }
+        Command::Install {
+            index,
+            id,
+            sha256,
+            runtime,
+            environment,
+        } => subscription_plugins::install_from_registry(
+            root,
+            &index,
+            &id,
+            &sha256,
+            runtime.as_deref(),
+            &environment,
+        ),
         Command::Register { id, manifest } => subscription_plugins::register(root, &id, &manifest),
         Command::Accounts { id } => {
             let accounts = subscription_plugins::accounts(root, &id).await?;

@@ -195,6 +195,7 @@ class IntegrationIcon extends StatelessWidget {
     'together': 'together-color.svg',
     'vercel': 'vercel.svg',
     'volcengine': 'volcengine-color.svg',
+    'byteplus-modelark': 'volcengine-color.svg',
     'voyage': 'voyage-color.svg',
     'workbuddy': 'workbuddy-color.svg',
     'xai': 'xai.svg',

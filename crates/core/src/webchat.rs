@@ -23,10 +23,34 @@ mod perplexity;
 mod protection;
 mod sessions;
 mod tools;
+pub(crate) use protection::can_fallback;
 use protection::check_page;
 pub(crate) use protection::status as error_status;
 pub(crate) use sessions::Prefix;
 pub use sessions::{Browsers, Login};
+
+/// Save the default web provider without opening Chrome or changing an existing
+/// provider. The caller still needs to verify sign-in before submitting a turn.
+pub fn register_provider(root: &Path, site: Site) -> Result<()> {
+    let _lock = crate::config::settings_lock(root)?;
+    let mut config = crate::config::load(root)?;
+    let id = site.model();
+    if let Some(existing) = config.providers.iter().find(|provider| provider.id == id) {
+        ensure!(
+            existing.web_site == Some(site),
+            "provider ID {id} is already in use"
+        );
+        return Ok(());
+    }
+    config.providers.push(
+        nextjson::from_value(json!({
+            "id": id, "web_site": site, "models": [id]
+        }))
+        .map_err(anyhow::Error::msg)?,
+    );
+    config.validate()?;
+    crate::config::write_settings(root, &config)
+}
 
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +64,57 @@ string_enum! {
 
 fn browser_profile(root: &Path, site: Site) -> std::path::PathBuf {
     root.join("web-profiles").join(site.model())
+}
+
+fn profile_directories(profile: &Path) -> [std::path::PathBuf; 3] {
+    [
+        profile
+            .parent()
+            .expect("managed profiles have a parent")
+            .to_owned(),
+        profile.to_owned(),
+        profile.join("Default"),
+    ]
+}
+
+fn validate_profile(profile: &Path) -> Result<()> {
+    for path in profile_directories(profile) {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => ensure!(
+                metadata.is_dir() && !crate::skills::tree::is_link(&metadata),
+                "the web profile must use a dedicated, unlinked directory"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn prepare_browser_profile(profile: &Path) -> Result<()> {
+    validate_profile(profile)?;
+    let mut directories = std::fs::DirBuilder::new();
+    directories.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directories.mode(0o700);
+    }
+    directories.create(profile)?;
+    validate_profile(profile)?;
+    #[cfg(unix)]
+    for path in profile_directories(profile) {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.permissions().mode() & 0o077 != 0 => {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && path != profile => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -107,7 +182,14 @@ impl Site {
             Self::DeepSeek => "textarea[placeholder]",
             Self::ChatGLM => "textarea.el-textarea__inner",
             Self::Perplexity => "main [role=textbox][contenteditable=true][data-lexical-editor]",
-            Self::ChatGPT => "#prompt-textarea[contenteditable=true]",
+            Self::ChatGPT => "#prompt-textarea[contenteditable=true], textarea#prompt-textarea",
+        }
+    }
+
+    fn submit_button(self) -> Option<&'static str> {
+        match self {
+            Self::ChatGPT => Some("button[data-testid=send-button]"),
+            _ => None,
         }
     }
 
@@ -129,6 +211,74 @@ const MAX_REPLY: usize = 2 * 1024 * 1024;
 mod tests {
     use super::*;
     use crabforge_test_support::server::{Router, get};
+
+    #[cfg(unix)]
+    #[test]
+    fn web_profile_requires_private_real_directories() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir()?;
+        let profile = browser_profile(root.path(), Site::DeepSeek);
+        prepare_browser_profile(&profile)?;
+        let chrome = profile.join("Default");
+        std::fs::create_dir(&chrome)?;
+        std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o755))?;
+        prepare_browser_profile(&profile)?;
+        for directory in [&profile, &chrome] {
+            assert_eq!(
+                std::fs::metadata(directory)?.permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        std::fs::remove_dir(&chrome)?;
+        symlink(root.path(), &chrome)?;
+        assert!(prepare_browser_profile(&profile).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn chrome_proxy_accepts_only_one_credential_free_endpoint() -> Result<()> {
+        assert_eq!(
+            chrome_proxy("http://127.0.0.1:8080")?,
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(chrome_proxy("socks5://[::1]:1080")?, "socks5://[::1]:1080");
+        for invalid in [
+            "http://user:secret@proxy:8080",
+            "http://proxy:8080,direct://",
+            "http://proxy:8080;https=proxy:8081",
+            "https://proxy:8080/pac",
+            "http://proxy:0",
+        ] {
+            let error = chrome_proxy(invalid).unwrap_err().to_string();
+            assert!(error.contains("CRABFORGE_WEB_PROXY"));
+            assert!(!error.contains(invalid));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_reply_recovers_when_the_renderer_temporarily_detaches_the_message() -> Result<()> {
+        let mut reply = ReplyText::default();
+        assert_eq!(reply.update("回复", false)?, "");
+        assert_eq!(reply.update("回复中", false)?, "回复");
+        assert_eq!(reply.update("", false)?, "");
+        assert_eq!(reply.update("回复已完成", false)?, "");
+        assert_eq!(reply.update("回复已完成", true)?, "已完成");
+        assert!(reply.update("内容已替换", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_uncertain_browser_submission_prevents_fallback() {
+        let error = anyhow::anyhow!(WindowClosed).context(protection::SubmissionUncertain);
+        assert!(!can_fallback(&error));
+        assert_eq!(error_status(&error), http::StatusCode::CONFLICT);
+        assert!(can_fallback(&SignInRequired.into()));
+        assert_eq!(
+            error_status(&protection::PromptTooLarge.into()),
+            http::StatusCode::BAD_REQUEST
+        );
+    }
 
     #[test]
     fn chrome_driver_diagnostics_keep_network_codes_without_exposing_the_url() {
@@ -356,6 +506,14 @@ mod tests {
             }, 800);
         };
         </script>"#;
+        const CHATGPT_BUTTON: &str = r#"<!doctype html><main><form>
+        <textarea id="prompt-textarea"></textarea><button type="button" data-testid="send-button">Send</button></form>
+        </main><script>
+        document.querySelector('button').onclick = () => {
+            document.querySelector('main').insertAdjacentHTML('beforeend', '<article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><p class="markdown"></p></div><button data-testid="copy-turn-action-button">Copy</button></article>');
+            document.querySelector('.markdown').textContent = document.querySelector('textarea').value;
+        };
+        </script>"#;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
         let app = Router::new()
@@ -374,6 +532,10 @@ mod tests {
             .route(
                 "/chatgpt",
                 get(|_| async { ([("content-type", "text/html")], CHATGPT) }),
+            )
+            .route(
+                "/chatgpt-button",
+                get(|_| async { ([("content-type", "text/html")], CHATGPT_BUTTON) }),
             )
             .route(
                 "/chatgpt-guest",
@@ -396,7 +558,7 @@ mod tests {
             let (expected, previous) = browser
                 .send_prompt(&format!("{url}chatglm"), "第二行", None)
                 .await?;
-            let replies = browser.reply(expected, previous, true, None);
+            let replies = browser.reply(expected, &previous, true, None, |_| Ok(()));
             pin_mut!(replies);
             assert_eq!(replies.next().await.transpose()?.as_deref(), Some("Answer"));
             assert_eq!(
@@ -410,7 +572,7 @@ mod tests {
         let (expected, previous) = browser
             .send_prompt(&format!("{url}perplexity"), "第二行", None)
             .await?;
-        let replies = browser.reply(expected, previous, true, None);
+        let replies = browser.reply(expected, &previous, true, None, |_| Ok(()));
         pin_mut!(replies);
         assert_eq!(
             replies.next().await.transpose()?.as_deref(),
@@ -439,11 +601,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("sign in"), "{error:#}");
-        let answer = chatgpt
-            .submit(&format!("{url}chatgpt"), "ChatGPT fixture", None, None)
-            .await;
+        for path in ["chatgpt", "chatgpt-button"] {
+            let answer = chatgpt
+                .submit(&format!("{url}{path}"), "ChatGPT fixture", None, None)
+                .await?;
+            assert_eq!(answer, "ChatGPT fixture");
+        }
         chatgpt.close().await;
-        assert_eq!(answer?, "ChatGPT fixture");
         server.abort();
         let _ = server.await;
         Ok(())
@@ -547,7 +711,7 @@ impl Browser {
             "browser profiles require a desktop gateway"
         );
         let profile = browser_profile(root, site);
-        std::fs::create_dir_all(&profile)?;
+        prepare_browser_profile(&profile)?;
         let lock = File::options()
             .read(true)
             .write(true)
@@ -563,6 +727,18 @@ impl Browser {
     }
 
     async fn start_locked(profile: &Path, site: Site, headless: bool, lock: File) -> Result<Self> {
+        validate_profile(profile)?;
+        let proxy = std::env::var_os("CRABFORGE_WEB_PROXY")
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                chrome_proxy(
+                    &value
+                        .into_string()
+                        .ok()
+                        .context("invalid CRABFORGE_WEB_PROXY")?,
+                )
+            })
+            .transpose()?;
         let executable = std::env::var_os("CRABFORGE_CHROMEDRIVER")
             .or_else(|| {
                 let path = std::env::current_exe()
@@ -615,6 +791,9 @@ impl Browser {
         ];
         if headless {
             flags.push("--headless".into());
+        }
+        if let Some(proxy) = proxy {
+            flags.push(format!("--proxy-server={proxy}"));
         }
         let capabilities = json!({"capabilities":{"alwaysMatch":{"browserName":"chrome","acceptInsecureCerts":false,"goog:chromeOptions":{"args":flags},"pageLoadStrategy":"eager"}}});
         let value = wire(&client, Method::POST, &url, Some(capabilities)).await?;
@@ -722,6 +901,7 @@ impl Browser {
     }
 
     async fn confirm_login(&self, root: &Path, url: &str) -> Result<Option<anyhow::Error>> {
+        protection::check_recovery(root, self.site, SystemTime::now())?;
         let checked = async {
             self.verify_login_at(url).await?;
             if self.site == Site::Perplexity
@@ -743,8 +923,9 @@ impl Browser {
             }
             return Err(error);
         }
-        sessions::record_login(root, self.site, true)?;
         protection::clear(root, self.site)?;
+        protection::clear_submission(root, self.site)?;
+        sessions::record_login(root, self.site, true)?;
         checked
     }
 
@@ -814,17 +995,18 @@ impl Browser {
     ) -> Result<(Url, Submission)> {
         self.navigate(url).await?;
         let expected = Url::parse(url)?;
-        let previous = self.send_turn(&expected, prompt, model, true).await?;
+        let draft = self.prepare_turn(&expected, prompt, model, None).await?;
+        let previous = self.submit_turn(draft).await?;
         Ok((expected, previous))
     }
 
-    async fn send_turn(
+    async fn prepare_turn(
         &self,
         expected: &Url,
         prompt: &str,
         model: Option<&str>,
-        fresh: bool,
-    ) -> Result<Submission> {
+        resume: Option<&ChatPage>,
+    ) -> Result<PreparedTurn> {
         let mut input = self.composer(expected).await?;
         if let Some(model) = model {
             ensure!(
@@ -841,10 +1023,11 @@ impl Browser {
         )
         .await?;
         const INSERT: &str = r#"
-            const [composer, text, fresh] = args;
+            const [composer, text, resume] = args;
+            if (resume && !onPage(resume)) return {error: 'conversation-changed'};
             if (input !== composer || document.activeElement !== composer) return null;
             const previous = document.querySelectorAll(replies).length;
-            if (fresh && previous) return null;
+            if ((!resume && previous) || generating()) return null;
             if (input.isContentEditable) {
                 const selection = getSelection();
                 selection.selectAllChildren(input);
@@ -852,39 +1035,77 @@ impl Browser {
                 input.select();
             }
             return document.execCommand('insertText', false, text)
-                ? {previous, started: performance.now()} : null;
+                ? {previous, started: performance.now(), page, continued: !!resume} : null;
         "#;
         let inserted = self
             .inspect_page(
                 expected,
                 None,
-                json!([{(ELEMENT): &input}, prompt, fresh]),
+                json!([{(ELEMENT): &input}, prompt, resume]),
                 INSERT,
             )
             .await?;
-        let submission = nextjson::from_value(inserted).map_err(|_| {
+        let submission: Submission = nextjson::from_value(inserted).map_err(|_| {
             anyhow::anyhow!("could not enter the prompt in the expected web conversation")
         })?;
-        self.command(
-            Method::POST,
-            &format!("/element/{input}/value"),
-            Some(json!({"text":"\u{e007}"})),
-        )
-        .await?;
-        Ok(submission)
+        const SEND_TARGET: &str = r#"
+            const [composer, buttonSelector, expectedPage, previous] = args;
+            if (!onPage(expectedPage)) return {error: 'conversation-changed'};
+            if (input !== composer || generating() || document.querySelectorAll(replies).length !== previous) return null;
+            if (!buttonSelector) return {button: null};
+            const scope = input.closest('form') ?? input.closest('main') ?? document;
+            const buttons = [...scope.querySelectorAll(buttonSelector)].filter(button =>
+                visible(button) && !button.disabled &&
+                !button.closest('[inert], [aria-disabled=true]'));
+            return buttons.length > 1 ? null : {button: buttons[0] ?? null};
+        "#;
+        let state = self.inspect_page(
+            expected,
+            Some(submission.started),
+            json!([{(ELEMENT): &input}, self.site.submit_button(), &submission.page, submission.previous]),
+            SEND_TARGET,
+        ).await?;
+        let button = state
+            .get("button")
+            .context("the web chat changed before submission or the send control is ambiguous")?
+            .get(ELEMENT)
+            .and_then(Value::as_str);
+        let (path, body) = match button {
+            Some(button) => (format!("/element/{button}/click"), json!({})),
+            None => (
+                format!("/element/{input}/value"),
+                json!({"text":"\u{e007}"}),
+            ),
+        };
+        Ok(PreparedTurn {
+            submission,
+            path,
+            body,
+        })
+    }
+
+    async fn submit_turn(&self, draft: PreparedTurn) -> Result<Submission> {
+        self.command(Method::POST, &draft.path, Some(draft.body))
+            .await
+            .context(protection::SubmissionUncertain)?;
+        Ok(draft.submission)
     }
 
     fn reply<'a>(
         &'a self,
         expected: Url,
-        submission: Submission,
+        submission: &'a Submission,
         incremental: bool,
         marker: Option<&'a str>,
+        on_finished: impl Fn(ChatPage) -> Result<()> + Send + 'a,
     ) -> impl Stream<Item = Result<String>> + 'a {
         // Read the text and completion signal in the same document snapshot. A
         // separate WebDriver element request can race a streaming DOM update.
         const SNAPSHOT: &str = r#"
-            const [finished, fragmented, marker, previous] = args;
+            const [finished, fragmented, marker, previous, documentId, expectedPath] = args;
+            if (page.document !== documentId || (expectedPath !== null && page.path !== expectedPath)) {
+                return {error: 'conversation-changed'};
+            }
             const answers = Array.from(document.querySelectorAll(replies));
             const answer = answers.length > previous ? answers.at(-1) : undefined;
             const code = marker && answer && [...answer.querySelectorAll('pre code, pre')]
@@ -897,15 +1118,17 @@ impl Browser {
             return {
                 text,
                 finished: !!answer?.matches(finished),
+                page,
             };
         "#;
         async_stream::try_stream! {
             let deadline = Instant::now() + Duration::from_secs(180);
             let mut text = ReplyText::default();
+            let mut path = submission.continued.then(|| submission.page.path.clone());
             loop {
                 let snapshot = timeout_at(deadline, self.inspect_page(
                     &expected, Some(submission.started),
-                    json!([self.site.finished(), self.site == Site::Perplexity, marker, submission.previous]),
+                    json!([self.site.finished(), self.site == Site::Perplexity, marker, submission.previous, submission.page.document, path]),
                     SNAPSHOT,
                 )).await.context("no completed web chat reply within 180 seconds")??;
                 let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
@@ -913,6 +1136,18 @@ impl Browser {
                 let finished = snapshot.get("finished").and_then(Value::as_bool) == Some(true);
                 if self.site == Site::Perplexity && reply == "Sign up and repeat your request." {
                     Err(SignInRequired)?;
+                }
+                if !reply.is_empty() {
+                    if path.is_none() {
+                        let current = snapshot.pointer("/page/path").and_then(Value::as_str)
+                            .context("missing web conversation path")?;
+                        path = Some(current.to_owned());
+                    }
+                    if finished {
+                        let page = snapshot.get("page").cloned().context("missing completed web conversation")?;
+                        let page = nextjson::from_value(page).map_err(|_| anyhow::anyhow!("invalid completed web conversation"))?;
+                        on_finished(page)?;
+                    }
                 }
                 if incremental || finished {
                     let delta = text.update(reply, finished)?;
@@ -935,7 +1170,7 @@ impl Browser {
         marker: Option<&str>,
     ) -> Result<String> {
         let (expected, previous) = self.send_prompt(url, prompt, model).await?;
-        let replies = self.reply(expected, previous, false, marker);
+        let replies = self.reply(expected, &previous, false, marker, |_| Ok(()));
         pin_mut!(replies);
         replies.next().await.context("web chat produced no reply")?
     }
@@ -952,10 +1187,24 @@ impl Browser {
     }
 }
 
-#[derive(Clone, Copy, Debug, NsonDeserialize)]
+#[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
+struct ChatPage {
+    document: f64,
+    path: String,
+}
+
+struct PreparedTurn {
+    submission: Submission,
+    path: String,
+    body: Value,
+}
+
+#[derive(Debug, NsonDeserialize)]
 struct Submission {
     previous: u64,
     started: f64,
+    page: ChatPage,
+    continued: bool,
 }
 
 #[derive(Default)]
@@ -970,6 +1219,12 @@ impl ReplyText {
             reply.len() <= MAX_REPLY,
             "web chat reply exceeded its size limit"
         );
+        if !finished && self.sent.len() > reply.len() && self.sent.starts_with(reply) {
+            // A renderer can temporarily detach or truncate the active message.
+            // Keep the emitted prefix stable while it rebuilds the DOM.
+            self.previous.clone_from(&self.sent);
+            return Ok("");
+        }
         ensure!(
             reply.starts_with(&self.sent),
             "web chat rewrote text it already streamed"
@@ -992,6 +1247,26 @@ impl ReplyText {
         self.previous.push_str(reply);
         Ok(&self.sent[start..])
     }
+}
+
+fn chrome_proxy(value: &str) -> Result<String> {
+    let invalid = "CRABFORGE_WEB_PROXY must be an HTTP, HTTPS, SOCKS4 or SOCKS5 proxy URL without credentials, such as http://127.0.0.1:8080";
+    ensure!(
+        !value.contains(|ch: char| ch.is_whitespace() || matches!(ch, ';' | ',' | '\\' | '@')),
+        invalid
+    );
+    let url = Url::parse(value).map_err(|_| anyhow::anyhow!(invalid))?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https" | "socks4" | "socks5")
+            && matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        invalid
+    );
+    let host = url.host_str().context(invalid)?;
+    let port = url.port_or_known_default().context(invalid)?;
+    ensure!(port != 0, invalid);
+    Ok(format!("{}://{host}:{port}", url.scheme()))
 }
 
 async fn close_driver(

@@ -113,6 +113,7 @@ pub(super) struct RequestRoute<'a> {
     pub paused: &'a AtomicBool,
     pub classifier: bool,
     pub explicit_web: Option<(usize, usize)>,
+    pub web_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -198,7 +199,12 @@ impl Gateway {
         request: RequestRoute<'a>,
         classification: Classification<'a>,
     ) -> impl Stream<Item = Candidate<'a>> + Send + 'a {
-        let backups = route.fallbacks(&self.config).iter().filter_map(|id| {
+        let fallbacks = if request.web_only {
+            &[]
+        } else {
+            route.fallbacks(&self.config)
+        };
+        let backups = fallbacks.iter().filter_map(|id| {
             let (_, backup) = self.resolve(id)?;
             Some((
                 *backup,

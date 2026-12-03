@@ -6,9 +6,13 @@ Install `agy` 1.5.18 or later and select **Providers → Antigravity plugin → 
 
 The Zig adapter streams plain text through ACP. It runs `agy` in a dedicated workspace with the sandbox enabled and denies ACP tool permission requests. Client-side function calls depend on the model following the tool instructions and execute in the client. On Windows, the adapter can use the current user’s manual system proxy for `agy`. On November 30, 2026, an unpacked Windows x64 build used that proxy with one Google AI Pro account to list 11 models and stream a complete `gemini-4-hydrogen` response over HTTP `200`. ACP exposed no quota windows for that account. Access depends on Google’s regional eligibility, account entitlement, and quota. Plus, Ultra, and other unsupported-region setups still need live verification. [Verification and Magpie comparison](subscriptions.md#015-verification-on-windows-x64)
 
-Google limits Antigravity to its listed countries and territories. Its terms prohibit third-party OAuth access and allow account suspension or termination for violations. Google recommends Gemini Enterprise or a Google AI Studio API key for third-party Gemini clients. [Regional availability and third-party access](https://antigravity.google/docs/faq/) · [Terms of Service](https://antigravity.google/terms)
+Google determines which regions and accounts can use Antigravity. The account route accepts the gateway process's `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` settings with the bundled adapter. On Windows, it also reads the manual system proxy when a scheme has no explicit proxy. Restart the gateway after changing its environment. A configured proxy controls the connection path. Google still evaluates account and regional eligibility. [Regional availability and third-party access](https://antigravity.google/docs/faq/) · [Terms of Service](https://antigravity.google/terms)
 
-Magpie’s `agy-cli` plugin documents accounts for which ACP serves the paid tier while print mode refuses a regional tier. Its terminal quota fallback is available on POSIX systems. On Windows, Crabforge keeps the ACP catalog available when `/usage` fails or exceeds the eight-second probe window. [Magpie quota behavior](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#usage-quota)
+The gateway returns `antigravity_unsupported_location` when Google refuses a location. In an ordered route group, a refusal known before prompt submission can fall through to another configured upstream. A refusal after submission ends the current request. The bundled adapter's gateway pool pauses that account and model for 30 seconds so another request can use a backup without submitting to the same route first. To run independently of Google account availability, configure a supported Gemini API endpoint or a local model and pass its ID or the route group's ID to `crabforge-cli agent antigravity`. [Gateway configuration](../CRABFORGE.md)
+
+**Read models** uses the ACP selector directly. Account usage and quota-aware routing use `/usage` with an eight-second budget. Missing usage is treated as unknown, while ACP models remain available. Magpie documents accounts for which the two official `agy` modes return different eligibility results. [Magpie quota behavior](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
+
+The Zig adapter supplies `agy` with its dedicated profile and the environment variables needed for desktop access and network routing. Inherited API keys, alternate endpoints and user profile overrides are excluded. Invalid completion requests are rejected before `agy` starts. Malformed ACP frames terminate the operation without exposing their contents in gateway errors.
 
 ## Use Antigravity CLI with a Crabforge model
 
@@ -32,9 +36,13 @@ On Windows, Antigravity CLI 1.5.20 loaded `AGENTS.md`, initialized and listed to
 
 Zig 适配器通过 ACP 流式返回普通文本，在专用工作区启用沙箱并拒绝 ACP 工具授权。客户端函数调用依赖模型遵循工具指令，具体执行由客户端负责。在 Windows 上，适配器可将当前用户配置的手动系统代理用于 `agy`。2026 年 11 月 30 日，解包后的 Windows x64 构建通过该代理，用一个 Google AI Pro 账号列出 11 个模型，并以 HTTP `200` 收到 `gemini-4-hydrogen` 的完整流式回复。ACP 未返回该账号的额度窗口。可用性取决于 Google 的地区资格、账号权益和额度。Plus、Ultra 及其他不受支持地区的环境仍待实测。[验证与 Magpie 对照](subscriptions.md#015-windows-x64-实机验证)
 
-Google 将 Antigravity 的可用范围限定在官方列出的国家和地区。服务条款禁止第三方通过 OAuth 接入，违规可能导致账号停用或终止。Google 建议第三方 Gemini 客户端使用 Gemini Enterprise 或 Google AI Studio API 密钥。[地区与第三方接入说明](https://antigravity.google/docs/faq/) · [服务条款](https://antigravity.google/terms)
+Antigravity 的地区和账号资格由 Google 判定。随包适配器读取网关进程的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。在 Windows 上，某协议没有显式代理时也会读取系统手动代理。修改环境变量后需重启网关。代理决定连接路径，账号和地区资格仍由 Google 校验。[地区与第三方接入说明](https://antigravity.google/docs/faq/) · [服务条款](https://antigravity.google/terms)
 
-Magpie 的 `agy-cli` 插件记录过 ACP 可用付费档位、非交互模式却因地区档位被拒的情况。其终端额度兜底可在 POSIX 系统使用。在 Windows 上，`/usage` 失败或超过八秒时，Crabforge 仍保留 ACP 返回的模型目录。[Magpie 额度读取行为](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#usage-quota)
+Google 拒绝当前地区时，网关返回 `antigravity_unsupported_location`。在有序路由组中，如果提交前已知会被拒绝，网关可以换用已配置的备用上游。提交后收到拒绝时，本次请求结束，原生插件账号池对该账号和模型冷却 30 秒。期间再次请求，网关可以在送出提示词前切换到备用上游。若希望独立于 Google 账号可用性，可配置受支持的 Gemini API 端点或本地模型，将完整模型 ID 或路由组 ID 传给 `crabforge-cli agent antigravity`。[网关配置](../CRABFORGE.md)
+
+「读取模型」直接使用 ACP 的模型选择器。账号用量和额度路由另用 `/usage` 查询，最长等待 8 秒。缺少额度数据时按未知处理，ACP 模型仍可用。Magpie 也记录了官方 `agy` 两种运行模式返回不同资格结果的情况。[Magpie 额度读取行为](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
+
+Zig 适配器为 `agy` 提供独立配置，只传递桌面启动和网络路由需要的环境变量。父进程的 API 密钥、自定义端点和用户配置覆盖项不会进入子进程。格式错误的推理请求会在启动 `agy` 前被拒绝。遇到无效 ACP 帧时，网关会终止当前操作，错误中只返回诊断信息。
 
 ### 在 Antigravity CLI 中使用 Crabforge 模型
 

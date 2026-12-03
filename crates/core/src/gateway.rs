@@ -761,6 +761,13 @@ pub(crate) fn failure(code: StatusCode, message: &str) -> Response {
     )
 }
 
+fn antigravity_failure(rejection: crate::antigravity_subscription::Rejection) -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &json!({"error":{"message":rejection.to_string(),"type":"gateway_error","code":rejection.code()}}),
+    )
+}
+
 fn unknown_model(id: &str) -> Response {
     let name: String = id.chars().take(128).collect();
     json_response(
@@ -904,6 +911,31 @@ async fn serve_http(
     body: impl Future<Output = Result<Bytes>>,
 ) -> Response {
     let path = path.strip_prefix("v1/").unwrap_or(path);
+    if path == "web/models" {
+        if parts.method != Method::GET {
+            return failure(StatusCode::METHOD_NOT_ALLOWED, "GET required");
+        }
+        let mut models = Vec::new();
+        let mut statuses = BTreeMap::new();
+        for provider in &gw.config.providers {
+            if let Some(site) = provider.web_site {
+                let status = *statuses.entry(site.model()).or_insert_with(|| {
+                    gw.browsers
+                        .login_status(&gw.root, site)
+                        .unwrap_or("profile_error")
+                });
+                models.extend(provider.models.iter().filter(|model| !provider.delisted(model)).map(|model| {
+                    json!({"id":format!("{}/{model}", provider.id), "object":"model", "owned_by":provider.id, "site":site, "status":status})
+                }));
+            }
+        }
+        let mut response = json_response(StatusCode::OK, &json!({"object":"list", "data":models}));
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
     if let Some(id) = path.strip_prefix("videos/") {
         if parts.method != Method::GET {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "GET required");
@@ -948,6 +980,11 @@ async fn serve_http(
         }
     }
     let mut path_model = None;
+    let web_path = path
+        .strip_prefix("web/")
+        .filter(|path| matches!(*path, "chat/completions" | "responses" | "messages"));
+    let web_only = web_path.is_some();
+    let path = web_path.unwrap_or(path);
     let api = match path {
         "chat/completions"
         | "embeddings"
@@ -988,7 +1025,8 @@ async fn serve_http(
         .headers
         .get("x-crabforge-keepalive")
         .is_some_and(|v| v == "true");
-    if let Some((api, format)) = streaming
+    if !web_only
+        && let Some((api, format)) = streaming
         && let Ok((model, _)) = selection(&bytes)
         && (keepalive
             || matches!(gw.resolve(&model), Some((_, Route::Model(target)))
@@ -1005,6 +1043,7 @@ async fn serve_http(
                 bytes,
                 ollama: None,
                 classifier: false,
+                web_only,
             };
             forward(&gateway, &caller, input, permit).await
         };
@@ -1017,6 +1056,7 @@ async fn serve_http(
         bytes,
         ollama: None,
         classifier: false,
+        web_only,
     };
     let response = forward(gw, &Caller::new(agent, &parts.headers), input, permit).await;
     if streaming.is_some() {
@@ -1033,6 +1073,7 @@ struct Inbound<'a> {
     bytes: Bytes,
     ollama: Option<ollama::Output>,
     classifier: bool,
+    web_only: bool,
 }
 
 async fn forward(
@@ -1048,6 +1089,7 @@ async fn forward(
         bytes,
         ollama,
         classifier,
+        web_only,
     } = input;
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -1125,7 +1167,24 @@ async fn forward(
     if matches!(route, Route::Disabled) {
         return unavailable(route_id);
     }
-    let picks = if matches!(route, Route::Group { .. }) || !route.fallbacks(&gw.config).is_empty() {
+    let explicit_web = match route {
+        Route::Model(target) if !classifier => {
+            let provider = &gw.config.providers[target.provider];
+            (provider.web_site.is_some()
+                && asked.split_once('/') == Some((&provider.id, &provider.models[target.model])))
+            .then_some((target.provider, target.model))
+        }
+        _ => None,
+    };
+    if web_only && explicit_web.is_none() {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "use a qualified browser model ID from GET /v1/web/models",
+        );
+    }
+    let needs_group_rules = !web_only
+        && (matches!(route, Route::Group { .. }) || !route.fallbacks(&gw.config).is_empty());
+    let picks = if needs_group_rules {
         match gw.current_picks().await {
             Ok(picks) => picks,
             Err(e) => return failure(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
@@ -1138,7 +1197,7 @@ async fn forward(
         .filter(|_| {
             !classifier
                 && (!gw.rules.is_empty() || !gw.config.group_classifiers.is_empty())
-                && (matches!(route, Route::Group { .. }) || !route.fallbacks(&gw.config).is_empty())
+                && needs_group_rules
         })
         .and_then(|format| rules::Facts::read(format, &bytes, caller, headers));
     let paused = std::sync::atomic::AtomicBool::new(false);
@@ -1148,16 +1207,8 @@ async fn forward(
         facts: facts.as_ref(),
         paused: &paused,
         classifier,
-        explicit_web: match route {
-            Route::Model(target) if !classifier => {
-                let provider = &gw.config.providers[target.provider];
-                (provider.web_site.is_some()
-                    && asked.split_once('/')
-                        == Some((&provider.id, &provider.models[target.model])))
-                .then_some((target.provider, target.model))
-            }
-            _ => None,
-        },
+        explicit_web,
+        web_only,
     };
     let mut candidates = patience::Attempts::new(gw.candidates(
         *route,
@@ -1282,6 +1333,20 @@ async fn forward(
                         None => upstream_response(response, permit.clone()),
                     },
                     Ok(Answer::Rejected(status, message)) => failure(status, &message),
+                    Ok(Answer::AntigravityRejected {
+                        rejection,
+                        before_submit,
+                    }) => {
+                        if before_submit
+                            && rejection
+                                == crate::antigravity_subscription::Rejection::UnsupportedLocation
+                            && candidates.has_more().await
+                        {
+                            record(400);
+                            continue;
+                        }
+                        antigravity_failure(rejection)
+                    }
                     Ok(Answer::Unavailable {
                         status,
                         retry_after,
@@ -1355,31 +1420,34 @@ async fn forward(
                 let session = caller
                     .session
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
-                let convert = async |response: Result<Response>| match response {
-                    Ok(resp) if format != Format::Chat => translate::convert_reply(
-                        resp,
-                        Format::Chat,
-                        format,
-                        &asked,
-                        stream,
-                        permit.clone(),
-                    )
-                    .await
-                    .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
-                    Ok(resp) => match ollama {
-                        Some(out) => out
-                            .convert(resp)
-                            .await
-                            .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
-                        None => resp,
-                    },
-                    Err(e) if e.is::<crate::antigravity_subscription::Rejection>() => {
-                        failure(StatusCode::BAD_REQUEST, &e.to_string())
+                let convert = async |response: Result<Response>, ollama: Option<ollama::Output>| {
+                    match response {
+                        Ok(resp) if format != Format::Chat => translate::convert_reply(
+                            resp,
+                            Format::Chat,
+                            format,
+                            &asked,
+                            stream,
+                            permit.clone(),
+                        )
+                        .await
+                        .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
+                        Ok(resp) => match ollama {
+                            Some(out) => out.convert(resp).await.unwrap_or_else(|e| {
+                                failure(StatusCode::BAD_GATEWAY, &e.to_string())
+                            }),
+                            None => resp,
+                        },
+                        Err(e) if codex => {
+                            failure(crate::codex_subscription::status(&e), &format!("{e:#}"))
+                        }
+                        Err(e) => match e
+                            .downcast_ref::<crate::antigravity_subscription::Rejection>()
+                        {
+                            Some(rejection) => antigravity_failure(*rejection),
+                            None => failure(crate::webchat::error_status(&e), &format!("{e:#}")),
+                        },
                     }
-                    Err(e) if codex => {
-                        failure(crate::codex_subscription::status(&e), &format!("{e:#}"))
-                    }
-                    Err(e) => failure(crate::webchat::error_status(&e), &format!("{e:#}")),
                 };
                 let response = match conversation {
                     Conversation::Web(site) => {
@@ -1391,7 +1459,12 @@ async fn forward(
                             Ok(browser) => browser,
                             Err(error) => {
                                 record(crate::webchat::error_status(&error).as_u16());
-                                return convert(Err(error)).await;
+                                if crate::webchat::can_fallback(&error)
+                                    && candidates.has_more().await
+                                {
+                                    continue;
+                                }
+                                return convert(Err(error), ollama).await;
                             }
                         };
                         let response = prompt
@@ -1399,7 +1472,7 @@ async fn forward(
                                 attempt.record(status)
                             })
                             .await;
-                        return convert(response).await;
+                        return convert(response, ollama).await;
                     }
                     Conversation::Subscription(AccountSubscription::Codex) => {
                         let effort = prompt
@@ -1421,7 +1494,14 @@ async fn forward(
                                 attempt.record(status);
                             })
                             .await;
-                        return convert(response).await;
+                        if response
+                            .as_ref()
+                            .is_err_and(|error| error.is::<crate::codex_subscription::Busy>())
+                            && candidates.has_more().await
+                        {
+                            continue;
+                        }
+                        return convert(response, ollama).await;
                     }
                     Conversation::Subscription(AccountSubscription::Antigravity) => {
                         gw.antigravity
@@ -1429,7 +1509,7 @@ async fn forward(
                             .await
                     }
                 };
-                let response = convert(response).await;
+                let response = convert(response, ollama).await;
                 record(response.status().as_u16());
                 // The backend may already have submitted the turn when it failed.
                 return response;

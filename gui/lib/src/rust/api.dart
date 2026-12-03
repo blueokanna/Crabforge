@@ -830,6 +830,21 @@ Future<void> registerSubscriptionPlugin({
   manifest: manifest,
 );
 
+Future<String> nativePluginRegistry({required String index}) =>
+    RustLib.instance.api.crateApiNativePluginRegistry(index: index);
+
+Future<void> installNativePlugin({
+  required String index,
+  required String id,
+  required String sha256,
+  String? runtime,
+}) => RustLib.instance.api.crateApiInstallNativePlugin(
+  index: index,
+  id: id,
+  sha256: sha256,
+  runtime: runtime,
+);
+
 Future<String> subscriptionPluginAccounts({required String plugin}) =>
     RustLib.instance.api.crateApiSubscriptionPluginAccounts(plugin: plugin);
 

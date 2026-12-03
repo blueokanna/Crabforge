@@ -7,6 +7,8 @@ mod forward;
 #[cfg(windows)]
 mod windows_proxy;
 pub(crate) use forward::ForwardClient;
+#[cfg(windows)]
+pub(crate) use windows_proxy::apply_antigravity_proxy;
 
 /// Bounded, non-redirecting requests for upstream directories and token exchanges.
 /// Call from a blocking worker since loading platform trust roots may perform I/O.

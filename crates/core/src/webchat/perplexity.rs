@@ -204,7 +204,7 @@ mod tests {
         let server = tokio::spawn(serve(listener, app));
         let root = tempfile::tempdir()?;
         let site = Site::Perplexity;
-        std::fs::create_dir_all(browser_profile(root.path(), site))?;
+        std::fs::create_dir_all(browser_profile(root.path(), site).join("Default"))?;
         let browser = Browser {
             driver: None,
             session,

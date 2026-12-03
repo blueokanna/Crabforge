@@ -3,6 +3,7 @@
 use crate::{
     agents::DesktopClient,
     catalog::ModelCatalog,
+    process_group::ProcessGroup,
     webchat::{Completion, Prefix, WebPrompt},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -31,6 +32,8 @@ use tokio_util::codec::{FramedRead, LinesCodec};
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
+const TURN_QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
+const CLEANUP_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_THREADS: usize = 16;
 
@@ -45,7 +48,21 @@ impl std::fmt::Display for TurnFailure {
 
 impl std::error::Error for TurnFailure {}
 
+#[derive(Debug)]
+pub(crate) struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Codex subscription is processing another request")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 pub(crate) fn status(error: &anyhow::Error) -> StatusCode {
+    if error.is::<Busy>() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     if let Some(failure) = error.downcast_ref::<TurnFailure>() {
         return failure.0;
     }
@@ -138,6 +155,7 @@ fn apply_windows_proxy(command: &mut Command) {
 }
 
 struct Server {
+    _group: ProcessGroup,
     _child: Child,
     input: ChildStdin,
     output: FramedRead<ChildStdout, LinesCodec>,
@@ -160,7 +178,7 @@ impl Server {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
             apply_windows_proxy(&mut command);
         }
-        let mut child = command
+        command
             .args(["app-server", "--stdio", "--strict-config"])
             .args([
                 "--disable",
@@ -195,27 +213,10 @@ impl Server {
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
             .env_remove("OPENAI_BASE_URL")
-            .current_dir(workspace)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context(
-                "could not start official Codex CLI; install it on PATH or set CRABFORGE_CODEX",
-            )?;
-        let input = child.stdin.take().context("Codex input pipe unavailable")?;
-        let stdout = child
-            .stdout
-            .take()
-            .context("Codex output pipe unavailable")?;
-        let mut server = Self {
-            _child: child,
-            input,
-            output: FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_FRAME)),
-            next_id: 0,
-            early: VecDeque::new(),
-        };
+            .current_dir(workspace);
+        let mut server = Self::spawn(&mut command).context(
+            "could not start official Codex CLI; install it on PATH or set CRABFORGE_CODEX",
+        )?;
         server
             .call(
                 "initialize",
@@ -231,11 +232,41 @@ impl Server {
         Ok(server)
     }
 
+    fn spawn(command: &mut Command) -> Result<Self> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let (mut child, group) = ProcessGroup::spawn(command)?;
+        let input = child.stdin.take().context("Codex input pipe unavailable")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("Codex output pipe unavailable")?;
+        Ok(Self {
+            _group: group,
+            _child: child,
+            input,
+            output: FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_FRAME)),
+            next_id: 0,
+            early: VecDeque::new(),
+        })
+    }
+
     async fn send(&mut self, value: Value) -> Result<()> {
         let mut bytes = nextjson::to_vec(&value).map_err(anyhow::Error::msg)?;
         bytes.push(b'\n');
         self.input.write_all(&bytes).await?;
         Ok(())
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        Ok(id)
     }
 
     async fn read(&mut self) -> Result<Value> {
@@ -261,12 +292,9 @@ impl Server {
         params: Value,
         early_method: Option<&str>,
     ) -> Result<Value> {
-        self.next_id += 1;
-        let id = self.next_id;
         self.early.clear();
         timeout(RPC_TIMEOUT, async {
-            self.send(json!({"id":id,"method":method,"params":params}))
-                .await?;
+            let id = self.request(method, params).await?;
             loop {
                 let frame = self.read().await?;
                 if frame.get("id").and_then(Value::as_u64) == Some(id) {
@@ -615,7 +643,7 @@ impl LiveReply<'_> {
     async fn text(&mut self, prompt: &WebPrompt, text: &str) -> Result<()> {
         let Some(delta) = prompt
             .visible_prefix(text)
-            .and_then(|text| text.get(self.sent.len()..))
+            .and_then(|text| text.strip_prefix(&self.sent))
             .filter(|delta| !delta.is_empty())
         else {
             return Ok(());
@@ -749,8 +777,10 @@ impl Threads {
             session,
             effort,
         } = request;
+        let mut state = timeout(TURN_QUEUE_TIMEOUT, self.0.lock())
+            .await
+            .map_err(|_| Busy)?;
         timeout(TURN_TIMEOUT, async {
-            let mut state = self.0.lock().await;
             let mut runtime = match state.take() {
                 Some(rt) => rt,
                 None => {
@@ -778,7 +808,16 @@ impl Threads {
                     }
                 }
             }
-            let text = prompt.text(previous.as_ref().map(|thread| thread.prefix))?;
+            let text = match prompt.text(previous.as_ref().map(|thread| thread.prefix)) {
+                Ok(text) => text,
+                Err(error) => {
+                    if let Some(thread) = previous {
+                        runtime.threads.push_back(thread);
+                    }
+                    *state = Some(runtime);
+                    return Err(error);
+                }
+            };
             let (id, default_effort) = match previous {
                 Some(thread) => (thread.id, thread.default_effort),
                 None => runtime.open_thread(&model).await?,
@@ -800,8 +839,9 @@ impl Threads {
                     default_effort,
                     prefix: prompt.prefix(&message)?,
                 });
-            } else {
-                runtime.close_thread(&id).await?;
+            } else if runtime.close_thread(&id).await.is_err() {
+                // The completed answer is valid even if the App Server pipe closed.
+                return Ok((message, finish));
             }
             *state = Some(runtime);
             Ok((message, finish))
@@ -813,9 +853,14 @@ impl Threads {
 
 impl Runtime {
     async fn close_thread(&mut self, id: &str) -> Result<()> {
-        self.server
-            .call("thread/unsubscribe", json!({"threadId":id}), None)
-            .await?;
+        // The next RPC drains the unsubscribe reply. Cleanup should not wait
+        // on the App Server once this turn has completed.
+        timeout(
+            CLEANUP_TIMEOUT,
+            self.server
+                .request("thread/unsubscribe", json!({"threadId":id})),
+        )
+        .await??;
         Ok(())
     }
 
@@ -939,13 +984,10 @@ impl Runtime {
                         );
                         output = text.to_owned();
                         final_answer = phase.is_some();
-                        if active_item.as_deref()
-                            == params.pointer("/item/id").and_then(Value::as_str)
+                        let item_id = params.pointer("/item/id").and_then(Value::as_str);
+                        if (phase == Some("final_answer")
+                            || item_id.is_some() && item_id == active_item.as_deref())
                             && let Some(live) = &mut live
-                            && (live.sent.is_empty()
-                                || prompt
-                                    .visible_prefix(&output)
-                                    .is_some_and(|text| text.starts_with(&live.sent)))
                         {
                             live.text(prompt, &output).await?;
                         }
@@ -975,6 +1017,118 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, unix))]
+    #[tokio::test]
+    async fn codex_streams_explicit_final_text_and_does_not_wait_for_unsubscribe() -> Result<()> {
+        let frames = [
+            json!({"id":1,"result":{"turn":{"id":"turn"}}}),
+            json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn",
+                "item":{"type":"agentMessage","text":"Unclassified progress"}}}),
+            json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn",
+                "item":{"type":"agentMessage","text":"Hello","phase":"final_answer"}}}),
+            json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}),
+        ];
+        // The fixture only emits the unsubscribe reply after it receives the next RPC.
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("/bin/sh");
+            let frames = frames
+                .map(|value| format!("printf '%s\\n' '{value}'"))
+                .join("\n");
+            command.arg("-c").arg(format!(r#"
+                read -r line && case "$line" in *'"method":"turn/start"'*) ;; *) exit 1 ;; esac
+                {frames}
+                read -r line && case "$line" in *'"method":"thread/unsubscribe"'*) ;; *) exit 1 ;; esac
+                read -r line && case "$line" in *'"method":"fixture/ping"'*) ;; *) exit 1 ;; esac
+                printf '%s\n' '{{"id":2,"result":{{}}}}' '{{"id":3,"result":{{"ready":true}}}}'
+            "#));
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            use base64::prelude::*;
+            let mut command = Command::new("powershell.exe");
+            let frames = frames
+                .map(|value| format!("[Console]::WriteLine('{value}')"))
+                .join("\n");
+            let script = format!(
+                r#"
+                if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'turn/start') {{ exit 1 }}
+                {frames}
+                if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'thread/unsubscribe') {{ exit 1 }}
+                if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'fixture/ping') {{ exit 1 }}
+                [Console]::WriteLine('{{"id":2,"result":{{}}}}')
+                [Console]::WriteLine('{{"id":3,"result":{{"ready":true}}}}')
+            "#
+            );
+            let script: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &BASE64_STANDARD.encode(script),
+            ]);
+            command
+        };
+        let mut runtime = Runtime {
+            server: Server::spawn(&mut command)?,
+            threads: VecDeque::new(),
+        };
+        let prompt = WebPrompt::parse_codex(
+            br#"{"model":"fixture","messages":[{"role":"user","content":"Hello"}],"stream":true}"#,
+        )?;
+        let (output, mut reader) = mpsc::channel(4);
+        let mut live = LiveReply {
+            completion: prompt.completion()?,
+            output: &output,
+            sent: String::new(),
+        };
+        timeout(Duration::from_secs(10), async {
+            let answer = runtime
+                .turn("thread", "Hello", None, &prompt, Some(&mut live))
+                .await?;
+            assert_eq!(answer, "Hello");
+            assert!(reader.try_recv()??.contains("Hello"));
+            assert!(reader.try_recv().is_err());
+            runtime.close_thread("thread").await?;
+            assert_eq!(
+                runtime.server.call("fixture/ping", json!({}), None).await?,
+                json!({"ready":true})
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn occupied_subscription_returns_busy_without_starting_a_second_turn() -> Result<()> {
+        let threads = Threads::default();
+        let _active = threads.0.lock().await;
+        let prompt = WebPrompt::parse_codex(
+            br#"{"model":"fixture","messages":[{"role":"user","content":"hello"}]}"#,
+        )?;
+        let started = tokio::time::Instant::now();
+        let error = threads
+            .run(
+                Request {
+                    root: PathBuf::new(),
+                    provider: "fixture".into(),
+                    model: "fixture".into(),
+                    session: None,
+                    effort: None,
+                },
+                &prompt,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.is::<Busy>());
+        assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(started.elapsed(), TURN_QUEUE_TIMEOUT);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn forwards_codex_text_before_finishing_without_exposing_tool_markers() -> Result<()> {

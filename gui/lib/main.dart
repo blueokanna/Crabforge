@@ -33,6 +33,7 @@ import 'route_activity.dart';
 import 'l10n/app_localizations.dart';
 import 'memory.dart';
 import 'native_library.dart';
+import 'native_plugin_registry.dart';
 import 'src/rust/api.dart' as api;
 import 'src/rust/frb_generated.dart';
 import 'subscription_usage.dart';
@@ -266,6 +267,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   JsonMap groups = {};
   List<MapEntry<String, dynamic>> groupRows = const [];
   JsonMap expandedGroups = {};
+  List<String> harnessGroups = [];
   List<dynamic> displayMembers(String id) =>
       expandedGroups[id] ?? savedGroups[id] ?? groups[id] ?? [];
   Map<String, String> publicGroupRefs = {};
@@ -471,6 +473,21 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> browseNativePlugins() async {
+    final directory = File(Platform.resolvedExecutable).parent.path;
+    final bundled = File('$directory/native-plugins.json');
+    final index = await bundled.exists() ? bundled.path : null;
+    if (!mounted) return;
+    final installed = await showDialog<bool>(
+      context: context,
+      builder: (_) => NativePluginRegistry(
+        initialDirectory: directory,
+        initialIndex: index,
+      ),
+    );
+    if (installed == true && mounted) await act(reloadConfiguration);
+  }
+
   Future<void> connectCopilot() async {
     const id = 'copilot-subscription';
     final configured = providers.any((p) => p['subscription_plugin'] == id);
@@ -585,6 +602,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     providers = (settings['providers'] as List).cast<JsonMap>();
     subscriptionProviders = subscriptions;
     expandedGroups = resolved['expanded'] ?? {};
+    harnessGroups = (resolved['harness_groups'] as List? ?? []).cast<String>();
     groups = {
       for (final name in resolved['order']) name: resolved['members'][name],
     };
@@ -1440,6 +1458,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         if (provider['web_site'] == null)
           for (final model in availableModels(provider))
             '${provider['id']}/$model',
+      ...harnessGroups,
     ];
     final webModels = [
       for (final provider in providers)
@@ -1447,7 +1466,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           for (final model in availableModels(provider))
             '${provider['id']}/$model',
     ];
-    if (models.isEmpty) return;
+    if (models.isEmpty && webModels.isEmpty) return;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -1503,6 +1522,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   onPressed: busy ? null : connectAntigravityPlugin,
                   icon: const IntegrationIcon.provider('antigravity', size: 18),
                   label: Text(context.strings.antigravityPlugin),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : browseNativePlugins,
+                  icon: const Icon(CrabforgeSymbols.add),
+                  label: Text(context.strings.nativePluginRegistry),
                 ),
                 OutlinedButton.icon(
                   onPressed: busy ? null : registerSubscriptionPlugin,
@@ -1679,7 +1703,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                     busy ||
                         !providers.any(
                           (p) =>
-                              p['web_site'] == null &&
+                              (p['web_site'] == null ||
+                                  webConnected[p['web_site']] == true) &&
                               availableModels(p).isNotEmpty,
                         )
                     ? null

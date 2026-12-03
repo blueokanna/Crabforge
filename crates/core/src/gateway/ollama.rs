@@ -158,6 +158,7 @@ impl Endpoint {
             bytes: Bytes::from(chat),
             ollama: Some(output),
             classifier: false,
+            web_only: false,
         };
         let response = forward(gw, caller, input, permit).await;
         if response.status().is_success() {

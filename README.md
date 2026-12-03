@@ -10,7 +10,7 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Crabforge gives AI clients one local gateway address. Connect API and subscription accounts in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The desktop and CLI can also run an agent with an imported GGUF or a configured API model, selected skills, and read-only workspace tools. Both share a Rust core and configuration.
+Crabforge gives AI clients one local gateway address. Connect API and subscription accounts in **Providers**, publish a stable model ID with **Route groups**, and inspect each upstream attempt in **Routes**. The desktop and CLI can also run an agent with a GGUF model, a configured API or a verified browser model. Both share a Rust core and configuration. [Harness permissions and routing](docs/harness.md#local-harness)
 
 For provider setup on **v0.1.1**, see the archived README. [v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.md)
 
@@ -80,7 +80,7 @@ With OpenCode V2 and the gateway running, launch with `crabforge-cli agent openc
 
 ### Local agent
 
-For GGUF, install `llama-server` on `PATH` or set `CRABFORGE_LLAMA_SERVER`, then stop the gateway and register weights in **Providers → Import GGUF model**. In **Local agent**, choose the GGUF or configured API model, select any skills or folder for the session, then select **Start session**. The agent can read selected skills, list workspace directories, and open UTF-8 text files. The primary model receives conversation history and tool results. **Stop response** cancels the current turn. The agent works with the gateway stopped. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+For GGUF, install `llama-server` on `PATH` or set `CRABFORGE_LLAMA_SERVER`, then stop the gateway and register weights in **Providers → Import GGUF model**. In **Local agent**, choose a model or route group, select any skills or folder for the session, then select **Start session**. The agent works with the gateway stopped. [Harness permissions and routing](docs/harness.md#local-harness) · [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 To consult a signed-in browser model, choose **Web model** in the session setup or pass `--web-model <provider/model>` to `local-agent`. Send `/web your question` to send only that question to the selected website. The primary model receives the reply as reference material. The browser integration is off by default.
 

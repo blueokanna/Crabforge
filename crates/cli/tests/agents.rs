@@ -6,6 +6,52 @@ use std::{env, fs, process::Stdio, time::Duration};
 use tokio::{net::TcpListener, process::Command, time::timeout};
 
 #[tokio::test]
+async fn web_register_creates_the_default_route_and_preserves_existing_providers() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"));
+        command
+            .arg("--data-dir")
+            .arg(root.path())
+            .kill_on_drop(true);
+        command
+    };
+    for _ in 0..2 {
+        let result = cli()
+            .args(["web", "deepseek", "--register"])
+            .output()
+            .await?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            std::str::from_utf8(&result.stdout)?.trim(),
+            "deepseek-web/deepseek-web"
+        );
+    }
+    let config = config::load(root.path())?;
+    assert_eq!(config.providers.len(), 1);
+    assert_eq!(
+        config.providers[0].web_site,
+        Some(crabforge_core::webchat::Site::DeepSeek)
+    );
+
+    let previous = config::snapshot(root.path())?;
+    let conflicting = json!({"providers":[{"id":"deepseek-web","models":["custom"],"endpoints":{"chat":"https://example.com/v1"}}]});
+    config::save(root.path(), &previous, &conflicting.to_string())?;
+    let before = config::snapshot(root.path())?;
+    let result = cli()
+        .args(["web", "deepseek", "--register"])
+        .output()
+        .await?;
+    assert!(!result.status.success());
+    assert_eq!(before, config::snapshot(root.path())?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn synced_relay_catalog_preserves_native_protocols_across_gateways() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/v1", listener.local_addr()?);

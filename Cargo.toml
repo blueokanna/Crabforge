@@ -3,6 +3,7 @@ members = [
     "crates/core",
     "crates/cli",
     "crates/copilot-adapter",
+    "crates/doubao-adapter",
     "crates/bridge",
     "crates/runner",
     "crates/test-support",
@@ -15,7 +16,7 @@ resolver = "2"
 multiaddr = { path = "crates/peer-address" }
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.95"
 

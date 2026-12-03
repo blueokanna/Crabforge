@@ -312,6 +312,29 @@ fn openai_preset_uses_one_upstream_catalog() -> Result<()> {
 
 #[cfg(test)]
 #[test]
+fn modelark_preset_uses_the_documented_data_plane_catalog() -> Result<()> {
+    let presets: Vec<nextjson::Value> =
+        nextjson::from_str(&presets()?).map_err(anyhow::Error::msg)?;
+    let entry = presets
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some("byteplus-modelark"))
+        .context("ModelArk preset missing")?;
+    let bases: Endpoints =
+        nextjson::from_value(entry["endpoints"].clone()).map_err(anyhow::Error::msg)?;
+    assert_eq!(bases.chat, "https://ark.ap-southeast.bytepluses.com/api/v3");
+    assert_eq!(bases.responses, bases.chat);
+    assert!(fixed_models(&bases).is_none());
+    let locations = sources(&bases)?;
+    assert_eq!(locations.len(), 1);
+    assert_eq!(
+        locations[0].url.as_str(),
+        "https://ark.ap-southeast.bytepluses.com/api/v3/models"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn console_catalogs_deduplicate_by_plan_and_allow_an_explicit_override() -> Result<()> {
     let mut bases: Endpoints = nextjson::from_value(nextjson::json!({
             "chat":"https://opencode.ai/zen/go/v1", "gemini":"https://opencode.ai/inference/go/google/v1beta",

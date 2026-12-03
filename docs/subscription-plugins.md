@@ -2,7 +2,21 @@
 
 [简体中文](#订阅插件)
 
-Crabforge runs subscription adapters as native executables. C, Zig, Rust and assembly use the same stdin/stdout protocol. Each account has its own working directory. The executable inherits the desktop user’s permissions, so review the adapter before registering it.
+Crabforge runs subscription adapters as native executables. C, C++, Zig, Rust and assembly use the same stdin/stdout protocol. Each account has its own working directory. The executable inherits the desktop user’s permissions, so review the adapter before registering it.
+
+## Native registry
+
+Open **Providers → Native plugin registry**. The Windows package opens its bundled `desktop/native-plugins.json` with the Zig Antigravity and Rust Copilot adapters. Use **Open registry file** to browse a publisher’s local index. Search by name, ID, description or language. To install, enter the SHA-256 from the publisher’s release and select the local runtime if required. The Crabforge Windows release lists both adapter hashes in `SHA256SUMS`. Connect the `main` account from the provider card after installation.
+
+`crabforge-cli subscription-plugin browse <index.json>` reads the index. `crabforge-cli subscription-plugin install <index.json> <id> --sha256 <digest>` installs a binary. Add `--runtime <path>` when the package requires a runtime and repeat `--env <name>` for each environment variable the adapter needs. Installation never runs the binary and preserves existing registrations with a different manifest.
+
+An index has `version: 1` and a `packages` array. Each entry supplies `id`, `name`, `description`, a SemVer `version`, `language` and an `artifacts` array. Optional flags are `text_prompt`, `requires_runtime`, `reset_first` and `session_affinity`. Each artifact specifies `os`, `arch`, a `file` beside the index and `sha256`. For `zig`, `rust`, `c`, `cpp`, `asm` and `go`, use a native executable for `windows`, `linux` or `macos` and `x86_64` or `aarch64`. For `nodejs`, use a self-contained `.mjs` or `.cjs` module. For `java`, use an executable `.jar`. Both require `requires_runtime: true` and can set `os` and `arch` to `any`. Select an installed interpreter when installing these entries. All adapters implement the same stdin/stdout protocol and run with the current user's permissions.
+
+## Doubao Work OpenAPI
+
+Build the Rust adapter with `cargo build --locked --release -p crabforge-doubao`. Register it with `crabforge-cli subscription-plugin register doubao-work doubao-work.json`. Set `DOUBAO_WORK_USER_TOKEN` and `DOUBAO_WORK_MODEL` in the gateway environment before launching Crabforge. Use a user token issued to an approved Doubao application with `doubao:session:list`, `doubao:session:create` and `doubao:session.event:read` permissions. Enter the exact model ID available to that application and user. Run `crabforge-cli subscription-plugin login doubao-work main` to verify the token and publish the configured model. After token rotation restart the process with the new token and reconnect. [Registration manifest](#豆包工作-openapi)
+
+Each upstream call creates a user-visible Doubao Work conversation, submits a text prompt and reads the SSE stream through its terminal event. The adapter returns the committed text. Crabforge supplies the history and client tool definitions through `text_prompt`. Multi-round tool use can create several visible conversations. [Official application authorization](https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow.md) · [Official event protocol](https://open.doubao.com/document/uAjLw4CM/ukTMukTMukTM/doubao/agent-v1/session-event/event-overview.md)
 
 ## Google Antigravity
 
@@ -69,7 +83,30 @@ Use `text_prompt: true` for text-only adapters. Crabforge passes the client hist
 
 ## 订阅插件
 
-Crabforge 以原生可执行文件运行订阅适配器。C、Zig、Rust 和汇编共用标准输入输出协议。每个账号有独立的工作目录。适配器以桌面用户权限运行，注册前请审核程序来源。
+Crabforge 以原生可执行文件运行订阅适配器。C、C++、Zig、Rust 和汇编共用标准输入输出协议。每个账号有独立的工作目录。适配器以桌面用户权限运行，注册前请审核程序来源。
+
+### 原生插件目录
+
+打开「供应商 → 原生插件目录」。Windows 包会加载随包提供的 `desktop/native-plugins.json`，其中包含 Zig Antigravity 和 Rust Copilot 适配器。通过「打开目录文件」浏览其他发布方提供的本地索引。可按名称、ID、描述或语言检索。安装时填写从可信发布渠道取得的可执行文件 SHA-256，Crabforge Windows 发行版可在 `SHA256SUMS` 中查询。按条目要求选择本机运行时，安装后从供应商卡片连接 `main` 账号。
+
+CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通过 `crabforge-cli subscription-plugin install <索引.json> <ID> --sha256 <摘要>` 安装。需要运行时的条目使用 `--runtime <路径>`。适配器需要读取环境变量时，可重复指定 `--env <变量名>`，值由网关进程提供。安装阶段只校验和登记，已有同 ID 的不同注册会保留。
+
+索引使用 `version: 1` 和 `packages` 数组。条目填写 `id`、`name`、`description`、SemVer `version`、`language` 和 `artifacts` 数组。可选字段为 `text_prompt`、`requires_runtime`、`reset_first` 和 `session_affinity`。产物声明 `os`、`arch`、与索引同目录的文件名 `file` 和 `sha256`。`zig`、`rust`、`c`、`cpp`、`asm`、`go` 使用对应平台的可执行文件。`nodejs` 使用单文件 `.mjs` 或 `.cjs`，`java` 使用可执行 `.jar`，两者都设 `requires_runtime: true`，可将 `os` 与 `arch` 一并设为 `any`。安装时选择本机运行时，所有适配器共用以下标准输入输出协议。
+
+### 豆包工作 OpenAPI
+
+在已获批的豆包应用中取得用户令牌，并开通 `doubao:session:list`、`doubao:session:create`、`doubao:session.event:read`。从授权配置取得模型 ID。使用 `cargo build --locked --release -p crabforge-doubao` 构建适配器，将密钥与模型 ID 作为 `DOUBAO_WORK_USER_TOKEN`、`DOUBAO_WORK_MODEL` 提供给网关进程。按下面的清单注册，运行 `crabforge-cli subscription-plugin register doubao-work doubao-work.json`，再运行 `crabforge-cli subscription-plugin login doubao-work main` 验证授权并刷新模型。更换令牌后，用新的环境重启 Crabforge 并重新连接。[应用授权流程](https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow.md)
+
+```json
+{
+  "version": 1,
+  "command": ["C:/Crabforge/crabforge-doubao.exe"],
+  "text_prompt": true,
+  "accounts": [{"id": "main", "env": ["DOUBAO_WORK_USER_TOKEN", "DOUBAO_WORK_MODEL"]}]
+}
+```
+
+每次上游请求创建一个用户可见的豆包工作会话，携带文本及上下文。适配器读取官方 SSE 的完成事件后返回正文。启用 Harness 工具往返时，同一任务可能产生多个豆包工作会话。[官方事件协议](https://open.doubao.com/document/uAjLw4CM/ukTMukTMukTM/doubao/agent-v1/session-event/event-overview.md)
 
 ### Google Antigravity
 

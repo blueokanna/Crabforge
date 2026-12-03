@@ -71,7 +71,7 @@ packages:
       path: "../assets"
       relative: true
     source: path
-    version: "0.1.5"
+    version: "0.1.6"
   cross_file:
     dependency: transitive
     description:

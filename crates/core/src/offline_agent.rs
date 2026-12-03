@@ -13,15 +13,18 @@ use http::{Request, header};
 use http_body_util::{BodyExt, Limited};
 use nextjson::{NsonSerialize, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::Read,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 const FILE_LIMIT: usize = 8192;
 const REQUEST_LIMIT: usize = 128 * 1024;
 const REPLY_LIMIT: usize = 256 * 1024;
+const HISTORY_LIMIT: usize = 64 * 1024;
+const TURN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 4;
 const WEB_TOOL: &str = "consult_web_model";
@@ -31,10 +34,14 @@ pub struct Session {
     model: String,
     local: Option<LocalModel>,
     gateway: Option<(Arc<Gateway>, String)>,
+    session_id: String,
+    web_primary: bool,
     web_model: Option<String>,
     workspace: Option<Dir>,
     skills: BTreeMap<String, String>,
-    messages: Vec<Value>,
+    system: Value,
+    history: VecDeque<(usize, Vec<Value>)>,
+    history_bytes: usize,
 }
 
 struct LocalModel {
@@ -65,20 +72,10 @@ impl Session {
         web_model: Option<&str>,
         browsers: Arc<Browsers>,
     ) -> Result<Self> {
-        let (provider, model) = id.split_once('/').context("select a provider/model ID")?;
         let mut config = config::load(root)?;
-        let base = configured_model(&config, id)?;
-        ensure!(
-            base.web_site.is_none(),
-            "select a GGUF or API model as the primary model"
-        );
-        let local = base.offline_gguf.as_ref().map(|weights| LocalModel {
-            provider: provider.into(),
-            model: model.into(),
-            weights: weights.into(),
-            backends: Backends::default(),
-            http: ForwardClient::new(),
-        });
+        let (route, local) = primary_route(&config, id)?;
+        let web_primary =
+            configured_model(&config, &route).is_ok_and(|model| model.web_site.is_some());
         if let Some(web_model) = web_model {
             ensure!(
                 configured_model(&config, web_model)?.web_site.is_some(),
@@ -115,19 +112,43 @@ impl Session {
             instruction.push_str("\nAvailable skills: ");
             instruction.push_str(&skills.keys().cloned().collect::<Vec<_>>().join(", "));
         }
+        let mut session_id = [0; 16];
+        getrandom::fill(&mut session_id).map_err(anyhow::Error::msg)?;
         Ok(Self {
-            model: id.into(),
+            model: route,
             local,
             gateway,
+            session_id: hex::encode(session_id),
+            web_primary,
             web_model: web_model.map(str::to_owned),
             workspace,
             skills,
-            messages: vec![json!({"role": "system", "content": instruction})],
+            system: json!({"role": "system", "content": instruction}),
+            history: VecDeque::new(),
+            history_bytes: 0,
         })
     }
 
     /// A failed or cancelled turn leaves the preceding conversation intact.
     pub async fn ask(&mut self, prompt: &str) -> Result<Reply> {
+        let (reply, messages) = tokio::time::timeout(TURN_TIMEOUT, self.turn(prompt))
+            .await
+            .context("the Harness turn timed out")??;
+        let size = nextjson::to_vec(&messages)
+            .map_err(anyhow::Error::msg)?
+            .len();
+        while size.saturating_add(self.history_bytes) > HISTORY_LIMIT {
+            let Some((removed, _)) = self.history.pop_front() else {
+                break;
+            };
+            self.history_bytes -= removed;
+        }
+        self.history_bytes += size;
+        self.history.push_back((size, messages));
+        Ok(reply)
+    }
+
+    async fn turn(&self, prompt: &str) -> Result<(Reply, Vec<Value>)> {
         let (prompt, consult) = match prompt.strip_prefix("/web ") {
             Some(question) => (question, true),
             None => (prompt, false),
@@ -138,7 +159,14 @@ impl Session {
             "message exceeds the input limit"
         );
         let tools = self.tools();
-        let mut messages = self.messages.clone();
+        let mut messages = vec![self.system.clone()];
+        messages.extend(
+            self.history
+                .iter()
+                .flat_map(|(_, messages)| messages.iter().cloned()),
+        );
+        let mut turn_start = messages.len();
+        let mut previous_turns = self.history.iter();
         let mut invoked = Vec::new();
         let content = if consult {
             let model = self
@@ -152,6 +180,7 @@ impl Session {
                         "messages": [{"role": "user", "content": prompt}],
                     }),
                     "web model",
+                    None,
                 )
                 .await?;
             let text = answer
@@ -169,20 +198,35 @@ impl Session {
             prompt.to_owned()
         };
         messages.push(json!({"role": "user", "content": content}));
-        let mut previous_calls = BTreeSet::new();
+        let mut previous_calls = BTreeMap::new();
+        let mut used_ids = BTreeSet::new();
         for round in 0..=TOOL_ROUNDS {
-            let mut payload = json!({
-                "model": self.local.as_ref().map_or(self.model.as_str(), |local| &local.model),
-                "messages": messages, "stream": false,
-            });
-            let options = payload.as_object_mut().expect("request object");
-            if self.local.is_some() {
-                options.insert("max_tokens".into(), json!(1536));
-                options.insert("temperature".into(), json!(0.2));
-            }
-            if !tools.is_empty() && round < TOOL_ROUNDS {
-                options.insert("tools".into(), json!(tools));
-            }
+            let body = loop {
+                let mut payload = json!({
+                    "model": self.local.as_ref().map_or(self.model.as_str(), |local| &local.model),
+                    "messages": messages, "stream": false,
+                });
+                let options = payload.as_object_mut().expect("request object");
+                if self.local.is_some() {
+                    options.insert("max_tokens".into(), json!(1536));
+                    options.insert("temperature".into(), json!(0.2));
+                }
+                if !tools.is_empty() && round < TOOL_ROUNDS {
+                    options.insert("tools".into(), json!(tools));
+                    if self.web_primary {
+                        options.insert("parallel_tool_calls".into(), json!(false));
+                    }
+                }
+                let body = nextjson::to_vec(&payload).map_err(anyhow::Error::msg)?;
+                if body.len() <= REQUEST_LIMIT {
+                    break body;
+                }
+                let (_, oldest) = previous_turns
+                    .next()
+                    .context("the current turn exceeds the model request limit")?;
+                messages.drain(1..1 + oldest.len());
+                turn_start -= oldest.len();
+            };
             let value = if let Some(local) = &self.local {
                 let (endpoint, key) = local
                     .backends
@@ -191,10 +235,11 @@ impl Session {
                 let request = Request::post(endpoint.as_str())
                     .header(header::AUTHORIZATION, format!("Bearer {key}"))
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(vec![encode(&payload)?.into()])?;
+                    .body(vec![body.into()])?;
                 read_reply(local.http.send(request).await?, "local inference").await?
             } else {
-                self.complete(&payload, "model gateway").await?
+                self.complete_body(body, "model gateway", Some(&self.session_id))
+                    .await?
             };
             let message = value
                 .pointer("/choices/0/message")
@@ -213,12 +258,14 @@ impl Session {
                     .filter(|text| !text.trim().is_empty())
                     .context("the model returned no text")?;
                 messages.push(json!({"role": "assistant", "content": text}));
-                self.messages = messages;
-                return Ok(Reply {
-                    text: text.into(),
-                    finish: finish.into(),
-                    tools: invoked,
-                });
+                return Ok((
+                    Reply {
+                        text: text.into(),
+                        finish: finish.into(),
+                        tools: invoked,
+                    },
+                    messages.split_off(turn_start),
+                ));
             }
 
             ensure!(
@@ -237,15 +284,14 @@ impl Session {
                 !calls.is_empty() && calls.len() <= MAX_CALLS_PER_ROUND,
                 "invalid tool call count"
             );
-            let mut ids = BTreeSet::new();
-            let mut results = Vec::new();
+            let mut batch = Vec::with_capacity(calls.len());
             for call in calls {
                 let id = call
                     .get("id")
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty() && id.len() <= 128)
                     .context("invalid tool call ID")?;
-                ensure!(ids.insert(id), "duplicate tool call ID");
+                ensure!(used_ids.insert(id.to_owned()), "duplicate tool call ID");
                 ensure!(
                     call.get("type").and_then(Value::as_str) == Some("function"),
                     "unsupported tool call type"
@@ -254,22 +300,38 @@ impl Session {
                     .pointer("/function/name")
                     .and_then(Value::as_str)
                     .context("missing tool name")?;
+                ensure!(
+                    tools.iter().any(|tool| {
+                        tool.pointer("/function/name").and_then(Value::as_str) == Some(name)
+                    }),
+                    "the model requested an undeclared tool"
+                );
                 let args = call
                     .pointer("/function/arguments")
                     .and_then(Value::as_str)
                     .context("invalid tool arguments")?;
-                let result = if previous_calls.insert((name.to_owned(), args.to_owned())) {
-                    self.execute(name, args)
-                        .await
-                        .unwrap_or_else(|error| format!("Tool error: {error}"))
+                let argument = tool_argument(name, args)?;
+                if name == "read_skill" {
+                    ensure!(self.skills.contains_key(&argument), "skill is not enabled");
+                    batch.push((id, name, argument));
                 } else {
-                    "This tool call was already made in this turn. Use the preceding result.".into()
-                };
-                if tools.iter().any(|tool| {
-                    tool.pointer("/function/name").and_then(Value::as_str) == Some(name)
-                }) {
-                    invoked.push(name.into());
+                    batch.push((id, name, workspace_path(&argument)?));
                 }
+            }
+            let mut results = Vec::with_capacity(batch.len());
+            for (id, name, argument) in batch {
+                use std::collections::btree_map::Entry;
+                let result = match previous_calls.entry((name.to_owned(), argument)) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let result = self
+                            .execute(name, &entry.key().1)
+                            .await
+                            .unwrap_or_else(|error| format!("Tool error: {error}"));
+                        invoked.push(name.into());
+                        entry.insert(result)
+                    }
+                };
                 results.push(json!({"role": "tool", "tool_call_id": id, "content": result}));
             }
             let mut assistant =
@@ -286,16 +348,27 @@ impl Session {
         anyhow::bail!("the model did not finish the turn")
     }
 
-    async fn complete(&self, payload: &Value, label: &str) -> Result<Value> {
+    async fn complete(&self, payload: &Value, label: &str, session: Option<&str>) -> Result<Value> {
+        self.complete_body(encode(payload)?, label, session).await
+    }
+
+    async fn complete_body(
+        &self,
+        body: Vec<u8>,
+        label: &str,
+        session: Option<&str>,
+    ) -> Result<Value> {
         let (app, key) = self
             .gateway
             .as_ref()
             .context("agent gateway is unavailable")?;
-        let body = encode(payload)?;
-        let request = Request::post("/v1/chat/completions")
+        let mut request = Request::post("/v1/chat/completions")
             .header(header::AUTHORIZATION, format!("Bearer {key}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(std::future::ready(Ok(body.into())))?;
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(session) = session {
+            request = request.header("x-crabforge-session", session);
+        }
+        let request = request.body(std::future::ready(Ok(body.into())))?;
         read_reply(gateway::dispatch(app, request).await, label).await
     }
 
@@ -323,16 +396,7 @@ impl Session {
         tools
     }
 
-    async fn execute(&self, name: &str, raw: &str) -> Result<String> {
-        ensure!(raw.len() <= 1024, "tool arguments exceed the size limit");
-        let args: Value = nextjson::from_str(raw).map_err(anyhow::Error::msg)?;
-        let field = if name == "read_skill" { "name" } else { "path" };
-        let object = args.as_object().context("expected a JSON object")?;
-        ensure!(object.len() == 1, "expected exactly one argument");
-        let value = args
-            .get(field)
-            .and_then(Value::as_str)
-            .context("missing tool argument")?;
+    async fn execute(&self, name: &str, value: &str) -> Result<String> {
         if name == "read_skill" {
             return self
                 .skills
@@ -350,16 +414,6 @@ impl Session {
             .context("no workspace was selected")?
             .try_clone()?;
         let path = PathBuf::from(value);
-        ensure!(
-            !value.is_empty()
-                && path.components().all(|part| match part {
-                    Component::Normal(name) =>
-                        name.to_str().is_some_and(skills::tree::windows_filename),
-                    Component::CurDir => true,
-                    _ => false,
-                }),
-            "use a relative path inside the workspace"
-        );
         let read = name == "read_file";
         tokio::task::spawn_blocking(move || {
             if read {
@@ -370,6 +424,118 @@ impl Session {
         })
         .await?
     }
+}
+
+fn workspace_path(value: &str) -> Result<String> {
+    ensure!(!value.is_empty(), "enter a workspace path");
+    let mut relative = PathBuf::new();
+    for part in Path::new(value).components() {
+        match part {
+            Component::Normal(name)
+                if name.to_str().is_some_and(skills::tree::windows_filename) =>
+            {
+                relative.push(name);
+            }
+            Component::CurDir => (),
+            _ => anyhow::bail!("use a relative path inside the workspace"),
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    relative
+        .into_os_string()
+        .into_string()
+        .ok()
+        .context("invalid workspace path")
+}
+
+fn tool_argument(name: &str, raw: &str) -> Result<String> {
+    ensure!(raw.len() <= 1024, "tool arguments exceed the size limit");
+    let args: Value =
+        nextjson::from_str(raw).map_err(|_| anyhow::anyhow!("invalid tool arguments"))?;
+    let object = args.as_object().context("expected a JSON object")?;
+    ensure!(object.len() == 1, "expected exactly one argument");
+    let field = if name == "read_skill" { "name" } else { "path" };
+    Ok(object
+        .get(field)
+        .and_then(Value::as_str)
+        .context("missing tool argument")?
+        .to_owned())
+}
+
+fn primary_route(config: &config::Config, id: &str) -> Result<(String, Option<LocalModel>)> {
+    let groups = config.resolved_groups();
+    if let Some(route) = groups.group_reference(config, id) {
+        validate_primary_group(config, &groups, &route)?;
+        return Ok((route, None));
+    }
+    let (provider, model) = id
+        .split_once('/')
+        .context("select a provider/model ID or a route group")?;
+    let base = configured_model(config, id)?;
+    let local = base.offline_gguf.as_ref().map(|weights| LocalModel {
+        provider: provider.into(),
+        model: model.into(),
+        weights: weights.into(),
+        backends: Backends::default(),
+        http: ForwardClient::new(),
+    });
+    Ok((id.to_owned(), local))
+}
+
+pub fn primary_group_ids(config: &config::Config, groups: &config::ResolvedGroups) -> Vec<String> {
+    groups
+        .ordered_names(&config.group_display_order)
+        .into_iter()
+        .map(|name| format!("group/{name}"))
+        .filter(|route| validate_primary_group(config, groups, route).is_ok())
+        .collect()
+}
+
+fn validate_primary_group(
+    config: &config::Config,
+    groups: &config::ResolvedGroups,
+    route: &str,
+) -> Result<()> {
+    let mut pending = vec![route];
+    let mut visited = BTreeSet::new();
+    let mut has_model = false;
+    while let Some(member) = pending.pop() {
+        if !visited.insert(member) {
+            continue;
+        }
+        if let Some(name) = member.strip_prefix("group/") {
+            ensure!(
+                config.groups.contains_key(name),
+                "select an explicitly configured Harness route group"
+            );
+            ensure!(
+                !config.disabled_groups.contains(name),
+                "the Harness route group is disabled"
+            );
+            ensure!(
+                !config.group_classifiers.contains_key(name),
+                "Harness route groups require direct model routing without a classifier"
+            );
+            pending.extend(
+                groups
+                    .members
+                    .get(name)
+                    .context("unknown Harness route group")?
+                    .iter()
+                    .map(String::as_str),
+            );
+        } else {
+            ensure!(
+                configured_model(config, member)?.web_site.is_none(),
+                "Harness route groups cannot include browser profiles"
+            );
+            has_model = true;
+        }
+    }
+    ensure!(has_model, "the Harness route group has no model");
+    Ok(())
 }
 
 fn configured_model<'a>(config: &'a config::Config, id: &str) -> Result<&'a config::Provider> {
@@ -470,6 +636,75 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
+    async fn history_keeps_complete_recent_turns_after_a_failed_request() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/v1", listener.local_addr()?);
+        let app = Router::new().route("/v1/chat/completions", post(|Incoming { body, .. }| async move {
+            let request: Value = nextjson::from_slice(&body).unwrap();
+            let history = request["messages"].as_array().unwrap();
+            match history.last().unwrap()["content"].as_str() {
+                Some("fail") => Json(json!({"choices":[{"message":{"content":"partial"},"finish_reason":"content_filter"}]})),
+                Some("check") => {
+                    let older: Vec<_> = history.iter().filter(|message| message["role"].as_str() == Some("user"))
+                        .filter_map(|message| message["content"].as_str()).collect();
+                    assert_eq!(older, ["second", "third", "check"]);
+                    assert_eq!(history.len(), 6);
+                    Json(json!({"choices":[{"message":{"content":"retained"},"finish_reason":"stop"}]}))
+                }
+                _ => Json(json!({"choices":[{"message":{"content":"a".repeat(28 * 1024)},"finish_reason":"stop"}]})),
+            }
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let settings = json!({"providers":[{"id":"fixture","models":["model"],"endpoints":{"chat":endpoint}}]});
+        std::fs::write(root.path().join("settings.json"), settings.to_string())?;
+        let mut session = Session::open(root.path(), "fixture/model", None, &[])?;
+        for question in ["first", "second", "third"] {
+            session.ask(question).await?;
+        }
+        assert!(session.ask("fail").await.is_err());
+        assert_eq!(session.ask("check").await?.text, "retained");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn harness_falls_back_to_an_authorized_api_and_rejects_web_group_members() -> Result<()> {
+        use http::StatusCode;
+        let root = tempfile::tempdir()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().observe(seen)
+            .route("/preferred/v1/chat/completions", post(|_| async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }))
+            .route("/backup/v1/chat/completions", post(|Incoming { body, .. }| async move {
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                assert_eq!(request.pointer("/messages/1/content"), Some(&json!("你好")));
+                Json(json!({"choices":[{"message":{"content":"你好，收到。"},"finish_reason":"stop"}]}))
+            }));
+        let server = tokio::spawn(serve(listener, app));
+        let settings = json!({"providers":[
+            {"id":"preferred","models":["model"],"endpoints":{"chat":format!("{base}/preferred/v1")}},
+            {"id":"backup","models":["model"],"endpoints":{"chat":format!("{base}/backup/v1")}},
+            {"id":"browser","models":["deepseek-web"],"web_site":"deepseek"}
+        ],"groups":{"regional":["preferred/model","backup/model"],"private":["group/regional","browser/deepseek-web"]}});
+        std::fs::write(root.path().join("settings.json"), settings.to_string())?;
+        let cfg = config::load(root.path())?;
+        assert_eq!(
+            primary_group_ids(&cfg, &cfg.resolved_groups()),
+            ["group/regional"]
+        );
+        assert!(Session::open(root.path(), "group/private", None, &[]).is_err());
+        let mut harness = Session::open(root.path(), "group/regional", None, &[])?;
+        assert_eq!(harness.ask("你好").await?.text, "你好，收到。");
+        assert_eq!(requests.try_recv()?, "/preferred/v1/chat/completions");
+        assert_eq!(requests.try_recv()?, "/backup/v1/chat/completions");
+        assert!(requests.try_recv().is_err());
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn configured_model_runs_tools_and_only_explicit_web_turns_use_the_profile() -> Result<()>
     {
         let root = tempfile::tempdir()?;
@@ -487,11 +722,14 @@ mod tests {
                 assert_eq!(request["model"], json!("exact/model"));
                 let (message, finish) = if let Some(result) = request.pointer("/messages/3/content") {
                     assert_eq!(*result, json!("workspace data"));
+                    assert_eq!(request.pointer("/messages/4/content"), Some(&json!("workspace data")));
                     assert_eq!(request.pointer("/messages/2/reasoning_content"), Some(&json!("Read the file first")));
                     (json!({"role":"assistant","content":"Reviewed the workspace","tool_calls":[]}), "stop")
                 } else {
                     (json!({"role":"assistant","reasoning_content":"Read the file first","tool_calls":[{
                         "id":"file-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fact.txt\"}"}
+                    }, {
+                        "id":"file-2","type":"function","function":{"name":"read_file","arguments":"{ \"path\" : \"./fact.txt\" }"}
                     }]}), "tool_calls")
                 };
                 Json(json!({"choices":[{"index":0,"message":message,"finish_reason":finish}]}))
@@ -525,6 +763,7 @@ mod tests {
             .complete(
                 &json!({"model":"deepseek-web","messages":[{"role":"user","content":"Check the site"}]}),
                 "web model",
+                None,
             )
             .await
             .err()
@@ -534,6 +773,70 @@ mod tests {
         assert_eq!(reply.text, "Reviewed the workspace");
         assert_eq!(reply.tools, ["read_file"]);
         assert_eq!(requests.load(Ordering::SeqCst), 2);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn browser_primary_runs_workspace_tools_in_one_conversation() -> Result<()> {
+        const PAGE: &str = r#"<!doctype html><textarea placeholder="Message"></textarea><main></main><script>
+        let turn = 0;
+        const input = document.querySelector('textarea');
+        input.onkeydown = e => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            const text = input.value;
+            if (++turn === 1) history.pushState({}, '', '/conversation');
+            const section = document.createElement('section');
+            section.innerHTML = '<div class="ds-message"><div class="ds-assistant-message-main-content"></div></div><div class="ds-flex"><div role="button">Copy</div></div>';
+            const reply = section.querySelector('.ds-assistant-message-main-content');
+            const marker = text.match(/CRABFORGE_CALL_[0-9a-f]{32}/);
+            if (turn === 1 && marker) {
+                const code = document.createElement('pre');
+                code.textContent = marker[0] + '\n' + JSON.stringify({calls:[{name:'read_file',arguments:{path:'fact.txt'}}]});
+                reply.append(code);
+            } else if (turn === 2 && text.includes('browser workspace fixture') && !text.includes('Inspect my workspace')) {
+                reply.textContent = 'Received the file result';
+            } else {
+                reply.textContent = 'Unexpected conversation: ' + turn;
+            }
+            document.querySelector('main').append(section);
+            input.value = '';
+        };
+        </script>"#;
+
+        let root = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        std::fs::write(
+            workspace.path().join("fact.txt"),
+            "browser workspace fixture",
+        )?;
+        std::fs::write(
+            root.path().join("settings.json"),
+            r#"{"providers":[{"id":"web","models":["deepseek-web"],"web_site":"deepseek"}]}"#,
+        )?;
+        let profile = root.path().join("web-profiles/deepseek-web");
+        std::fs::create_dir_all(profile.join("Default"))?;
+        std::fs::write(profile.join("crabforge.web-auth"), b"connected")?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let app = Router::new().route(
+            "/",
+            get(|_| async { ([("content-type", "text/html")], PAGE) }),
+        );
+        let server = tokio::spawn(serve(listener, app));
+        let mut session = Session::open_configured(
+            root.path(),
+            "web/deepseek-web",
+            Some(workspace.path()),
+            &[],
+            None,
+            Arc::new(Browsers::with_fixture(url)),
+        )?;
+        let reply = session.ask("Inspect my workspace").await?;
+        assert_eq!(reply.text, "Received the file result");
+        assert_eq!(reply.tools, ["read_file"]);
         server.abort();
         Ok(())
     }
@@ -579,6 +882,11 @@ mod tests {
         ]});
         std::fs::write(root.path().join("settings.json"), settings.to_string())?;
         std::fs::create_dir_all(root.path().join("web-profiles/deepseek-web/Default"))?;
+        std::fs::write(
+            root.path()
+                .join("web-profiles/deepseek-web/crabforge.web-auth"),
+            b"connected",
+        )?;
         let browsers = Arc::new(Browsers::with_fixture(format!("{endpoint}/web")));
         let mut session = Session::open_configured(
             root.path(),

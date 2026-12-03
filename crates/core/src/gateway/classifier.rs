@@ -349,6 +349,7 @@ impl<'a> Classification<'a> {
             bytes: body.to_string().into(),
             ollama: None,
             classifier: true,
+            web_only: false,
         };
         let response = Box::pin(forward(gateway, &caller, request, self.permit.clone())).await;
         if !response.status().is_success() {

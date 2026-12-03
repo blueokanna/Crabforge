@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Value = std.json.Value;
+const Environment = std.process.Environ.Map;
 const eql = std.mem.eql;
 
 pub const frame_limit = 4 * 1024 * 1024;
@@ -49,25 +50,84 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Value {
 pub fn failure(message: []const u8) ?anyerror {
     if (std.mem.indexOf(u8, message, "User location is not supported") != null or
         std.mem.indexOf(u8, message, "UNSUPPORTED_LOCATION") != null or
-        std.mem.indexOf(u8, message, "Your location is not eligible for this service") != null) return error.UnsupportedLocation;
+        std.mem.indexOf(u8, message, "Your location is not eligible for this service") != null or
+        std.mem.indexOf(u8, message, "not currently available in your location") != null) return error.UnsupportedLocation;
     if (std.mem.indexOf(u8, message, "Authentication required") != null or
+        std.mem.indexOf(u8, message, "Authentication expired") != null or
         std.mem.indexOf(u8, message, "UNAUTHENTICATED") != null) return error.SignInRequired;
     if (std.mem.indexOf(u8, message, "RESOURCE_EXHAUSTED") != null or
-        std.mem.indexOf(u8, message, "Individual quota reached") != null) return error.QuotaExhausted;
-    if (std.mem.indexOf(u8, message, "PERMISSION_DENIED") != null) return error.AccessDenied;
+        std.mem.indexOf(u8, message, "Individual quota reached") != null or
+        std.mem.indexOf(u8, message, "Third-party quota reached") != null or
+        std.mem.indexOf(u8, message, "Your AI credits balance is too low") != null) return error.QuotaExhausted;
+    if (std.mem.indexOf(u8, message, "PERMISSION_DENIED") != null or
+        std.mem.indexOf(u8, message, "You do not have a valid license of this product") != null) return error.AccessDenied;
     if (std.mem.indexOf(u8, message, "INVALID_ARGUMENT") != null) return error.InvalidArgument;
     return null;
+}
+
+fn rpcFailure(rpc_error: Value) anyerror {
+    const data = field(rpc_error, "data");
+    const nested = field(data, "error");
+    var found: ?anyerror = null;
+    for ([_]Value{
+        field(nested, "reason"),  field(data, "reason"),
+        field(nested, "message"), field(data, "message"),
+        data,                     field(rpc_error, "message"),
+        field(nested, "status"),  field(data, "status"),
+    }) |value| {
+        const err = failure(text(value)) orelse continue;
+        if (err == error.UnsupportedLocation) return err;
+        if (found == null) found = err;
+    }
+    return found orelse error.AcpRejected;
+}
+
+fn applyAllProxy(env: *Environment) !void {
+    const lower = env.get("all_proxy") orelse "";
+    const proxy = if (lower.len != 0) lower else env.get("ALL_PROXY") orelse return;
+    if (proxy.len == 0) return;
+    for ([_]struct { lower: []const u8, upper: []const u8 }{
+        .{ .lower = "http_proxy", .upper = "HTTP_PROXY" },
+        .{ .lower = "https_proxy", .upper = "HTTPS_PROXY" },
+    }) |key| {
+        const lower_value: []const u8 = env.get(key.lower) orelse "";
+        const upper_value: []const u8 = env.get(key.upper) orelse "";
+        if (lower_value.len == 0 and upper_value.len == 0) {
+            try env.put(key.upper, proxy);
+        }
+    }
+}
+
+fn childEnvironment(allocator: std.mem.Allocator, parent: *const Environment, home: []const u8, profile: []const u8) !Environment {
+    var env = Environment.init(allocator);
+    errdefer env.deinit();
+    for ([_][]const u8{
+        "PATH",            "SystemRoot",               "WINDIR",     "TEMP",        "TMP",        "TMPDIR",
+        "LANG",            "LC_ALL",                   "LC_CTYPE",   "DISPLAY",     "XAUTHORITY", "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",  "NO_PROXY",
+        "http_proxy",      "https_proxy",              "all_proxy",  "no_proxy",
+    }) |key| {
+        if (parent.get(key)) |value| try env.put(key, value);
+    }
+    try env.put("HOME", home);
+    if (@import("builtin").os.tag == .windows) try env.put("USERPROFILE", home);
+    try env.put("GEMINI_HOME", profile);
+    try env.put("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+    try env.put("AGY_ADC_AUTH", "false");
+    try env.put("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    try applyAllProxy(&env);
+    return env;
 }
 
 pub const Runtime = struct {
     io: Io,
     allocator: std.mem.Allocator,
-    env: *std.process.Environ.Map,
+    env: *Environment,
     executable: []const u8,
     profile: []const u8,
     workspace: []const u8,
 
-    pub fn init(io: Io, allocator: std.mem.Allocator, env: *std.process.Environ.Map, executable: []const u8, root: []const u8) !Runtime {
+    pub fn init(io: Io, allocator: std.mem.Allocator, parent: *const Environment, executable: []const u8, root: []const u8) !Runtime {
         const home = try std.fs.path.join(allocator, &.{ root, "home" });
         const profile = try std.fs.path.join(allocator, &.{ home, ".gemini" });
         const app = try std.fs.path.join(allocator, &.{ profile, app_dir });
@@ -75,17 +135,17 @@ pub const Runtime = struct {
         const agent_dir = try std.fs.path.join(allocator, &.{ workspace, ".agents", "agents", "crabforge" });
         try prepareSettings(io, allocator, app);
         try writeConfig(io, agent_dir, "agent.md", agent);
-        for ([_][]const u8{ "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL" }) |key| {
-            _ = env.swapRemove(key);
-        }
-        try env.put("HOME", home);
-        if (@import("builtin").os.tag == .windows) try env.put("USERPROFILE", home);
-        try env.put("GEMINI_HOME", profile);
-        try env.put("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
-        try env.put("AGY_ADC_AUTH", "false");
-        try env.put("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        const env = try allocator.create(Environment);
+        errdefer allocator.destroy(env);
+        env.* = try childEnvironment(allocator, parent, home, profile);
+        errdefer env.deinit();
         if (@import("builtin").os.tag == .windows) try @import("windows_proxy.zig").apply(allocator, env);
         return .{ .io = io, .allocator = allocator, .env = env, .executable = executable, .profile = profile, .workspace = workspace };
+    }
+
+    pub fn deinit(self: Runtime) void {
+        self.env.deinit();
+        self.allocator.destroy(self.env);
     }
 
     fn prepareSettings(io: Io, allocator: std.mem.Allocator, path: []const u8) !void {
@@ -107,7 +167,8 @@ pub const Runtime = struct {
         const permissions: Io.Dir.Permissions = if (@import("builtin").os.tag == .windows) .default_dir else .fromMode(0o700);
         var directory = try Io.Dir.cwd().createDirPathOpen(io, path, .{ .permissions = permissions });
         defer directory.close(io);
-        var file = try directory.createFileAtomic(io, name, .{ .replace = true });
+        const file_permissions: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+        var file = try directory.createFileAtomic(io, name, .{ .replace = true, .permissions = file_permissions });
         defer file.deinit(io);
         try file.file.writeStreamingAll(io, contents);
         try file.replace(io);
@@ -208,10 +269,14 @@ pub const Client = struct {
     pub fn exchange(self: *Client, method: []const u8, params: anytype, session_id: []const u8, sink: ?Sink) !Value {
         self.next_id += 1;
         try self.send(.{ .jsonrpc = "2.0", .id = self.next_id, .method = method, .params = params });
-        while (try self.output.interface.takeDelimiter('\n')) |line| {
+        while (self.output.interface.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => return error.InvalidAcpFrame,
+            else => return err,
+        }) |line| {
             var frame_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer frame_memory.deinit();
-            const frame = try parse(frame_memory.allocator(), line);
+            const frame = parse(frame_memory.allocator(), line) catch return error.InvalidAcpFrame;
+            if (!is(field(frame, "jsonrpc"), "2.0")) return error.InvalidAcpFrame;
             const id = field(frame, "id");
             const request = text(field(frame, "method"));
             if (request.len != 0) {
@@ -238,13 +303,7 @@ pub const Client = struct {
             }
             if (id != .integer or id.integer != self.next_id) continue;
             const rpc_error = field(frame, "error");
-            if (rpc_error != .null) {
-                const data = field(rpc_error, "data");
-                if (failure(text(field(data, "message")))) |err| return err;
-                if (failure(text(data))) |err| return err;
-                if (failure(text(field(rpc_error, "message")))) |err| return err;
-                return error.AcpRejected;
-            }
+            if (rpc_error != .null) return rpcFailure(rpc_error);
             // Parse the matched result into storage that outlives this frame.
             const result = field(try parse(self.runtime.allocator, line), "result");
             if (result == .null and (frame != .object or !frame.object.contains("result"))) return error.InvalidAcpFrame;
@@ -311,6 +370,52 @@ test "location restrictions, quota limits and invalid arguments have distinct st
     try std.testing.expectEqual(@as(?anyerror, error.InvalidArgument), failure("INVALID_ARGUMENT"));
     try std.testing.expectEqual(@as(?anyerror, error.QuotaExhausted), failure("Individual quota reached. Please upgrade your subscription."));
     try std.testing.expectEqual(@as(?anyerror, null), failure("FAILED_PRECONDITION"));
+}
+
+test "a structured location refusal takes precedence over the generic RPC status" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const value = try parse(allocator,
+        \\{"message":"INVALID_ARGUMENT","data":{"error":{"reason":"UNSUPPORTED_LOCATION"}}}
+    );
+    try std.testing.expectEqual(error.UnsupportedLocation, rpcFailure(value));
+}
+
+test "all-protocol proxy fills missing schemes without replacing explicit values" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("ALL_PROXY", "socks5://localhost:1080");
+    try env.put("https_proxy", "http://localhost:8080");
+    try applyAllProxy(&env);
+    try std.testing.expectEqualStrings("socks5://localhost:1080", env.get("HTTP_PROXY").?);
+    try std.testing.expectEqualStrings("http://localhost:8080", env.get("https_proxy").?);
+}
+
+test "the runtime keeps network and desktop settings without inheriting credentials or overrides" {
+    const allocator = std.testing.allocator;
+    var parent = Environment.init(allocator);
+    defer parent.deinit();
+    try parent.put("HOME", "user-home");
+    try parent.put("GEMINI_API_KEY", "test-key");
+    try parent.put("GOOGLE_APPLICATION_CREDENTIALS", "test-path");
+    try parent.put("GOOGLE_GEMINI_BASE_URL", "https://example.invalid");
+    try parent.put("AGY_ADC_AUTH", "true");
+    try parent.put("NODE_OPTIONS", "test-override");
+    try parent.put("CRABFORGE_SUBSCRIPTION_DIRECTORY", "fixture");
+    try parent.put("HTTPS_PROXY", "http://localhost:8080");
+    try parent.put("DISPLAY", ":0");
+    var child = try childEnvironment(allocator, &parent, "private-home", "private-profile");
+    defer child.deinit();
+    for ([_][]const u8{ "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL", "NODE_OPTIONS", "CRABFORGE_SUBSCRIPTION_DIRECTORY" }) |key| {
+        try std.testing.expect(!child.contains(key));
+        try std.testing.expect(parent.contains(key));
+    }
+    try std.testing.expectEqualStrings("private-home", child.get("HOME").?);
+    try std.testing.expectEqualStrings("private-profile", child.get("GEMINI_HOME").?);
+    try std.testing.expectEqualStrings("false", child.get("AGY_ADC_AUTH").?);
+    try std.testing.expectEqualStrings("http://localhost:8080", child.get("HTTPS_PROXY").?);
+    try std.testing.expectEqualStrings(":0", child.get("DISPLAY").?);
 }
 
 test "ACP model identifiers preserve qualified IDs" {

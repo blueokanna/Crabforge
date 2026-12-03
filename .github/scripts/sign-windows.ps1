@@ -13,6 +13,7 @@ $Package = (Resolve-Path -LiteralPath $Package).Path
 $requiredFiles = @(
     'carbforge-cli.exe', 'crabforge-cli.exe', 'LICENSE', 'THIRD_PARTY_NOTICES',
     'desktop/crabforge.exe', 'desktop/crabforge-antigravity.exe', 'desktop/crabforge_bridge.dll', 'desktop/flutter_windows.dll',
+    'desktop/crabforge-copilot.exe', 'desktop/native-plugins.json',
     'desktop/file_selector_windows_plugin.dll', 'desktop/vcruntime140_1.dll', 'desktop/msvcp140.dll', 'desktop/data/app.so',
     'desktop/data/icudtl.dat', 'desktop/data/flutter_assets/AssetManifest.bin'
 )
@@ -83,6 +84,15 @@ $build = {
         foreach ($file in $files | Where-Object Extension -In '.exe', '.dll') {
             Add-PublisherSignature $SignTool $Thumbprint $file.FullName
         }
+        $registryPath = Join-Path $Package 'desktop/native-plugins.json'
+        $registry = Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json
+        foreach ($entry in $registry.packages) {
+            foreach ($artifact in $entry.artifacts) {
+                $binary = Join-Path (Split-Path -Parent $registryPath) $artifact.file
+                $artifact.sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        $registry | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $registryPath -Encoding utf8NoBOM
     }
 
     $manifest = foreach ($file in $files | Sort-Object FullName -CaseSensitive) {

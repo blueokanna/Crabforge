@@ -1,5 +1,5 @@
 use super::{
-    Browser, SignInRequired, Site, Submission, WebPrompt, browser_profile,
+    Browser, ChatPage, SignInRequired, Site, Submission, WebPrompt, browser_profile,
     protection::{self, Busy, Pause},
 };
 use anyhow::{Context, Result, ensure};
@@ -7,7 +7,12 @@ use courierust::courierust_http::Method;
 use futures_util::Stream;
 use nextjson::json;
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use url::Url;
 
@@ -23,6 +28,15 @@ pub(super) fn record_login(root: &Path, site: Site, connected: bool) -> Result<(
         },
         None,
     )
+}
+
+fn verified(root: &Path, site: Site) -> Result<bool> {
+    let profile = browser_profile(root, site);
+    match crate::config::read_limited(&profile.join("crabforge.web-auth"), 32) {
+        Ok(state) => Ok(state == b"connected" && profile.join("Default").is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Default)]
@@ -42,7 +56,7 @@ struct Profile {
 struct Tab {
     session: Option<[u8; 32]>,
     handle: String,
-    prefix: Option<Prefix>,
+    continuation: Option<(Prefix, ChatPage)>,
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +100,7 @@ impl WebPrompt {
             self.prompt.clone()
         };
         let text = format!("{}{text}", self.instructions);
-        ensure!(text.len() <= 128 * 1024, "web chat turn exceeds 128 KiB");
+        ensure!(text.len() <= 128 * 1024, protection::PromptTooLarge);
         Ok(text)
     }
 }
@@ -149,9 +163,9 @@ impl Browsers {
         let browser = Browser::open(root, site).await?;
         lease.profile().browser = Some(browser);
         let opened = async {
+            record_login(root, site, false)?;
             if switch {
                 lease.browser().clear_account(url).await?;
-                record_login(root, site, false)?;
             }
             lease.browser().open_page(url).await
         }
@@ -174,64 +188,43 @@ impl Browsers {
         let mut lease = BrowserLease::new(profile);
         lease.profile().close().await;
         lease.profile().ensure_browser(root, site).await?;
-        let result = lease
-            .browser()
-            .clear_account(url)
-            .await
-            .and_then(|()| record_login(root, site, false));
+        let result = async {
+            record_login(root, site, false)?;
+            lease.browser().clear_account(url).await
+        }
+        .await;
         lease.close().await;
         result
     }
 
     pub async fn login_state(&self, root: &Path, site: Site) -> Result<bool> {
-        self.login_state_at(root, site, site.url()).await
+        Ok(self.login_status(root, site)? == "verified")
     }
 
-    async fn login_state_at(&self, root: &Path, site: Site, url: &str) -> Result<bool> {
-        let path = browser_profile(root, site);
+    pub(crate) fn login_status(&self, root: &Path, site: Site) -> Result<&'static str> {
+        super::validate_profile(&browser_profile(root, site))?;
+        if let Ok(profile) = self.profile(site).try_lock()
+            && let Some(pause) = profile.pause
+        {
+            return Ok(pause.label());
+        }
         match protection::check(root, site) {
-            Ok(()) => (),
-            Err(error) if error.is::<Pause>() => return Ok(false),
-            Err(error) => return Err(error),
+            Ok(()) => match protection::check_submission(root, site) {
+                Err(error) if error.is::<protection::SubmissionUncertain>() => {
+                    Ok("submission_unconfirmed")
+                }
+                Err(error) => Err(error),
+                Ok(()) if verified(root, site)? => Ok("verified"),
+                Ok(()) => Ok("sign_in_required"),
+            },
+            Err(error) => match error.downcast_ref::<Pause>() {
+                Some(pause) => Ok(pause.label()),
+                None => Err(error),
+            },
         }
-        match fs::read(path.join("crabforge.web-auth")) {
-            Ok(state) => return Ok(state == b"connected"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        if !path.join("Default").is_dir() {
-            return Ok(false);
-        }
-        let profile = self
-            .profile(site)
-            .clone()
-            .try_lock_owned()
-            .context("web profile is busy")?;
-        let mut lease = BrowserLease::new(profile);
-        lease.profile().check_web_access(root, site)?;
-        lease.profile().ensure_browser(root, site).await?;
-        lease.profile().check_web_access(root, site)?;
-        lease.select_tab(None, None).await?;
-        let connected = match lease.browser().verify_login_at(url).await {
-            Ok(()) => true,
-            Err(error) if error.is::<SignInRequired>() => false,
-            Err(error) => {
-                let error = lease.fail(root, site, error).await;
-                return if error.is::<Pause>() {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-        };
-        record_login(root, site, connected)?;
-        lease.close().await;
-        Ok(connected)
     }
 
     pub async fn account_models(&self, root: &Path, site: Site) -> Result<Vec<String>> {
-        protection::check(root, site)?;
-        require_profile(root, site)?;
         let profile = self.profile(site).clone().try_lock_owned().context(
             "the web provider is busy; finish sign-in or wait for the request to finish",
         )?;
@@ -259,8 +252,6 @@ impl Browsers {
         session: Option<(&str, &str)>,
         prompt: &WebPrompt,
     ) -> Result<Turn> {
-        protection::check(root, site)?;
-        require_profile(root, site)?;
         let url = site.url();
         #[cfg(test)]
         let url = self.fixture_url.as_deref().unwrap_or(url);
@@ -288,7 +279,6 @@ impl Browsers {
             }
             digest.finalize().into()
         });
-        protection::check(root, site)?;
         let profile = self
             .profile(site)
             .clone()
@@ -298,33 +288,39 @@ impl Browsers {
         let mut lease = BrowserLease::new(profile);
         lease.profile().ensure_browser(root, site).await?;
         lease.profile().check_web_access(root, site)?;
-        let mut previous = None;
-        let mut prefix = None;
+        let mut continuation = None;
         // OpenCode can send a title request under the same session ID as the main turn.
         for (index, tab) in lease.profile().tabs.iter().enumerate().rev() {
             if tab.session != session {
                 continue;
             }
-            if let Some(saved) = tab.prefix
-                && prompt.continues(saved)?
+            if let Some((prefix, page)) = &tab.continuation
+                && prompt.continues(*prefix)?
             {
-                previous = Some(index);
-                prefix = Some(saved);
+                continuation = Some((index, *prefix, page.clone()));
                 break;
             }
         }
-        let text = prompt.text(prefix)?;
-        let continuation = prefix.is_some();
-        let selection = (site == Site::Perplexity && !continuation).then_some(model);
+        let text = prompt.text(continuation.as_ref().map(|(_, prefix, _)| *prefix))?;
+        let selection = (site == Site::Perplexity && continuation.is_none()).then_some(model);
         let started = async {
-            lease.select_tab(previous, session).await?;
-            if !continuation {
+            lease
+                .select_tab(continuation.as_ref().map(|(index, _, _)| *index), session)
+                .await?;
+            if continuation.is_none() {
                 lease.browser().navigate(expected.as_str()).await?;
             }
-            lease
+            let draft = lease
                 .browser()
-                .send_turn(&expected, &text, selection, !continuation)
-                .await
+                .prepare_turn(
+                    &expected,
+                    &text,
+                    selection,
+                    continuation.as_ref().map(|(_, _, page)| page),
+                )
+                .await?;
+            protection::mark_submission(root, site)?;
+            lease.browser().submit_turn(draft).await
         }
         .await;
         let submission = match started {
@@ -335,6 +331,7 @@ impl Browsers {
             lease,
             expected,
             submission,
+            finished_on: OnceLock::new(),
             root: root.to_owned(),
             site,
         })
@@ -342,26 +339,19 @@ impl Browsers {
 }
 
 fn require_profile(root: &Path, site: Site) -> Result<()> {
-    ensure!(
-        browser_profile(root, site).join("Default").is_dir(),
-        SignInRequired
-    );
+    ensure!(verified(root, site)?, SignInRequired);
     Ok(())
 }
 
 impl Profile {
     fn check_web_access(&self, root: &Path, site: Site) -> Result<()> {
+        super::validate_profile(&browser_profile(root, site))?;
         if let Some(pause) = self.pause {
             return Err(pause.into());
         }
         protection::check(root, site)?;
-        match fs::read(browser_profile(root, site).join("crabforge.web-auth")) {
-            Ok(state) if state != b"connected" => return Err(SignInRequired.into()),
-            Ok(_) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        Ok(())
+        protection::check_submission(root, site)?;
+        require_profile(root, site)
     }
 
     async fn close(&mut self) {
@@ -483,7 +473,7 @@ impl BrowserLease {
         self.profile().tabs.push_back(Tab {
             session,
             handle: handle.clone(),
-            prefix: None,
+            continuation: None,
         });
         self.browser().switch_tab(&handle).await
     }
@@ -511,6 +501,9 @@ impl BrowserLease {
             self.handle = None;
             let saved = protection::record(root, site, pause);
             self.profile().pause = saved.is_err().then_some(pause);
+            if saved.is_err() {
+                let _ = record_login(root, site, false);
+            }
             saved
         } else if error.is::<SignInRequired>() {
             self.handle = None;
@@ -582,12 +575,21 @@ pub(crate) struct Turn {
     lease: BrowserLease,
     expected: Url,
     submission: Submission,
+    finished_on: OnceLock<ChatPage>,
     root: std::path::PathBuf,
     site: Site,
 }
 
 impl Turn {
     pub(super) async fn fail(self, error: anyhow::Error) -> anyhow::Error {
+        let error = if self.finished_on.get().is_none()
+            && !error.is::<Pause>()
+            && !error.is::<SignInRequired>()
+        {
+            error.context(protection::SubmissionUncertain)
+        } else {
+            error
+        };
         self.lease.fail(&self.root, self.site, error).await
     }
 
@@ -596,9 +598,18 @@ impl Turn {
         incremental: bool,
         marker: Option<&'a str>,
     ) -> impl Stream<Item = Result<String>> + 'a {
-        self.lease
-            .browser()
-            .reply(self.expected.clone(), self.submission, incremental, marker)
+        self.lease.browser().reply(
+            self.expected.clone(),
+            &self.submission,
+            incremental,
+            marker,
+            |page| {
+                protection::clear_submission(&self.root, self.site)
+                    .context("could not clear the web submission marker")?;
+                let _ = self.finished_on.set(page);
+                Ok(())
+            },
+        )
     }
 
     pub(super) async fn complete(
@@ -606,9 +617,13 @@ impl Turn {
         prompt: &WebPrompt,
         reply: &nextjson::Value,
     ) -> Result<()> {
+        ensure!(
+            self.finished_on.get().is_some(),
+            protection::SubmissionUncertain
+        );
         let tab = self.lease.profile().tabs.back_mut().expect("active tab");
-        if tab.session.is_some() {
-            tab.prefix = Some(prompt.prefix(reply)?);
+        if let Some(page) = self.finished_on.take().filter(|_| tab.session.is_some()) {
+            tab.continuation = Some((prompt.prefix(reply)?, page));
             self.lease.profile.take();
         } else if let Some(cleanup) = self.lease.cleanup() {
             let _ = cleanup.await;
@@ -624,6 +639,106 @@ mod tests {
     use http_body_util::BodyExt;
     use nextjson::Value;
     use tokio::{net::TcpListener, sync::Semaphore};
+
+    fn prepare_verified(root: &Path, site: Site) -> Result<()> {
+        std::fs::create_dir_all(browser_profile(root, site).join("Default"))?;
+        record_login(root, site, true)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn authenticated_web_http_chat_streams_a_browser_reply() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let settings = root.path().join("settings.json");
+        std::fs::write(&settings, r#"{"listen":"127.0.0.1:0"}"#)?;
+        super::super::register_provider(root.path(), Site::DeepSeek)?;
+        prepare_verified(root.path(), Site::DeepSeek)?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let website = format!("http://{}/", listener.local_addr()?);
+        let app = Router::new().route("/", get(|_| async {
+            ([("content-type", "text/html; charset=utf-8")], r#"<!doctype html>
+            <textarea placeholder="Message"></textarea><main></main><script>
+            const input = document.querySelector('textarea');
+            input.onkeydown = e => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                const main = document.querySelector('main');
+                main.innerHTML = '<section><div class="ds-message"><div class="ds-assistant-message-main-content"></div></div><div class="ds-flex"><div role="button">Copy</div></div></section>';
+                main.querySelector('.ds-assistant-message-main-content').textContent = 'Chrome received ' + input.value;
+            };
+            </script>"#)
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let gateway = crate::service::Service::start_with_browsers(
+            root.path(),
+            Arc::new(Browsers::with_fixture(website)),
+        )
+        .await?;
+        let address = format!("http://{}/v1/web", gateway.addr);
+        let key = crate::config::token(root.path())?;
+        let client = crabforge_test_support::Client::default();
+        let listing = client
+            .get(format!("{address}/models"))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let listing: Value = nextjson::from_slice(&listing).map_err(anyhow::Error::msg)?;
+        assert_eq!(listing["data"][0]["status"].as_str(), Some("verified"));
+        let response = client.post(format!("{address}/chat/completions"))
+            .bearer_auth(&key).header("X-Crabforge-Session", "browser-http-fixture")
+            .body(json!({"model":"deepseek-web/deepseek-web","messages":[{"role":"user","content":"browser HTTP test"}],"stream":true}).to_string())
+            .send().await?.error_for_status()?;
+        assert!(
+            response.headers()["content-type"]
+                .to_str()?
+                .starts_with("text/event-stream")
+        );
+        assert_eq!(
+            response.headers()["x-crabforge-session"],
+            "browser-http-fixture"
+        );
+        let body = response.bytes().await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(body.contains("Chrome received browser HTTP test"));
+        assert!(body.contains("data: [DONE]"));
+        let response = client
+            .post(format!("{address}/responses"))
+            .bearer_auth(&key)
+            .body(
+                json!({"model":"deepseek-web/deepseek-web","input":"responses HTTP test"})
+                    .to_string(),
+            )
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let response: Value = nextjson::from_slice(&response).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            response
+                .pointer("/output/0/content/0/text")
+                .and_then(Value::as_str),
+            Some("Chrome received responses HTTP test")
+        );
+        let response = client.post(format!("{address}/messages"))
+            .bearer_auth(&key)
+            .body(json!({"model":"deepseek-web/deepseek-web","max_tokens":80,"messages":[{"role":"user","content":"messages HTTP test"}]}).to_string())
+            .send().await?.error_for_status()?.bytes().await?;
+        let response: Value = nextjson::from_slice(&response).map_err(anyhow::Error::msg)?;
+        assert!(
+            response
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("messages HTTP test"))
+        );
+        gateway.stop().await;
+        server.abort();
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires installed Chrome and a matching ChromeDriver"]
@@ -660,6 +775,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let site = Site::DeepSeek;
         let browsers = Browsers::default();
+        prepare_verified(root.path(), site)?;
         let prompt = || {
             WebPrompt::parse(
                 br#"{"model":"deepseek-web","messages":[{"role":"user","content":"hello"}]}"#,
@@ -744,7 +860,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires installed Chrome and a matching ChromeDriver"]
-    async fn existing_login_is_detected_and_sign_out_and_switch_clear_site_data() -> Result<()> {
+    async fn explicit_verification_enables_the_profile_and_account_switch_revokes_it() -> Result<()>
+    {
         let page = r#"<!doctype html><main></main><script>
             const signedIn = document.cookie.includes('test_session=on') && localStorage.getItem('test_session');
             document.querySelector('main').innerHTML = signedIn
@@ -767,7 +884,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let browsers = Browsers::default();
         let site = Site::DeepSeek;
-        let login = browsers.open_login_at(root.path(), site, &url).await?;
+        let mut login = browsers.open_login_at(root.path(), site, &url).await?;
         let button = login.browser().elements("button").await?.remove(0);
         login
             .browser()
@@ -778,22 +895,22 @@ mod tests {
             )
             .await?;
         login.browser().verify_login_at(&url).await?;
+        assert!(!browsers.login_state(root.path(), site).await?);
+        assert!(
+            require_profile(root.path(), site)
+                .unwrap_err()
+                .is::<SignInRequired>()
+        );
+        login.verify_at(root.path(), &url).await?;
         login.close().await;
 
-        assert!(browsers.login_state_at(root.path(), site, &url).await?);
-        assert!(
-            Browsers::default()
-                .login_state_at(root.path(), site, &url)
-                .await?
-        );
-        assert!(
-            !browsers
-                .login_state_at(root.path(), Site::ChatGLM, &url)
-                .await?
-        );
+        assert!(browsers.login_state(root.path(), site).await?);
+        assert!(Browsers::default().login_state(root.path(), site).await?);
+        assert!(!browsers.login_state(root.path(), Site::ChatGLM).await?);
         let switched = browsers
             .open_login_window(root.path(), site, &url, true)
             .await?;
+        assert!(!browsers.login_state(root.path(), site).await?);
         assert!(
             switched
                 .browser()
@@ -814,11 +931,7 @@ mod tests {
         switched.browser().verify_login_at(&url).await?;
         switched.close().await;
         browsers.sign_out_at(root.path(), site, &url).await?;
-        assert!(
-            !Browsers::default()
-                .login_state_at(root.path(), site, &url)
-                .await?
-        );
+        assert!(!Browsers::default().login_state(root.path(), site).await?);
         let login = browsers.open_login_at(root.path(), site, &url).await?;
         assert!(
             login
@@ -854,21 +967,40 @@ mod tests {
                 get(|_| async {
                     (
                         [("content-type", "text/html")],
-                        r#"<!doctype html><textarea placeholder="Message"></textarea><script>
-                document.querySelector('textarea').onkeydown = event => {
-                    if (event.key === 'Enter') location.assign('/bad');
-                };
-                </script>"#,
+                    r#"<!doctype html><textarea placeholder="Message"></textarea><script>
+                 document.querySelector('textarea').onkeydown = event => {
+                     if (event.key === 'Enter') location.assign('/different');
+                 };
+                 </script>"#,
                     )
+                }),
+            )
+            .route(
+                "/different",
+                get(|_| async {
+                    ([("content-type", "text/html")], r#"<!doctype html><div class="ds-message"><div class="ds-assistant-message-main-content">Different conversation</div></div><div class="ds-flex"><div role="button">Copy</div></div>"#)
+                }),
+            )
+            .route(
+                "/changed-draft",
+                get(|_| async {
+                    ([("content-type", "text/html")], r#"<!doctype html><textarea placeholder="Message"></textarea><script>
+                    document.querySelector('textarea').oninput = () => history.pushState({}, '', '/another-conversation');
+                    </script>"#)
                 }),
             );
         let server = tokio::spawn(serve(listener, app));
         let root = tempfile::tempdir()?;
         let browsers = Browsers::default();
         let site = Site::DeepSeek;
+        prepare_verified(root.path(), site)?;
         let slots = Arc::new(Semaphore::new(1));
         let status = Arc::new(std::sync::atomic::AtomicU16::new(0));
-        for path in ["/bad", "/turn", "/turn"] {
+        for (path, expected) in [
+            ("/bad", "HTTP 502"),
+            ("/changed-draft", "conversation changed"),
+            ("/turn", "conversation changed"),
+        ] {
             let prompt = WebPrompt::parse(
                 br#"{"model":"m","stream":true,"messages":[{"role":"user","content":"hello"}]}"#,
             )?;
@@ -897,16 +1029,54 @@ mod tests {
                         )
                         .await
                         .err()
-                        .context("expected an HTTP 502 before streaming any content")?
+                        .context("expected an error before streaming any content")?
                 }
             };
-            assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
             let profile = browsers.profile(site).lock().await;
             assert!(profile.tabs.is_empty());
             assert!(profile.browser.is_none());
             assert_eq!(slots.available_permits(), 1);
         }
-        assert_eq!(status.load(std::sync::atomic::Ordering::Relaxed), 502);
+        assert_eq!(status.load(std::sync::atomic::Ordering::Relaxed), 409);
+        let restarted = Browsers::default();
+        assert_eq!(
+            restarted.login_status(root.path(), site)?,
+            "submission_unconfirmed"
+        );
+        let prompt = WebPrompt::parse(
+            br#"{"model":"m","messages":[{"role":"user","content":"do not replay"}]}"#,
+        )?;
+        let ready = format!("{origin}/changed-draft");
+        let error = restarted
+            .start_at(root.path(), site, "p", "m", None, &prompt, &ready)
+            .await
+            .err()
+            .context("an unconfirmed turn was allowed to submit again")?;
+        assert_eq!(protection::status(&error), StatusCode::CONFLICT);
+        assert!(!protection::can_fallback(&error));
+        let mut login = restarted.open_login_at(root.path(), site, &ready).await?;
+        login.verify_at(root.path(), &ready).await?;
+        login.close().await;
+        assert_eq!(restarted.login_status(root.path(), site)?, "verified");
+
+        let turn = restarted
+            .start_at(
+                root.path(),
+                site,
+                "p",
+                "m",
+                None,
+                &prompt,
+                &format!("{origin}/turn"),
+            )
+            .await?;
+        drop(turn);
+        restarted.release(site).await;
+        assert_eq!(
+            Browsers::default().login_status(root.path(), site)?,
+            "submission_unconfirmed"
+        );
         browsers.release(site).await;
         server.abort();
         Ok(())
@@ -923,6 +1093,7 @@ mod tests {
             e.preventDefault();
             const main = document.querySelector('main');
             const text = input.value;
+            if (turn === 0) history.pushState({}, '', '/conversation');
             main.innerHTML = main.innerHTML;
             setTimeout(() => {
                 const section = document.createElement('section');
@@ -948,6 +1119,7 @@ mod tests {
         );
         let server = tokio::spawn(serve(listener, app));
         let root = tempfile::tempdir()?;
+        prepare_verified(root.path(), Site::DeepSeek)?;
         let browsers = Browsers::default();
         let all_slots = Arc::new(Semaphore::new(1));
         let run = async |session: &str, messages: Value, tools: Value| {
@@ -1049,9 +1221,13 @@ mod tests {
             )
             .await?;
         drop(response);
-        // A cancelled response has no terminal event to wait for. The lease
-        // continues to reject overlapping turns while its tab closes.
+        // Chrome already confirmed this reply before yielding the first chunk,
+        // even though the client closed its stream before receiving the end.
         drop(browsers.profile(Site::DeepSeek).lock().await);
+        assert_eq!(
+            browsers.login_status(root.path(), Site::DeepSeek)?,
+            "verified"
+        );
         let recovered = run("ses_a", history, Value::Null).await?;
         let recovered = recovered
             .pointer("/choices/0/message/content")

@@ -51,6 +51,9 @@ try {
         throw 'The Antigravity adapter failed to build.'
     }
     Remove-Item -LiteralPath ([IO.Path]::ChangeExtension($adapter, '.pdb')) -ErrorAction SilentlyContinue
+    cargo rustc --locked --release --target $target --package crabforge-copilot -- -C target-feature=+crt-static
+    $copilot = Join-Path $Destination 'desktop/crabforge-copilot.exe'
+    Copy-Item -LiteralPath (Join-Path $cargoOutput "$target/release/crabforge-copilot.exe") -Destination $copilot
     foreach ($name in 'carbforge-cli.exe', 'crabforge-cli.exe') {
         Copy-Item -LiteralPath (Join-Path $cargoOutput "$target/release/$name") -Destination $Destination
     }
@@ -58,8 +61,26 @@ try {
     Copy-Item -LiteralPath 'LICENSE', 'THIRD_PARTY_NOTICES' -Destination $Destination
 
     $metadata = cargo metadata --locked --filter-platform $target --format-version 1 | ConvertFrom-Json
+    $releaseVersion = ($metadata.packages | Where-Object name -EQ 'crabforge-cli').version
+    $packages = @(
+        @{ id = 'antigravity-plugin'; name = 'Antigravity'; description = 'Google Antigravity CLI via ACP'; language = 'zig'; path = $adapter; affinity = $true },
+        @{ id = 'copilot-subscription'; name = 'GitHub Copilot'; description = 'GitHub Copilot subscription via the official runtime'; language = 'rust'; path = $copilot; affinity = $false }
+    ) | ForEach-Object {
+        @{
+            id = $_.id; name = $_.name; description = $_.description; language = $_.language
+            version = $releaseVersion; text_prompt = $true; requires_runtime = $true
+            reset_first = $_.affinity; session_affinity = $_.affinity
+            artifacts = @(@{
+                os = 'windows'; arch = 'x86_64'; file = [IO.Path]::GetFileName($_.path)
+                sha256 = (Get-FileHash -LiteralPath $_.path -Algorithm SHA256).Hash.ToLowerInvariant()
+            })
+        }
+    }
+    $registry = Join-Path $Destination 'desktop/native-plugins.json'
+    @{ version = 1; packages = @($packages) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $registry -Encoding utf8NoBOM
+    & (Join-Path $Destination 'crabforge-cli.exe') subscription-plugin browse $registry | Out-Null
     $graph = cargo tree --locked --target $target --edges normal,build --prefix none --format '{p}' `
-        --package crabforge-cli --package crabforge-runner --package crabforge-bridge
+        --package crabforge-cli --package crabforge-runner --package crabforge-bridge --package crabforge-copilot
     $enabled = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in $graph) {
         if ($line -match '^([^ ]+) v([^ ]+)') { [void]$enabled.Add("$($Matches[1])-$($Matches[2])") }

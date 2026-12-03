@@ -20,7 +20,8 @@ class LocalAgent extends StatefulWidget {
 }
 
 class _LocalAgentState extends State<LocalAgent> {
-  late String _model = widget.models.first;
+  late String _model =
+      (widget.models.isEmpty ? widget.webModels : widget.models).first;
   late final _library = api.agentSkills().then((text) {
     final library = jsonDecode(text) as Map<String, dynamic>;
     return (library['skills'] as List<dynamic>)
@@ -156,16 +157,20 @@ class _LocalAgentState extends State<LocalAgent> {
           isExpanded: true,
           icon: const Icon(CrabforgeSymbols.arrowDropDown),
           decoration: InputDecoration(labelText: strings.models),
-          items: widget.models
-              .map(
-                (model) => DropdownMenuItem(
-                  value: model,
-                  child: Text(model, overflow: TextOverflow.ellipsis),
-                ),
-              )
-              .toList(),
+          items: [
+            for (final model in [...widget.models, ...widget.webModels])
+              DropdownMenuItem(
+                value: model,
+                child: Text(model, overflow: TextOverflow.ellipsis),
+              ),
+          ],
           onChanged: _busy ? null : (model) => setState(() => _model = model!),
         ),
+        if (widget.webModels.contains(_model))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(strings.localAgentWebPrimaryHelp),
+          ),
         if (widget.webModels.isNotEmpty) ...[
           const SizedBox(height: 14),
           DropdownButtonFormField<String>(

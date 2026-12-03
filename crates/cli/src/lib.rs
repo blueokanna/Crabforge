@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use crabforge_core::webchat::{Browser, Site};
+use crabforge_core::webchat::{Browsers, Site};
 use crabforge_core::{config, peer, service::Service};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 mod agent;
@@ -247,10 +247,10 @@ enum Command {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Run the Crabforge agent with an imported GGUF or configured API model.
+    /// Run the Crabforge agent with a configured model or route group.
     #[cfg(not(target_os = "android"))]
     LocalAgent {
-        /// Configured model ID in provider/model form.
+        /// Configured provider/model or group/name.
         model: String,
         /// Optional message. Omit to start an interactive session.
         prompt: Option<String>,
@@ -293,13 +293,16 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3426")]
         listen: SocketAddr,
     },
-    /// Open DeepSeek, ChatGLM, Perplexity, or ChatGPT in the browser.
+    /// Register a browser-backed provider or open its sign-in window.
     Web {
         #[arg(value_parser=["deepseek","chatglm","perplexity","chatgpt"])]
         site: String,
         /// Sign in to the browser profile used by the site's gateway provider.
         #[arg(long)]
         login: bool,
+        /// Add this site's default provider to the gateway configuration.
+        #[arg(long, conflicts_with = "login")]
+        register: bool,
     },
 }
 
@@ -1474,29 +1477,38 @@ async fn dispatch(args: Args) -> Result<()> {
             eprintln!("Tunnel http://{addr}/v1");
             tokio::select! { r=&mut task=>r.context("tunnel task")??, r=tokio::signal::ctrl_c()=>{r?;task.abort();} }
         }
-        Command::Web { site, login: false } => config::open_web(&site)?,
-        Command::Web { site, login: true } => {
+        Command::Web {
+            site,
+            register: true,
+            ..
+        } => {
             let site = Site::from_name(&site)?;
-            let mut browser = Browser::open(&dir, site).await?;
+            crabforge_core::webchat::register_provider(&dir, site)?;
+            println!("{0}/{0}", site.model());
+        }
+        Command::Web {
+            site, login: false, ..
+        } => config::open_web(&site)?,
+        Command::Web {
+            site, login: true, ..
+        } => {
+            let site = Site::from_name(&site)?;
+            let browsers = Browsers::default();
+            let mut login = browsers.open_login(&dir, site).await?;
             let result = async {
-                browser.visit().await?;
                 eprintln!("Complete sign-in in the browser, then press Enter here.");
                 let mut line = String::new();
                 ensure!(
                     std::io::stdin().read_line(&mut line)? > 0,
                     "sign-in was cancelled"
                 );
+                if let Some(warning) = login.verify(&dir).await? {
+                    eprintln!("{warning}");
+                }
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            if result.is_ok() && !browser.window_open().await? {
-                browser = browser.reopen(&dir).await?;
-            }
-            let result = match result {
-                Ok(()) => browser.sync_login(&dir).await,
-                Err(error) => Err(error),
-            };
-            browser.close().await;
+            login.close().await;
             result?;
         }
     }

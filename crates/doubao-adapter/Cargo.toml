@@ -1,0 +1,17 @@
+[package]
+name = "crabforge-doubao"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+nextjson.workspace = true
+sha2 = "0.11"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+crabforge-test-support = { path = "../test-support" }
+tokio.workspace = true

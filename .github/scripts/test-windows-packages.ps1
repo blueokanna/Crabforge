@@ -57,6 +57,14 @@ function Test-Payload([string] $Folder) {
         $catalog = & (Join-Path $Folder $cli) catalog | ConvertFrom-Json
         if (!$catalog.Count) { throw "Empty CLI catalog from $cli" }
     }
+    $registryPath = Join-Path $Folder 'desktop/native-plugins.json'
+    $registry = & (Join-Path $Folder 'crabforge-cli.exe') subscription-plugin browse $registryPath | ConvertFrom-Json
+    foreach ($id in 'antigravity-plugin', 'copilot-subscription') {
+        $package = $registry.packages | Where-Object id -EQ $id
+        $artifact = $package.artifacts | Where-Object { $_.os -eq 'windows' -and $_.arch -eq 'x86_64' }
+        if (!$artifact) { throw "Missing native plugin for $id" }
+        Test-Digest (Join-Path (Split-Path -Parent $registryPath) $artifact.file) $artifact.sha256
+    }
     Write-Output "Verified $($entries.Count) payload files and both CLI entry points in $Folder"
 }
 

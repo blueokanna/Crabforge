@@ -970,6 +970,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get installPlugin => '安装插件';
 
   @override
+  String get nativePluginRegistry => '原生插件目录';
+
+  @override
+  String get nativePluginOpenIndex => '打开目录文件';
+
+  @override
+  String get nativePluginSearch => '搜索插件';
+
+  @override
+  String get nativePluginNoResults => '没有匹配的插件';
+
+  @override
+  String get nativePluginUnavailable => '没有适用于当前平台的可执行文件';
+
+  @override
+  String get nativePluginDigest => '发布方提供的 SHA-256';
+
+  @override
+  String get nativePluginRuntime => '选择本机运行时';
+
+  @override
+  String get nativePluginTrust => '插件会以当前用户权限运行。请在安装前核实发布方。';
+
+  @override
   String get updatePlugin => '更新插件';
 
   @override
@@ -1304,7 +1328,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get localAgentPrompt => '给本地智能体发送消息';
 
   @override
-  String get localAgentWebModel => '网页模型';
+  String get localAgentWebModel => '网页咨询模型';
+
+  @override
+  String get localAgentWebPrimaryHelp => '所选网站可收到会话内容，以及你在下方允许读取的文件和技能结果。';
 
   @override
   String get localAgentWebOff => '关闭';

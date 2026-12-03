@@ -16,6 +16,224 @@ fn ephemeral() -> SocketAddr {
 }
 
 #[tokio::test]
+async fn web_http_endpoint_requires_the_gateway_key_and_never_uses_api_fallback() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let (seen, mut upstream) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().observe(seen).route("/v1/chat/completions", post(|_| async {
+        crabforge_test_support::server::Json(json!({"choices":[{"message":{"role":"assistant","content":"API fallback"},"finish_reason":"stop"}]}))
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let settings = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"browser","web_site":"deepseek","models":["deepseek-web"],"fallback":["api/fixture"]},
+        {"id":"api","models":["fixture"],"endpoints":{"chat":base}}
+    ]});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &settings.to_string(),
+    )?;
+    let gateway = Service::start(root.path()).await?;
+    let base = format!("http://{}/v1", gateway.addr);
+    let key = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    let discovery = format!("{base}/web/models");
+    assert_eq!(
+        client.get(&discovery).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = client
+        .get(&discovery)
+        .bearer_auth(&key)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let listing: Value =
+        nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
+    assert_eq!(listing["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        listing["data"][0]["id"].as_str(),
+        Some("browser/deepseek-web")
+    );
+    assert_eq!(
+        listing["data"][0]["status"].as_str(),
+        Some("sign_in_required")
+    );
+
+    let send = |path: &str, model: &str| {
+        client
+            .post(format!("{base}/{path}"))
+            .bearer_auth(&key)
+            .body(json!({"model":model,"messages":[{"role":"user","content":"test"}]}).to_string())
+            .send()
+    };
+    assert_eq!(
+        send("web/chat/completions", "api/fixture").await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send("web/chat/completions", "browser/deepseek-web")
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let stream = client.post(format!("{base}/web/chat/completions"))
+        .bearer_auth(&key)
+        .header("X-Crabforge-Keepalive", "true")
+        .body(json!({"model":"browser/deepseek-web","messages":[{"role":"user","content":"test"}],"stream":true}).to_string())
+        .send().await?;
+    assert_eq!(stream.status(), StatusCode::UNAUTHORIZED);
+    assert!(upstream.try_recv().is_err());
+    assert_eq!(
+        send("chat/completions", "browser/deepseek-web")
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(upstream.try_recv()?, "/v1/chat/completions");
+    gateway.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn regional_responses_use_each_configured_api_key_and_base_path() -> Result<()> {
+    use crabforge_test_support::server::{Json, serve};
+
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let address = listener.local_addr()?;
+    let presets: Vec<Value> =
+        nextjson::from_str(&crabforge_core::catalog::presets()?).map_err(anyhow::Error::msg)?;
+    let mut app = Router::new();
+    let mut providers = Vec::new();
+    let providers_and_routes = [
+        ("volcengine-api", "/volcengine-api/api/v3/responses"),
+        ("byteplus-modelark", "/byteplus-modelark/api/v3/responses"),
+        (
+            "qwen-responses-cn",
+            "/qwen-responses-cn/compatible-mode/v1/responses",
+        ),
+    ];
+    for (id, route) in providers_and_routes {
+        let preset = presets
+            .iter()
+            .find(|preset| preset["id"].as_str() == Some(id))
+            .unwrap();
+        let original = url::Url::parse(preset["endpoints"]["responses"].as_str().unwrap())?;
+        let prefix = format!("/{id}{}", original.path());
+        assert_eq!(format!("{prefix}/responses"), route);
+        app = app.route(
+            route,
+            post(move |Incoming { headers, body, .. }| async move {
+                assert_eq!(headers["authorization"], format!("Bearer fixture-{id}"));
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                assert_eq!(request["model"].as_str(), Some("fixture-model"));
+                assert_eq!(request["input"].as_str(), Some("你好"));
+                Json(json!({"id":id,"object":"response","status":"completed","output":[]}))
+            }),
+        );
+        providers.push(json!({"id":id,"models":["fixture-model"],
+            "endpoints":{"responses":format!("http://{address}{prefix}")}}));
+    }
+    let server = tokio::spawn(serve(listener, app));
+    let root = tempdir()?;
+    let mut settings = json!({"listen":"127.0.0.1:0","providers":providers}).to_string();
+    for (id, _) in providers_and_routes {
+        config::save_with_provider_key(
+            root.path(),
+            &config::snapshot(root.path())?,
+            &settings,
+            id,
+            &format!("fixture-{id}"),
+        )?;
+        settings = config::load(root.path())?.to_json()?;
+    }
+    let gateway = Service::start(root.path()).await?;
+    let token = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    for (id, _) in providers_and_routes {
+        let response = client
+            .post(format!("http://{}/v1/responses", gateway.addr))
+            .bearer_auth(&token)
+            .body(json!({"model":format!("{id}/fixture-model"),"input":"你好"}).to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let response: Value = nextjson::from_slice(&response).map_err(anyhow::Error::msg)?;
+        assert_eq!(response["id"].as_str(), Some(id));
+    }
+    gateway.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_out_web_provider_falls_back_only_for_a_group() -> Result<()> {
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().observe(seen).route(
+        "/v1/chat/completions",
+        post(|Incoming { body, .. }| async move {
+            let request: Value = nextjson::from_slice(&body).unwrap();
+            assert_eq!(request["model"].as_str(), Some("api-model"));
+            assert_eq!(request.pointer("/messages/0/content"), Some(&json!("original turn")));
+            crabforge_test_support::server::Json(json!({"choices":[{"message":{"role":"assistant","content":"fallback"},"finish_reason":"stop"}]}))
+        }),
+    );
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let root = tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"browser","web_site":"deepseek","models":["deepseek-web"]},
+        {"id":"api","models":["api-model"],"endpoints":{"chat":format!("http://{addr}/v1")}}
+    ],"groups":{"chat":["browser/deepseek-web","api/api-model"]}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let gateway = Service::start(root.path()).await?;
+    let token = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    let send = |model: &str| {
+        client
+            .post(format!("http://{}/v1/chat/completions", gateway.addr))
+            .bearer_auth(&token)
+            .body(
+                json!({"model":model,"messages":[{"role":"user","content":"original turn"}]})
+                    .to_string(),
+            )
+            .send()
+    };
+    assert_eq!(
+        send("browser/deepseek-web").await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(requests.try_recv().is_err());
+    let reply: Value = nextjson::from_slice(
+        &send("group/chat")
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?,
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        reply.pointer("/choices/0/message/content"),
+        Some(&json!("fallback"))
+    );
+    assert_eq!(requests.try_recv()?, "/v1/chat/completions");
+    assert!(requests.try_recv().is_err());
+    gateway.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn gateway_key_prefix_preserves_existing_clients() -> Result<()> {
     let client = crabforge_test_support::Client::default();
     for legacy in [false, true] {

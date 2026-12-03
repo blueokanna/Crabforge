@@ -384,8 +384,12 @@ pub async fn rename_provider(previous: String, from: String, to: String) -> Resu
 pub fn route_groups(configuration: String) -> Result<String> {
     let cfg = config::Config::parse(&configuration)?;
     let groups = cfg.resolved_groups();
+    #[cfg(not(target_os = "android"))]
+    let harness_groups = crabforge_core::offline_agent::primary_group_ids(&cfg, &groups);
+    #[cfg(target_os = "android")]
+    let harness_groups: Vec<String> = Vec::new();
     encode(
-        &json!({"members":groups.members,"expanded":groups.expanded,"public_refs":groups.public_refs,"order":groups.ordered_names(&cfg.group_display_order)}),
+        &json!({"members":groups.members,"expanded":groups.expanded,"public_refs":groups.public_refs,"order":groups.ordered_names(&cfg.group_display_order),"harness_groups":harness_groups}),
     )
 }
 
@@ -1517,6 +1521,35 @@ pub async fn register_subscription_plugin(id: String, manifest: String) -> Resul
         std::path::Path::new(&manifest),
     )?;
     reload_running_model_catalog().await
+}
+
+pub async fn native_plugin_registry(index: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        encode(&crabforge_core::subscription_plugins::browse_registry(
+            std::path::Path::new(&index),
+        )?)
+    })
+    .await?
+}
+
+pub async fn install_native_plugin(
+    index: String,
+    id: String,
+    sha256: String,
+    runtime: Option<String>,
+) -> Result<()> {
+    let root = config::data_dir()?;
+    tokio::task::spawn_blocking(move || {
+        crabforge_core::subscription_plugins::install_from_registry(
+            &root,
+            std::path::Path::new(&index),
+            &id,
+            &sha256,
+            runtime.as_deref().map(std::path::Path::new),
+            &[],
+        )
+    })
+    .await?
 }
 
 pub async fn subscription_plugin_accounts(plugin: String) -> Result<String> {

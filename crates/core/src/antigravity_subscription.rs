@@ -59,7 +59,7 @@ impl std::fmt::Display for SignInRequired {
 
 impl std::error::Error for SignInRequired {}
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     UnsupportedLocation,
     InvalidArgument,
@@ -69,6 +69,8 @@ impl Rejection {
     fn classify(message: &str) -> Option<Self> {
         if message.contains("User location is not supported")
             || message.contains("UNSUPPORTED_LOCATION")
+            || message.contains("Your location is not eligible for this service")
+            || message.contains("not currently available in your location")
         {
             Some(Self::UnsupportedLocation)
         } else if message.contains("INVALID_ARGUMENT") {
@@ -77,13 +79,43 @@ impl Rejection {
             None
         }
     }
+
+    fn from_rpc(frame: &Value) -> Option<Self> {
+        let mut rejection = None;
+        for error in [
+            "/error/data/error/reason",
+            "/error/data/reason",
+            "/error/data/error/message",
+            "/error/data/message",
+            "/error/data",
+            "/error/message",
+            "/error/data/error/status",
+            "/error/data/status",
+        ]
+        .into_iter()
+        .filter_map(|pointer| Self::classify(frame.pointer(pointer)?.as_str()?))
+        {
+            if error == Self::UnsupportedLocation {
+                return Some(error);
+            }
+            rejection.get_or_insert(error);
+        }
+        rejection
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::UnsupportedLocation => "antigravity_unsupported_location",
+            Self::InvalidArgument => "antigravity_invalid_argument",
+        }
+    }
 }
 
 impl std::fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::UnsupportedLocation => {
-                "FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+                "User location is not supported by Antigravity. Check Google account eligibility and the configured network, or use another upstream."
             }
             Self::InvalidArgument => "Antigravity returned INVALID_ARGUMENT for this turn.",
         })
@@ -115,7 +147,10 @@ impl Client {
         crate::config::replace_contents(&agent.join("agent.md"), AGENT.as_bytes(), None)?;
         let mut command = Command::from(DesktopClient::Antigravity.command()?);
         #[cfg(windows)]
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        {
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            crate::upstream::apply_antigravity_proxy(&mut command);
+        }
         let mut child = command
             .args(["acp", "--agent", "crabforge", "--sandbox", "--disable-telemetry"])
             .args(["--include-default-customizations=false", "--app-data-dir", APP_DIR])
@@ -272,14 +307,8 @@ impl Client {
                 {
                     return Err(SignInRequired.into());
                 }
-                for pointer in ["/error/data/message", "/error/data", "/error/message"] {
-                    if let Some(error) = frame
-                        .pointer(pointer)
-                        .and_then(Value::as_str)
-                        .and_then(Rejection::classify)
-                    {
-                        return Err(error.into());
-                    }
+                if let Some(error) = Rejection::from_rpc(&frame) {
+                    return Err(error.into());
                 }
                 bail!("Antigravity {method} failed (RPC {code})");
             }

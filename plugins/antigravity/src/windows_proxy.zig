@@ -12,7 +12,7 @@ extern "winhttp" fn WinHttpGetIEProxyConfigForCurrentUser(config: *ProxyConfig) 
 extern "kernel32" fn GlobalFree(memory: *anyopaque) callconv(.winapi) ?*anyopaque;
 
 pub fn apply(allocator: std.mem.Allocator, env: *std.process.Environ.Map) !void {
-    if (env.contains("HTTP_PROXY") or env.contains("HTTPS_PROXY")) return;
+    if (configured(env, "HTTP_PROXY") and configured(env, "HTTPS_PROXY")) return;
 
     var config: ProxyConfig = .{};
     defer {
@@ -24,24 +24,44 @@ pub fn apply(allocator: std.mem.Allocator, env: *std.process.Environ.Map) !void 
     const proxy = config.proxy orelse return;
     const value = std.unicode.utf16LeToUtf8Alloc(allocator, std.mem.span(proxy)) catch return;
     defer allocator.free(value);
+    const bypass = if (config.bypass) |raw|
+        std.unicode.utf16LeToUtf8Alloc(allocator, std.mem.span(raw)) catch return
+    else
+        null;
+    defer if (bypass) |raw| allocator.free(raw);
+    try applyManual(allocator, env, value, bypass orelse "");
+}
 
+fn configured(env: *const std.process.Environ.Map, key: []const u8) bool {
+    const value: []const u8 = env.get(key) orelse "";
+    return value.len != 0;
+}
+
+fn applyManual(allocator: std.mem.Allocator, env: *std.process.Environ.Map, value: []const u8, bypass: []const u8) !void {
     const proxies = parse(value);
-    if (proxies.http) |address| try setProxy(env, allocator, "HTTP_PROXY", address);
-    if (proxies.https) |address| try setProxy(env, allocator, "HTTPS_PROXY", address);
+    const http = if (configured(env, "HTTP_PROXY")) null else proxies.http;
+    const https = if (configured(env, "HTTPS_PROXY")) null else proxies.https;
+    if (http == null and https == null) return;
+    if (http) |address| try setProxy(env, allocator, "HTTP_PROXY", address);
+    if (https) |address| try setProxy(env, allocator, "HTTPS_PROXY", address);
     if (env.contains("NO_PROXY")) return;
-    const bypass = config.bypass orelse return;
-    const bypass_utf8 = std.unicode.utf16LeToUtf8Alloc(allocator, std.mem.span(bypass)) catch return;
-    defer allocator.free(bypass_utf8);
-    for (bypass_utf8) |*byte| {
-        if (byte.* == ';') byte.* = ',';
+    var exclusions: std.ArrayList(u8) = .empty;
+    defer exclusions.deinit(allocator);
+    var rules = std.mem.tokenizeAny(u8, bypass, ";, \t\r\n");
+    while (rules.next()) |rule| {
+        if (std.ascii.eqlIgnoreCase(rule, "<local>")) continue;
+        try exclusions.appendSlice(allocator, rule);
+        try exclusions.append(allocator, ',');
     }
-    try env.put("NO_PROXY", bypass_utf8);
+    try exclusions.appendSlice(allocator, "localhost,127.0.0.1,::1");
+    try env.put("NO_PROXY", exclusions.items);
 }
 
 const Proxies = struct { http: ?[]const u8 = null, https: ?[]const u8 = null };
 
 fn parse(value: []const u8) Proxies {
     var result: Proxies = .{};
+    var shared: ?[]const u8 = null;
     var entries = std.mem.tokenizeAny(u8, value, "; \t\r\n");
     while (entries.next()) |entry| {
         if (std.mem.indexOfScalar(u8, entry, '=')) |index| {
@@ -50,11 +70,12 @@ fn parse(value: []const u8) Proxies {
             if (address.len == 0) continue;
             if (std.ascii.eqlIgnoreCase(scheme, "http")) result.http = address;
             if (std.ascii.eqlIgnoreCase(scheme, "https")) result.https = address;
-        } else {
-            if (result.http == null) result.http = entry;
-            if (result.https == null) result.https = entry;
+        } else if (shared == null) {
+            shared = entry;
         }
     }
+    if (result.http == null) result.http = shared;
+    if (result.https == null) result.https = shared;
     return result;
 }
 
@@ -73,4 +94,16 @@ test "Windows manual proxy supports a shared address and protocol-specific entri
     try std.testing.expectEqualStrings("proxy:8000", split.http.?);
     try std.testing.expectEqualStrings("proxy:8080", split.https.?);
     try std.testing.expectEqual(null, parse("http=;ftp=proxy:21").https);
+}
+
+test "Windows manual proxy fills only missing schemes and preserves explicit exclusions" {
+    const allocator = std.testing.allocator;
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    try env.put("HTTP_PROXY", "http://explicit:8080");
+    try env.put("NO_PROXY", "internal.example");
+    try applyManual(allocator, &env, "proxy:8000;https=secure:8080", "<local>;*.example.com");
+    try std.testing.expectEqualStrings("http://explicit:8080", env.get("HTTP_PROXY").?);
+    try std.testing.expectEqualStrings("http://secure:8080", env.get("HTTPS_PROXY").?);
+    try std.testing.expectEqualStrings("internal.example", env.get("NO_PROXY").?);
 }
