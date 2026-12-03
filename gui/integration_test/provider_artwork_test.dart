@@ -185,8 +185,10 @@ void main() {
         request.response.write('{"data":[{"id":"test-model"}]}');
         await request.response.close();
       });
-      final add = find.text(strings.addProvider);
-      await tester.scrollUntilVisible(add, -240, scrollable: providerScroll);
+      final add = find.widgetWithText(FilledButton, strings.addProvider);
+      tester.state<ScrollableState>(providerScroll).position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(add.hitTestable(), findsOneWidget);
       await tester.tap(add);
       await tester.pumpAndSettle();
       Finder input(String label) => find.byWidgetPredicate(
@@ -207,7 +209,11 @@ void main() {
       await tester.tap(discover);
       await waitFor(find.text(strings.modelsRead(1)));
       expect(catalogRequests, [('/v1/models', 'Bearer fixture-provider-key')]);
-      await tester.tap(find.widgetWithText(FilledButton, strings.save));
+      final save = find.widgetWithText(FilledButton, strings.save);
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      expect(save.hitTestable(), findsOneWidget);
+      await tester.tap(save);
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.widgetWithText(CollectionTile, 'fixture'),
