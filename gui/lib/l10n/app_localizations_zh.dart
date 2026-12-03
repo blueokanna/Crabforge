@@ -1297,11 +1297,34 @@ class AppLocalizationsZh extends AppLocalizations {
   String get removeProvider => '移除供应商';
 
   @override
-  String get webProviders => '网页供应商';
+  String get webProviders => '网页反代';
 
   @override
   String get webHelp =>
-      '需要 Chrome 和匹配的 ChromeDriver。请求在后台处理，仅在网页配置需要授权时手动打开登录窗口。';
+      '安装 Chrome 和匹配的 ChromeDriver。添加网站并验证登录，再到「网关」复制网页反代基址和密钥。';
+
+  @override
+  String get webPendingAuthorization => '豆包、千问和腾讯元宝的消费网页接入待平台授权。';
+
+  @override
+  String get doubaoBrand => '豆包';
+
+  @override
+  String get qwenBrand => '千问';
+
+  @override
+  String get yuanbaoBrand => '腾讯元宝';
+
+  @override
+  String openOfficialWebSite(String site) {
+    return '打开$site官网';
+  }
+
+  @override
+  String get webApiBase => '网页反代基址';
+
+  @override
+  String get copyWebApiBase => '复制网页反代基址';
 
   @override
   String get importOfflineModel => '导入 GGUF 模型';

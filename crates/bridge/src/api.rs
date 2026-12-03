@@ -31,6 +31,10 @@ fn encode<T: NsonSerialize>(value: &T) -> Result<String> {
     nextjson::to_string(value).map_err(anyhow::Error::msg)
 }
 
+pub fn open_web_site(site: String) -> Result<()> {
+    config::open_web(&site)
+}
+
 pub async fn web_login(site: String, switch_account: bool) -> Result<()> {
     let mut login = LOGIN.lock().await;
     ensure!(login.is_none(), "a sign-in window is already open");

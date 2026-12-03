@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1941586089;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -497039094;
 
 // Section: executor
 
@@ -2675,6 +2675,41 @@ fn wire__crate__api__open_plan_console_impl(
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
                         let output_ok = crate::api::open_plan_console(api_preset)?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__open_web_site_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "open_web_site",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_site = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::open_web_site(api_site)?;
                         std::result::Result::Ok(output_ok)
                     })(),
                 )
@@ -5789,105 +5824,106 @@ fn pde_ffi_dispatcher_primary_impl(
         68 => wire__crate__api__open_client_installation_impl(port, ptr, rust_vec_len, data_len),
         69 => wire__crate__api__open_local_agent_impl(port, ptr, rust_vec_len, data_len),
         70 => wire__crate__api__open_plan_console_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__pi_project_plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__plugin_bundle_resources_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__poll_antigravity_login_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__poll_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__presets_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__preview_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__preview_session_memory_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__project_agent_hooks_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__project_instruction_agents_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__project_instructions_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__project_mcp_library_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__project_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__project_memory_digest_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__project_plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__propose_session_memory_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__provider_subscription_usage_impl(port, ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__publish_agent_memory_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__publish_project_memory_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__recover_agent_hook_impl(port, ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__refresh_provider_catalog_impl(port, ptr, rust_vec_len, data_len),
-        92 => {
+        71 => wire__crate__api__open_web_site_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__pi_project_plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__plugin_bundle_resources_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__poll_antigravity_login_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__poll_chatgpt_login_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__presets_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__preview_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__preview_session_memory_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__project_agent_hooks_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__project_instruction_agents_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__project_instructions_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__project_mcp_library_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__project_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__project_memory_digest_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__project_plugin_bundles_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__propose_session_memory_impl(port, ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__provider_subscription_usage_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__publish_agent_memory_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__publish_project_memory_impl(port, ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__recover_agent_hook_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__refresh_provider_catalog_impl(port, ptr, rust_vec_len, data_len),
+        93 => {
             wire__crate__api__register_subscription_plugin_impl(port, ptr, rust_vec_len, data_len)
         }
-        93 => wire__crate__api__remove_agent_hook_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__remove_agent_rule_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__remove_agent_skill_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__remove_agent_variable_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__remove_mcp_library_server_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__remove_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__remove_project_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__rename_provider_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__renamed_group_impl(port, ptr, rust_vec_len, data_len),
-        102 => wire__crate__api__repository_skill_catalog_impl(port, ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__route_groups_impl(port, ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__run_memory_distillation_impl(port, ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__run_memory_tidy_impl(port, ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__save_agent_hook_impl(port, ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__save_agent_rule_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__save_agent_variable_impl(port, ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__save_configuration_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__save_configuration_with_provider_key_impl(
+        94 => wire__crate__api__remove_agent_hook_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__remove_agent_rule_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__remove_agent_skill_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__remove_agent_variable_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__remove_mcp_library_server_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__remove_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__remove_project_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__rename_provider_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__renamed_group_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__api__repository_skill_catalog_impl(port, ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__route_groups_impl(port, ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__run_memory_distillation_impl(port, ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__run_memory_tidy_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__save_agent_hook_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__save_agent_rule_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__save_agent_variable_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__save_configuration_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__save_configuration_with_provider_key_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        111 => wire__crate__api__save_mcp_library_server_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__save_memory_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__save_omp_advisor_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__save_omp_protocol_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__save_omp_role_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__api__save_omp_thinking_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__api__save_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__save_project_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__search_memories_impl(port, ptr, rust_vec_len, data_len),
-        120 => {
+        112 => wire__crate__api__save_mcp_library_server_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__save_memory_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__save_omp_advisor_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__api__save_omp_protocol_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__save_omp_role_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__save_omp_thinking_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__save_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__save_project_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__search_memories_impl(port, ptr, rust_vec_len, data_len),
+        121 => {
             wire__crate__api__set_pi_project_plugin_bundle_impl(port, ptr, rust_vec_len, data_len)
         }
-        121 => wire__crate__api__set_project_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__api__set_running_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__api__set_ui_font_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__api__set_ui_language_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__set_ui_layout_impl(port, ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__shared_group_impl(port, ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__status_impl(port, ptr, rust_vec_len, data_len),
-        128 => {
+        122 => wire__crate__api__set_project_plugin_bundle_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__api__set_running_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__set_ui_font_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__api__set_ui_language_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__set_ui_layout_impl(port, ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__shared_group_impl(port, ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__status_impl(port, ptr, rust_vec_len, data_len),
+        129 => {
             wire__crate__api__subscription_plugin_accounts_impl(port, ptr, rust_vec_len, data_len)
         }
-        129 => {
+        130 => {
             wire__crate__api__subscription_usage_providers_impl(port, ptr, rust_vec_len, data_len)
         }
-        130 => wire__crate__api__sync_agent_environment_impl(port, ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__sync_agent_hooks_impl(port, ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__sync_agent_rules_impl(port, ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__sync_agent_skills_impl(port, ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__sync_mcp_library_impl(port, ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__sync_omp_catalog_impl(port, ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__synchronize_memories_impl(port, ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__transfer_pi_project_plugin_bundles_impl(
+        131 => wire__crate__api__sync_agent_environment_impl(port, ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__sync_agent_hooks_impl(port, ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__sync_agent_rules_impl(port, ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__sync_agent_skills_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__sync_mcp_library_impl(port, ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__sync_omp_catalog_impl(port, ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__synchronize_memories_impl(port, ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__transfer_pi_project_plugin_bundles_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        138 => wire__crate__api__transfer_project_plugin_bundles_impl(
+        139 => wire__crate__api__transfer_project_plugin_bundles_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        139 => wire__crate__api__ui_font_impl(port, ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__ui_language_impl(port, ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__ui_layout_impl(port, ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__undo_memory_tidy_impl(port, ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__visit_web_impl(port, ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__web_login_impl(port, ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__web_login_state_impl(port, ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__web_sign_out_impl(port, ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__ui_font_impl(port, ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__ui_language_impl(port, ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__ui_layout_impl(port, ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__undo_memory_tidy_impl(port, ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__visit_web_impl(port, ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__web_login_impl(port, ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__web_login_state_impl(port, ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__web_sign_out_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

@@ -1324,11 +1324,35 @@ class AppLocalizationsKo extends AppLocalizations {
   String get removeProvider => '공급자 삭제';
 
   @override
-  String get webProviders => '웹 공급자';
+  String get webProviders => '브라우저 프록시';
 
   @override
   String get webHelp =>
-      'Chrome과 버전이 맞는 ChromeDriver를 사용하세요. 추가한 공급자를 선택하면 전용 프로필로 로그인할 수 있습니다.';
+      'Chrome과 호환되는 ChromeDriver를 설치하세요. 사이트를 추가하고 로그인을 확인한 뒤 게이트웨이에서 기본 URL과 키를 복사하세요.';
+
+  @override
+  String get webPendingAuthorization =>
+      'Doubao, Qwen, Tencent Yuanbao의 웹 버전을 연동하려면 각 제공업체의 승인이 필요합니다.';
+
+  @override
+  String get doubaoBrand => 'Doubao';
+
+  @override
+  String get qwenBrand => 'Qwen';
+
+  @override
+  String get yuanbaoBrand => 'Tencent Yuanbao';
+
+  @override
+  String openOfficialWebSite(String site) {
+    return '$site 웹사이트 열기';
+  }
+
+  @override
+  String get webApiBase => '브라우저 프록시 기본 URL';
+
+  @override
+  String get copyWebApiBase => '브라우저 프록시 기본 URL 복사';
 
   @override
   String get importOfflineModel => 'Import GGUF model';

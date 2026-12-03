@@ -1261,7 +1261,13 @@ pub fn token(dir: &Path) -> Result<String> {
 }
 
 pub fn open_web(site: &str) -> Result<()> {
-    open::that(crate::webchat::Site::from_name(site)?.url())?;
+    let url = match site {
+        "doubao" => "https://www.doubao.com/",
+        "qwen" => "https://www.qianwen.com/",
+        "yuanbao" | "hunyuan" => "https://yuanbao.tencent.com/",
+        _ => crate::webchat::Site::from_name(site)?.url(),
+    };
+    open::that(url)?;
     Ok(())
 }
 

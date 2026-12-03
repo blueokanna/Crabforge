@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      release_notes:
+        description: Additional user-facing release notes
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -250,6 +255,7 @@ jobs:
           RELEASE_TAG: ${{ needs.identify.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.identify.outputs.commit }}
           RELEASE_AUTHENTICODE: ${{ needs.package.outputs.authenticode }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -281,6 +287,8 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "Crabforge $RELEASE_TAG" \
               --notes "Windows x64, Linux x64, macOS arm64, and Android arm64/x86_64. Each package includes an attached SHA-256 checksum and GitHub build provenance. $signature The Android APK carries the configured publisher signature.
+
+          $RELEASE_NOTES
 
           $marker"
           fi

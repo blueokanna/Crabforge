@@ -2466,14 +2466,56 @@ abstract class AppLocalizations {
   /// No description provided for @webProviders.
   ///
   /// In en, this message translates to:
-  /// **'Web providers'**
+  /// **'Browser proxy'**
   String get webProviders;
 
   /// No description provided for @webHelp.
   ///
   /// In en, this message translates to:
-  /// **'Requires Chrome and a matching ChromeDriver. Requests run in the background. Open a sign-in window only when a web profile needs authorization.'**
+  /// **'Install Chrome and a matching ChromeDriver. Add a site and verify sign-in, then copy the browser proxy base URL and key from Gateway.'**
   String get webHelp;
+
+  /// No description provided for @webPendingAuthorization.
+  ///
+  /// In en, this message translates to:
+  /// **'Doubao, Qwen, and Tencent Yuanbao require provider authorization for consumer web integration.'**
+  String get webPendingAuthorization;
+
+  /// No description provided for @doubaoBrand.
+  ///
+  /// In en, this message translates to:
+  /// **'Doubao'**
+  String get doubaoBrand;
+
+  /// No description provided for @qwenBrand.
+  ///
+  /// In en, this message translates to:
+  /// **'Qwen'**
+  String get qwenBrand;
+
+  /// No description provided for @yuanbaoBrand.
+  ///
+  /// In en, this message translates to:
+  /// **'Tencent Yuanbao'**
+  String get yuanbaoBrand;
+
+  /// No description provided for @openOfficialWebSite.
+  ///
+  /// In en, this message translates to:
+  /// **'Open {site} website'**
+  String openOfficialWebSite(String site);
+
+  /// No description provided for @webApiBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser proxy base URL'**
+  String get webApiBase;
+
+  /// No description provided for @copyWebApiBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy browser proxy base URL'**
+  String get copyWebApiBase;
 
   /// No description provided for @importOfflineModel.
   ///

@@ -281,6 +281,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Map<String, dynamic> get groupWeights => settings['group_weights'] ?? {};
   Map<String, dynamic> get groupPicks => settings['group_picks'] ?? {};
   ColorScheme get colors => Theme.of(context).colorScheme;
+  final webSignInCard = GlobalKey();
 
   Uri? get clientOrigin {
     final address = (running ? status['address'] : null) ?? settings['listen'];
@@ -834,6 +835,17 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   void login(String site) {
     if (webSignInOpen) return;
     setState(() => webSignInSite = site);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final card = webSignInCard.currentContext;
+      if (mounted && card != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            card,
+            duration: const Duration(milliseconds: 200),
+          ),
+        );
+      }
+    });
   }
 
   Future<void> openWebSignIn({bool switchAccount = false}) => act(() async {
@@ -888,20 +900,22 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Future<void> addWeb(String site) async {
     final id = '$site-web';
     await act(() async {
-      await persist(
-        snapshot!,
-        jsonEncode({
-          ...settings,
-          'providers': [
-            ...providers,
-            {
-              'id': id,
-              'web_site': site,
-              'models': [id],
-            },
-          ],
-        }),
-      );
+      if (!providers.any((p) => p['web_site'] == site)) {
+        await persist(
+          snapshot!,
+          jsonEncode({
+            ...settings,
+            'providers': [
+              ...providers,
+              {
+                'id': id,
+                'web_site': site,
+                'models': [id],
+              },
+            ],
+          }),
+        );
+      }
       await readWebLoginState(site);
       if (mounted && webConnected[site] != true) login(site);
     });
@@ -1475,6 +1489,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   List<Widget> providerPage() => [
+    if (desktop) SliverToBoxAdapter(child: webProvidersPanel()),
+    if (webSignInSite case final String site)
+      SliverToBoxAdapter(child: webSignInPanel(site)),
     if (desktop)
       SliverToBoxAdapter(
         child: Padding(
@@ -1541,51 +1558,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (providers.isEmpty)
       SliverToBoxAdapter(
         child: note(context.strings.providerHelp, CrabforgeSymbols.link),
-      ),
-    if (webSignInSite case final String site)
-      SliverToBoxAdapter(
-        child: Card.outlined(
-          margin: const EdgeInsets.only(bottom: 16),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  context.strings.webSite(site),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (webSignInOpen) ...[
-                  const SizedBox(height: 8),
-                  Text(context.strings.loginHelp),
-                ],
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonal(
-                      onPressed: busy
-                          ? null
-                          : webSignInOpen
-                          ? () => closeWebSignIn(true)
-                          : openWebSignIn,
-                      child: Text(
-                        webSignInOpen
-                            ? context.strings.closeLogin
-                            : context.strings.webLogin,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: busy ? null : () => closeWebSignIn(false),
-                      child: Text(context.strings.cancel),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     CollectionSliver.builder(
       grid: grid,
@@ -1714,31 +1686,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ),
             ],
           ),
-          heading(context.strings.webProviders),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(context.strings.webHelp),
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final s in [
-                ('DeepSeek', 'deepseek'),
-                ('ChatGLM', 'chatglm'),
-                ('Perplexity', 'perplexity'),
-                ('ChatGPT', 'chatgpt'),
-              ])
-                OutlinedButton.icon(
-                  onPressed:
-                      busy || providers.any((p) => p['id'] == '${s.$2}-web')
-                      ? null
-                      : () => addWeb(s.$2),
-                  icon: IntegrationIcon.provider(s.$2, web: true, size: 18),
-                  label: Text(context.strings.webSite(s.$1)),
-                ),
-            ],
-          ),
         ],
       ),
     if (desktop || subscriptionProviders.isNotEmpty)
@@ -1768,6 +1715,118 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         ),
       ),
   ];
+
+  Widget webProvidersPanel() => Card.outlined(
+    margin: const EdgeInsets.only(bottom: 16),
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              context.strings.webProviders,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(context.strings.webHelp),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final (name, site) in const [
+                ('DeepSeek', 'deepseek'),
+                ('ChatGLM', 'chatglm'),
+                ('Perplexity', 'perplexity'),
+                ('ChatGPT', 'chatgpt'),
+              ])
+                OutlinedButton.icon(
+                  onPressed:
+                      busy ||
+                          webSignInOpen ||
+                          (providers.any((p) => p['web_site'] == site)
+                              ? webConnected[site] == true
+                              : providers.any((p) => p['id'] == '$site-web'))
+                      ? null
+                      : () => addWeb(site),
+                  icon: IntegrationIcon.provider(site, web: true, size: 18),
+                  label: Text(context.strings.webSite(name)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            context.strings.webPendingAuthorization,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final (name, site) in [
+                (context.strings.doubaoBrand, 'doubao'),
+                (context.strings.qwenBrand, 'qwen'),
+                (context.strings.yuanbaoBrand, 'yuanbao'),
+              ])
+                TextButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => act(() => api.openWebSite(site: site)),
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: Text(context.strings.openOfficialWebSite(name)),
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget webSignInPanel(String site) => Card.outlined(
+    key: webSignInCard,
+    margin: const EdgeInsets.only(bottom: 16),
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            context.strings.webSite(site),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          if (webSignInOpen) ...[
+            const SizedBox(height: 8),
+            Text(context.strings.loginHelp),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonal(
+                onPressed: busy
+                    ? null
+                    : webSignInOpen
+                    ? () => closeWebSignIn(true)
+                    : openWebSignIn,
+                child: Text(
+                  webSignInOpen
+                      ? context.strings.closeLogin
+                      : context.strings.webLogin,
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => closeWebSignIn(false),
+                child: Text(context.strings.cancel),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
   Widget collectionTitle(String value) => Text(
     value,
     maxLines: grid ? 2 : null,
@@ -2170,6 +2229,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   List<Widget> gatewayPage() {
     final base = clientOrigin?.replace(path: '/v1').toString();
+    final webBase = clientOrigin?.replace(path: '/v1/web').toString();
     final foreground = colors.onPrimaryContainer;
     return [
       SliverList.list(
@@ -2219,6 +2279,20 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
+                  if (desktop && webBase != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(context.strings.webApiBase),
+                      subtitle: SelectableText(webBase),
+                      textColor: foreground,
+                      iconColor: foreground,
+                      trailing: IconButton(
+                        tooltip: context.strings.copyWebApiBase,
+                        onPressed: () =>
+                            copy(webBase, context.strings.baseCopied),
+                        icon: const Icon(CrabforgeSymbols.contentCopy),
+                      ),
+                    ),
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 8,
@@ -2335,7 +2409,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Text(
-            'Crabforge ${status['version']} · com.blue.crabforge',
+            'Crabforge ${status['version']}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),

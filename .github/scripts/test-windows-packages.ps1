@@ -38,6 +38,8 @@ using System.Runtime.InteropServices;
 public static class CrabforgeWindows {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint ExtractIconEx(string file, int index, IntPtr large, IntPtr small, uint count);
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")]
@@ -46,6 +48,10 @@ public static class CrabforgeWindows {
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }
 '@
+
+if ([CrabforgeWindows]::ExtractIconEx($portable, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
+    throw 'The portable launcher is missing its application icon.'
+}
 
 function Test-Payload([string] $Folder) {
     Test-Digest (Join-Path $Folder 'SHA256SUMS') $manifestDigest

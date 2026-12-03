@@ -199,6 +199,11 @@ impl Site {
             "chatglm" => Ok(Self::ChatGLM),
             "perplexity" => Ok(Self::Perplexity),
             "chatgpt" => Ok(Self::ChatGPT),
+            "doubao" | "qwen" | "yuanbao" | "hunyuan" => {
+                bail!(
+                    "consumer web routing for {name} requires provider authorization; `web {name}` opens the official site"
+                )
+            }
             _ => bail!("unknown web chat site"),
         }
     }

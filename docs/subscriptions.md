@@ -51,7 +51,9 @@ Each site uses its own Chrome profile directory. Only one Crabforge process can 
 
 For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher disables vendor-hosted search and namespaced tools when the selected route needs protocol translation.
 
-For a browser-only client, use `GET /v1/web/models` for qualified IDs and persisted sign-in status. Set the OpenAI-compatible base URL to `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
+On desktop, **Providers → Browser proxy** lists the supported sites. After verifying sign-in, copy the browser proxy base URL and key from **Gateway**. Use `GET /v1/web/models` for qualified IDs and persisted sign-in status. The default browser base URL is `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
+
+Use **Browser proxy** or `crabforge-cli web doubao`, `web qwen` and `web yuanbao` to open the official websites for manual use. Consumer web routing for these products requires provider authorization. Their developer interfaces use separate credentials. The Yuanbao Open Platform’s Connector authorization allows Yuanbao to call an external service from a Yuanbao conversation. [Doubao terms, §§2.9 and 2.11](https://www.doubao.com/legal/terms) · [Qwen terms, §7.1.2](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [Tencent Yuanbao terms](https://rule.tencent.com/rule/202403110001) · [Yuanbao Connector authorization](https://open.yuanbao.tencent.com/docs/mcp-integration)
 
 | Product | Account access and Crabforge setup |
 | --- | --- |
@@ -175,7 +177,9 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 仅在平台条款或单独授权允许时，将对应账号用于网页反代。OpenAI 的个人用户条款明确禁止自动提取数据或输出。Perplexity、DeepSeek 和智谱清言也对自动访问或提取数据规定了限制。日常智能体调用应使用账号获准的接入方式。[OpenAI 使用条款](https://openai.com/policies/row-terms-of-use/) · [Perplexity 服务条款](https://www.perplexity.ai/hub/legal/terms-of-service) · [DeepSeek 使用条款](https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html?locale=en_US) · [智谱清言用户协议](https://chatglm.cn/legal/agreement)
 
-安装 Chrome 和匹配主版本的 ChromeDriver，并将驱动放在 `PATH` 或用 `CRABFORGE_CHROMEDRIVER` 指定其路径。桌面可以从「供应商」添加网页供应商并验证登录。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
+安装 Chrome 和匹配主版本的 ChromeDriver，并将驱动放在 `PATH` 或用 `CRABFORGE_CHROMEDRIVER` 指定其路径。在桌面端的「供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
+
+「网页反代」面板或 `crabforge-cli web doubao`、`web qwen`、`web yuanbao` 可打开官方网站供手动使用。三家的消费网页反代待平台授权，开发者 API 使用各自的独立凭据。元宝开放平台的 Connector 授权用于让元宝在对话中调用第三方服务。[豆包用户协议第 2.9、2.11 条](https://www.doubao.com/legal/terms) · [千问用户协议第 7.1.2 条](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [腾讯元宝用户服务协议](https://rule.tencent.com/rule/202403110001) · [元宝 Connector 授权](https://open.yuanbao.tencent.com/docs/mcp-integration)
 
 ```powershell
 crabforge-cli web deepseek --register

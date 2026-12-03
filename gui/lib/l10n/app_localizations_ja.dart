@@ -1324,11 +1324,35 @@ class AppLocalizationsJa extends AppLocalizations {
   String get removeProvider => 'プロバイダーを削除';
 
   @override
-  String get webProviders => 'ウェブプロバイダー';
+  String get webProviders => 'ブラウザープロキシ';
 
   @override
   String get webHelp =>
-      'Chrome と対応する ChromeDriver を使用します。追加したプロバイダーを選択し、専用プロファイルでログインしてください。';
+      'Chrome と対応する ChromeDriver をインストールしてください。サイトを追加してログインを確認し、ゲートウェイからベース URL とキーをコピーします。';
+
+  @override
+  String get webPendingAuthorization =>
+      'Doubao、Qwen、Tencent Yuanbao のウェブ版を連携するには、各提供元の許可が必要です。';
+
+  @override
+  String get doubaoBrand => 'Doubao';
+
+  @override
+  String get qwenBrand => 'Qwen';
+
+  @override
+  String get yuanbaoBrand => 'Tencent Yuanbao';
+
+  @override
+  String openOfficialWebSite(String site) {
+    return '$site のウェブサイトを開く';
+  }
+
+  @override
+  String get webApiBase => 'ブラウザープロキシのベース URL';
+
+  @override
+  String get copyWebApiBase => 'ブラウザープロキシのベース URL をコピー';
 
   @override
   String get importOfflineModel => 'Import GGUF model';

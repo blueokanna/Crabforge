@@ -293,9 +293,9 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3426")]
         listen: SocketAddr,
     },
-    /// Register a browser-backed provider or open its sign-in window.
+    /// Open a provider website or configure a supported browser-backed model.
     Web {
-        #[arg(value_parser=["deepseek","chatglm","perplexity","chatgpt"])]
+        #[arg(value_parser = ["deepseek", "chatglm", "perplexity", "chatgpt", "doubao", "qwen", "yuanbao", "hunyuan"])]
         site: String,
         /// Sign in to the browser profile used by the site's gateway provider.
         #[arg(long)]

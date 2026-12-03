@@ -45,6 +45,10 @@ void main() {
         expect(target, findsOneWidget);
       }
 
+      await waitFor(
+        find.text(lookupAppLocalizations(const Locale('en')).webProviders),
+      );
+
       final perplexity = find.byWidgetPredicate(
         (widget) =>
             widget is SvgPicture &&
@@ -56,6 +60,7 @@ void main() {
         '${home.path}/web-profiles/perplexity-web/crabforge.web-auth',
       );
       auth.parent.createSync(recursive: true);
+      Directory('${auth.parent.path}/Default').createSync();
       auth.writeAsStringSync('connected');
       final webCard = find.byWidgetPredicate(
         (widget) =>
@@ -87,7 +92,14 @@ void main() {
           OutlinedButton,
           strings.importOfflineModel,
         );
-        await waitFor(note);
+        tester.state<ScrollableState>(providerScroll).position.jumpTo(0);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(note, 120, scrollable: providerScroll);
+        await tester.scrollUntilVisible(
+          import,
+          120,
+          scrollable: providerScroll,
+        );
         await tester.pumpAndSettle();
         expect(
           tester.getTopLeft(import).dy - tester.getBottomLeft(note).dy,
@@ -97,7 +109,22 @@ void main() {
           OutlinedButton,
           strings.webSite('Perplexity'),
         );
-        await tester.scrollUntilVisible(relay, 240, scrollable: providerScroll);
+        await tester.scrollUntilVisible(
+          relay,
+          -240,
+          scrollable: providerScroll,
+        );
+        expect(find.text(strings.webPendingAuthorization), findsOneWidget);
+        for (final site in [
+          strings.doubaoBrand,
+          strings.qwenBrand,
+          strings.yuanbaoBrand,
+        ]) {
+          expect(
+            find.widgetWithText(TextButton, strings.openOfficialWebSite(site)),
+            findsOneWidget,
+          );
+        }
         expect(
           find.descendant(of: relay, matching: perplexity),
           findsOneWidget,
@@ -118,7 +145,7 @@ void main() {
           await tester.pumpAndSettle();
           await tester.scrollUntilVisible(
             webCard,
-            -240,
+            240,
             scrollable: providerScroll,
           );
           expect(
@@ -181,7 +208,12 @@ void main() {
       await waitFor(find.text(strings.modelsRead(1)));
       expect(catalogRequests, [('/v1/models', 'Bearer fixture-provider-key')]);
       await tester.tap(find.widgetWithText(FilledButton, strings.save));
-      await waitFor(find.widgetWithText(CollectionTile, 'fixture'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.widgetWithText(CollectionTile, 'fixture'),
+        120,
+        scrollable: providerScroll,
+      );
       final saved = File('${home.path}/settings.json').readAsStringSync();
       expect(saved, isNot(contains('fixture-provider-key')));
       final settings = jsonDecode(saved) as Map<String, dynamic>;
@@ -195,6 +227,24 @@ void main() {
       );
       expect(provider['models'], ['test-model']);
       expect(await native.configuration(), contains('test-model'));
+
+      await tester.tap(
+        find.widgetWithText(NavigationDrawerDestination, strings.gateway),
+      );
+      await tester.pumpAndSettle();
+      final webBase = find.widgetWithText(ListTile, strings.webApiBase);
+      await waitFor(webBase);
+      expect(
+        find.descendant(
+          of: webBase,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is SelectableText && widget.data!.endsWith('/v1/web'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip(strings.copyWebApiBase), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

@@ -1353,11 +1353,35 @@ class AppLocalizationsDe extends AppLocalizations {
   String get removeProvider => 'Anbieter entfernen';
 
   @override
-  String get webProviders => 'Webanbieter';
+  String get webProviders => 'Browser-Proxy';
 
   @override
   String get webHelp =>
-      'Chrome mit passendem ChromeDriver verwenden. Den hinzugefügten Anbieter auswählen, um sich in seinem Browserprofil anzumelden.';
+      'Installiere Chrome und den passenden ChromeDriver. Füge einen Webanbieter hinzu, bestätige die Anmeldung und kopiere die Basis-URL und den Schlüssel im Gateway.';
+
+  @override
+  String get webPendingAuthorization =>
+      'Für die Einbindung der Webversionen von Doubao, Qwen und Tencent Yuanbao ist die Genehmigung der Anbieter erforderlich.';
+
+  @override
+  String get doubaoBrand => 'Doubao';
+
+  @override
+  String get qwenBrand => 'Qwen';
+
+  @override
+  String get yuanbaoBrand => 'Tencent Yuanbao';
+
+  @override
+  String openOfficialWebSite(String site) {
+    return 'Website von $site öffnen';
+  }
+
+  @override
+  String get webApiBase => 'Basis-URL des Browser-Proxys';
+
+  @override
+  String get copyWebApiBase => 'Basis-URL des Browser-Proxys kopieren';
 
   @override
   String get importOfflineModel => 'Import GGUF model';

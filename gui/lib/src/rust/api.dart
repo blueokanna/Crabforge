@@ -10,6 +10,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `cancel_pending_antigravity`, `cancel_pending_chatgpt`, `chatgpt_authorization`, `chatgpt_login_result`, `complete_subscription`, `decode`, `edit_project_plugin_bundles`, `encode`, `read_preference`, `reload_running_model_catalog`, `validate_live_save`, `write_preference`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SubscriptionLogin`, `Tunnel`
 
+Future<void> openWebSite({required String site}) =>
+    RustLib.instance.api.crateApiOpenWebSite(site: site);
+
 Future<void> webLogin({required String site, required bool switchAccount}) =>
     RustLib.instance.api.crateApiWebLogin(
       site: site,
