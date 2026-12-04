@@ -1243,6 +1243,14 @@ class AppLocalizationsPt extends AppLocalizations {
   String get loginHelp => 'Entre no Chrome e depois verifique o login aqui.';
 
   @override
+  String get doubaoLoginHelp =>
+      'Entre no Doubao pelo Chrome e verifique o login aqui. A sessão do Chrome continuará aberta em segundo plano.';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Login no Doubao verificado. A sessão do Chrome está em execução em segundo plano.';
+
+  @override
   String get closeLogin => 'Verificar login';
 
   @override

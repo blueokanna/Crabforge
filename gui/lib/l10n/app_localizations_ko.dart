@@ -1222,6 +1222,14 @@ class AppLocalizationsKo extends AppLocalizations {
   String get loginHelp => 'Chrome에서 로그인한 뒤 여기에서 로그인을 확인하세요.';
 
   @override
+  String get doubaoLoginHelp =>
+      'Chrome에서 Doubao에 로그인한 뒤 여기에서 확인하세요. Chrome 세션은 백그라운드에서 계속 실행됩니다.';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Doubao 로그인을 확인했습니다. Chrome 세션이 백그라운드에서 실행 중입니다.';
+
+  @override
   String get closeLogin => '로그인 확인';
 
   @override

@@ -1250,6 +1250,14 @@ class AppLocalizationsFr extends AppLocalizations {
       'Connectez-vous dans Chrome, puis vérifiez la connexion ici.';
 
   @override
+  String get doubaoLoginHelp =>
+      'Connectez-vous à Doubao dans Chrome, puis vérifiez la connexion ici. La session Chrome restera ouverte en arrière-plan.';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Connexion à Doubao vérifiée. La session Chrome reste ouverte en arrière-plan.';
+
+  @override
   String get closeLogin => 'Vérifier la connexion';
 
   @override

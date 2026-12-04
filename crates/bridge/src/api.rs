@@ -66,7 +66,7 @@ pub async fn finish_web_login(verify: bool) -> Result<Option<String>> {
         !verify || login.is_some(),
         "no web sign-in window is open; cancel and start sign-in again"
     );
-    let warning = if verify {
+    let mut warning = if verify {
         login
             .as_mut()
             .expect("open login")
@@ -76,7 +76,13 @@ pub async fn finish_web_login(verify: bool) -> Result<Option<String>> {
         None
     };
     if let Some(browser) = login.take() {
-        browser.close().await;
+        if verify {
+            if let Err(error) = browser.finish().await {
+                warning = Some(format!("{error:#}"));
+            }
+        } else {
+            browser.close().await;
+        }
         if verify && let Err(error) = reload_running_model_catalog().await {
             return Ok(Some(format!("{error:#}")));
         }

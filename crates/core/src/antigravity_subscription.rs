@@ -130,39 +130,64 @@ impl Client {
             !cfg!(target_os = "android"),
             "Antigravity subscription requires a desktop gateway"
         );
-        let home = std::path::absolute(root.join("antigravity-subscription"))?;
-        let mut directory = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            directory.mode(0o700);
-        }
+        let home = std::path::absolute(crate::config::private_subdirectories(
+            root,
+            &["antigravity-subscription"],
+        )?)?;
         let profile = home.join("profile");
-        let app = profile.join(APP_DIR);
-        directory.recursive(true).create(&app)?;
+        let app = crate::config::private_subdirectories(&home, &["profile", APP_DIR])?;
         prepare_settings(&app)?;
         let workspace = home.join("workspace");
-        let agent = workspace.join(".agents/agents/crabforge");
-        fs::create_dir_all(&agent)?;
+        let agent = crate::config::private_subdirectories(
+            &home,
+            &["workspace", ".agents", "agents", "crabforge"],
+        )?;
         crate::config::replace_contents(&agent.join("agent.md"), AGENT.as_bytes(), None)?;
         let mut command = Command::from(DesktopClient::Antigravity.command()?);
+        command.env_clear();
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         #[cfg(windows)]
         {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            command.env("USERPROFILE", &home);
             crate::upstream::apply_antigravity_proxy(&mut command);
         }
         let mut child = command
             .args(["acp", "--agent", "crabforge", "--sandbox", "--disable-telemetry"])
             .args(["--include-default-customizations=false", "--app-data-dir", APP_DIR])
             .arg("--log-file")
-            .arg(home.join("acp.log"))
+            .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
             .arg("--gemini-dir")
             .arg(&profile)
+            .env("HOME", &home)
             .env("GEMINI_HOME", &profile)
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("GOOGLE_API_KEY")
-            .env_remove("GOOGLE_GEMINI_BASE_URL")
-            .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
             .env("AGY_ADC_AUTH", "false")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")

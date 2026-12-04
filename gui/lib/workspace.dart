@@ -25,6 +25,22 @@ PopupMenuItem<T> workspaceMenuChoice<T>({
   ),
 );
 
+class CrabforgeMark extends StatelessWidget {
+  const CrabforgeMark({super.key, required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    'crabforge-mark.png',
+    package: 'crabforge_assets',
+    width: size,
+    height: size,
+    cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+    excludeFromSemantics: true,
+  );
+}
+
 class WorkspaceBrand extends StatelessWidget {
   const WorkspaceBrand({super.key});
 
@@ -40,20 +56,9 @@ class WorkspaceBrand extends StatelessWidget {
             color: colors.primaryContainer,
             borderRadius: MaterialShape.medium,
           ),
-          child: SizedBox.square(
+          child: const SizedBox.square(
             dimension: 36,
-            child: Center(
-              child: Image.asset(
-                'crabforge-mark.png',
-                package: 'crabforge_assets',
-                width: 29,
-                height: 29,
-                cacheWidth: (29 * MediaQuery.devicePixelRatioOf(context))
-                    .ceil(),
-                color: colors.onPrimaryContainer,
-                excludeFromSemantics: true,
-              ),
-            ),
+            child: Center(child: CrabforgeMark(size: 29)),
           ),
         ),
         const SizedBox(width: 12),

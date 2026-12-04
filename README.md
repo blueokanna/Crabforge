@@ -72,7 +72,7 @@ Subscription plugins can publish a live model directory and optional account or 
 
 *Windows Release build with three test accounts from a native Rust subscription plugin.*
 
-For DeepSeek Web, ChatGLM Web, Perplexity Web, and ChatGPT Web, install Chrome and a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. After sign-in, the provider card offers **Sign out** and **Switch account**. Chrome runs in the background for requests. Perplexity reads its account’s model picker after sign-in verification or a manual catalog refresh. ChatGPT Web uses the model selected in its Chrome profile.
+**Providers → Browser proxy** supports DeepSeek, ChatGLM, Perplexity, ChatGPT, Doubao, Qwen, and Tencent Yuanbao. Install Chrome and a matching ChromeDriver on `PATH` or set `CRABFORGE_CHROMEDRIVER`. After sign-in, the provider card offers **Sign out** and **Switch account**. Doubao reuses the verified tab in the background. Perplexity reads its account’s model picker after sign-in verification or a manual catalog refresh. ChatGPT, Doubao, Qwen, and Yuanbao use the model selected in their Chrome profiles.
 
 Request a browser model by its qualified ID from **Models**. Route groups and API fallback skip browser profiles. Each site accepts one active turn. Detected restrictions, verification pages, and rate limits pause automation for that site across restarts. After reviewing the site in its Crabforge login window, select **Verify sign-in** to resume.
 

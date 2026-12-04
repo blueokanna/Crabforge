@@ -74,7 +74,7 @@ Windows 上的 API 目录和推理优先使用代理环境变量，其次使用�
 
 *Windows Release 构建，使用 Rust 原生订阅插件提供的三个测试账号。*
 
-使用 DeepSeek、ChatGLM、Perplexity 或 ChatGPT 网页版时，安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。登录后，供应商卡片提供「退出登录」和「切换账号」。日常请求在后台 Chrome 中处理。Perplexity 在验证登录或手动刷新目录时读取账号的模型选择器。ChatGPT 网页版使用其 Chrome 配置中选中的模型。
+「供应商 → 网页反代」支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。登录后，供应商卡片提供「退出登录」和「切换账号」。豆包在后台复用已验证的标签页。Perplexity 在验证登录或手动刷新目录时读取账号的模型选择器。ChatGPT、豆包、千问和元宝使用各自网页中选中的模型。
 
 使用网页模型时，请从「模型」复制完整 ID。路由组和 API 回退会跳过网页通道。每个站点一次处理一轮。检测到账号限制、验证页或限流时，该站点的自动请求会暂停，重启后仍然有效。在 Crabforge 的网页登录窗口检查站点状态后，点击「验证登录」可恢复。
 

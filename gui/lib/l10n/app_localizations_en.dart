@@ -1236,6 +1236,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Complete sign-in in Chrome, then verify the account here.';
 
   @override
+  String get doubaoLoginHelp =>
+      'Sign in to Doubao in Chrome, then verify here. The Chrome window will move to the background and keep the session open.';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Doubao sign-in verified. The Chrome session is running in the background.';
+
+  @override
   String get closeLogin => 'Verify sign-in';
 
   @override

@@ -302,6 +302,8 @@
   "webSignOut": "Abmelden",
   "webSwitchAccount": "Konto wechseln",
   "loginHelp": "Melden Sie sich in Chrome an und bestätigen Sie die Anmeldung hier.",
+  "doubaoLoginHelp": "Melden Sie sich in Chrome bei Doubao an und bestätigen Sie die Anmeldung hier. Chrome bleibt anschließend mit dieser Sitzung im Hintergrund geöffnet.",
+  "doubaoLoginVerified": "Doubao-Anmeldung bestätigt. Die Chrome-Sitzung läuft im Hintergrund.",
   "closeLogin": "Anmeldung prüfen",
   "webLoginVerified": "Web-Anmeldung bestätigt",
   "webLoginCatalogWarning": "Anmeldung bestätigt. Modelle konnten nicht geladen werden: {reason}",

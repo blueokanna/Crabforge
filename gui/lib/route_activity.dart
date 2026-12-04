@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'appearance.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'workspace.dart';
 import 'workspace_motion.dart';
 
 part 'route_motion.dart';
@@ -225,16 +226,7 @@ class _RouteActivityState extends State<RouteActivity> {
 
             final hub = _RouteNode(
               color: colors.primary,
-              icon: Image.asset(
-                'crabforge-mark.png',
-                package: 'crabforge_assets',
-                width: 29,
-                height: 29,
-                cacheWidth: (29 * MediaQuery.devicePixelRatioOf(context))
-                    .ceil(),
-                color: colors.onPrimaryContainer,
-                excludeFromSemantics: true,
-              ),
+              icon: const CrabforgeMark(size: 29),
               title: 'Crabforge',
               detail: context.strings.gateway,
               hub: true,

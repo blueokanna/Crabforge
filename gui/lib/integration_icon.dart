@@ -211,6 +211,12 @@ class IntegrationIcon extends StatelessWidget {
     'qwenpaw.svg',
   };
 
+  static const _webArtwork = {
+    'doubao': 'doubao-web.png',
+    'qwen': 'qwen-web.png',
+    'yuanbao': 'yuanbao-web.png',
+  };
+
   static final _modelFamily = RegExp(
     r'^(?:global\.|us\.|eu\.|apac\.|jp\.|au\.)?'
     r'(o[134](?=$|[-_.:\s])|[a-z]+)(?=$|[0-9_.:\s-])',
@@ -256,7 +262,8 @@ class IntegrationIcon extends StatelessWidget {
     if (remote || offline) return null;
     final provider = id.toLowerCase();
     if (provider == 'google-vertex') return 'vertexai-color.svg';
-    return _providerFamilies[provider.split('-').first];
+    final family = provider.split('-').first;
+    return (web ? _webArtwork[family] : null) ?? _providerFamilies[family];
   }
 
   Widget _fallback() {

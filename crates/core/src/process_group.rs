@@ -25,7 +25,7 @@ impl Drop for ProcessGroup {
 
 #[cfg(windows)]
 pub(crate) struct ProcessGroup {
-    _job: std::os::windows::io::OwnedHandle,
+    job: std::os::windows::io::OwnedHandle,
 }
 
 #[cfg(windows)]
@@ -45,7 +45,7 @@ impl ProcessGroup {
         }
         // SAFETY: CreateJobObjectW returned a valid handle owned by this call.
         let group = Self {
-            _job: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) },
+            job: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) },
         };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -73,6 +73,65 @@ impl ProcessGroup {
             }
         }
         Ok((child, group))
+    }
+
+    pub(crate) fn chrome_windows(&self) -> io::Result<Vec<windows_sys::Win32::Foundation::HWND>> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::{HANDLE, HWND, LPARAM},
+            System::{
+                JobObjects::IsProcessInJob,
+                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            },
+            UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId},
+        };
+
+        struct Windows {
+            job: HANDLE,
+            handles: Vec<HWND>,
+        }
+
+        unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+            // SAFETY: EnumWindows calls back synchronously while Windows and its job handle are live.
+            let windows = unsafe { &mut *(data as *mut Windows) };
+            let mut class = [0u16; 32];
+            let count = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+            if count <= 0
+                || !class[..count as usize]
+                    .iter()
+                    .copied()
+                    .eq("Chrome_WidgetWin_1".encode_utf16())
+            {
+                return 1;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, &mut pid) };
+            if pid == 0 {
+                return 1;
+            }
+            let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if process.is_null() {
+                return 1;
+            }
+            let process = unsafe { OwnedHandle::from_raw_handle(process) };
+            let mut member = 0;
+            if unsafe { IsProcessInJob(process.as_raw_handle(), windows.job, &mut member) } != 0
+                && member != 0
+            {
+                windows.handles.push(window);
+            }
+            1
+        }
+
+        let mut windows = Windows {
+            job: self.job.as_raw_handle(),
+            handles: Vec::new(),
+        };
+        // SAFETY: The callback receives the address of windows for the duration of this call.
+        if unsafe { EnumWindows(Some(visit), std::ptr::from_mut(&mut windows) as LPARAM) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(windows.handles)
     }
 }
 

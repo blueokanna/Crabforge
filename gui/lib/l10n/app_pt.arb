@@ -309,6 +309,8 @@
   "webSignOut": "Sair",
   "webSwitchAccount": "Trocar de conta",
   "loginHelp": "Entre no Chrome e depois verifique o login aqui.",
+  "doubaoLoginHelp": "Entre no Doubao pelo Chrome e verifique o login aqui. A sessão do Chrome continuará aberta em segundo plano.",
+  "doubaoLoginVerified": "Login no Doubao verificado. A sessão do Chrome está em execução em segundo plano.",
   "closeLogin": "Verificar login",
   "webLoginVerified": "Login na web verificado",
   "webLoginCatalogWarning": "Login verificado. Não foi possível atualizar os modelos: {reason}",

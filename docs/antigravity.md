@@ -8,11 +8,11 @@ The Zig adapter streams plain text through ACP. It runs `agy` in a dedicated wor
 
 Google determines which regions and accounts can use Antigravity. The account route accepts the gateway process's `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` settings with the bundled adapter. On Windows, it also reads the manual system proxy when a scheme has no explicit proxy. Restart the gateway after changing its environment. A configured proxy controls the connection path. Google still evaluates account and regional eligibility. [Regional availability and third-party access](https://antigravity.google/docs/faq/) · [Terms of Service](https://antigravity.google/terms)
 
-The gateway returns `antigravity_unsupported_location` when Google refuses a location. In an ordered route group, a refusal known before prompt submission can fall through to another configured upstream. A refusal after submission ends the current request. The bundled adapter's gateway pool pauses that account and model for 30 seconds so another request can use a backup without submitting to the same route first. To run independently of Google account availability, configure a supported Gemini API endpoint or a local model and pass its ID or the route group's ID to `crabforge-cli agent antigravity`. [Gateway configuration](../CRABFORGE.md)
+The gateway returns `antigravity_unsupported_location` when Google refuses a location. In an ordered route group, a refusal known before prompt submission can fall through to another configured upstream. A refusal after submission ends the current request. The bundled adapter's gateway pool pauses the affected account across its models for 30 seconds. To run independently of Google account availability, configure a supported Gemini API endpoint or a local model and pass its ID or the route group's ID to `crabforge-cli agent antigravity`. [Gateway configuration](../CRABFORGE.md)
 
 **Read models** uses the ACP selector directly. Account usage and quota-aware routing use `/usage` with an eight-second budget. Missing usage is treated as unknown, while ACP models remain available. Magpie documents accounts for which the two official `agy` modes return different eligibility results. [Magpie quota behavior](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
 
-The Zig adapter supplies `agy` with its dedicated profile and the environment variables needed for desktop access and network routing. Inherited API keys, alternate endpoints and user profile overrides are excluded. Invalid completion requests are rejected before `agy` starts. Malformed ACP frames terminate the operation without exposing their contents in gateway errors.
+Both account adapters supply `agy` with a dedicated profile and an allowlist of desktop and transport environment variables. They discard ACP diagnostic logs. The Zig adapter also discards logs from its usage check. Managed account directories reject symbolic links and Windows junctions. Unix account directories are restricted to their owner. Windows account files inherit the data directory’s access controls. Malformed ACP frames terminate the operation and return a generic gateway error.
 
 ## Use Antigravity CLI with a Crabforge model
 
@@ -38,11 +38,11 @@ Zig 适配器通过 ACP 流式返回普通文本，在专用工作区启用沙�
 
 Antigravity 的地区和账号资格由 Google 判定。随包适配器读取网关进程的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。在 Windows 上，某协议没有显式代理时也会读取系统手动代理。修改环境变量后需重启网关。代理决定连接路径，账号和地区资格仍由 Google 校验。[地区与第三方接入说明](https://antigravity.google/docs/faq/) · [服务条款](https://antigravity.google/terms)
 
-Google 拒绝当前地区时，网关返回 `antigravity_unsupported_location`。在有序路由组中，如果提交前已知会被拒绝，网关可以换用已配置的备用上游。提交后收到拒绝时，本次请求结束，原生插件账号池对该账号和模型冷却 30 秒。期间再次请求，网关可以在送出提示词前切换到备用上游。若希望独立于 Google 账号可用性，可配置受支持的 Gemini API 端点或本地模型，将完整模型 ID 或路由组 ID 传给 `crabforge-cli agent antigravity`。[网关配置](../CRABFORGE.md)
+Google 拒绝当前地区时，网关返回 `antigravity_unsupported_location`。在有序路由组中，如果提交前已知会被拒绝，网关可以换用已配置的备用上游。提交后收到拒绝时，本次请求结束，原生插件账号池会对该账号的所有模型冷却 30 秒。若希望独立于 Google 账号可用性，可配置受支持的 Gemini API 端点或本地模型，将完整模型 ID 或路由组 ID 传给 `crabforge-cli agent antigravity`。[网关配置](../CRABFORGE.md)
 
 「读取模型」直接使用 ACP 的模型选择器。账号用量和额度路由另用 `/usage` 查询，最长等待 8 秒。缺少额度数据时按未知处理，ACP 模型仍可用。Magpie 也记录了官方 `agy` 两种运行模式返回不同资格结果的情况。[Magpie 额度读取行为](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
 
-Zig 适配器为 `agy` 提供独立配置，只传递桌面启动和网络路由需要的环境变量。父进程的 API 密钥、自定义端点和用户配置覆盖项不会进入子进程。格式错误的推理请求会在启动 `agy` 前被拒绝。遇到无效 ACP 帧时，网关会终止当前操作，错误中只返回诊断信息。
+两个账号适配器都为 `agy` 提供独立配置，只传递允许的桌面和网络环境变量，并丢弃 ACP 诊断日志。Zig 适配器也丢弃查额度时的日志。账号目录拒绝符号链接和 Windows 目录联接。Unix 上账号目录仅所有者可访问，Windows 上账号文件继承数据目录的访问控制。遇到无效 ACP 帧时，网关会终止当前操作并返回通用错误。
 
 ### 在 Antigravity CLI 中使用 Crabforge 模型
 

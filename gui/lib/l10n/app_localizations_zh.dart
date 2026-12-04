@@ -1199,6 +1199,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get loginHelp => '在 Chrome 中完成登录，然后回到这里验证账号。';
 
   @override
+  String get doubaoLoginHelp =>
+      '在 Chrome 中登录豆包，然后回到这里验证。验证后，Chrome 窗口会自动转到后台并保持登录会话。';
+
+  @override
+  String get doubaoLoginVerified => '已验证豆包登录。专用 Chrome 会话正在后台运行。';
+
+  @override
   String get closeLogin => '验证登录';
 
   @override

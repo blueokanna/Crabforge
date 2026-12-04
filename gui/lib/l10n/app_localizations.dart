@@ -2283,6 +2283,18 @@ abstract class AppLocalizations {
   /// **'Complete sign-in in Chrome, then verify the account here.'**
   String get loginHelp;
 
+  /// No description provided for @doubaoLoginHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to Doubao in Chrome, then verify here. The Chrome window will move to the background and keep the session open.'**
+  String get doubaoLoginHelp;
+
+  /// No description provided for @doubaoLoginVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Doubao sign-in verified. The Chrome session is running in the background.'**
+  String get doubaoLoginVerified;
+
   /// No description provided for @closeLogin.
   ///
   /// In en, this message translates to:

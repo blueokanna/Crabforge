@@ -1249,6 +1249,14 @@ class AppLocalizationsDe extends AppLocalizations {
       'Melden Sie sich in Chrome an und bestätigen Sie die Anmeldung hier.';
 
   @override
+  String get doubaoLoginHelp =>
+      'Melden Sie sich in Chrome bei Doubao an und bestätigen Sie die Anmeldung hier. Chrome bleibt anschließend mit dieser Sitzung im Hintergrund geöffnet.';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Doubao-Anmeldung bestätigt. Die Chrome-Sitzung läuft im Hintergrund.';
+
+  @override
   String get closeLogin => 'Anmeldung prüfen';
 
   @override

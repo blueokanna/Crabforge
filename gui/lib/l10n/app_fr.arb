@@ -309,6 +309,8 @@
   "webSignOut": "Se déconnecter",
   "webSwitchAccount": "Changer de compte",
   "loginHelp": "Connectez-vous dans Chrome, puis vérifiez la connexion ici.",
+  "doubaoLoginHelp": "Connectez-vous à Doubao dans Chrome, puis vérifiez la connexion ici. La session Chrome restera ouverte en arrière-plan.",
+  "doubaoLoginVerified": "Connexion à Doubao vérifiée. La session Chrome reste ouverte en arrière-plan.",
   "closeLogin": "Vérifier la connexion",
   "webLoginVerified": "Connexion web vérifiée",
   "webLoginCatalogWarning": "Connexion vérifiée. Échec de l’actualisation des modèles : {reason}",

@@ -339,15 +339,19 @@ async fn start(
     deadline: Instant,
 ) -> Result<Exchange> {
     ensure!(deadline > Instant::now(), "subscription plugin timed out");
-    let profile = std::path::absolute(profile(root, plugin, account))?;
-    let mut dirs = fs::DirBuilder::new();
-    dirs.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        dirs.mode(0o700);
+    let profile = std::path::absolute(config::private_subdirectories(
+        root,
+        &["subscription-accounts", plugin, &account.id],
+    )?)?;
+    let bundled_antigravity = plugin == "antigravity-plugin"
+        && Path::new(&manifest.command[0])
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"));
+    if bundled_antigravity {
+        config::private_subdirectories(&profile, &["home", ".gemini", "antigravity-cli"])?;
+        config::private_subdirectories(&profile, &["workspace", ".agents", "agents", "crabforge"])?;
     }
-    dirs.create(&profile)?;
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
@@ -385,12 +389,7 @@ async fn start(
     }
     // Keep the environment allowlist for third-party adapters. The bundled
     // executable also needs the user's transport settings on existing installs.
-    if plugin == "antigravity-plugin"
-        && Path::new(&manifest.command[0])
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"))
-    {
+    if bundled_antigravity {
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -667,10 +666,7 @@ impl Reading {
 
     fn pause(&mut self, model: &str, status: StatusCode, delay: Duration) {
         let until = Instant::now() + delay;
-        if matches!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_REQUEST
-        ) {
+        if status == StatusCode::TOO_MANY_REQUESTS {
             self.model_pauses.insert(model.to_owned(), (until, status));
         } else {
             self.pause = Some((until, status));
@@ -1019,8 +1015,7 @@ impl Pool {
                 let retryable = exchange.retryable;
                 if let Some(error) = exchange.antigravity_rejection().await {
                     if error == AntigravityRejection::UnsupportedLocation {
-                        // A later turn can skip this account and model before
-                        // sending anything. Auth changes invalidate the reading.
+                        // Regional eligibility is account-wide. Auth changes invalidate the reading.
                         cached.pause(model, StatusCode::BAD_REQUEST, COOLDOWN);
                         if retryable {
                             rejection = Some(error);
@@ -1147,6 +1142,11 @@ mod tests {
         assert_eq!(
             cached.pause_for("claude").unwrap().1,
             StatusCode::UNAUTHORIZED
+        );
+        cached.pause("gemini", StatusCode::BAD_REQUEST, COOLDOWN);
+        assert_eq!(
+            cached.pause_for("claude").unwrap().1,
+            StatusCode::BAD_REQUEST
         );
     }
 

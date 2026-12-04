@@ -890,9 +890,13 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (mounted) {
       final strings = context.strings;
       notice(
-        warning == null
-            ? strings.webLoginVerified
-            : strings.webLoginCatalogWarning(warning),
+        warning != null
+            ? site == 'doubao'
+                  ? '${strings.webLoginVerified} $warning'
+                  : strings.webLoginCatalogWarning(warning)
+            : site == 'doubao'
+            ? strings.doubaoLoginVerified
+            : strings.webLoginVerified,
       );
     }
   });
@@ -1317,10 +1321,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             context: context,
             applicationName: 'Crabforge',
             applicationVersion: status['version'] as String?,
-            applicationIcon: const ImageIcon(
-              AssetImage('crabforge-mark.png', package: 'crabforge_assets'),
-              size: 36,
-            ),
+            applicationIcon: const CrabforgeMark(size: 36),
             children: const [
               Text('Google Sans · HarmonyOS Sans SC · Noto Sans KR'),
             ],
@@ -1593,14 +1594,14 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 webConnected[webSite] == true) ...[
               IconButton(
                 tooltip: context.strings.webSignOut,
-                icon: const Icon(Icons.logout),
+                icon: const Icon(CrabforgeSymbols.logout),
                 onPressed: busy || webSignInOpen
                     ? null
                     : () => signOutWeb(webSite),
               ),
               IconButton(
                 tooltip: context.strings.webSwitchAccount,
-                icon: const Icon(Icons.manage_accounts_outlined),
+                icon: const Icon(CrabforgeSymbols.manageAccounts),
                 onPressed: busy || webSignInOpen
                     ? null
                     : () {
@@ -1611,7 +1612,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             ] else if (desktop && webSite != null)
               IconButton(
                 tooltip: context.strings.webLogin,
-                icon: const Icon(Icons.login),
+                icon: const Icon(CrabforgeSymbols.login),
                 onPressed: busy || webSignInOpen ? null : () => login(webSite),
               ),
             if (subscriptionProviders.contains(p['id']))
@@ -1737,11 +1738,14 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final (name, site) in const [
+              for (final (name, site) in [
                 ('DeepSeek', 'deepseek'),
                 ('ChatGLM', 'chatglm'),
                 ('Perplexity', 'perplexity'),
                 ('ChatGPT', 'chatgpt'),
+                (context.strings.doubaoBrand, 'doubao'),
+                (context.strings.qwenBrand, 'qwen'),
+                (context.strings.yuanbaoBrand, 'yuanbao'),
               ])
                 OutlinedButton.icon(
                   onPressed:
@@ -1754,28 +1758,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                       : () => addWeb(site),
                   icon: IntegrationIcon.provider(site, web: true, size: 18),
                   label: Text(context.strings.webSite(name)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            context.strings.webPendingAuthorization,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final (name, site) in [
-                (context.strings.doubaoBrand, 'doubao'),
-                (context.strings.qwenBrand, 'qwen'),
-                (context.strings.yuanbaoBrand, 'yuanbao'),
-              ])
-                TextButton.icon(
-                  onPressed: busy
-                      ? null
-                      : () => act(() => api.openWebSite(site: site)),
-                  icon: const Icon(Icons.open_in_new, size: 16),
-                  label: Text(context.strings.openOfficialWebSite(name)),
                 ),
             ],
           ),
@@ -1793,12 +1775,18 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            context.strings.webSite(site),
+            context.strings.webSite(
+              site == 'doubao' ? context.strings.doubaoBrand : site,
+            ),
             style: Theme.of(context).textTheme.titleMedium,
           ),
           if (webSignInOpen) ...[
             const SizedBox(height: 8),
-            Text(context.strings.loginHelp),
+            Text(
+              site == 'doubao'
+                  ? context.strings.doubaoLoginHelp
+                  : context.strings.loginHelp,
+            ),
           ],
           const SizedBox(height: 12),
           Wrap(

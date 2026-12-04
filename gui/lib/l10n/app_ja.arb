@@ -309,6 +309,8 @@
   "save": "保存",
   "webLogin": "ウェブログイン",
   "loginHelp": "Chrome でログインしてから、ここでログインを確認してください。",
+  "doubaoLoginHelp": "Chrome で Doubao にログインしてから、ここで確認してください。Chrome のセッションはバックグラウンドで維持されます。",
+  "doubaoLoginVerified": "Doubao のログインを確認しました。Chrome のセッションはバックグラウンドで動作しています。",
   "closeLogin": "ログインを確認",
   "webLoginVerified": "ウェブログインを確認しました",
   "webLoginCatalogWarning": "ログインを確認しました。モデル一覧を更新できませんでした：{reason}",

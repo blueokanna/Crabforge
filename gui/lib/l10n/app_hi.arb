@@ -309,6 +309,8 @@
   "save": "सहेजें",
   "webLogin": "वेब साइन-इन",
   "loginHelp": "Chrome में साइन इन करें, फिर यहाँ उसकी पुष्टि करें।",
+  "doubaoLoginHelp": "Chrome में Doubao में साइन इन करें और यहाँ पुष्टि करें। Chrome का सत्र पृष्ठभूमि में खुला रहेगा।",
+  "doubaoLoginVerified": "Doubao में साइन-इन की पुष्टि हुई। Chrome का सत्र पृष्ठभूमि में चल रहा है।",
   "closeLogin": "साइन-इन की पुष्टि करें",
   "webLoginVerified": "वेब साइन-इन की पुष्टि हुई",
   "webLoginCatalogWarning": "साइन-इन की पुष्टि हुई। मॉडल सूची अपडेट नहीं हो सकी: {reason}",

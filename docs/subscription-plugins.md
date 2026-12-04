@@ -18,6 +18,8 @@ Build the Rust adapter with `cargo build --locked --release -p crabforge-doubao`
 
 Each upstream call creates a user-visible Doubao Work conversation, submits a text prompt and reads the SSE stream through its terminal event. The adapter returns the committed text. Crabforge supplies the history and client tool definitions through `text_prompt`. Multi-round tool use can create several visible conversations. [Official application authorization](https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow.md) · [Official event protocol](https://open.doubao.com/document/uAjLw4CM/ukTMukTMukTM/doubao/agent-v1/session-event/event-overview.md)
 
+Doubao’s store-app flow allows eligible personal accounts to authorize an approved application. Session API messages appear in Doubao Work and in the Doubao Work view in Feishu. [Store-app onboarding](https://open.doubao.com/document/store-app-development) · [OpenAPI call flow](https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow)
+
 ## Google Antigravity
 
 1. Install the official `agy` 1.5.18 or later and put it on `PATH`, or set `CRABFORGE_AGY` to the executable. The Windows x64 package bundles `desktop/crabforge-antigravity.exe`. To build the adapter locally, use Zig 0.17.1 and run `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`.
@@ -107,6 +109,8 @@ CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通
 ```
 
 每次上游请求创建一个用户可见的豆包工作会话，携带文本及上下文。适配器读取官方 SSE 的完成事件后返回正文。启用 Harness 工具往返时，同一任务可能产生多个豆包工作会话。[官方事件协议](https://open.doubao.com/document/uAjLw4CM/ukTMukTMukTM/doubao/agent-v1/session-event/event-overview.md)
+
+获批的豆包商店应用可以接受符合条件的个人账号授权。会话接口生成的消息会同步到豆包工作客户端及飞书内的豆包工作。[商店应用接入流程](https://open.doubao.com/document/store-app-development) · [OpenAPI 调用流程](https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow)
 
 ### Google Antigravity
 

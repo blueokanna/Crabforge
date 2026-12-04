@@ -384,6 +384,8 @@
   "webSignOut": "Sign out",
   "webSwitchAccount": "Switch account",
   "loginHelp": "Complete sign-in in Chrome, then verify the account here.",
+  "doubaoLoginHelp": "Sign in to Doubao in Chrome, then verify here. The Chrome window will move to the background and keep the session open.",
+  "doubaoLoginVerified": "Doubao sign-in verified. The Chrome session is running in the background.",
   "closeLogin": "Verify sign-in",
   "webLoginVerified": "Web sign-in verified",
   "webLoginCatalogWarning": "Sign-in verified. Model refresh failed: {reason}",

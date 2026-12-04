@@ -59,6 +59,9 @@ string_enum! {
         ChatGLM => "chatglm",
         Perplexity => "perplexity",
         ChatGPT => "chatgpt",
+        Doubao => "doubao",
+        Qwen => "qwen",
+        Yuanbao => "yuanbao",
     }
 }
 
@@ -129,12 +132,19 @@ impl std::fmt::Display for SignInRequired {
 impl std::error::Error for SignInRequired {}
 
 impl Site {
+    fn uses_same_chrome_tab(self) -> bool {
+        self == Self::Doubao
+    }
+
     pub fn model(self) -> &'static str {
         match self {
             Self::DeepSeek => "deepseek-web",
             Self::ChatGLM => "chatglm-web",
             Self::Perplexity => "perplexity-web",
             Self::ChatGPT => "chatgpt-web",
+            Self::Doubao => "doubao-web",
+            Self::Qwen => "qwen-web",
+            Self::Yuanbao => "yuanbao-web",
         }
     }
     pub fn url(self) -> &'static str {
@@ -143,6 +153,9 @@ impl Site {
             Self::ChatGLM => "https://chatglm.cn/",
             Self::Perplexity => "https://www.perplexity.ai/",
             Self::ChatGPT => "https://chatgpt.com/",
+            Self::Doubao => "https://www.doubao.com/chat/",
+            Self::Qwen => "https://www.qianwen.com/",
+            Self::Yuanbao => "https://yuanbao.tencent.com/",
         }
     }
     fn reply(self) -> &'static str {
@@ -150,12 +163,46 @@ impl Site {
             Self::DeepSeek => ".ds-assistant-message-main-content",
             Self::ChatGLM => ".assistant-message-item .part-bubble > .markdown-body",
             Self::ChatGPT => "main [data-message-author-role=assistant] .markdown",
+            Self::Doubao => concat!(
+                "[data-testid=receive_message][data-message-role=assistant], ",
+                "[data-message-id]:not(.justify-end, [data-testid=receive_message] *):has(.flow-markdown-body):not(:has([data-testid=receive_message]))"
+            ),
+            Self::Qwen => ".chat-answers-card-wrap",
+            Self::Yuanbao => ".agent-chat__list__item--ai",
             Self::Perplexity => concat!(
                 "main [data-workflow-items-first]:not([data-workflow-entry]):has(> [data-workflow-items] [data-renderer=lm]), ",
                 "main [data-workflow-final-text]:has(> [data-workflow-items] [data-renderer=lm])"
             ),
         }
     }
+
+    fn reply_body(self) -> Option<&'static str> {
+        match self {
+            Self::Doubao => Some("[data-testid=message_text_content], .flow-markdown-body"),
+            Self::Qwen => Some(".qk-markdown, .tongyi-markdown"),
+            Self::Yuanbao => Some(concat!(
+                ".hyc-content-md:not(.hyc-component-reasoner__think *, .hyc-component-deepsearch-cot__think *, .hyc-common-markdown-style-cot *), ",
+                ".hyc-content-md-done:not(.hyc-component-reasoner__think *, .hyc-component-deepsearch-cot__think *, .hyc-common-markdown-style-cot *)"
+            )),
+            _ => None,
+        }
+    }
+
+    fn user_message(self) -> Option<&'static str> {
+        match self {
+            Self::Doubao => Some(concat!(
+                ":is([data-testid=send_message], [data-message-role=user]) [data-testid=message_text_content], ",
+                ":is([data-testid=send_message], [data-message-role=user]) [data-testid=message_content]:not(:has([data-testid=message_text_content])), ",
+                "[data-message-id].justify-end .whitespace-pre-wrap.wrap-anywhere:not([data-testid=message_text_content] *)"
+            )),
+            Self::Qwen => Some(
+                "[data-chat$='-question'] .question-text-card, .chat-round .question-text-card",
+            ),
+            Self::Yuanbao => Some(".agent-chat__bubble--human .hyc-content-text"),
+            _ => None,
+        }
+    }
+
     // Text that has stopped growing can still be waiting for another token.
     fn finished(self) -> &'static str {
         match self {
@@ -174,6 +221,18 @@ impl Site {
             Self::ChatGPT => {
                 "body:not(:has([data-testid=stop-button])) [data-testid^=conversation-turn-]:has([data-testid=copy-turn-action-button]) [data-message-author-role=assistant] .markdown"
             }
+            Self::Doubao => concat!(
+                ":is([data-testid=receive_message], [data-message-id]):has(.message-action-button-expand, ",
+                "[data-testid=message_action_copy], button[aria-label='复制']:not(.flow-markdown-body *))"
+            ),
+            Self::Qwen => concat!(
+                ".chat-answers-card-wrap:has(.qk-markdown-complete, ",
+                "button[aria-label='复制']:not(.qk-markdown *, .tongyi-markdown *), ",
+                "button[aria-label='复制回答']:not(.qk-markdown *, .tongyi-markdown *))"
+            ),
+            Self::Yuanbao => {
+                ".agent-chat__list__item--ai:has(.agent-chat__toolbar, .agent-chat__toolbar_new)"
+            }
         }
     }
 
@@ -183,12 +242,27 @@ impl Site {
             Self::ChatGLM => "textarea.el-textarea__inner",
             Self::Perplexity => "main [role=textbox][contenteditable=true][data-lexical-editor]",
             Self::ChatGPT => "#prompt-textarea[contenteditable=true], textarea#prompt-textarea",
+            Self::Doubao => "[data-testid=chat_input_input] .tiptap[contenteditable=true]",
+            Self::Qwen => {
+                "[data-chat-input-body] [role=textbox][contenteditable=true][data-slate-editor=true]"
+            }
+            Self::Yuanbao => "#search-bar .ql-editor[contenteditable=true]",
         }
     }
 
     fn submit_button(self) -> Option<&'static str> {
         match self {
             Self::ChatGPT => Some("button[data-testid=send-button]"),
+            Self::Doubao => {
+                Some("[data-testid=chat_input] button[data-testid=chat_input_send_button]")
+            }
+            Self::Qwen => Some(concat!(
+                "[data-chat-input-bottom-bar] button[data-session-switch-target=send-query]",
+                ":is([aria-label='发送消息'], [aria-label='Send message'])"
+            )),
+            Self::Yuanbao => Some(
+                "[data-new-input-control=send] #yuanbao-send-btn[aria-label='发送']:not([class*='disabled'])",
+            ),
             _ => None,
         }
     }
@@ -199,11 +273,9 @@ impl Site {
             "chatglm" => Ok(Self::ChatGLM),
             "perplexity" => Ok(Self::Perplexity),
             "chatgpt" => Ok(Self::ChatGPT),
-            "doubao" | "qwen" | "yuanbao" | "hunyuan" => {
-                bail!(
-                    "consumer web routing for {name} requires provider authorization; `web {name}` opens the official site"
-                )
-            }
+            "doubao" => Ok(Self::Doubao),
+            "qwen" => Ok(Self::Qwen),
+            "yuanbao" | "hunyuan" => Ok(Self::Yuanbao),
             _ => bail!("unknown web chat site"),
         }
     }
@@ -211,6 +283,13 @@ impl Site {
 
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 const MAX_REPLY: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserMode {
+    SignIn,
+    BackgroundWindow,
+    Headless,
+}
 
 #[cfg(test)]
 mod tests {
@@ -359,7 +438,7 @@ mod tests {
                 .contains("redirected outside its chat site")
         );
         assert!(
-            Browser::start(root.path(), site, true)
+            Browser::start(root.path(), site, BrowserMode::Headless)
                 .await
                 .err()
                 .context("profile lock was not held")?
@@ -370,9 +449,16 @@ mod tests {
         assert!(!browser.window_open().await?);
         login.ensure_window(root.path()).await?;
         assert!(login.browser().window_open().await?);
-        assert!(Browser::start(root.path(), site, true).await.is_err());
+        assert!(
+            Browser::start(root.path(), site, BrowserMode::Headless)
+                .await
+                .is_err()
+        );
         login.close().await;
-        Browser::start(root.path(), site, true).await?.close().await;
+        Browser::start(root.path(), site, BrowserMode::Headless)
+            .await?
+            .close()
+            .await;
         page.abort();
         Ok(())
     }
@@ -707,10 +793,10 @@ async fn wire(client: &Client, method: Method, url: &str, body: Option<Value>) -
 
 impl Browser {
     pub async fn open(root: &Path, site: Site) -> Result<Self> {
-        Self::start(root, site, false).await
+        Self::start(root, site, BrowserMode::SignIn).await
     }
 
-    async fn start(root: &Path, site: Site, headless: bool) -> Result<Self> {
+    async fn start(root: &Path, site: Site, mode: BrowserMode) -> Result<Self> {
         ensure!(
             !cfg!(target_os = "android"),
             "browser profiles require a desktop gateway"
@@ -728,10 +814,15 @@ impl Browser {
                 .context("the profile is in use by another browser session"),
             std::fs::TryLockError::Error(error) => error.into(),
         })?;
-        Self::start_locked(&profile, site, headless, lock).await
+        Self::start_locked(&profile, site, mode, lock).await
     }
 
-    async fn start_locked(profile: &Path, site: Site, headless: bool, lock: File) -> Result<Self> {
+    async fn start_locked(
+        profile: &Path,
+        site: Site,
+        mode: BrowserMode,
+        lock: File,
+    ) -> Result<Self> {
         validate_profile(profile)?;
         let proxy = std::env::var_os("CRABFORGE_WEB_PROXY")
             .filter(|value| !value.is_empty())
@@ -794,8 +885,11 @@ impl Browser {
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
         ];
-        if headless {
+        if mode == BrowserMode::Headless {
             flags.push("--headless".into());
+        }
+        if cfg!(windows) && mode == BrowserMode::BackgroundWindow {
+            flags.push("--start-minimized".into());
         }
         if let Some(proxy) = proxy {
             flags.push(format!("--proxy-server={proxy}"));
@@ -812,7 +906,54 @@ impl Browser {
             session: format!("{url}/{id}"),
             site,
         };
+        if mode == BrowserMode::BackgroundWindow {
+            browser.window_visibility(false).await?;
+        }
         Ok(browser)
+    }
+
+    async fn window_visibility(&self, show: bool) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, ShowWindowAsync,
+            };
+            let group = &self.driver.as_ref().context("Chrome session is closed")?.1;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let matches = {
+                    let windows = group.chrome_windows()?;
+                    let mut matches = !windows.is_empty();
+                    for window in windows {
+                        // SAFETY: The job and top-level window were located in this process group.
+                        if (unsafe { IsWindowVisible(window) } != 0) != show {
+                            matches = false;
+                            let command = if show { SW_SHOWNORMAL } else { SW_HIDE };
+                            unsafe { ShowWindowAsync(window, command) };
+                        }
+                    }
+                    matches
+                };
+                if matches {
+                    return Ok(());
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "could not change the dedicated Chrome window's visibility"
+                );
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let path = if show {
+                "/window/maximize"
+            } else {
+                "/window/minimize"
+            };
+            self.command(Method::POST, path, Some(json!({}))).await?;
+            Ok(())
+        }
     }
 
     async fn command(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -855,7 +996,7 @@ impl Browser {
         ))
         .await?;
         let profile = browser_profile(root, self.site);
-        Self::start_locked(&profile, self.site, false, lock).await
+        Self::start_locked(&profile, self.site, BrowserMode::SignIn, lock).await
     }
 
     async fn clear_account(&self, url: &str) -> Result<()> {
@@ -896,6 +1037,22 @@ impl Browser {
             Err(error) if error.is::<WindowClosed>() => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    async fn current_tab(&self) -> Result<String> {
+        let handle = self.command(Method::GET, "/window", None).await?;
+        Ok(handle
+            .as_str()
+            .context("missing Chrome tab handle")?
+            .to_owned())
+    }
+
+    async fn current_chat_page(&self, expected: &Url) -> Result<ChatPage> {
+        let state = self
+            .inspect_page(expected, None, Value::Null, "return input ? page : null;")
+            .await?;
+        nextjson::from_value(state)
+            .map_err(|_| anyhow::anyhow!("the verified chat page is unavailable"))
     }
 
     pub async fn sync_login(&self, root: &Path) -> Result<()> {
@@ -1000,7 +1157,9 @@ impl Browser {
     ) -> Result<(Url, Submission)> {
         self.navigate(url).await?;
         let expected = Url::parse(url)?;
-        let draft = self.prepare_turn(&expected, prompt, model, None).await?;
+        let draft = self
+            .prepare_turn(&expected, prompt, model, ConversationStart::New)
+            .await?;
         let previous = self.submit_turn(draft).await?;
         Ok((expected, previous))
     }
@@ -1010,7 +1169,7 @@ impl Browser {
         expected: &Url,
         prompt: &str,
         model: Option<&str>,
-        resume: Option<&ChatPage>,
+        start: ConversationStart<'_>,
     ) -> Result<PreparedTurn> {
         let mut input = self.composer(expected).await?;
         if let Some(model) = model {
@@ -1028,11 +1187,11 @@ impl Browser {
         )
         .await?;
         const INSERT: &str = r#"
-            const [composer, text, resume] = args;
-            if (resume && !onPage(resume)) return {error: 'conversation-changed'};
+            const [composer, text, expectedPage, continued] = args;
+            if (expectedPage && !onPage(expectedPage)) return {error: 'conversation-changed'};
             if (input !== composer || document.activeElement !== composer) return null;
             const previous = document.querySelectorAll(replies).length;
-            if ((!resume && previous) || generating()) return null;
+            if ((!continued && previous) || generating()) return null;
             if (input.isContentEditable) {
                 const selection = getSelection();
                 selection.selectAllChildren(input);
@@ -1040,29 +1199,38 @@ impl Browser {
                 input.select();
             }
             return document.execCommand('insertText', false, text)
-                ? {previous, started: performance.now(), page, continued: !!resume} : null;
+                ? {previous, started: performance.now(), page, continued} : null;
         "#;
+        let (expected_page, continued) = match start {
+            ConversationStart::New => (None, false),
+            ConversationStart::Verified(page) => (Some(page), false),
+            ConversationStart::Continue(page) => (Some(page), true),
+        };
         let inserted = self
             .inspect_page(
                 expected,
                 None,
-                json!([{(ELEMENT): &input}, prompt, resume]),
+                json!([{(ELEMENT): &input}, prompt, expected_page, continued]),
                 INSERT,
             )
             .await?;
-        let submission: Submission = nextjson::from_value(inserted).map_err(|_| {
+        let mut submission: Submission = nextjson::from_value(inserted).map_err(|_| {
             anyhow::anyhow!("could not enter the prompt in the expected web conversation")
         })?;
+        if !continued && self.site.user_message().is_some() {
+            submission.initial_prompt = Some(prompt.to_owned());
+        }
         const SEND_TARGET: &str = r#"
             const [composer, buttonSelector, expectedPage, previous] = args;
             if (!onPage(expectedPage)) return {error: 'conversation-changed'};
             if (input !== composer || generating() || document.querySelectorAll(replies).length !== previous) return null;
             if (!buttonSelector) return {button: null};
-            const scope = input.closest('form') ?? input.closest('main') ?? document;
+            const scope = site === 'chatgpt' ? input.closest('form') ?? input.closest('main') ?? document : document;
             const buttons = [...scope.querySelectorAll(buttonSelector)].filter(button =>
                 visible(button) && !button.disabled &&
                 !button.closest('[inert], [aria-disabled=true]'));
-            return buttons.length > 1 ? null : {button: buttons[0] ?? null};
+            if (site === 'chatgpt' && !buttons.length) return {button: null};
+            return buttons.length === 1 ? {button: buttons[0]} : null;
         "#;
         let state = self.inspect_page(
             expected,
@@ -1107,35 +1275,69 @@ impl Browser {
         // Read the text and completion signal in the same document snapshot. A
         // separate WebDriver element request can race a streaming DOM update.
         const SNAPSHOT: &str = r#"
-            const [finished, fragmented, marker, previous, documentId, expectedPath] = args;
-            if (page.document !== documentId || (expectedPath !== null && page.path !== expectedPath)) {
+            const [finished, fragmented, bodySelector, marker, previous, documentId, expectedPath, firstPage, firstMessage] = args;
+            if (expectedPath !== null && page.path !== expectedPath) {
                 return {error: 'conversation-changed'};
+            }
+            if (page.document !== documentId) {
+                if (!firstMessage || previous !== 0 || page.path === firstPage ||
+                    !/^\/chat(?:\/[\w-]+)?\/?$/.test(location.pathname)) {
+                    return {error: 'conversation-changed'};
+                }
+                const [selector, prompt] = firstMessage;
+                const messages = [...document.querySelectorAll(selector)].filter(visible);
+                const normalize = text => text.replace(/\s+/g, ' ').trim();
+                if (messages.length !== 1 || normalize(messages[0].innerText) !== normalize(prompt)) {
+                    return {waitingForPrompt: true, page};
+                }
             }
             const answers = Array.from(document.querySelectorAll(replies));
             const answer = answers.length > previous ? answers.at(-1) : undefined;
-            const code = marker && answer && [...answer.querySelectorAll('pre code, pre')]
+            const bodies = answer && bodySelector ? [...answer.querySelectorAll(bodySelector)]
+                .filter(body => visible(body) && !body.parentElement.closest(bodySelector)) : null;
+            const code = marker && answer && (bodies ?? [answer]).flatMap(body => [...body.querySelectorAll('pre code, pre')])
                 .map(element => element.textContent.trim())
                 .find(text => text.startsWith(marker + '\n'));
-            const text = code || (fragmented && answer
+            const text = code || (bodies ? bodies.map(body => body.innerText.trim()).filter(Boolean).join('\n\n')
+                : fragmented && answer
                 ? Array.from(answer.querySelectorAll(':scope > [data-workflow-items] [data-renderer=lm]'), element => element.innerText.trim())
                     .filter(Boolean).join('\n\n')
                 : answer?.innerText ?? '');
             return {
                 text,
-                finished: !!answer?.matches(finished),
+                finished: !!answer?.matches(finished) && (!bodySelector || !generating()),
                 page,
             };
         "#;
         async_stream::try_stream! {
             let deadline = Instant::now() + Duration::from_secs(180);
             let mut text = ReplyText::default();
+            let mut document = submission.page.document;
             let mut path = submission.continued.then(|| submission.page.path.clone());
+            let mut handoff = self.site.user_message().zip(submission.initial_prompt.as_deref());
+            let mut redirected_page: Option<ChatPage> = None;
             loop {
                 let snapshot = timeout_at(deadline, self.inspect_page(
                     &expected, Some(submission.started),
-                    json!([self.site.finished(), self.site == Site::Perplexity, marker, submission.previous, submission.page.document, path]),
+                    json!([self.site.finished(), self.site == Site::Perplexity, self.site.reply_body(), marker, submission.previous, document, path, submission.page.path, handoff]),
                     SNAPSHOT,
                 )).await.context("no completed web chat reply within 180 seconds")??;
+                let page = snapshot.get("page").cloned().context("missing web conversation page")?;
+                let page: ChatPage = nextjson::from_value(page).map_err(|_| anyhow::anyhow!("invalid web conversation page"))?;
+                if redirected_page.as_ref().is_some_and(|expected| *expected != page) {
+                    Err(anyhow::anyhow!("the web conversation changed while Chrome was processing the turn"))?;
+                }
+                if page.document != document {
+                    if snapshot.get("waitingForPrompt").and_then(Value::as_bool) == Some(true) {
+                        redirected_page = Some(page);
+                        sleep(Duration::from_millis(400)).await;
+                        continue;
+                    }
+                    document = page.document;
+                    path = Some(page.path.clone());
+                    handoff = None;
+                    redirected_page = None;
+                }
                 let reply = snapshot.get("text").and_then(Value::as_str).map(str::trim)
                     .context("the web provider did not return a reply snapshot")?;
                 let finished = snapshot.get("finished").and_then(Value::as_bool) == Some(true);
@@ -1144,13 +1346,10 @@ impl Browser {
                 }
                 if !reply.is_empty() {
                     if path.is_none() {
-                        let current = snapshot.pointer("/page/path").and_then(Value::as_str)
-                            .context("missing web conversation path")?;
-                        path = Some(current.to_owned());
+                        path = Some(page.path.clone());
+                        handoff = None;
                     }
                     if finished {
-                        let page = snapshot.get("page").cloned().context("missing completed web conversation")?;
-                        let page = nextjson::from_value(page).map_err(|_| anyhow::anyhow!("invalid completed web conversation"))?;
                         on_finished(page)?;
                     }
                 }
@@ -1192,10 +1391,16 @@ impl Browser {
     }
 }
 
-#[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
+#[derive(Clone, Debug, PartialEq, NsonDeserialize, NsonSerialize)]
 struct ChatPage {
     document: f64,
     path: String,
+}
+
+enum ConversationStart<'a> {
+    New,
+    Verified(&'a ChatPage),
+    Continue(&'a ChatPage),
 }
 
 struct PreparedTurn {
@@ -1204,12 +1409,22 @@ struct PreparedTurn {
     body: Value,
 }
 
-#[derive(Debug, NsonDeserialize)]
+#[derive(NsonDeserialize)]
 struct Submission {
     previous: u64,
     started: f64,
     page: ChatPage,
     continued: bool,
+    initial_prompt: Option<String>,
+}
+
+impl std::fmt::Debug for Submission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Submission")
+            .field("previous", &self.previous)
+            .field("continued", &self.continued)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Default)]

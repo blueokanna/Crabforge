@@ -25,8 +25,8 @@
   },
   {
     "file": "MaterialSymbolsRounded.ttf",
-    "size": 230716,
-    "sha256": "4ba70b82592a96ece9c549c5bc112858df5ca7f95fd8c492cfe7e8e65d5b0ba3",
+    "size": 242144,
+    "sha256": "d75b0cfe64eb5de040d2d72984e9ab167221ce363095eb53f5ed6cab771b7478",
     "variable": true,
     "license": "MaterialSymbols-LICENSE.txt",
     "modification": "Subset with Flutter's font-subset tool using the code points in gui/lib/material_symbols.dart.",

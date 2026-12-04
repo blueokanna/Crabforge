@@ -5,7 +5,9 @@ import 'package:crabforge/collection_view.dart';
 import 'package:crabforge/editors.dart' show protocolLabels;
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
+import 'package:crabforge/material_symbols.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
+import 'package:crabforge/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,8 +47,22 @@ void main() {
         expect(target, findsOneWidget);
       }
 
+      AssetImage artwork(Finder parent) {
+        final image = tester.widget<Image>(
+          find.descendant(of: parent, matching: find.byType(Image)),
+        );
+        expect(image.color, isNull);
+        final provider = image.image;
+        return (provider is ResizeImage ? provider.imageProvider : provider)
+            as AssetImage;
+      }
+
       await waitFor(
         find.text(lookupAppLocalizations(const Locale('en')).webProviders),
+      );
+      expect(
+        artwork(find.byType(WorkspaceBrand)).keyName,
+        'packages/crabforge_assets/crabforge-mark.png',
       );
 
       final perplexity = find.byWidgetPredicate(
@@ -80,6 +96,13 @@ void main() {
         await waitFor(action(strings.webSignOut));
         expect(action(strings.webSwitchAccount), findsOneWidget);
         expect(action(strings.webLogin), findsNothing);
+        expect(
+          find.descendant(
+            of: action(strings.webSignOut),
+            matching: find.byIcon(CrabforgeSymbols.logout),
+          ),
+          findsOneWidget,
+        );
       }
 
       for (final (width, code) in [(1200.0, 'en'), (420.0, 'zh')]) {
@@ -114,15 +137,19 @@ void main() {
           -240,
           scrollable: providerScroll,
         );
-        expect(find.text(strings.webPendingAuthorization), findsOneWidget);
-        for (final site in [
-          strings.doubaoBrand,
-          strings.qwenBrand,
-          strings.yuanbaoBrand,
+        for (final (site, id) in [
+          (strings.doubaoBrand, 'doubao'),
+          (strings.qwenBrand, 'qwen'),
+          (strings.yuanbaoBrand, 'yuanbao'),
         ]) {
+          final provider = find.widgetWithText(
+            OutlinedButton,
+            strings.webSite(site),
+          );
+          expect(provider, findsOneWidget);
           expect(
-            find.widgetWithText(TextButton, strings.openOfficialWebSite(site)),
-            findsOneWidget,
+            artwork(provider).keyName,
+            'packages/crabforge_assets/brands/$id-web.png',
           );
         }
         expect(
@@ -133,12 +160,7 @@ void main() {
           OutlinedButton,
           strings.webSite('ChatGLM'),
         );
-        final image = tester.widget<Image>(
-          find.descendant(of: chatglm, matching: find.byType(Image)),
-        );
-        final source = image.image;
-        final asset = source is ResizeImage ? source.imageProvider : source;
-        expect((asset as AssetImage).assetName, 'brands/chatglm.png');
+        expect(artwork(chatglm).assetName, 'brands/chatglm.png');
 
         if (code == 'zh') {
           await tester.tap(relay);

@@ -39,6 +39,8 @@ Use browser routing only when the provider permits it for the account and intend
 
 Open **Web sign-in** on the provider card, complete sign-in in its Chrome window, and select **Verify sign-in** in Crabforge. Older browser profiles without a successful verification need this step once. Starting sign-in or switching accounts revokes the previous verification. Crabforge reads the saved status locally when you open the provider list.
 
+For Doubao, desktop sign-in keeps the verified Chrome tab open in the background for requests from clients and the local Harness. Windows hides the dedicated Chrome window and other desktops minimize it. Open Web sign-in or Switch account when you need to use the browser again. Closing the browser session may require another sign-in. A new client conversation starts from the chat entry page with the history supplied by that client.
+
 Account restrictions, verification pages and rate limits pause automated access across restarts. Resolve the issue in the provider window, then verify sign-in after the site restores access. After a detected `429`, verification waits for at least a 60-second local cooldown. The pause stays in place until verification succeeds. The site may require a longer wait. An active turn or sign-in can also return `429` with a busy message.
 
 Perplexity sign-in and model discovery have separate outcomes. If sign-in succeeds and the model menu cannot be read, use **Read models** on the provider card to retry discovery with the saved session. Before pressing Send, Crabforge records that the turn is in flight. It clears the record after a confirmed reply. If a cancellation, restart or connection failure leaves the outcome unknown, the profile reports `submission_unconfirmed` and new requests return `409`. Review the previous turn in the provider window and verify sign-in before using the profile again.
@@ -53,7 +55,7 @@ For an agent session, copy the exact model ID from **Models**, then choose the c
 
 On desktop, **Providers → Browser proxy** lists the supported sites. After verifying sign-in, copy the browser proxy base URL and key from **Gateway**. Use `GET /v1/web/models` for qualified IDs and persisted sign-in status. The default browser base URL is `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
 
-Use **Browser proxy** or `crabforge-cli web doubao`, `web qwen` and `web yuanbao` to open the official websites for manual use. Consumer web routing for these products requires provider authorization. Their developer interfaces use separate credentials. The Yuanbao Open Platform’s Connector authorization allows Yuanbao to call an external service from a Yuanbao conversation. [Doubao terms, §§2.9 and 2.11](https://www.doubao.com/legal/terms) · [Qwen terms, §7.1.2](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [Tencent Yuanbao terms](https://rule.tencent.com/rule/202403110001) · [Yuanbao Connector authorization](https://open.yuanbao.tencent.com/docs/mcp-integration)
+For Doubao, Qwen and Tencent Yuanbao, add the corresponding website in **Browser proxy** or use `web <site> --register` followed by `web <site> --login` with `doubao`, `qwen` or `yuanbao`. The default qualified IDs are `doubao-web/doubao-web`, `qwen-web/qwen-web` and `yuanbao-web/yuanbao-web`. These adapters use the text chat and model selected by the website. Provider availability and automation permissions depend on the account and the provider’s rules. [Doubao terms](https://www.doubao.com/legal/terms) · [Qwen terms, §7.1.2](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [Tencent Yuanbao terms](https://rule.tencent.com/rule/202403110001)
 
 | Product | Account access and Crabforge setup |
 | --- | --- |
@@ -169,7 +171,7 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 豆包系列可使用「Volcengine Ark / Pay as you go」。已开通新加坡 ModelArk 的账号可使用「BytePlus ModelArk / Singapore」，从控制台选择账号有权调用的模型或推理接入点。千问可选择「Qwen (China)」或「Qwen / Responses (China)」。其他已开放地区可填写与百炼密钥地域匹配的官方业务空间端点。通用网关请求使用按量 API 密钥，套餐密钥按厂商允许的工具和场景使用。消费端账号和 API 凭据分别管理。当地没有对应服务时，可选择已获授权的备用上游或本地 GGUF。[ModelArk 服务地域](https://docs.byteplus.com/en/docs/modelark/region-availability) · [百炼 Responses](https://help.aliyun.com/zh/model-studio/compatibility-with-openai-responses-api) · [Harness 路由与权限](harness.md)
 
-已经获得豆包工作应用权限的用户可以使用官方 OpenAPI 适配器。混元直连接入使用「Tencent Hunyuan API」，填写腾讯混元控制台签发的 API 密钥及模型 ID。千问消费端协议第 7.1.2 条要求第三方自动化取得书面许可，千问和元宝的消费网页反代仍待授权接入。[豆包工作适配器](subscription-plugins.md#豆包工作-openapi) · [腾讯混元兼容接口](https://cloud.tencent.com/document/product/1729/111007) · [千问用户协议](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html)
+已经获得豆包工作应用权限的用户可以使用官方 OpenAPI 适配器。混元直连接入使用「Tencent Hunyuan API」，填写腾讯混元控制台签发的 API 密钥及模型 ID。[豆包工作适配器](subscription-plugins.md#豆包工作-openapi) · [腾讯混元兼容接口](https://cloud.tencent.com/document/product/1729/111007)
 
 ### 验证网页登录
 
@@ -179,7 +181,9 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 安装 Chrome 和匹配主版本的 ChromeDriver，并将驱动放在 `PATH` 或用 `CRABFORGE_CHROMEDRIVER` 指定其路径。在桌面端的「供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
 
-「网页反代」面板或 `crabforge-cli web doubao`、`web qwen`、`web yuanbao` 可打开官方网站供手动使用。三家的消费网页反代待平台授权，开发者 API 使用各自的独立凭据。元宝开放平台的 Connector 授权用于让元宝在对话中调用第三方服务。[豆包用户协议第 2.9、2.11 条](https://www.doubao.com/legal/terms) · [千问用户协议第 7.1.2 条](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [腾讯元宝用户服务协议](https://rule.tencent.com/rule/202403110001) · [元宝 Connector 授权](https://open.yuanbao.tencent.com/docs/mcp-integration)
+豆包验证成功后，桌面端会保留登录标签页，并在后台处理客户端和本地 Harness 请求。Windows 会隐藏专用 Chrome 窗口，其他桌面系统会将它最小化。需要操作网页时，可使用「网页登录」或「切换账号」。关闭浏览器会话后可能需要重新登录。新的客户端会话从聊天入口开始，并使用客户端提供的历史重建上下文。
+
+豆包、千问、腾讯元宝可在「网页反代」添加。终端可用 `web <site> --register` 和 `web <site> --login`，站点名分别为 `doubao`、`qwen` 和 `yuanbao`。默认完整模型 ID 为 `doubao-web/doubao-web`、`qwen-web/qwen-web` 和 `yuanbao-web/yuanbao-web`。适配器读取网站文字对话，使用网站当前选中的模型。实际可用性和自动化权限取决于账号与平台规则。[豆包用户协议](https://www.doubao.com/legal/terms) · [千问用户协议第 7.1.2 条](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [腾讯元宝用户服务协议](https://rule.tencent.com/rule/202403110001)
 
 ```powershell
 crabforge-cli web deepseek --register

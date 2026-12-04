@@ -1215,6 +1215,39 @@ pub(crate) fn private_file(
     }
 }
 
+pub(crate) fn private_subdirectories(root: &Path, components: &[&str]) -> Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let mut path = root.to_owned();
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    for &component in components {
+        path.push(component);
+        match directory.create(&path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        ensure!(
+            metadata.is_dir() && !crate::skills::tree::is_link(&metadata),
+            "the account profile must use unlinked directories"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+    }
+    Ok(path)
+}
+
 pub(crate) const GATEWAY_KEY_PREFIX: &str = "sk-forge-";
 
 #[derive(Clone)]
@@ -1261,13 +1294,7 @@ pub fn token(dir: &Path) -> Result<String> {
 }
 
 pub fn open_web(site: &str) -> Result<()> {
-    let url = match site {
-        "doubao" => "https://www.doubao.com/",
-        "qwen" => "https://www.qianwen.com/",
-        "yuanbao" | "hunyuan" => "https://yuanbao.tencent.com/",
-        _ => crate::webchat::Site::from_name(site)?.url(),
-    };
-    open::that(url)?;
+    open::that(crate::webchat::Site::from_name(site)?.url())?;
     Ok(())
 }
 

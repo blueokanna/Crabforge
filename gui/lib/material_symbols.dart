@@ -272,6 +272,23 @@ abstract final class CrabforgeSymbols {
     fontFamily: _family,
     fontPackage: _package,
   );
+  static const login = IconData(
+    0xea77,
+    fontFamily: _family,
+    fontPackage: _package,
+    matchTextDirection: true,
+  );
+  static const logout = IconData(
+    0xe9ba,
+    fontFamily: _family,
+    fontPackage: _package,
+    matchTextDirection: true,
+  );
+  static const manageAccounts = IconData(
+    0xf02e,
+    fontFamily: _family,
+    fontPackage: _package,
+  );
   static const memory = IconData(
     0xe322,
     fontFamily: _family,

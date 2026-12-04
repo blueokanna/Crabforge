@@ -6,6 +6,7 @@ const eql = std.mem.eql;
 
 pub const frame_limit = 4 * 1024 * 1024;
 const app_dir = "antigravity-cli";
+const log_sink = if (@import("builtin").os.tag == .windows) "NUL" else "/dev/null";
 const settings =
     \\{"auth":{"type":"oauth-personal"},"toolPermission":"strict",
     \\"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","write_url(*)",
@@ -187,7 +188,7 @@ pub const Runtime = struct {
     }
 
     pub fn open(self: Runtime) !Client {
-        var child = self.spawn(&.{ self.executable, "acp", "--gemini-dir", self.profile, "--app-data-dir", app_dir, "--agent", "crabforge", "--sandbox", "--disable-telemetry", "--include-default-customizations=false" }, .pipe) catch return error.AgyUnavailable;
+        var child = self.spawn(&.{ self.executable, "acp", "--gemini-dir", self.profile, "--app-data-dir", app_dir, "--agent", "crabforge", "--sandbox", "--disable-telemetry", "--include-default-customizations=false", "--log-file", log_sink }, .pipe) catch return error.AgyUnavailable;
         errdefer child.kill(self.io);
         const buffer = try self.allocator.alloc(u8, frame_limit);
         return .{
@@ -212,7 +213,7 @@ pub const Runtime = struct {
     }
 
     fn readUsage(self: Runtime) !Value {
-        var child = try self.spawn(&.{ self.executable, "--gemini_dir", self.profile, "--agent", "crabforge", "--sandbox", "-p", "/usage", "--output-format", "json", "--print-timeout", "7s" }, .ignore);
+        var child = try self.spawn(&.{ self.executable, "--gemini_dir", self.profile, "--agent", "crabforge", "--sandbox", "--log-file", log_sink, "-p", "/usage", "--output-format", "json", "--print-timeout", "7s" }, .ignore);
         defer child.kill(self.io);
         var buffer: [8192]u8 = undefined;
         var reader = child.stdout.?.readerStreaming(self.io, &buffer);

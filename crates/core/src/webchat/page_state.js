@@ -12,7 +12,11 @@ if (location.origin !== origin) {
 
 const visible = element => element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === 'visible';
-const chatContent = '.ds-message, .assistant-message-item, [data-message-author-role], [data-workflow-entry], [data-workflow-items-first], [data-workflow-final-text]';
+const chatContent = {
+    doubao: '[data-message-id], [data-message-role], [data-testid=send_message], [data-testid=receive_message]',
+    qwen: '.chat-round, [data-chat$="-answer"], [data-chat$="-question"]',
+    yuanbao: '.agent-chat__list__item--ai, .agent-chat__bubble--human',
+}[site] ?? '.ds-message, .assistant-message-item, [data-message-author-role], [data-workflow-entry], [data-workflow-items-first], [data-workflow-final-text]';
 const inputs = [...document.querySelectorAll(selector)].filter(element =>
     visible(element) && !element.disabled && !element.readOnly &&
     !element.closest('[inert], [aria-disabled=true]') && !element.closest(chatContent));
@@ -22,6 +26,9 @@ const onPage = expected => page.document === expected.document && page.path === 
 const generating = () => [...document.querySelectorAll({
     chatgpt: '[data-testid=stop-button]',
     chatglm: '.send-button--stop',
+    doubao: '[data-testid=chat_input] :is([data-testid=chat_input_local_break_button], button[aria-label="停止生成"], button[class*="break-btn-"])',
+    qwen: '[data-chat-input-bottom-bar] button:is([aria-label="停止生成"], [aria-label="停止回答"], [aria-label="Stop generating"])',
+    yuanbao: '[data-input-bottom-toolbar] :is([data-new-input-control=stop], [aria-label="停止生成"], [aria-label="停止回答"])',
 }[site] ?? ':not(*)')].some(visible);
 
 function pageState() {
@@ -64,7 +71,8 @@ function pageState() {
     if (/^\/(?:auth\/)?(sign[_-]?in|login)(?:\/|$)/i.test(location.pathname) ||
         (site === 'chatgpt' && [...document.querySelectorAll('[data-testid=login-button], a[href^="/auth/login"]')].some(visible)) ||
         [...document.querySelectorAll(signIn)].some(button => visible(button) && !button.closest(chatContent) &&
-            /^(登录|立即登录|登入|登入帳戶|sign in|log in)$/i.test((button.innerText ?? button.textContent ?? '').trim()))) {
+            [button.getAttribute('aria-label'), button.innerText ?? button.textContent].some(text =>
+                /^(登录|立即登录|登录账号|登入|登入帳戶|sign in|log in)$/i.test(text?.trim() ?? '')))) {
         return {error: 'sign-in'};
     }
     return {};

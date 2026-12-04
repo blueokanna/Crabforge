@@ -1,5 +1,6 @@
 use super::{
-    Browser, ChatPage, SignInRequired, Site, Submission, WebPrompt, browser_profile,
+    Browser, BrowserMode, ChatPage, ConversationStart, SignInRequired, Site, Submission, WebPrompt,
+    browser_profile,
     protection::{self, Busy, Pause},
 };
 use anyhow::{Context, Result, ensure};
@@ -41,7 +42,7 @@ fn verified(root: &Path, site: Site) -> Result<bool> {
 
 #[derive(Default)]
 pub struct Browsers {
-    profiles: [Arc<Mutex<Profile>>; 4],
+    profiles: [Arc<Mutex<Profile>>; 7],
     #[cfg(test)]
     fixture_url: Option<String>,
 }
@@ -50,7 +51,13 @@ pub struct Browsers {
 struct Profile {
     browser: Option<Browser>,
     tabs: VecDeque<Tab>,
+    retained_tab: Option<RetainedTab>,
     pause: Option<Pause>,
+}
+
+struct RetainedTab {
+    handle: String,
+    verified_page: Option<ChatPage>,
 }
 
 struct Tab {
@@ -128,6 +135,9 @@ impl Browsers {
             Site::ChatGLM => 1,
             Site::Perplexity => 2,
             Site::ChatGPT => 3,
+            Site::Doubao => 4,
+            Site::Qwen => 5,
+            Site::Yuanbao => 6,
         }]
     }
 
@@ -159,6 +169,17 @@ impl Browsers {
             "the web provider is processing a request; wait for the current turn to finish",
         )?;
         let mut lease = BrowserLease::new(profile);
+        if !switch && site.uses_same_chrome_tab() {
+            let active_tab = lease.profile().retained_tab.take().map(|tab| tab.handle);
+            if let Some(handle) = active_tab
+                && lease.browser().switch_tab(&handle).await.is_ok()
+                && lease.browser().window_visibility(true).await.is_ok()
+            {
+                lease.profile().tabs.clear();
+                record_login(root, site, false)?;
+                return Ok(Login { lease, site });
+            }
+        }
         lease.profile().close().await;
         let browser = Browser::open(root, site).await?;
         lease.profile().browser = Some(browser);
@@ -307,17 +328,22 @@ impl Browsers {
             lease
                 .select_tab(continuation.as_ref().map(|(index, _, _)| *index), session)
                 .await?;
-            if continuation.is_none() {
+            let verified_page = lease
+                .profile()
+                .retained_tab
+                .as_mut()
+                .and_then(|tab| tab.verified_page.take());
+            let start = if let Some((_, _, page)) = &continuation {
+                ConversationStart::Continue(page)
+            } else if let Some(page) = &verified_page {
+                ConversationStart::Verified(page)
+            } else {
                 lease.browser().navigate(expected.as_str()).await?;
-            }
+                ConversationStart::New
+            };
             let draft = lease
                 .browser()
-                .prepare_turn(
-                    &expected,
-                    &text,
-                    selection,
-                    continuation.as_ref().map(|(_, _, page)| page),
-                )
+                .prepare_turn(&expected, &text, selection, start)
                 .await?;
             protection::mark_submission(root, site)?;
             lease.browser().submit_turn(draft).await
@@ -356,6 +382,7 @@ impl Profile {
 
     async fn close(&mut self) {
         self.tabs.clear();
+        self.retained_tab = None;
         if let Some(browser) = self.browser.take() {
             browser.close().await;
         }
@@ -367,28 +394,45 @@ impl Profile {
 
     async fn ensure_browser(&mut self, root: &Path, site: Site) -> Result<()> {
         if let Some(browser) = &self.browser {
-            match browser.command(Method::GET, "/window/handles", None).await {
-                Ok(handles) => {
-                    let handles = handles.as_array().context("invalid browser window list")?;
-                    self.tabs.retain(|tab| {
-                        handles
-                            .iter()
-                            .any(|handle| handle.as_str() == Some(&tab.handle))
-                    });
-                }
-                Err(_) => {
-                    self.browser.take().expect("running browser").close().await;
-                    self.tabs.clear();
+            if let Ok(handles) = browser.command(Method::GET, "/window/handles", None).await {
+                let handles = handles.as_array().context("invalid browser window list")?;
+                let available =
+                    |tab: &str| handles.iter().any(|handle| handle.as_str() == Some(tab));
+                if !handles.is_empty()
+                    && self
+                        .retained_tab
+                        .as_ref()
+                        .is_none_or(|tab| available(&tab.handle))
+                {
+                    self.tabs.retain(|tab| available(&tab.handle));
+                    return Ok(());
                 }
             }
+            self.close().await;
         }
-        if self.browser.is_none() {
-            self.browser = Some(Browser::start(root, site, true).await?);
+        let mode = if site.uses_same_chrome_tab() {
+            BrowserMode::BackgroundWindow
+        } else {
+            BrowserMode::Headless
+        };
+        let browser = Browser::start(root, site, mode).await?;
+        if site.uses_same_chrome_tab() {
+            self.retained_tab = Some(RetainedTab {
+                handle: browser.current_tab().await?,
+                verified_page: None,
+            });
         }
+        self.browser = Some(browser);
         Ok(())
     }
 
     async fn new_tab(&mut self) -> Result<String> {
+        if let Some(tab) = &self.retained_tab {
+            // A new client session rebuilds its conversation from its own input.
+            // Keeping this tab also preserves page-scoped browser session state.
+            self.tabs.clear();
+            return Ok(tab.handle.clone());
+        }
         if self.tabs.len() >= MAX_TABS {
             let browser = self.browser();
             let handle = &self.tabs.front().expect("nonempty tabs").handle;
@@ -411,6 +455,14 @@ impl Profile {
     }
 
     async fn close_tab(&mut self, handle: &str) {
+        if self
+            .retained_tab
+            .as_ref()
+            .is_some_and(|tab| tab.handle == handle)
+        {
+            self.tabs.retain(|tab| tab.handle != handle);
+            return;
+        }
         let browser = self.browser();
         let closed = async {
             browser.switch_tab(handle).await?;
@@ -475,6 +527,9 @@ impl BrowserLease {
             handle: handle.clone(),
             continuation: None,
         });
+        if self.profile().retained_tab.is_some() && self.browser().current_tab().await? == handle {
+            return Ok(());
+        }
         self.browser().switch_tab(&handle).await
     }
 
@@ -537,8 +592,32 @@ impl Login {
 
     async fn verify_at(&mut self, root: &Path, url: &str) -> Result<Option<String>> {
         self.ensure_window(root).await?;
-        let warning = self.lease.browser().confirm_login(root, url).await?;
-        self.lease.profile().pause = None;
+        let browser = self.lease.browser();
+        let warning = browser.confirm_login(root, url).await?;
+        let retained_tab = if self.site.uses_same_chrome_tab() {
+            let inspected = async {
+                Ok::<_, anyhow::Error>(RetainedTab {
+                    handle: browser.current_tab().await?,
+                    verified_page: Some(browser.current_chat_page(&Url::parse(url)?).await?),
+                })
+            }
+            .await;
+            match inspected {
+                Ok(tab) => Some(tab),
+                Err(error) => {
+                    record_login(root, self.site, false)?;
+                    if let Some(&pause) = error.downcast_ref::<Pause>() {
+                        protection::record(root, self.site, pause)?;
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let profile = self.lease.profile();
+        profile.pause = None;
+        profile.retained_tab = retained_tab;
         Ok(warning.map(|error| format!("{error:#}")))
     }
 
@@ -560,6 +639,17 @@ impl Login {
 
     pub async fn close(self) {
         self.lease.close().await;
+    }
+
+    pub async fn finish(mut self) -> Result<()> {
+        if self.lease.profile().retained_tab.is_some() {
+            let hidden = self.lease.browser().window_visibility(false).await;
+            drop(self.lease.profile.take());
+            hidden
+        } else {
+            self.close().await;
+            Ok(())
+        }
     }
 }
 
@@ -735,6 +825,146 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|text| text.contains("messages HTTP test"))
         );
+        gateway.stop().await;
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn chinese_browser_providers_submit_and_stream_through_the_gateway() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("settings.json"),
+            r#"{"listen":"127.0.0.1:0"}"#,
+        )?;
+        let sites = [Site::Doubao, Site::Qwen, Site::Yuanbao];
+        for site in sites {
+            super::super::register_provider(root.path(), site)?;
+            prepare_verified(root.path(), site)?;
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let website = format!("http://{}/", listener.local_addr()?);
+        let page = |_| async {
+            (
+                [("content-type", "text/html; charset=utf-8")],
+                r#"<!doctype html>
+                <div id="doubao" data-testid="chat_input">
+                  <div data-testid="chat_input_input"><div class="tiptap" contenteditable="true"></div></div>
+                  <button data-testid="chat_input_send_button">发送</button>
+                </div>
+                <div id="qwen">
+                  <div data-chat-input-body><div role="textbox" data-slate-editor="true" contenteditable="true"></div></div>
+                  <div data-chat-input-bottom-bar><button data-session-switch-target="send-query" aria-label="发送消息">发送</button></div>
+                </div>
+                <div id="yuanbao">
+                  <div id="search-bar"><div class="ql-editor" contenteditable="true"></div></div>
+                  <div data-input-bottom-toolbar><div data-new-input-control="send"><div id="yuanbao-send-btn" aria-label="发送">发送</div></div></div>
+                </div>
+                <main></main>
+                <script>
+                const layouts = {
+                    doubao: ['<section data-message-id="a"><div class="flow-markdown-body"></div></section>', '.flow-markdown-body', '<div class="message-action-button-expand">复制</div>'],
+                    qwen: ['<section class="chat-answers-card-wrap"><div class="qk-markdown"></div></section>', '.qk-markdown', '<button aria-label="复制回答">Copy</button>'],
+                    yuanbao: ['<section class="agent-chat__list__item--ai"><div class="hyc-component-reasoner__think"><div class="hyc-content-md">Private reasoning</div></div><div class="hyc-content-md output"></div></section>', '.output', '<div class="agent-chat__toolbar_new">复制</div>'],
+                };
+                function reply(site, sent) {
+                    const [markup, selector, footer] = layouts[site];
+                    const main = document.querySelector('main');
+                    main.insertAdjacentHTML('beforeend', markup);
+                    const answer = main.lastElementChild;
+                    answer.classList.add('fixture-answer');
+                    const text = answer.querySelector(selector);
+                    text.textContent = site + ' reply ' + main.querySelectorAll('.fixture-answer').length;
+                    setTimeout(() => {
+                        text.textContent += ': ' + sent;
+                        answer.insertAdjacentHTML('beforeend', footer);
+                    }, 1000);
+                }
+                for (const site of Object.keys(layouts)) {
+                    const controls = document.getElementById(site);
+                    const input = controls.querySelector('[contenteditable]');
+                    const send = controls.querySelector('button, #yuanbao-send-btn');
+                    send.onclick = () => {
+                        const sent = input.innerText;
+                        input.innerText = '';
+                        if (site === 'doubao' && location.pathname === '/') {
+                            sessionStorage.setItem('new-prompt', sent);
+                            location.assign('/chat/fixture');
+                            return;
+                        }
+                        reply(site, sent);
+                    };
+                }
+                if (location.pathname === '/chat/fixture') {
+                    const sent = sessionStorage.getItem('new-prompt');
+                    setTimeout(() => {
+                        const main = document.querySelector('main');
+                        main.insertAdjacentHTML('beforeend', '<div data-message-id="u" class="justify-end"><div class="whitespace-pre-wrap wrap-anywhere"></div></div>');
+                        main.querySelector('.wrap-anywhere').textContent = sent;
+                        reply('doubao', sent);
+                    }, 600);
+                }
+                </script>"#,
+            )
+        };
+        let app = Router::new()
+            .route("/", get(page))
+            .route("/chat/fixture", get(page));
+        let server = tokio::spawn(serve(listener, app));
+        let gateway = crate::service::Service::start_with_browsers(
+            root.path(),
+            Arc::new(Browsers::with_fixture(website)),
+        )
+        .await?;
+        let address = format!("http://{}/v1/web", gateway.addr);
+        let key = crate::config::token(root.path())?;
+        let client = crabforge_test_support::Client::default();
+        for site in sites {
+            let id = site.model();
+            let model = format!("{id}/{id}");
+            let name = id.trim_end_matches("-web");
+            let response = client.post(format!("{address}/chat/completions"))
+                .bearer_auth(&key)
+                .header("X-Crabforge-Session", "browser-chinese-fixture")
+                .body(json!({"model":model,"messages":[{"role":"user","content":"question"}],"stream":true}).to_string())
+                .send().await?.error_for_status()?.bytes().await?;
+            let response = std::str::from_utf8(&response)?;
+            assert!(
+                response.contains(&format!("{name} reply 1")),
+                "{site:?}: {response}"
+            );
+            assert!(response.contains(": question"), "{site:?}: {response}");
+            assert!(response.contains("data: [DONE]") && !response.contains("Private reasoning"));
+            protection::check_submission(root.path(), site)?;
+            let response = client
+                .post(format!("{address}/responses"))
+                .bearer_auth(&key)
+                .header("X-Crabforge-Session", "browser-chinese-fixture")
+                .body(
+                    json!({"model":model,"input":[
+                        {"role":"user","content":"question"},
+                        {"role":"assistant","content":format!("{name} reply 1: question")},
+                        {"role":"user","content":"follow-up"}
+                    ]})
+                    .to_string(),
+                )
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            let answer: Value = nextjson::from_slice(&response).map_err(anyhow::Error::msg)?;
+            let output = answer
+                .pointer("/output/0/content/0/text")
+                .and_then(Value::as_str);
+            assert!(
+                output.is_some_and(|text| text.starts_with(&format!("{name} reply 2"))
+                    && text.contains("follow-up")),
+                "{site:?}: {answer}"
+            );
+        }
         gateway.stop().await;
         server.abort();
         Ok(())
@@ -942,6 +1172,132 @@ mod tests {
                 .is::<SignInRequired>()
         );
         login.close().await;
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed Chrome and a matching ChromeDriver"]
+    async fn doubao_gateway_keeps_the_tab_with_the_verified_session() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let app = Router::new().route("/", get(|_| async {
+            ([("content-type", "text/html; charset=utf-8")], r#"<!doctype html>
+            <button id="login">登录</button>
+            <div data-testid="chat_input" hidden>
+              <div data-testid="chat_input_input"><div class="tiptap" contenteditable="true"></div></div>
+              <button data-testid="chat_input_send_button">发送</button>
+            </div>
+            <main></main>
+            <script>
+            const login = document.querySelector('#login');
+            const chat = document.querySelector('[data-testid=chat_input]');
+            function ready() {
+                login.hidden = true;
+                chat.hidden = false;
+            }
+            if (sessionStorage.getItem('authorized')) ready();
+            login.onclick = () => { sessionStorage.setItem('authorized', 'yes'); ready(); };
+            chat.querySelector('button').onclick = () => {
+                const main = document.querySelector('main');
+                main.insertAdjacentHTML('beforeend', '<div data-testid="receive_message" data-message-role="assistant"><div data-testid="message_text_content"></div><div data-testid="message_action_bar"><button data-testid="message_action_copy">Copy</button></div></div>');
+                main.lastElementChild.firstElementChild.textContent = chat.querySelector('.tiptap').innerText;
+            };
+            </script>"#)
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("settings.json"),
+            r#"{"listen":"127.0.0.1:0"}"#,
+        )?;
+        let site = Site::Doubao;
+        super::super::register_provider(root.path(), site)?;
+        let browsers = Arc::new(Browsers::with_fixture(url.clone()));
+        let mut login = browsers.open_login_at(root.path(), site, &url).await?;
+        let original = login.browser().current_tab().await?;
+        let button = login.browser().elements("#login").await?.remove(0);
+        login
+            .browser()
+            .command(
+                Method::POST,
+                &format!("/element/{button}/click"),
+                Some(json!({})),
+            )
+            .await?;
+        login.verify_at(root.path(), &url).await?;
+        let verified_page = login
+            .browser()
+            .current_chat_page(&Url::parse(&url)?)
+            .await?;
+        login.finish().await?;
+        #[cfg(windows)]
+        {
+            let profile = browsers.profile(site).lock().await;
+            let windows = profile
+                .browser()
+                .driver
+                .as_ref()
+                .unwrap()
+                .1
+                .chrome_windows()?;
+            assert!(!windows.is_empty());
+            assert!(windows.into_iter().all(|window| unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) == 0
+            }));
+        }
+
+        let gateway =
+            crate::service::Service::start_with_browsers(root.path(), browsers.clone()).await?;
+        let key = crate::config::token(root.path())?;
+        let client = crabforge_test_support::Client::default();
+        let endpoint = format!("http://{}/v1/web/chat/completions", gateway.addr);
+        for text in ["first session", "separate session"] {
+            let result = client.post(&endpoint).bearer_auth(&key)
+                .body(json!({"model":"doubao-web/doubao-web","messages":[{"role":"user","content":text}]}).to_string())
+                .send().await?.error_for_status()?.bytes().await?;
+            let result: Value = nextjson::from_slice(&result).map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                result
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str),
+                Some(text)
+            );
+            let profile = browsers.profile(site).lock().await;
+            assert_eq!(profile.browser().current_tab().await?, original);
+            if text == "first session" {
+                assert_eq!(
+                    profile
+                        .browser()
+                        .current_chat_page(&Url::parse(&url)?)
+                        .await?,
+                    verified_page
+                );
+            }
+            assert!(profile.tabs.is_empty());
+            #[cfg(windows)]
+            assert!(
+                profile
+                    .browser()
+                    .driver
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .chrome_windows()?
+                    .into_iter()
+                    .all(|window| unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) == 0
+                    })
+            );
+        }
+        let mut reopened = browsers.open_login_at(root.path(), site, &url).await?;
+        assert_eq!(reopened.browser().current_tab().await?, original);
+        reopened.verify_at(root.path(), &url).await?;
+        reopened.finish().await?;
+        browsers.sign_out_at(root.path(), site, &url).await?;
+        assert!(!browsers.login_state(root.path(), site).await?);
+        assert!(browsers.profile(site).lock().await.browser.is_none());
+        gateway.stop().await;
         server.abort();
         Ok(())
     }

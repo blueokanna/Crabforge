@@ -1239,6 +1239,14 @@ class AppLocalizationsHi extends AppLocalizations {
   String get loginHelp => 'Chrome में साइन इन करें, फिर यहाँ उसकी पुष्टि करें।';
 
   @override
+  String get doubaoLoginHelp =>
+      'Chrome में Doubao में साइन इन करें और यहाँ पुष्टि करें। Chrome का सत्र पृष्ठभूमि में खुला रहेगा।';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Doubao में साइन-इन की पुष्टि हुई। Chrome का सत्र पृष्ठभूमि में चल रहा है।';
+
+  @override
   String get closeLogin => 'साइन-इन की पुष्टि करें';
 
   @override

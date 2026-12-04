@@ -309,6 +309,8 @@
   "save": "저장",
   "webLogin": "웹 로그인",
   "loginHelp": "Chrome에서 로그인한 뒤 여기에서 로그인을 확인하세요.",
+  "doubaoLoginHelp": "Chrome에서 Doubao에 로그인한 뒤 여기에서 확인하세요. Chrome 세션은 백그라운드에서 계속 실행됩니다.",
+  "doubaoLoginVerified": "Doubao 로그인을 확인했습니다. Chrome 세션이 백그라운드에서 실행 중입니다.",
   "closeLogin": "로그인 확인",
   "webLoginVerified": "웹 로그인이 확인되었습니다",
   "webLoginCatalogWarning": "로그인이 확인되었습니다. 모델 목록을 갱신하지 못했습니다: {reason}",

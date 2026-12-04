@@ -1222,6 +1222,14 @@ class AppLocalizationsJa extends AppLocalizations {
   String get loginHelp => 'Chrome でログインしてから、ここでログインを確認してください。';
 
   @override
+  String get doubaoLoginHelp =>
+      'Chrome で Doubao にログインしてから、ここで確認してください。Chrome のセッションはバックグラウンドで維持されます。';
+
+  @override
+  String get doubaoLoginVerified =>
+      'Doubao のログインを確認しました。Chrome のセッションはバックグラウンドで動作しています。';
+
+  @override
   String get closeLogin => 'ログインを確認';
 
   @override
