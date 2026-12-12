@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
+    use crabforge_core::gateway::keys::manage;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     const BINARY: &[u8] = b"\0\xff\r\nlocal/m";
@@ -64,16 +65,39 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
     let key = config::token(dir.path())?;
+    let media = manage(
+        dir.path(),
+        "add",
+        "",
+        "audio",
+        vec!["local/m".into()],
+        vec![],
+    )?;
+    manage(
+        dir.path(),
+        "aliases",
+        media["id"].as_str().unwrap(),
+        r#"{"Audio":"local/m"}"#,
+        vec![],
+        vec![],
+    )?;
     for path in ["images/edits", "audio/transcriptions", "audio/translations"] {
         let url = format!("http://{}/v1/{path}", service.addr);
-        let auth = format!("Bearer {key}");
+        let (auth, id) = if path == "audio/transcriptions" {
+            (
+                format!("Bearer {}", media["key"].as_str().unwrap()),
+                "AUDIO",
+            )
+        } else {
+            (format!("Bearer {key}"), "local/m")
+        };
         tokio::task::spawn_blocking(move || -> Result<()> {
             use courierust::{
                 courierust_body::Body,
                 courierust_client::multipart::Part,
                 courierust_http::{header::HeaderValue, request::Request},
             };
-            let mut form = Multipart::new()?.text("model", "local/m");
+            let mut form = Multipart::new()?.text("model", id);
             let name = if path == "images/edits" {
                 "image[]"
             } else {
@@ -118,6 +142,8 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
     let app = Router::new()
         .route(
             "/busy/v1/videos",
@@ -143,17 +169,25 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         )
         .route(
             "/video/v1/videos/vendor-42/content",
-            get(|Incoming { uri, headers, .. }| async move {
-                assert_eq!(uri.query(), Some("variant=video"));
-                assert_eq!(headers["range"], "bytes=1-3");
-                (
-                    StatusCode::PARTIAL_CONTENT,
-                    [
-                        ("content-type", "video/mp4"),
-                        ("content-range", "bytes 1-3/4"),
-                    ],
-                    vec![0, 255, 3],
-                )
+            get(move |Incoming { uri, headers, .. }| {
+                let gate = gate.clone();
+                async move {
+                    use crabforge_test_support::server::{Body, Bytes};
+                    assert_eq!(uri.query(), Some("variant=video"));
+                    assert_eq!(headers["range"], "bytes=1-3");
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            ("content-type", "video/mp4"),
+                            ("content-range", "bytes 1-3/4"),
+                        ],
+                        Body::from_stream(async_stream::stream! {
+                            yield Ok::<_,std::convert::Infallible>(Bytes::from_static(&[0,255]));
+                            gate.notified().await;
+                            yield Ok(Bytes::from_static(&[3]));
+                        }),
+                    )
+                }
             }),
         );
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
@@ -162,7 +196,7 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         "listen":"127.0.0.1:0",
         "providers":[
             {"id":"busy","models":["video-model"],"model_protocols":{"video-model":{"native_endpoints":["/v1/videos"]}},"endpoints":{"chat":format!("http://{addr}/busy/v1")}},
-            {"id":"video","models":["video-model"],"model_protocols":{"video-model":{"native_endpoints":["/v1/videos"]}},"endpoints":{"responses":format!("http://{addr}/video/v1")}}
+            {"id":"video","max_concurrency":1,"queue_wait":1,"models":["video-model"],"model_protocols":{"video-model":{"native_endpoints":["/v1/videos"]}},"endpoints":{"responses":format!("http://{addr}/video/v1")}}
         ],
         "groups":{"films":["busy/video-model","video/video-model"]}
     });
@@ -212,7 +246,7 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     assert_eq!(status["id"], json!(id));
     assert_eq!(status["status"], json!("completed"));
     assert_eq!(status["progress"], json!(100));
-    let content = client
+    let mut content = client
         .get(format!("{job_url}/content?variant=video"))
         .header("range", "bytes=1-3")
         .bearer_auth(&key)
@@ -220,7 +254,13 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         .await?;
     assert_eq!(content.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(content.headers()["content-range"], "bytes 1-3/4");
-    assert_eq!(content.bytes().await?.as_ref(), &[0, 255, 3]);
+    assert_eq!(content.chunk().await?.unwrap().as_ref(), &[0, 255]);
+    let delayed = client.get(&job_url).bearer_auth(&key).send().await?;
+    assert_eq!(delayed.status(), 429);
+    assert!(delayed.text().await?.contains("queue_timeout"));
+    release.notify_one();
+    assert_eq!(content.chunk().await?.unwrap().as_ref(), &[3]);
+    assert!(content.chunk().await?.is_none());
     use crabforge_core::gateway::keys::manage;
     let issue = |label: &str| {
         manage(
@@ -768,6 +808,23 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
             );
         }
     }
+    // One successful synthesis leaves no room for the signed asset fetch.
+    let mut settings = config::load(dir.path())?;
+    settings.providers[0].max_rpm = 1;
+    settings.providers[0].queue_wait = 1;
+    config::save(
+        dir.path(),
+        &config::snapshot(dir.path())?,
+        &settings.to_json()?,
+    )?;
+    service.reload_model_catalog()?;
+    let limited = send(&model, "", "alloy", "audio").await?;
+    assert_eq!(limited.status(), 429);
+    assert!(limited.text().await?.contains("rpm_limit"));
+    assert_eq!(
+        calls.try_recv()?,
+        "/api/v1/services/audio/tts/SpeechSynthesizer"
+    );
     assert!(calls.try_recv().is_err());
     service.stop().await;
     server.abort();

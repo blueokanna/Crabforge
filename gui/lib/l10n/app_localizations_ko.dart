@@ -1238,10 +1238,37 @@ class AppLocalizationsKo extends AppLocalizations {
   String get routeFirstToken => '첫 토큰';
 
   @override
+  String get routeQueued => '대기 시간';
+
+  @override
+  String get routeTierAsked => '요청한 서비스 등급';
+
+  @override
+  String get routeTierSent => '전송한 서비스 등급';
+
+  @override
+  String get routeTierServed => '보고된 서비스 등급';
+
+  @override
+  String get routeUpstreamStop => '공급자 중단 사유';
+
+  @override
   String get routeCheap => '설정 가격이 낮은 순';
 
   @override
-  String get routeFree => '무료 우선, 이후 최저가 순';
+  String get keyRoutingFollow => '그룹 전략 사용';
+
+  @override
+  String get quotaDrain => '계정별 할당량을 순서대로 소진';
+
+  @override
+  String get routeFree => '무료 모델 우선, 이후 목록 순서';
+
+  @override
+  String get routeExpiring => '만료가 임박한 무료 할당량 우선, 이후 초기화 순';
+
+  @override
+  String get routeFreeCheap => '만료가 임박한 무료 할당량 우선, 이후 최저가 순';
 
   @override
   String get routeSmall => '요청이 들어가는 가장 작은 컨텍스트';
@@ -1440,7 +1467,55 @@ class AppLocalizationsKo extends AppLocalizations {
   String get keyFollow => '게이트웨이 설정 사용';
 
   @override
+  String get keyServiceTier => 'OpenAI 서비스 등급';
+
+  @override
+  String get keyTierFollow => '요청한 등급 사용';
+
+  @override
+  String get keyTierStandard => '표준';
+
+  @override
+  String get keyAliases => '모델 별칭';
+
+  @override
+  String get keyAliasesHelp =>
+      '이 키에 사용할 모델이나 그룹의 이름을 지정합니다. 권한과 예산은 원래 대상에 계속 적용됩니다.';
+
+  @override
+  String get keyAliasAdd => '별칭을 지정할 모델 또는 그룹 선택';
+
+  @override
+  String get keyAliasName => '클라이언트에 표시되는 이름';
+
+  @override
+  String get keyAliasInvalid => '허용된 대상과 공백이나 패턴이 없는 120바이트 이하의 고유한 이름을 선택하세요.';
+
+  @override
   String get keyConcurrency => '동시 요청 수';
+
+  @override
+  String get providerLimits => '요청 한도';
+
+  @override
+  String get providerLimitsHelp =>
+      '각 계정 또는 API 키의 한도는 모든 모델에 공통으로 적용됩니다. 비워 두면 플러그인에서 제공하는 기본값이 적용됩니다. 0을 입력하면 한도가 해제됩니다.';
+
+  @override
+  String get providerRpm => '분당 요청 수';
+
+  @override
+  String get providerActiveAccounts => '동시 사용 계정 수';
+
+  @override
+  String get providerQueueSize => '대기 요청 수';
+
+  @override
+  String get providerQueueWait => '최대 대기 시간(초)';
+
+  @override
+  String get providerOverridesHelp =>
+      '계정 또는 키별 동시 요청 수를 설정합니다. 비워 두면 공급자 한도를 따르고 0을 입력하면 한도가 해제됩니다.';
 
   @override
   String get keyConcurrencyHelp =>

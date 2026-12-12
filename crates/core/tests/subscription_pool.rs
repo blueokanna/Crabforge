@@ -4,6 +4,7 @@ use nextjson::{Value, json};
 use std::{
     env, fs,
     io::{Read, Write},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -62,7 +63,9 @@ fn adapter() -> Result<()> {
             fs::remove_file(slot)?;
             let (remaining, hours) = match id.as_str() {
                 "early" => (20, 2),
-                "full" => (90, 10),
+                // Keep this below the 90% pace tie band even when profile
+                // inspections finish on opposite sides of a second boundary.
+                "full" => (90, 12),
                 "fast" => (70, 4),
                 _ => (0, 1),
             };
@@ -70,7 +73,7 @@ fn adapter() -> Result<()> {
             println!("{}", json!({"version":1,"status":200}));
             println!(
                 "{}",
-                json!({"connected":true,"models":["m","n"],"quotas":[
+                json!({"connected":true,"models":["m","n"],"plan":if id == "full" {"Free plan"} else {"Pro"},"quotas":[
                 {"id":"weekly","remaining_percent":remaining,"reset_at":reset}]})
             );
         }
@@ -86,6 +89,10 @@ fn adapter() -> Result<()> {
                 println!("{}", json!({"version":1,"status":200}));
                 println!("data: {}\n", json!({"choices":[{"delta":{"content":id}}]}));
                 std::io::stdout().flush()?;
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while fs::exists("hold-stream")? && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 std::thread::sleep(Duration::from_millis(if id == "full" { 220 } else { 20 }));
                 if fs::exists("stream-error")? {
                     println!("data: {}\n", json!({"error":{"message":"interrupted"}}));
@@ -93,6 +100,11 @@ fn adapter() -> Result<()> {
                     println!("data: {}\n", json!({"usage":{"completion_tokens":101}}));
                 }
                 println!("data: [DONE]\n");
+            } else if id == "early" && fs::exists("reject-briefly")? {
+                println!(
+                    "{}",
+                    json!({"version":1,"status":429,"retry_after":1,"retryable":false})
+                );
             } else if id == "early" && fs::exists("reject")? {
                 println!(
                     "{}",
@@ -260,13 +272,14 @@ async fn exercise() -> Result<()> {
     let cfg = json!({"listen":"127.0.0.1:0","providers":providers,
         "groups":{"smart":["secondary/m","primary/m"],"usage":["secondary/m","primary/m"],
                   "pace":["primary/m","secondary/m"],"single":["primary/n"],
+                  "trial":["secondary/n","primary/n"],"sequential":["primary/n","secondary/n"],
                   "nested":["secondary/n","group/single"],"pinned":["secondary/m","primary/m"],
                   "bound":["primary/n","secondary/n"],"drain":["primary/n","secondary/n"],
                   "ordered-pool":["primary/n","secondary/n"],"outer-drain":["group/ordered-pool"]},
         "group_affinity":{"bound":"strict"},
         "model_prices":{"primary/m":{"input":2,"output":5}},
         "group_picks":{"pinned":"secondary/m"},
-        "group_quota":{"smart":"smart","usage":"usage","pace":"pace","single":"smart","nested":"smart","drain":"pace-drain","outer-drain":"pace-drain"}});
+        "group_quota":{"smart":"smart","usage":"usage","pace":"pace","single":"smart","nested":"smart","drain":"pace-drain","outer-drain":"pace-drain","trial":"expiring","sequential":"drain"}});
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let gateway = Service::start(root).await?;
     let client = crabforge_test_support::Client::default();
@@ -734,7 +747,7 @@ async fn exercise() -> Result<()> {
             .await?;
         ensure!(
             text.contains(&format!("\"content\":\"{expected}\"")),
-            "{model} returned {text}"
+            "{model} expected {expected}, returned {text}"
         );
         Ok(())
     };
@@ -746,6 +759,15 @@ async fn exercise() -> Result<()> {
             nextjson::from_value(json!({"enabled":enabled,"session_policy":"off"})).unwrap(),
         )
     };
+    change("full", json!({"routing":"default"}))?;
+    answer("group/trial", "full").await?;
+    answer("group/sequential", "full").await?;
+    change("full", json!({"enabled":false}))?;
+    answer("group/sequential", "early").await?;
+    change("full", json!({"enabled":true}))?;
+    answer("group/sequential", "early").await?;
+    change("full", json!({"routing":"usage"}))?;
+    answer("group/single", "full").await?;
     change("full", json!({"routing":"pace-drain"}))?;
     answer("group/outer-drain", "fast").await?;
     answer("group/drain", "fast").await?;
@@ -827,8 +849,52 @@ async fn exercise() -> Result<()> {
     answer("primary/n", "full").await?;
     gateway.stop().await;
     register("primary", &["full", "early"])?;
+    let manifest_path = root.join("manifest.json");
+    let mut manifest: Value =
+        nextjson::from_slice(&fs::read(&manifest_path)?).map_err(anyhow::Error::msg)?;
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .insert("maxConcurrency".into(), json!(2));
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .insert("maxAccounts".into(), json!(1));
+    fs::write(&manifest_path, manifest.to_string())?;
+    subscription_plugins::register(root, "primary", &manifest_path)?;
+    use crabforge_test_support::server::{Body, Bytes, Incoming, Router, post, serve};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+    let upstream = tokio::spawn(serve(
+        listener,
+        Router::new().route(
+            "/v1/chat/completions",
+            post(move |Incoming{body,..}| {
+                let gate = gate.clone();
+                async move {
+                    let request:Value = nextjson::from_slice(&body).unwrap();
+                    if request["stream"].as_bool()==Some(true) {
+                        let chunks = async_stream::stream! {
+                            yield Ok::<_,std::convert::Infallible>(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"sibling\"}}]}\n\n"));
+                            gate.notified().await;
+                            yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
+                        };
+                        ([("content-type","text/event-stream")],Body::from_stream(chunks))
+                    } else {
+                        ([("content-type", "application/json")],Body::from(r#"{"choices":[{"message":{"content":"sibling"}}]}"#))
+                    }
+                }
+            }),
+        ),
+    ));
     let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"pool","subscription_plugin":"primary","models":["m","n"],
-        "max_sessions":1,"max_concurrency":2,"account_concurrency":{"full":1},"queue_wait":4}]});
+        "model_directory":{"fetched_at":1,"available":["m","n"]},
+        "max_sessions":1,"max_accounts":0,"account_concurrency":{"full":1},"queue_wait":4},
+        {"id":"http","models":["m"],"max_concurrency":1,"endpoints":{"chat":format!("http://{addr}/v1")}}],
+        "groups":{"mixed":["pool/m","http/m"],"reverse":["http/m","pool/m"],"bound":["pool/m","http/m"]},
+        "group_affinity":{"bound":"strict"}});
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let gateway = Service::start(root).await?;
     let turn = |model: &str, session: &str, stream: bool| {
@@ -836,6 +902,7 @@ async fn exercise() -> Result<()> {
             .header("x-crabforge-session",session)
             .body(json!({"model":model,"messages":[{"role":"user","content":"limits"}],"stream":stream}).to_string()).send()
     };
+    fs::write(full.join("hold-stream"), "")?;
     let mut active = turn("pool/m", "one", true).await?.error_for_status()?;
     assert!(String::from_utf8_lossy(&active.chunk().await?.unwrap()).contains("full"));
     let response = client
@@ -847,14 +914,23 @@ async fn exercise() -> Result<()> {
     let view: Value = nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
     assert_eq!(view["data"]["pool@full"]["limit"], json!(1));
     assert_eq!(view["data"]["pool@full"]["busy"], json!(1));
-    assert!(
-        turn("pool/n", "two", false)
-            .await?
-            .error_for_status()?
-            .text()
-            .await?
-            .contains("early")
-    );
+    fs::write(profile.join("hold-stream"), "")?;
+    let mut sibling = turn("pool/n", "two", true).await?.error_for_status()?;
+    assert!(String::from_utf8_lossy(&sibling.chunk().await?.unwrap()).contains("early"));
+    let response = client
+        .get(format!("http://{}/v1/crabforge/concurrency", gateway.addr))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let view: Value = nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
+    assert_eq!(view["data"]["pool@early"]["limit"], json!(2));
+    fs::remove_file(profile.join("hold-stream"))?;
+    sibling.text().await?;
+    let mixed =
+        tokio::time::timeout(Duration::from_secs(3), turn("group/mixed", "one", false)).await??;
+    assert!(mixed.error_for_status()?.text().await?.contains("sibling"));
+    fs::remove_file(full.join("hold-stream"))?;
     active.text().await?;
     assert_eq!(turn("pool/m", "three", false).await?.status(), 429);
     assert!(
@@ -865,6 +941,106 @@ async fn exercise() -> Result<()> {
             .await?
             .contains("full")
     );
+    let mut http = turn("http/m", "one", true).await?.error_for_status()?;
+    assert!(String::from_utf8_lossy(&http.chunk().await?.unwrap()).contains("sibling"));
+    let reverse =
+        tokio::time::timeout(Duration::from_secs(3), turn("group/reverse", "one", false)).await??;
+    assert!(reverse.error_for_status()?.text().await?.contains("full"));
+    release.notify_one();
+    http.text().await?;
+    assert!(
+        turn("group/bound", "one", false)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("full")
+    );
+    // An adapter waiting for its first header still occupies the account.
+    // A pin and an established strict binding must both wait for that account.
+    fs::remove_file(full.join("started"))?;
+    fs::write(full.join("hold"), "")?;
+    let blocker = tokio::spawn(turn("pool/n", "one", false));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !full.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let strict = tokio::spawn(turn("group/bound", "one", false));
+    let pinned = tokio::spawn(
+        client
+            .post(format!("http://{}/v1/chat/completions", gateway.addr))
+            .bearer_auth(&token)
+            .header("x-crabforge-session", "one")
+            .header("x-magpie-account", "pool/full")
+            .body(r#"{"model":"group/mixed","messages":[{"role":"user","content":"pinned"}]}"#)
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let response = client
+                .get(format!("http://{}/v1/crabforge/concurrency", gateway.addr))
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .error_for_status()?;
+            let view: Value =
+                nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
+            if view["data"]["pool@full"]["waiting"] == json!(2) {
+                return Ok::<_, anyhow::Error>(());
+            }
+            anyhow::ensure!(
+                !strict.is_finished() && !pinned.is_finished(),
+                "a bound request left its queue: {view}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    fs::remove_file(full.join("hold"))?;
+    for request in [blocker, strict, pinned] {
+        assert!(
+            request
+                .await??
+                .error_for_status()?
+                .text()
+                .await?
+                .contains("full")
+        );
+    }
+    // A waiting turn can move to a sibling whose model cooldown expires.
+    // The rejected turn itself must not be replayed on the other account.
+    let mut settings = config::load(root)?;
+    settings.providers[0].max_sessions = 0;
+    config::save(root, &config::snapshot(root)?, &settings.to_json()?)?;
+    gateway.reload_model_catalog()?;
+    fs::write(full.join("hold-stream"), "")?;
+    let mut active = turn("pool/m", "block", true).await?.error_for_status()?;
+    assert!(String::from_utf8_lossy(&active.chunk().await?.unwrap()).contains("full"));
+    fs::write(profile.join("reject-briefly"), "")?;
+    let rejected = turn("pool/n", "pause", false).await?;
+    assert_eq!(rejected.status(), 429);
+    fs::remove_file(profile.join("reject-briefly"))?;
+    let recovered =
+        tokio::time::timeout(Duration::from_secs(3), turn("pool/n", "resume", false)).await??;
+    assert!(
+        recovered
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("early")
+    );
+    let attempts = gateway.attempts().1;
+    let resumed = attempts
+        .iter()
+        .find(|a| a.session.as_deref() == Some("resume"))
+        .unwrap();
+    assert_eq!(resumed.account.as_deref(), Some("early"));
+    assert!(resumed.queued_ms > 0);
+    fs::remove_file(full.join("hold-stream"))?;
+    active.text().await?;
     gateway.stop().await;
+    upstream.abort();
     Ok(())
 }

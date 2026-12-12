@@ -168,6 +168,7 @@ impl Cache {
                 })
                 .collect();
             allowance = Allowance::from_windows(windows, now);
+            allowance.set_plan(report.plan.as_deref());
             if report.api_available == Some(false) {
                 allowance.remaining = Some(0.0);
             }
@@ -184,7 +185,7 @@ impl Cache {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Rank {
-    retained: bool,
+    pub(super) retained: bool,
     allowance: Allowance,
     price: Option<(f64, f64)>,
     context: Option<u32>,
@@ -199,7 +200,7 @@ impl Rank {
     }
 
     pub(super) fn compare(self, other: Self, mode: QuotaStrategy) -> std::cmp::Ordering {
-        if self.retained != other.retained {
+        if mode != QuotaStrategy::Drain && self.retained != other.retained {
             return other.retained.cmp(&self.retained);
         }
         let price = |a: Self| a.price.unwrap_or((f64::INFINITY, f64::INFINITY));
@@ -216,10 +217,8 @@ impl Rank {
         };
         match mode {
             QuotaStrategy::Cheap => prices(),
-            QuotaStrategy::Free => depleted(self)
-                .cmp(&depleted(other))
-                .then_with(prices)
-                .then_with(smart),
+            QuotaStrategy::Free => other.allowance.free.cmp(&self.allowance.free),
+            QuotaStrategy::FreeCheap => self.allowance.free_first(other.allowance, prices),
             QuotaStrategy::Small => {
                 let class = |a: Self| {
                     (
@@ -259,7 +258,7 @@ impl Gateway {
         let tokens = request.facts.map_or(0, |f| f.tokens);
         let pin = request.pin.map(|pin| pin.id.as_str());
         let access = request.access;
-        let retained = if mode == QuotaStrategy::PaceDrain && pin.is_none() {
+        let retained = if mode.drains() && pin.is_none() {
             self.drains
                 .current(access.policy_id(), &self.group_ids[group])
         } else {
@@ -289,12 +288,20 @@ impl Gateway {
                         .iter()
                         .map(|&i| provider.models[i].as_str())
                         .collect();
+                    let free: Vec<_> = ids
+                        .iter()
+                        .map(|model| {
+                            matches!(mode, QuotaStrategy::Expiring | QuotaStrategy::FreeCheap)
+                                && self.config.free_model(provider, model)
+                        })
+                        .collect();
                     self.subscription_plugins
                         .allowances(
                             &self.root,
                             plugin,
                             &ids,
                             crate::subscription_plugins::Ranking {
+                                free: &free,
                                 strategy: mode.accounts().unwrap_or(QuotaStrategy::Smart),
                                 pin,
                                 grants,
@@ -331,7 +338,8 @@ impl Gateway {
                         .iter()
                         .map(|&model| crate::subscription_plugins::Rating {
                             allowance,
-                            retained: allowance.remaining != Some(0.0)
+                            retained: (mode == QuotaStrategy::Drain
+                                || allowance.remaining != Some(0.0))
                                 && retained.is_some_and(|p| {
                                     p.matches(&provider.id, &provider.models[model])
                                 }),
@@ -365,8 +373,14 @@ impl Gateway {
             };
             let provider = &self.config.providers[target.provider];
             let model = &provider.models[target.model];
+            if matches!(
+                mode,
+                QuotaStrategy::Free | QuotaStrategy::Expiring | QuotaStrategy::FreeCheap
+            ) {
+                rank.allowance.free |= self.config.free_model(provider, model);
+            }
             match mode {
-                QuotaStrategy::Cheap | QuotaStrategy::Free => {
+                QuotaStrategy::Cheap | QuotaStrategy::FreeCheap => {
                     rank.price = self
                         .config
                         .quote(provider, model, request.billing)
@@ -401,8 +415,12 @@ impl Gateway {
                 }
             }
             let best = ranks.entry(branch).or_insert(rank);
+            let retained = rank.retained || best.retained;
             if rank.compare(*best, mode).is_lt() {
                 *best = rank;
+            }
+            if mode == QuotaStrategy::Drain {
+                best.retained = retained;
             }
         }
         if mode.by_pace() {

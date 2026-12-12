@@ -52,6 +52,12 @@ HTTP listens on loopback by default. Browser clients need an allowed origin for 
 
 Route groups can contain models and other groups. A group can select members by ID, catalog pattern or request rule. The gateway filters incompatible endpoints, disabled members and active rate limits before dispatch. The default strategy follows the configured order.
 
+### Provider limits
+
+Open **Providers → Request limits** on a provider card. Each account or API key shares its limits across models and gateway clients. For example, `crabforge-cli provider concurrency work 2` permits two simultaneous requests per credential. `crabforge-cli provider queue work 4 15` allows four more requests to wait for up to 15 seconds each. A group can use another eligible account or model while the preferred one is busy. Pins and strict bindings still apply.
+
+Use `off` to remove a limit or `default` to restore an inherited concurrency limit. See [provider limits](docs/gateway-behavior.md#provider-limits) for per-account overrides, simultaneous accounts, conversation limits, RPM and HTTP 429 responses.
+
 ### Routing templates
 
 Open **Route groups → Routing templates** or run `crabforge-cli group templates` to preview the members, classifier and any missing requirements. `crabforge-cli group template smart "Daily work"` creates a group with an optional display name. Use the returned group ID in client requests.
@@ -78,9 +84,12 @@ Catalog updates refresh the generated selection. Renaming the group or editing i
 | Earliest reset | `--quota smart` | Prefer an eligible allowance that renews sooner, comparing weekly resets first when reported. |
 | Least used | `--quota usage` | Compare the highest used percentage across applicable windows. Recent traffic breaks ties. An unknown allowance counts as unused. |
 | Allowance pace | `--quota pace` | Compare the remaining allowance per hour until reset or expiry. Compatible short-window limits can lower the weekly rate. |
+| Use in sequence | `--quota drain` | Keep the current member until its allowance runs out, then continue in list order. |
 | Keep the selected allowance | `--quota pace-drain` | Start with `pace` and keep the selected route and account until failure, exhaustion or loss of eligibility. |
 | Lowest price | `--quota cheap` | Compare the sum of input and output rates, then the cache read rate. Models without a known price follow priced models. |
-| Free first | `--quota free` | Prefer zero-cost models, then lower prices. Use quota to break ties and put depleted allowances last. Paid fallback is possible. |
+| Free models first | `--quota free` | Try zero-cost models first. Preserve list order within the free and paid sets. |
+| Expiring free quota | `--quota expiring` | Spend free plans and zero-cost models in order of expiry, then select paid members by `smart`. |
+| Free quota, then price | `--quota free-cheap` | Use the same free quota order, then select paid members by current price. |
 | Smallest context | `--quota small` | Prefer the smallest known context window that fits the estimated request size. |
 | Fastest response | `--quota fast` | Compare recent streaming latency and throughput. Periodically try unmeasured members. |
 
@@ -125,9 +134,14 @@ crabforge-cli gateway-key limit <id> list
 crabforge-cli gateway-key concurrency <id> 3
 crabforge-cli gateway-key sessions <id> 8
 crabforge-cli gateway-key redact <id> on
+crabforge-cli gateway-key aliases <id> Daily=group/review
+crabforge-cli gateway-key routing <id> free-cheap
+crabforge-cli gateway-key tier <id> fast
 crabforge-cli gateway-key issuer <id> on
 crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 ```
+
+Expand a key in **Gateway keys** to edit its model aliases, routing strategy and OpenAI service tier. The client can select `Daily` from its catalog. Permissions and budgets still apply to `group/review` and the selected upstream. `routing` affects the requested group and preserves manual picks. `tier fast` requests `priority` on compatible Chat Completions and Responses routes. [Per-key model and routing settings](docs/gateway-behavior.md#per-key-model-and-routing-settings)
 
 Temporary keys last from one minute to 720 hours. An issued key inherits the issuer’s current permissions and shares its budgets. Disabling the issuer blocks its children. `--read-only` limits a key to its usage, limits, activity and authorized quota queries. Use `gateway-key access <id> read-only` to restrict an existing key. [Temporary credentials](docs/gateway-behavior.md#temporary-credentials)
 
@@ -174,6 +188,8 @@ crabforge-cli usage 30d --csv > usage.csv
 **Gateway → Local usage history** enables recording on the next start. Recording is off by default. **Routes → Local usage history** reports up to 30 local calendar days. The log includes model and plugin account IDs, keyed fingerprints of sessions and upstream keys, outcomes and reported counts. Prompts and replies are excluded. `usage off` stops recording on the next start and preserves existing files. See [retention and export](docs/gateway-behavior.md#local-usage-history).
 
 With the gateway stopped, **Models → USD per million tokens** edits model or provider prices, one-hour cache writes and long-context tiers. Provider settings support multipliers and ordered UTC rate windows. `model price <id>` shows current rates and their source. `--reset` removes the override. Historical reports and CSV use current tariffs at the original request time. Settled budgets keep their original charges. Usage aliases merge labels after pricing each request. Estimates exclude subscription fees. [Prices and reporting](docs/gateway-behavior.md#usage-and-prices)
+
+**Routes** shows queue time and lets you search by service tier or upstream stop reason. Usage history and CSV record the requested, sent and reported tiers separately. Missing or unrecognized values stay empty.
 
 [OTLP/HTTP export](docs/gateway-behavior.md#opentelemetry) is optional and independent of local history. It sends request and attempt spans to a configured collector and can include latency and token histograms. Export is disabled by default.
 

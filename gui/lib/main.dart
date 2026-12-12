@@ -36,6 +36,7 @@ import 'group_templates.dart';
 import 'omp_settings.dart';
 import 'project_instructions.dart';
 import 'project_mcp.dart';
+import 'provider_limits.dart';
 import 'route_activity.dart';
 import 'l10n/app_localizations.dart';
 import 'memory.dart';
@@ -653,6 +654,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   attempt.firstToken == row['first_token_ms'] &&
                   attempt.tokensPerSecond == row['tokens_per_second'] &&
                   attempt.served == row['served_model'] &&
+                  attempt.tierAsked == row['tier_asked'] &&
+                  attempt.tierSent == row['tier_sent'] &&
+                  attempt.tierServed == row['tier_served'] &&
+                  attempt.upstreamStop == row['upstream_stop'] &&
+                  attempt.queued == (row['queued_ms'] ?? 0) &&
                   attempt.swapped == (row['swapped'] == true) &&
                   attempt.bodyError == row['body_error'] &&
                   attempt.account == row['account'] &&
@@ -1205,6 +1211,35 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       ],
     });
   }
+
+  Future<void> limitProvider(JsonMap provider) => act(() async {
+    final previous = snapshot!;
+    final base = jsonDecode(previous) as JsonMap;
+    final items = (base['providers'] as List).cast<JsonMap>();
+    final id = provider['id'] as String;
+    final index = items.indexWhere((p) => p['id'] == id);
+    final accounts = jsonDecode(
+      await api.manageGatewayKeys(
+        action: 'provider-accounts',
+        id: id,
+        name: '',
+        models: const [],
+        accounts: const [],
+      ),
+    ) as List;
+    if (!mounted) return;
+    final updated = await showDialog<JsonMap>(
+      context: context,
+      builder: (_) => ProviderLimits(
+        provider: items[index],
+        accounts: accounts.cast<String>(),
+      ),
+    );
+    if (mounted && updated != null) {
+      items[index] = updated;
+      await persist(previous, jsonEncode(base));
+    }
+  });
 
   Future<void> limitModel(String id) => act(() async {
     final previous = snapshot!;
@@ -1812,6 +1847,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                         await reloadConfiguration();
                       }),
               ),
+            IconButton(
+              key: ValueKey('provider-limits-${p['id']}'),
+              tooltip: context.strings.providerLimits,
+              icon: const Icon(CrabforgeSymbols.tune),
+              onPressed: busy ? null : () => limitProvider(p),
+            ),
             IconButton(
               tooltip: context.strings.renameProvider,
               icon: const Icon(CrabforgeSymbols.editSquare),
@@ -2434,6 +2475,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 attempt.outcome(context),
                 strings.routeElapsed(attempt.elapsed),
                 ...attempt.performance(context),
+                ...attempt.details(context),
               ].join(' · '),
             ),
             actions: [

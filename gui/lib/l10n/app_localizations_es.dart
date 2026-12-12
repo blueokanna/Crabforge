@@ -1271,10 +1271,38 @@ class AppLocalizationsEs extends AppLocalizations {
   String get routeFirstToken => 'Primer token';
 
   @override
+  String get routeQueued => 'Tiempo en cola';
+
+  @override
+  String get routeTierAsked => 'Nivel solicitado';
+
+  @override
+  String get routeTierSent => 'Nivel enviado';
+
+  @override
+  String get routeTierServed => 'Nivel informado';
+
+  @override
+  String get routeUpstreamStop => 'Motivo de finalización del proveedor';
+
+  @override
   String get routeCheap => 'Precio configurado más bajo';
 
   @override
-  String get routeFree => 'Gratis y luego menor precio';
+  String get keyRoutingFollow => 'Usar la estrategia del grupo';
+
+  @override
+  String get quotaDrain => 'Agotar la cuota de cada cuenta en orden';
+
+  @override
+  String get routeFree => 'Modelos gratuitos y luego orden de la lista';
+
+  @override
+  String get routeExpiring =>
+      'Cuota gratuita por vencer y luego próxima renovación';
+
+  @override
+  String get routeFreeCheap => 'Cuota gratuita por vencer y luego menor precio';
 
   @override
   String get routeSmall => 'Menor contexto suficiente';
@@ -1475,7 +1503,56 @@ class AppLocalizationsEs extends AppLocalizations {
   String get keyFollow => 'Usar los ajustes de la puerta de enlace';
 
   @override
+  String get keyServiceTier => 'Nivel de servicio de OpenAI';
+
+  @override
+  String get keyTierFollow => 'Usar el nivel solicitado';
+
+  @override
+  String get keyTierStandard => 'Estándar';
+
+  @override
+  String get keyAliases => 'Alias de modelos';
+
+  @override
+  String get keyAliasesHelp =>
+      'Asigna un nombre a un modelo o grupo para esta clave. Los permisos y presupuestos siguen aplicándose al destino original.';
+
+  @override
+  String get keyAliasAdd => 'Seleccionar un modelo o grupo';
+
+  @override
+  String get keyAliasName => 'Nombre que ve el cliente';
+
+  @override
+  String get keyAliasInvalid =>
+      'Elige un destino permitido y un nombre único de hasta 120 bytes sin espacios ni patrones.';
+
+  @override
   String get keyConcurrency => 'Solicitudes simultáneas';
+
+  @override
+  String get providerLimits => 'Límites de solicitudes';
+
+  @override
+  String get providerLimitsHelp =>
+      'Los límites de cada cuenta o clave de API se comparten entre todos sus modelos. Los campos vacíos usan los valores predeterminados del complemento, si existen. Escribe 0 para quitar un límite.';
+
+  @override
+  String get providerRpm => 'Solicitudes por minuto';
+
+  @override
+  String get providerActiveAccounts => 'Cuentas simultáneas';
+
+  @override
+  String get providerQueueSize => 'Solicitudes en cola';
+
+  @override
+  String get providerQueueWait => 'Espera máxima (s)';
+
+  @override
+  String get providerOverridesHelp =>
+      'Solicitudes simultáneas por cuenta o clave. Deja el campo vacío para usar el límite del proveedor o escribe 0 para quitarlo.';
 
   @override
   String get keyConcurrencyHelp =>

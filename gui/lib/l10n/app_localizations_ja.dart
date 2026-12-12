@@ -1238,10 +1238,37 @@ class AppLocalizationsJa extends AppLocalizations {
   String get routeFirstToken => '最初のトークン';
 
   @override
+  String get routeQueued => '待ち時間';
+
+  @override
+  String get routeTierAsked => '要求したサービス階層';
+
+  @override
+  String get routeTierSent => '送信したサービス階層';
+
+  @override
+  String get routeTierServed => '報告されたサービス階層';
+
+  @override
+  String get routeUpstreamStop => 'プロバイダーの停止理由';
+
+  @override
   String get routeCheap => '設定単価が低い順';
 
   @override
-  String get routeFree => '無料優先、次に低価格順';
+  String get keyRoutingFollow => 'グループの設定に従う';
+
+  @override
+  String get quotaDrain => '各アカウントの利用枠を順番に使い切る';
+
+  @override
+  String get routeFree => '無料モデルを優先し、残りはリスト順';
+
+  @override
+  String get routeExpiring => '期限の近い無料枠を優先し、次にリセットの早い順';
+
+  @override
+  String get routeFreeCheap => '期限の近い無料枠を優先し、次に低価格順';
 
   @override
   String get routeSmall => '必要な容量を満たす最小のコンテキスト';
@@ -1440,7 +1467,55 @@ class AppLocalizationsJa extends AppLocalizations {
   String get keyFollow => 'ゲートウェイの設定を使用';
 
   @override
+  String get keyServiceTier => 'OpenAI サービスティア';
+
+  @override
+  String get keyTierFollow => 'リクエストの指定に従う';
+
+  @override
+  String get keyTierStandard => '標準';
+
+  @override
+  String get keyAliases => 'モデルの別名';
+
+  @override
+  String get keyAliasesHelp => 'このキー専用の別名をモデルやグループに設定します。権限と予算は元の対象に適用されます。';
+
+  @override
+  String get keyAliasAdd => '別名を付けるモデルまたはグループを選択';
+
+  @override
+  String get keyAliasName => 'クライアントに表示する名前';
+
+  @override
+  String get keyAliasInvalid =>
+      '許可された対象を選び、空白やパターンを含まない 120 バイト以内の一意の名前を入力してください。';
+
+  @override
   String get keyConcurrency => '同時リクエスト数';
+
+  @override
+  String get providerLimits => 'リクエストの上限';
+
+  @override
+  String get providerLimitsHelp =>
+      'アカウントまたは API キーごとに全モデルで上限を共有します。空欄の場合はプラグインの既定値があれば適用します。0 で上限を解除します。';
+
+  @override
+  String get providerRpm => '1 分あたりのリクエスト数';
+
+  @override
+  String get providerActiveAccounts => '同時使用アカウント数';
+
+  @override
+  String get providerQueueSize => '待機リクエスト数';
+
+  @override
+  String get providerQueueWait => '最大待機時間（秒）';
+
+  @override
+  String get providerOverridesHelp =>
+      'アカウントやキー別の同時リクエスト数です。空欄でプロバイダーの上限を継承し、0 で上限を解除します。';
 
   @override
   String get keyConcurrencyHelp =>

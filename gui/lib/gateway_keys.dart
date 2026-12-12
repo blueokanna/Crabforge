@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'backend_error.dart';
 import 'backup_dialog.dart';
+import 'editors.dart' show GroupStrategy;
 import 'language.dart';
 import 'material_symbols.dart';
 import 'model_picker.dart';
@@ -120,6 +121,20 @@ class _GatewayKeysState extends State<GatewayKeys> {
             stopAt: update['stopAt'],
           ),
         );
+      } else if (action == 'aliases') {
+        final models = List<String>.from(await request('alias-targets'));
+        if (!mounted) return;
+        final saved = await showDialog<bool>(
+          context: context,
+          builder: (_) => _Aliases(
+            initial: Map<String, String>.from(row!['aliases'] ?? {}),
+            models: models,
+            save: (names) async {
+              await request('aliases', changes: {'name': jsonEncode(names)});
+            },
+          ),
+        );
+        if (saved != true || !mounted) return;
       } else if (action != 'list') {
         final strings = context.strings;
         final material = MaterialLocalizations.of(context);
@@ -406,6 +421,52 @@ class _GatewayKeysState extends State<GatewayKeys> {
                                 ? null
                                 : (v) => run('redact', row, v),
                           ),
+                          _KeyChoice(
+                            label: s.routingStrategy,
+                            value: row['routing'] ?? 'follow',
+                            choices: {
+                              'follow': parent == null
+                                  ? s.keyRoutingFollow
+                                  : s.keyParent,
+                              for (final mode in GroupStrategy.values)
+                                if (mode != GroupStrategy.manual)
+                                  (mode == GroupStrategy.small
+                                      ? 'fit'
+                                      : mode.wire): mode.label(
+                                    context,
+                                  ),
+                            },
+                            onChanged: busy || expired || readOnly
+                                ? null
+                                : (v) => run('routing', row, v),
+                          ),
+                          _KeyChoice(
+                            label: s.keyServiceTier,
+                            value: row['serviceTier'] ?? 'follow',
+                            choices: {
+                              'follow': s.keyTierFollow,
+                              'standard': s.keyTierStandard,
+                              'priority': 'Fast · priority',
+                              'ultrafast': 'Ultra Fast · ultrafast',
+                            },
+                            onChanged: busy || expired || readOnly
+                                ? null
+                                : (v) => run('tier', row, v),
+                          ),
+                          ListTile(
+                            title: Text(s.keyAliases),
+                            subtitle: Text(
+                              (row['aliases'] as Map?)?.isNotEmpty == true
+                                  ? (row['aliases'] as Map).keys.join(', ')
+                                  : s.keyAliasesHelp,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: const Icon(CrabforgeSymbols.edit),
+                            onTap: busy || expired || readOnly
+                                ? null
+                                : () => run('aliases', row),
+                          ),
                           ListTile(
                             title: Text(s.keyLimits),
                             subtitle: Text(
@@ -588,6 +649,184 @@ class _GatewayKeysState extends State<GatewayKeys> {
                 : () => run(managingGroups ? 'group-add' : 'add'),
             icon: const Icon(CrabforgeSymbols.add),
             label: Text(managingGroups ? s.keyAddGroup : s.keyAdd),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Alias {
+  _Alias(this.name, this.model);
+  String name, model;
+}
+
+class _Aliases extends StatefulWidget {
+  const _Aliases({
+    required this.initial,
+    required this.models,
+    required this.save,
+  });
+  final Map<String, String> initial;
+  final List<String> models;
+  final Future<void> Function(Map<String, String>) save;
+
+  @override
+  State<_Aliases> createState() => _AliasesState();
+}
+
+class _AliasesState extends State<_Aliases> {
+  late final rows = [
+    for (final e in widget.initial.entries) _Alias(e.key, e.value),
+  ];
+  late final targets = widget.models.toSet();
+  final scroll = ScrollController();
+  bool saving = false;
+  String? error;
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    try {
+      await widget.save({for (final row in rows) row.name.trim(): row.model});
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = backendError(e);
+          saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.strings;
+    final seen = <String>{};
+    final invalid = <_Alias>{};
+    for (final row in rows) {
+      final name = row.name.trim();
+      final lower = name.toLowerCase();
+      if (name.isEmpty ||
+          utf8.encode(name).length > 120 ||
+          RegExp(r'[\s*\x00-\x1f\x7f-\x9f]').hasMatch(name) ||
+          lower.startsWith('re:') ||
+          lower == row.model.toLowerCase() ||
+          !seen.add(lower) ||
+          !targets.contains(row.model)) {
+        invalid.add(row);
+      }
+    }
+    return PopScope(
+      canPop: !saving,
+      child: AlertDialog(
+        title: Text(s.keyAliases),
+        content: SizedBox(
+          width: 520,
+          height: 384,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(s.keyAliasesHelp),
+              const SizedBox(height: 12),
+              ModelPickerField(
+                label: s.keyAliasAdd,
+                models: widget.models,
+                onSelected: saving || rows.length >= 200
+                    ? null
+                    : (model) {
+                        setState(() => rows.insert(0, _Alias('', model)));
+                        if (scroll.hasClients) scroll.jumpTo(0);
+                      },
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView.builder(
+                  controller: scroll,
+                  itemCount: rows.length,
+                  findChildIndexCallback: (key) {
+                    final index = rows.indexWhere((r) => ObjectKey(r) == key);
+                    return index < 0 ? null : index;
+                  },
+                  itemBuilder: (_, index) {
+                    final row = rows[index];
+                    return Padding(
+                      key: ObjectKey(row),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              children: [
+                                TextFormField(
+                                  key: ValueKey('gateway-alias-$index'),
+                                  initialValue: row.name,
+                                  enabled: !saving,
+                                  autofocus: index == 0 && row.name.isEmpty,
+                                  decoration: InputDecoration(
+                                    labelText: s.keyAliasName,
+                                    errorMaxLines: 3,
+                                    errorText:
+                                        invalid.contains(row) &&
+                                            row.name.isNotEmpty
+                                        ? s.keyAliasInvalid
+                                        : null,
+                                  ),
+                                  onChanged: (value) =>
+                                      setState(() => row.name = value),
+                                ),
+                                const SizedBox(height: 6),
+                                ModelPickerField(
+                                  label: s.models,
+                                  models: widget.models,
+                                  value: row.model,
+                                  onSelected: saving
+                                      ? null
+                                      : (v) => setState(() => row.model = v),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: s.remove,
+                            onPressed: saving
+                                ? null
+                                : () => setState(() => rows.remove(row)),
+                            icon: const Icon(CrabforgeSymbols.delete),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              if (error != null)
+                Text(
+                  error!,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: saving ? null : () => Navigator.pop(context),
+            child: Text(s.cancel),
+          ),
+          FilledButton(
+            onPressed: saving || invalid.isNotEmpty ? null : save,
+            child: Text(s.save),
           ),
         ],
       ),

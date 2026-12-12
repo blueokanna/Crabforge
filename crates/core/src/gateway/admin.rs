@@ -341,6 +341,9 @@ fn change(root: &Path, route: &str, mut data: Value) -> Result<Response> {
         }
         "gateway-keys/access-key" => "access",
         "gateway-keys/redact-key" => "redact",
+        "gateway-keys/tier-key" => "tier",
+        "gateway-keys/routing-key" => "routing",
+        "gateway-keys/aliases-key" => "aliases",
         "gateway-keys/concurrency-key" => "concurrency",
         "gateway-keys/sessions-key" => "sessions",
         "gateway-keys/move-key" => "move",
@@ -389,6 +392,9 @@ fn change(root: &Path, route: &str, mut data: Value) -> Result<Response> {
         "add" | "add-read-only" => &["name", "models", "accounts", "mcp", "readOnly"],
         "access" => &["id", "readOnly"],
         "redact" => &["id", "redact"],
+        "tier" => &["id", "serviceTier"],
+        "routing" => &["id", "routing"],
+        "aliases" => &["id", "aliases"],
         "concurrency" => &["id", "maxConcurrency"],
         "sessions" => &["id", "maxSessions"],
         "move" | "reset" => &["id", "index"],
@@ -436,6 +442,16 @@ fn change(root: &Path, route: &str, mut data: Value) -> Result<Response> {
             }
         }
         "redact" => text(&data, "redact")?,
+        "tier" => text(&data, "serviceTier")?,
+        "routing" => text(&data, "routing")?,
+        "aliases" => {
+            let aliases = data
+                .get("aliases")
+                .filter(|v| v.is_object())
+                .context("expected aliases object")?;
+            position = aliases.to_string();
+            &position
+        }
         "concurrency" | "sessions" => {
             position = data
                 .get(fields[1])

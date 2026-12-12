@@ -54,6 +54,37 @@ fn credential_import_rotation_and_scoped_limits_survive_cli_restarts() -> Result
         run(&["redact", id, mode], "")?;
         assert_eq!(run(&["redact", id], "")?["redact"], json!(mode));
     }
+    for (mode, wire) in [
+        ("fast", "priority"),
+        ("Ultra_Fast", "ultrafast"),
+        ("normal", "standard"),
+        ("off", "follow"),
+    ] {
+        run(&["tier", id, mode], "")?;
+        assert_eq!(run(&["tier", id], "")?["serviceTier"], json!(wire));
+    }
+    assert!(run(&["tier", id, "private"], "").is_err());
+    for mode in ["drain", "free-cheap", "expiring", "fit", "follow"] {
+        run(&["routing", id, mode], "")?;
+        assert_eq!(run(&["routing", id], "")?["routing"], json!(mode));
+    }
+    assert!(run(&["routing", id, "manual"], "").is_err());
+    run(&["aliases", id, "Daily=p/m", "Backup=p/n"], "")?;
+    for bad in [
+        vec!["daily=p/m", "DAILY=p/n"],
+        vec!["re:m=p/m"],
+        vec!["p/m=p/m"],
+        vec!["x=p/*"],
+        vec!["x=p/m", "x=p/m"],
+    ] {
+        let mut args = vec!["aliases", id];
+        args.extend(bad);
+        assert!(run(&args, "").is_err());
+    }
+    let names = run(&["aliases", id], "")?;
+    assert_eq!(names["aliases"]["Daily"], json!("p/m"));
+    assert_eq!(names["aliases"]["Backup"], json!("p/n"));
+    assert_eq!(run(&["aliases", id, "none"], "")?["aliases"], json!({}));
     for (action, field) in [
         ("concurrency", "maxConcurrency"),
         ("sessions", "maxSessions"),

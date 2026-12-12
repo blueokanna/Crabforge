@@ -36,11 +36,31 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
         let message = data["messages"][0]["content"].as_str().unwrap().to_owned();
         sent.send((param.clone(),message.clone())).unwrap();
         async move {
+            if message == "pause" {
+                return (http::StatusCode::TOO_MANY_REQUESTS, [("retry-after","1")], Body::from("busy"));
+            }
+            if message == "error" {
+                let body = async_stream::stream! {
+                    yield Ok::<_,std::convert::Infallible>(Bytes::from_static(b"over"));
+                    gate.notified().await;
+                    yield Ok(Bytes::from_static(b"loaded"));
+                };
+                return (http::StatusCode::SERVICE_UNAVAILABLE, [("content-type","text/plain")], Body::from_stream(body));
+            }
             let chunks = async_stream::stream! {
+                if message == "reorder" {
+                    yield Ok(Bytes::from_static(b": waiting\n\n"));
+                    if param == "b" { std::future::pending::<()>().await; }
+                    gate.notified().await;
+                }
                 yield Ok::<_,std::convert::Infallible>(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"));
-                if message == "hold" {gate.notified().await;}
+                if message == "hold" {
+                    // Only a is released by the test. Other streams are cancelled
+                    // and a disconnected mock may still be polling its body.
+                    if param == "a" {gate.notified().await;} else {std::future::pending::<()>().await;}
+                }
             };
-            ([("content-type","text/event-stream")],Body::from_stream(chunks))
+            (http::StatusCode::OK,[("content-type","text/event-stream")],Body::from_stream(chunks))
         }
     }))));
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
@@ -49,7 +69,8 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
         {"id":"timed","models":["m"],"max_concurrency":1,"queue_wait":1,"queue_limit":1,"endpoints":{"chat":format!("http://{addr}/timed")}},
         {"id":"paced","models":["m"],"max_rpm":1,"queue_wait":1,"endpoints":{"chat":format!("http://{addr}/paced")}},
         {"id":"chat","models":["m","n"],"max_sessions":1,"endpoints":{"chat":format!("http://{addr}/chat")}}],
-        "groups":{"team":["a/m","b/m"]}});
+        "groups":{"team":["a/m","b/m"],"rotate":["a/m","b/m"]},
+        "rotating_groups":["rotate"],"group_first_content":{"team":1}});
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let key = manage(root, "add", "", "Client", vec![], vec![])?;
     let id = key["id"].as_str().unwrap();
@@ -152,8 +173,384 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
     assert_eq!(denied.status(), 429);
     assert_eq!(denied.headers()["x-should-retry"], "false");
     assert!(denied.text().await?.contains("account_sessions"));
+    let mut a = send("a/m", "hold", "one").await?.error_for_status()?;
+    a.chunk().await?.unwrap();
+    receive("a", "hold").await?;
+    assert_eq!(send("b/m", "pause", "two").await?.status(), 429);
+    receive("b", "pause").await?;
+    let recovered = tokio::spawn(send("group/rotate", "recovered", "three"));
+    wait("a", 1).await?;
+    receive("b", "recovered").await?;
+    recovered.await??.error_for_status()?.text().await?;
+    // The configured last member goes first. Its prelude must stay private
+    // until timeout. The original first member now streams without a deadline.
+    let reordered = tokio::spawn(send("group/team", "reorder", "reordered"));
+    receive("b", "reorder").await?;
+    wait("a", 1).await?;
+    release.notify_one();
+    a.text().await?;
+    receive("a", "reorder").await?;
+    let mut reply = timeout(Duration::from_secs(4), reordered)
+        .await???
+        .error_for_status()?;
+    assert_eq!(reply.chunk().await?.unwrap(), ": waiting\n\n");
+    release.notify_one();
+    assert!(reply.text().await?.contains("[DONE]"));
+    let attempts = svc.attempts().1;
+    assert_eq!(
+        attempts
+            .iter()
+            .rev()
+            .filter(|a| a.session.as_deref() == Some("reordered"))
+            .map(|a| (a.provider.as_str(), a.status))
+            .collect::<Vec<_>>(),
+        [("b", 504), ("a", 200)]
+    );
+
+    let mut failed = send("b/m", "error", "failed").await?;
+    receive("b", "error").await?;
+    assert_eq!(failed.status(), 503);
+    assert_eq!(failed.chunk().await?.unwrap(), "over");
+    let after = tokio::spawn(send("b/m", "after", "later"));
+    wait("b", 1).await?;
+    release.notify_one();
+    assert_eq!(failed.text().await?, "loaded");
+    receive("b", "after").await?;
+    after.await??.error_for_status()?.text().await?;
     assert!(calls.try_recv().is_err());
     svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn published_rotation_releases_old_waiters_without_replaying_their_requests() -> Result<()> {
+    use crabforge_test_support::server::{Body, Bytes, Incoming};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = release.clone();
+    let server = tokio::spawn(serve(listener, Router::new().route("/v1/chat/completions", post(move |Incoming{headers,..}| {
+        let gate = gate.clone();
+        sent.send(headers["authorization"].clone()).unwrap();
+        async move {
+            let chunks = async_stream::stream! {
+                yield Ok::<_,std::convert::Infallible>(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"));
+                gate.notified().await;
+            };
+            ([("content-type","text/event-stream")],Body::from_stream(chunks))
+        }
+    }))));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"p","models":["m"],"max_concurrency":1,"endpoints":{"chat":format!("http://{addr}/v1")}}]});
+    config::save_with_provider_key(
+        root,
+        &config::snapshot(root)?,
+        &cfg.to_string(),
+        "p",
+        "original-fixture",
+    )?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let token = config::token(root)?;
+    let lane = || -> Result<String> {
+        let cfg = config::load(root)?;
+        let ids = crabforge_core::gateway::provider_accounts(root, &cfg.providers[0])?;
+        Ok(format!("p#{}", ids[0]))
+    };
+    let send = || {
+        client
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&token)
+            .body(r#"{"model":"p/m","stream":true,"messages":[{"role":"user","content":"hello"}]}"#)
+            .send()
+    };
+    let view = async || {
+        data(
+            client
+                .get(format!("http://{}/v1/crabforge/concurrency", svc.addr))
+                .bearer_auth(&token)
+                .send()
+                .await?,
+        )
+        .await
+    };
+    let original = lane()?;
+    let mut active = send().await?.error_for_status()?;
+    active.chunk().await?.unwrap();
+    assert_eq!(calls.recv().await.unwrap(), "Bearer original-fixture");
+    let queued = tokio::spawn(send());
+    timeout(Duration::from_secs(4), async {
+        while view().await?["data"][original.as_str()]["waiting"] != json!(1) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let saved = config::snapshot(root)?;
+    config::save_with_provider_key(root, &saved, &saved, "p", "replacement-fixture")?;
+    svc.reload_model_catalog()?;
+    assert_eq!(
+        timeout(Duration::from_secs(3), queued).await???.status(),
+        503
+    );
+    let replacement = lane()?;
+    assert_ne!(original, replacement);
+    let mut next = timeout(Duration::from_secs(3), send())
+        .await??
+        .error_for_status()?;
+    next.chunk().await?.unwrap();
+    assert_eq!(calls.recv().await.unwrap(), "Bearer replacement-fixture");
+    let state = view().await?;
+    for id in [original, replacement] {
+        assert_eq!(state["data"][id.as_str()]["busy"], json!(1));
+        assert_eq!(state["data"][id.as_str()]["waiting"], json!(0));
+    }
+    release.notify_waiters();
+    active.text().await?;
+    next.text().await?;
+    assert!(calls.try_recv().is_err());
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn fallback_classifier_can_reuse_the_failed_models_only_slot_and_costs_one_rpm() -> Result<()>
+{
+    use crabforge_test_support::server::{Incoming, StatusCode};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(serve(
+        listener,
+        Router::new().route(
+            "/v1/chat/completions",
+            post(move |Incoming { body, .. }| {
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                let model = request["model"].as_str().unwrap().to_owned();
+                sent.send(model.clone()).unwrap();
+                async move {
+                    let (status, content) = match model.as_str() {
+                        "failed" => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                        "judge" => (StatusCode::OK, "1"),
+                        _ => (StatusCode::OK, model.as_str()),
+                    };
+                    (
+                        status,
+                        json!({"choices":[{"message":{"content":content}}]}).to_string(),
+                    )
+                }
+            }),
+        ),
+    ));
+    let cfg = json!({"listen":"127.0.0.1:0","classify_timeout":6,
+        "providers":[{"id":"p","models":["failed","judge","ordinary","review"],"max_concurrency":1,"max_rpm":3,"queue_wait":4,"endpoints":{"chat":format!("http://{addr}/v1")}}],
+        "groups":{"outer":["p/failed","group/inner"],"inner":["p/ordinary","p/review"]},
+        "group_classifiers":{"inner":{"classifier":"p/judge"}},
+        "group_rules":{"inner":[{"use":"p/review","intent":"Review report"}]}});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let token = config::token(root)?;
+    let send = |model: &str| {
+        client
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&token)
+            .body(
+                json!({"model":model,"messages":[{"role":"user","content":"Review it"}]})
+                    .to_string(),
+            )
+            .send()
+    };
+    let reply = timeout(Duration::from_secs(3), send("group/outer")).await??;
+    assert_eq!(
+        data(reply).await?["choices"][0]["message"]["content"],
+        json!("review")
+    );
+    for expected in ["failed", "judge", "review"] {
+        assert_eq!(calls.try_recv()?, expected);
+    }
+    let refused = send("p/ordinary").await?;
+    assert_eq!(refused.status(), 429);
+    assert!(refused.text().await?.contains("rpm_limit"));
+    assert!(calls.try_recv().is_err());
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn messages_auth_negotiation_counts_each_exchange_without_reacquiring_a_slot() -> Result<()> {
+    use crabforge_test_support::server::{Incoming, StatusCode};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let (collector, mut traces) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(serve(
+        listener,
+        Router::new()
+            .route(
+                "/v1/traces",
+                post(move |Incoming { body, .. }| {
+                    collector
+                        .send(nextjson::from_slice::<Value>(&body).unwrap())
+                        .unwrap();
+                    async { (StatusCode::OK, "{}") }
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(move |Incoming { headers, .. }| {
+                    let bearer = headers.contains_key("authorization");
+                    let api_key = headers.contains_key("x-api-key");
+                    sent.send((bearer, api_key)).unwrap();
+                    async move {
+                        match (bearer, api_key) {
+                            (true, true) => (
+                                StatusCode::UNAUTHORIZED,
+                                "x-api-key and Authorization cannot both be present",
+                            ),
+                            (false, true) => (
+                                StatusCode::UNAUTHORIZED,
+                                "unsupported authentication header",
+                            ),
+                            (true, false) => (
+                                StatusCode::OK,
+                                r#"{"type":"message","content":[{"type":"text","text":"ready"}]}"#,
+                            ),
+                            _ => panic!("missing provider credential"),
+                        }
+                    }
+                }),
+            ),
+    ));
+    let cfg = json!({"listen":"127.0.0.1:0","otel_enabled":true,"otel_endpoint":format!("http://{addr}"),"providers":[{"id":"messages","models":["m"],"max_concurrency":1,
+        "max_rpm":2,"queue_wait":1,"endpoints":{"anthropic":format!("http://{addr}/v1")}}]});
+    config::save_with_provider_key(
+        root,
+        &config::snapshot(root)?,
+        &cfg.to_string(),
+        "messages",
+        "fixture-secret",
+    )?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let token = config::token(root)?;
+    let send = || {
+        client.post(format!("http://{}/v1/messages",svc.addr)).bearer_auth(&token)
+        .body(r#"{"model":"messages/m","speed":"fast","max_tokens":4,"messages":[{"role":"user","content":"hello"}]}"#).send()
+    };
+    let first = send().await?;
+    assert_eq!(first.status(), 429);
+    assert!(first.text().await?.contains("rpm_limit"));
+    assert_eq!(calls.try_recv()?, (true, true));
+    assert_eq!(calls.try_recv()?, (false, true));
+    assert!(calls.try_recv().is_err());
+    let mut cfg = config::load(root)?;
+    cfg.providers[0].queue_wait = 120;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    svc.reload_model_catalog()?;
+    let negotiating = tokio::spawn(send());
+    let wait_for_rpm = async |busy: u64| {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let view = data(
+                    client
+                        .get(format!("http://{}/v1/crabforge/concurrency", svc.addr))
+                        .bearer_auth(&token)
+                        .send()
+                        .await?,
+                )
+                .await?;
+                if view.pointer("/active/0/phase").and_then(Value::as_str) == Some("rpm") {
+                    assert_eq!(view["waiting"], json!(1));
+                    let lane = view["data"].as_object().unwrap().iter().next().unwrap().1;
+                    if lane["busy"] == json!(busy) {
+                        assert_eq!(lane["waiting"], json!(1 - busy));
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    };
+    // First wait for admission, then wait within the same attempt while
+    // negotiating the last authentication scheme. Both waits count once.
+    wait_for_rpm(0).await?;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    cfg.providers[0].max_rpm = 4;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    svc.reload_model_catalog()?;
+    wait_for_rpm(1).await?;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    cfg.providers[0].max_rpm = 5;
+    cfg.providers[0].queue_wait = 1;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    svc.reload_model_catalog()?;
+    assert!(
+        timeout(Duration::from_secs(5), negotiating)
+            .await???
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("ready")
+    );
+    for pair in [(true, true), (false, true), (true, false)] {
+        assert_eq!(calls.try_recv()?, pair);
+    }
+    let attempts = svc.attempts().1;
+    let success = attempts.iter().find(|a| a.status == 200).unwrap();
+    assert!(success.queued_ms >= 60);
+    assert_eq!(
+        (success.tier_asked, success.tier_sent, success.tier_served),
+        (Some("fast"), Some("fast"), None)
+    );
+    assert_eq!(send().await?.status(), 429);
+    assert!(calls.try_recv().is_err());
+    svc.stop().await;
+    let mut spans = vec![];
+    while let Ok(batch) = traces.try_recv() {
+        spans.extend_from_slice(
+            batch
+                .pointer("/resourceSpans/0/scopeSpans/0/spans")
+                .unwrap()
+                .as_array()
+                .unwrap(),
+        );
+    }
+    let queued: Vec<_> = spans
+        .iter()
+        .filter(|s| s.to_string().contains("crabforge.queued_ms"))
+        .collect();
+    assert_eq!(queued.len(), 1);
+    let child = queued[0];
+    let attr = child["attributes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == json!("crabforge.queued_ms"))
+        .unwrap();
+    assert_eq!(
+        attr["value"]["intValue"],
+        json!(success.queued_ms.to_string())
+    );
+    let parent = spans
+        .iter()
+        .find(|s| s["spanId"] == child["parentSpanId"])
+        .unwrap();
+    let time = |span: &Value, field: &str| span[field].as_str().unwrap().parse::<u64>().unwrap();
+    let start = time(child, "startTimeUnixNano");
+    let end = time(child, "endTimeUnixNano");
+    assert!(start >= time(parent, "startTimeUnixNano") && end <= time(parent, "endTimeUnixNano"));
+    assert!(end - start >= success.queued_ms * 1_000_000);
     server.abort();
     Ok(())
 }
@@ -351,9 +748,45 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     );
     let models = data(get(child, "models").await?).await?;
     assert!(models.to_string().contains("work/b") && !models.to_string().contains("other/c"));
+    manage(root, "routing", id, "fast", vec![], vec![])?;
+    manage(root, "tier", id, "fast", vec![], vec![])?;
+    manage(
+        root,
+        "aliases",
+        id,
+        r#"{"Parent":"work/b"}"#,
+        vec![],
+        vec![],
+    )?;
+    let inherited = data(get(child, "magpie/limit").await?).await?;
+    assert_eq!(inherited["routing"], json!("fast"));
+    assert_eq!(inherited["serviceTier"], json!("follow"));
+    assert_eq!(get(child, "models/Parent").await?.status(), 404);
+    manage(
+        root,
+        "aliases",
+        child_id,
+        r#"{"Job":"work/b"}"#,
+        vec![],
+        vec![],
+    )?;
+    manage(root, "routing", child_id, "order", vec![], vec![])?;
     manage(root, "models", id, "", vec!["work/a".into()], vec![])?;
     let limits = data(get(child, "crabforge/limit").await?).await?;
     assert_eq!(limits["models"], json!(["work/a"]));
+    assert_eq!(limits["routing"], json!("order"));
+    assert_eq!(get(child, "models/job").await?.status(), 403);
+    assert!(
+        manage(
+            root,
+            "aliases",
+            child_id,
+            r#"{"Job":"work/b"}"#,
+            vec![],
+            vec![]
+        )
+        .is_err()
+    );
     assert_eq!(
         client
             .post(format!("{base}/chat/completions"))

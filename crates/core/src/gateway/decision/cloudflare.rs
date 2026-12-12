@@ -1,4 +1,4 @@
-use crate::{config, upstream::ForwardClient};
+use crate::{config, gateway::lanes::Client};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use http::{Request, header};
@@ -96,7 +96,7 @@ impl AccountCache {
         &self,
         base: &Url,
         model: &str,
-        client: &ForwardClient,
+        client: &Client<'_>,
         key: Option<&str>,
     ) -> Result<Url> {
         let mut url = base.clone();
@@ -119,7 +119,7 @@ impl AccountCache {
         Ok(url)
     }
 
-    async fn account(&self, client: &ForwardClient, base: &Url, key: &str) -> Result<String> {
+    async fn account(&self, client: &Client<'_>, base: &Url, key: &str) -> Result<String> {
         let token_hash = Sha256::digest(key).into();
         let mut slot = self.0.lock().await;
         if let Some(entry) = slot.as_ref()
@@ -138,7 +138,7 @@ impl AccountCache {
     }
 }
 
-async fn find_account(client: &ForwardClient, base: &Url, key: &str) -> Result<String> {
+async fn find_account(client: &Client<'_>, base: &Url, key: &str) -> Result<String> {
     let mut url = base.clone();
     url.set_query(None);
     let request = Request::get(url.as_str())

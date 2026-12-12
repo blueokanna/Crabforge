@@ -1,5 +1,5 @@
 use super::{Upload, asset_url, dashscope, image_reference, image_type};
-use crate::{config, gateway, upstream::ForwardClient};
+use crate::{config, gateway, gateway::lanes::Client};
 use anyhow::{Context, Result, bail, ensure};
 use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -180,7 +180,7 @@ impl Drawing {
 
     pub(crate) async fn send(
         &self,
-        client: &ForwardClient,
+        client: &Client<'_>,
         mut request: Request<Vec<Bytes>>,
         queues: &Queues,
     ) -> Result<Response> {
@@ -212,6 +212,16 @@ impl Drawing {
             };
             match tokio::time::timeout_at(deadline, draw).await {
                 Ok(Ok(Ok(images))) => data.extend(images),
+                Ok(Err(error))
+                    if matches!(
+                        error.downcast_ref::<gateway::lanes::Refusal>(),
+                        Some(
+                            gateway::lanes::Refusal::Revoked | gateway::lanes::Refusal::Unavailable
+                        )
+                    ) =>
+                {
+                    return Err(error);
+                }
                 _ if !data.is_empty() => break,
                 Ok(Ok(Err(response))) => return Ok(response),
                 Ok(Err(error)) => return Err(error),
@@ -239,7 +249,7 @@ impl Drawing {
 }
 
 async fn task(
-    client: &ForwardClient,
+    client: &Client<'_>,
     request: &Request<Vec<Bytes>>,
     source: &Url,
 ) -> Result<Result<Vec<Url>, Response>> {
@@ -352,12 +362,7 @@ async fn read(body: Body, limit: usize) -> Result<Bytes> {
         .to_bytes())
 }
 
-async fn download(
-    client: &ForwardClient,
-    source: &Url,
-    mut url: Url,
-    limit: usize,
-) -> Result<Bytes> {
+async fn download(client: &Client<'_>, source: &Url, mut url: Url, limit: usize) -> Result<Bytes> {
     if dashscope::public_oss(&url) {
         url.set_scheme("https")
             .map_err(|()| anyhow::anyhow!("invalid ModelScope asset URL"))?;

@@ -1,5 +1,5 @@
 use super::{MAX_ASSET_BYTES, asset_url, download};
-use crate::{media::Upload, upstream::ForwardClient};
+use crate::{gateway::lanes::Client, media::Upload};
 use anyhow::{Context, Result, bail, ensure};
 use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -241,7 +241,7 @@ impl Reply {
         self,
         upstream: Response,
         source: &Url,
-        client: &ForwardClient,
+        client: &Client<'_>,
     ) -> Result<Response> {
         let (parts, body) = upstream.into_parts();
         let limit = match self {

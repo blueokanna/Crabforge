@@ -2319,17 +2319,71 @@ abstract class AppLocalizations {
   /// **'First token'**
   String get routeFirstToken;
 
+  /// No description provided for @routeQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue time'**
+  String get routeQueued;
+
+  /// No description provided for @routeTierAsked.
+  ///
+  /// In en, this message translates to:
+  /// **'Requested tier'**
+  String get routeTierAsked;
+
+  /// No description provided for @routeTierSent.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent tier'**
+  String get routeTierSent;
+
+  /// No description provided for @routeTierServed.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported tier'**
+  String get routeTierServed;
+
+  /// No description provided for @routeUpstreamStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Upstream stop reason'**
+  String get routeUpstreamStop;
+
   /// No description provided for @routeCheap.
   ///
   /// In en, this message translates to:
   /// **'Lowest configured price'**
   String get routeCheap;
 
+  /// No description provided for @keyRoutingFollow.
+  ///
+  /// In en, this message translates to:
+  /// **'Use group strategy'**
+  String get keyRoutingFollow;
+
+  /// No description provided for @quotaDrain.
+  ///
+  /// In en, this message translates to:
+  /// **'Use each account until exhausted'**
+  String get quotaDrain;
+
   /// No description provided for @routeFree.
   ///
   /// In en, this message translates to:
-  /// **'Free, then lowest price'**
+  /// **'Free models first, then listed order'**
   String get routeFree;
+
+  /// No description provided for @routeExpiring.
+  ///
+  /// In en, this message translates to:
+  /// **'Free quota expiring soonest, then quota reset'**
+  String get routeExpiring;
+
+  /// No description provided for @routeFreeCheap.
+  ///
+  /// In en, this message translates to:
+  /// **'Free quota expiring soonest, then lowest price'**
+  String get routeFreeCheap;
 
   /// No description provided for @routeSmall.
   ///
@@ -2709,11 +2763,101 @@ abstract class AppLocalizations {
   /// **'Use gateway settings'**
   String get keyFollow;
 
+  /// No description provided for @keyServiceTier.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenAI service tier'**
+  String get keyServiceTier;
+
+  /// No description provided for @keyTierFollow.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the requested tier'**
+  String get keyTierFollow;
+
+  /// No description provided for @keyTierStandard.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard'**
+  String get keyTierStandard;
+
+  /// No description provided for @keyAliases.
+  ///
+  /// In en, this message translates to:
+  /// **'Model aliases'**
+  String get keyAliases;
+
+  /// No description provided for @keyAliasesHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Give a model or group a name for this key. Permissions and budgets still apply to the original target.'**
+  String get keyAliasesHelp;
+
+  /// No description provided for @keyAliasAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a model or group to name'**
+  String get keyAliasAdd;
+
+  /// No description provided for @keyAliasName.
+  ///
+  /// In en, this message translates to:
+  /// **'Name shown to the client'**
+  String get keyAliasName;
+
+  /// No description provided for @keyAliasInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an allowed target and a unique name of up to 120 bytes without spaces or patterns.'**
+  String get keyAliasInvalid;
+
   /// No description provided for @keyConcurrency.
   ///
   /// In en, this message translates to:
   /// **'Concurrent requests'**
   String get keyConcurrency;
+
+  /// No description provided for @providerLimits.
+  ///
+  /// In en, this message translates to:
+  /// **'Request limits'**
+  String get providerLimits;
+
+  /// No description provided for @providerLimitsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Each account or API key shares its limits across all models. Leave fields blank to use plugin defaults where available. Enter 0 to remove a limit.'**
+  String get providerLimitsHelp;
+
+  /// No description provided for @providerRpm.
+  ///
+  /// In en, this message translates to:
+  /// **'Requests per minute'**
+  String get providerRpm;
+
+  /// No description provided for @providerActiveAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts in use at once'**
+  String get providerActiveAccounts;
+
+  /// No description provided for @providerQueueSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued requests'**
+  String get providerQueueSize;
+
+  /// No description provided for @providerQueueWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue timeout (seconds)'**
+  String get providerQueueWait;
+
+  /// No description provided for @providerOverridesHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Set concurrency for individual accounts or keys. Leave blank to inherit the provider limit or enter 0 for unlimited requests.'**
+  String get providerOverridesHelp;
 
   /// No description provided for @keyConcurrencyHelp.
   ///

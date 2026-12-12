@@ -32,17 +32,20 @@ Selection considers enabled, listed chat models. It uses the manufacturer's outp
 | `smart` | Prefer known allowances above 10% remaining. Compare the UTC hour of the weekly reset if available, then the earliest applicable reset hour and the remaining percentage. Unknown quotas follow healthy known quotas. At 90%, 98% and 100% used, candidates move into progressively lower priority bands. |
 | `usage` | Prefer the largest remaining percentage across candidates. An unknown allowance counts as 100% remaining. Less recent token traffic wins ties. |
 | `pace` | Divide the remaining weekly percentage by hours to reset, using at least one hour. Shorter windows from one hour to under one day can lower the result. Without a weekly window, use the tightest short rate, then a dated balance, then the remaining percentage divided by 168. Rates within 10% of the highest healthy rate compete on recent traffic. |
+| `drain` | Start in list order. Keep the successful member and account until failure, exhaustion or loss of eligibility. Continue from the current position when a reading confirms exhaustion. |
 | `pace-drain` | Choose by `pace`, then keep the selected member and plugin account while eligible. Failure, credit refusal, exhaustion or loss of eligibility permits reselection. A healthier later reading on another member alone leaves the selection in place. |
 | `cheap` | Compare input plus output USD rates per million tokens, then cache read rates. An explicit model price takes precedence over the catalog's `free_models` flag. Unknown prices follow all known prices. |
-| `free` | Move depleted allowances to the end. Within each class, compare prices as for `cheap`, then use `smart`. A free model can fall back to a paid one. |
+| `free` | Try zero-cost models in list order, then the remaining models in list order. Account plan names and temporary discounts do not change this classification. |
+| `expiring` | Prefer free plans and zero-cost models. Compare the earliest reset or credit expiry by UTC hour, with unknown dates last. Rank paid candidates by `smart`. Move candidates with at most 2% remaining behind both sets. |
+| `free-cheap` | Use the same free and depleted sets as `expiring`. Compare paid candidates by current price as for `cheap`, then by earliest expiry hour. |
 | `small` | Prefer non-depleted members with room, then avoid low balances and select the smallest known context. Unknown sizes follow comparable known fits. An undersized member can still be tried as a fallback. |
 | `fast` | Compare recent estimates of first-token latency plus the time to generate 200 tokens. Speeds within 10% of the best estimate preserve list order. With no samples, rotate through unmeasured members. With samples, probe one unmeasured member every fifth selection, beginning with the first eligible probe. |
 
 The gateway estimates input by dividing the UTF-8 byte length of recognized instructions, message text and tool data by four. At 95% of a known member window, a larger eligible member takes priority across nested groups. If all known fits are near capacity, the largest fit takes priority. Members with unknown sizes retain their eligibility. Smaller members remain available for fallback. A manual pick or established strict binding constrains this choice. Tokenizers, images, tool overhead and generation budgets can change the actual fit.
 
-`smart`, `usage`, `pace`, `pace-drain` and `fast` also choose accounts within native subscription plugins. `free` and `small` request `smart` account selection. Other strategies leave account ordering to the plugin manifest. See [account policies](subscription-plugins.md#account-policies) for binding, exclusions and caps.
+An explicit subscription plugin strategy controls its own accounts. Otherwise `smart`, `usage`, `pace`, `drain`, `pace-drain`, `expiring` and `fast` also choose among the plugin's accounts. `small` uses `smart` and `free-cheap` uses `expiring` within one model. `free` and `cheap` leave account ordering to the plugin. See [account policies](subscription-plugins.md#account-policies) for binding, exclusions and caps.
 
-`pace-drain` retains up to 1,024 choices scoped to the caller’s access policy and canonical group or direct model. A replacement API key or plugin authorization has a distinct identity. Explicit account pins bypass the retained choice. A nested group with its own strategy keeps it. Direct calls to the subgroup maintain their own selections. Cancelling a healthy request leaves the selection intact.
+`drain` and `pace-drain` share a cache of up to 1,024 choices scoped to the caller’s access policy and canonical group or direct model. A replacement API key or plugin authorization has a distinct identity. Explicit account pins bypass the retained choice. A nested group with its own strategy keeps it. Direct calls to the subgroup maintain their own selections. Cancelling a healthy request leaves the selection intact.
 
 ### Quota inputs
 
@@ -112,6 +115,35 @@ Reapplying a profile updates the selected files. Codex reads `context_window` an
 
 Crabforge records a SHA-256 digest of the generated OpenCode provider under the gateway data directory. If the provider was edited, refresh preserves existing model entries and adds missing ones. Claude Code, DeepSeek Harness, Grok Build and Qwen Code use receipts for generated settings so subsequent writes can preserve manual changes. Saved profile selections and receipts exclude gateway credentials.
 
+## Provider limits
+
+Choose **Request limits** on a provider card or run `crabforge-cli provider` with one of the commands below. Replace `work` with the provider ID. Omit the value to inspect the saved settings. `account-concurrency work` also lists local account IDs or API key fingerprints without contacting the provider.
+
+| Command after `crabforge-cli provider` | Provider field | Scope and range |
+| --- | --- | --- |
+| `concurrency work 2` | `max_concurrency` | Concurrent requests per credential, 0–1,000. `set work concurrency=2` is equivalent. |
+| `account-concurrency work primary 1` | `account_concurrency` | Concurrent requests for a single account ID or fingerprint, 0–1,000. |
+| `at-once work 3` | `max_accounts` | Distinct credentials in use simultaneously across the provider, 0–1,000. |
+| `sessions work 8` | `max_sessions` | Active conversations per credential, 0–1,000. Successful conversations expire after 30 idle minutes. |
+| `rpm work 60` | `max_rpm` | Requests per minute per credential, 0–10,000. |
+| `queue work 4 15` | `queue_limit`, `queue_wait` | Up to 10,000 waiting requests per credential and up to 3,600 seconds per wait. Omitting the seconds preserves the previous timeout. |
+
+`0` or `off` removes the specified bound. `concurrency work default` and `at-once work default` restore [plugin defaults](subscription-plugins.md#executable-protocol-v1) where available. `account-concurrency work primary default` removes the account override. An explicit zero overrides an inherited positive value. Clear the corresponding field in the desktop dialog to restore inheritance.
+
+All models and gateway keys share the limits of the selected credential within one gateway process. A group checks eligible accounts and models for available capacity before waiting. An explicit account pin, a manual selection or a strict binding narrows the choices. A direct request waits for its selected provider when busy. A refusal can advance to a configured fallback. Existing streams retain their slots until HTTP EOF or disconnect. Catalog publication updates limits for waiting requests and preserves active exchanges. A rotated API key has a separate fingerprint and queue.
+
+The gateway reserves capacity before sending. Only submissions consume RPM. Classification, token counting, retries, authentication negotiation and additional media exchanges each consume a request. The rolling window includes a one-second allowance for connection setup. An RPM wait lasts at most 120 seconds or the configured queue timeout, whichever is shorter. The initial capacity wait precedes the first-content deadline. Subsequent HTTP exchanges in one attempt keep the same concurrency slot and enter the RPM queue in submission order.
+
+While a request waits, the gateway rechecks eligible alternatives as slots open and cooldowns expire. A cooldown alone does not start a queue. If a later group member goes first, its stream uses the configured first-content deadline while an eligible fallback remains. The last eligible member in dispatch order uses the ordinary transport timeout.
+
+When a limit drops, active streams keep their slots. The gateway checks pending reservations again immediately before submission. Dispatched requests take precedence, followed by earlier reservations. An invalidated slot or account reservation returns HTTP 503. A new conversation over the revised session cap returns `account_sessions`. Neither consumes an RPM allowance.
+
+| HTTP 429 code | Client behavior |
+| --- | --- |
+| `queue_full`, `queue_timeout` | Retry after the interval in `Retry-After` or choose a different route. |
+| `rpm_limit` | `Retry-After` gives the projected delay in whole seconds, rounded up. |
+| `account_sessions` | Continue an existing conversation or wait for one to expire. The response carries `X-Should-Retry: false`. |
+
 ## Gateway keys
 
 The owner credential in `gateway.key` grants local access to inference and account queries. **Gateway → Gateway keys** manages named client credentials. Protected requests require authentication, including requests from loopback. The supported headers are `Authorization: Bearer …`, `x-api-key` and `x-goog-api-key`. Conflicting credentials fail authentication. Only a named key with an explicit administration role can call the management API.
@@ -144,6 +176,22 @@ Provider and routing group renames carry grants, exclusions and budget scopes th
 
 `move` changes display order. Position 1 puts the key first. `access <id> read-only` restricts an existing key to `GET` requests for `me`, `limit`, `concurrency`, separately authorized `quotas` and eligible [route events](#live-route-events) under `/v1/crabforge/` or `/v1/magpie/`. This removes administration and issuance privileges. Restoring `full` access retains the configured grants and limits. Reassign privileged roles separately. Read-only keys cannot list models, retrieve video jobs or subscribe to MCP events.
 
+### Per-key model and routing settings
+
+Expand the client in **Gateway → Gateway keys**. Select a permitted target in **Model aliases**, enter its client-facing name and save. **Routing strategy** and **Service tier** apply to subsequent requests. Omit the value of any of these CLI commands to inspect the key.
+
+```sh
+crabforge-cli gateway-key aliases <id> Daily=group/review Quick=openai/gpt-4.1
+crabforge-cli gateway-key routing <id> free-cheap
+crabforge-cli gateway-key tier <id> fast
+```
+
+`aliases` replaces the whole map. Use `none` to clear it. A key accepts up to 200 case-insensitive names of at most 120 UTF-8 bytes each. Names cannot contain whitespace, control characters or `*`, or start with `re:`. Targets are qualified model or group IDs of at most 300 bytes. Aliases replace the target’s catalog entry and resolve once on input. A name matching another model takes precedence for that key. Grants, account restrictions and budgets apply to the resolved route. Responses and usage records retain actual model IDs. Narrowing permissions can make a saved alias unavailable.
+
+`routing` accepts `follow`, `order`, `rotate`, `weight`, `smart`, `usage`, `pace`, `drain`, `pace-drain`, `fast`, `cheap`, `free`, `expiring`, `free-cheap` and `fit` (also `small`). See [ranking](#ranking). The override applies to the group the client requests. Manual picks, nested groups, configured fallback groups and explicit plugin policies keep their own settings. Each override has its own rotation state. `weight` uses current or saved member weights, defaulting to one. `follow` uses the issuing key’s current strategy when present, then the group’s strategy. Aliases and service tiers are local to each key.
+
+`tier` controls the top-level `service_tier` on OpenAI Chat Completions and Responses requests. `follow` uses the client’s request. `standard` removes the field. `fast` requests `priority`. `ultrafast` falls back to `priority` for unconfirmed bare model IDs, Codex models and catalogs that omit support for that level. A destination with an explicit list of supported tiers receives only an advertised override. Each fallback starts from the original request. `GET /v1/crabforge/limit` reports `routing` and `serviceTier`. The upstream may serve a different tier or omit it.
+
 ### Request and conversation limits
 
 ```sh
@@ -160,7 +208,7 @@ Classifiers and retries share the original slot until the HTTP response ends or 
 
 `sessions` counts conversational requests by client and conversation. The gateway checks the Codex parent thread ID, native session headers and the gateway session header in that order. Without an ID it hashes the opening message. Clients that rewrite or omit earlier messages should send a stable session ID. A successful conversation stays active for 30 minutes after its last completed request. New conversations beyond the cap receive HTTP 429 with `gateway_key_sessions` and `X-Should-Retry: false`. Existing conversations can continue. Cancelled or failed requests do not establish a new idle conversation.
 
-`GET /v1/crabforge/concurrency` and `GET /v1/magpie/concurrency` return `requests` including queued requests, `waiting`, `tools`, `active`, upstream counts in `data` and capped gateway-key counts in `keys`. Each counter contains `busy`, `waiting` and `limit`. `tools` is zero because the gateway does not hold a turn open between client tool calls. Requests appear oldest first. The `slot` phase indicates a queue wait. The first upstream attempt records `queued_ms` separately from its elapsed time.
+`GET /v1/crabforge/concurrency` and `GET /v1/magpie/concurrency` return `requests` including queued requests, `waiting`, `tools`, `active`, upstream counts in `data` and capped gateway-key counts in `keys`. Each counter contains `busy`, `waiting` and `limit`. `tools` is zero because the gateway does not hold a turn open between client tool calls. Requests appear oldest first. `slot` indicates a capacity wait, `rpm` a rate-limit wait and `upstream` a reserved or active exchange. Attempt telemetry records `queued_ms` separately from elapsed time. The first attempt also includes any gateway-key wait.
 
 The loopback owner can see session IDs and individual upstream accounts. A permanent key eligible for route events sees provider totals and request progress without session IDs or account names. Other keys see only their own requests, without provider details. Named keys can inspect only their own entry in `keys`.
 
@@ -254,11 +302,16 @@ The listener checks the socket peer address, including IPv4-mapped IPv6 addresse
 | --- | --- |
 | `GET providers`, `GET accounts`, `GET login/usage` | Inspect provider metadata, selectable accounts and quotas. Provider credentials are omitted. |
 | `POST provider/{action}` | `save`, `delete`, `name`, `on`, `off`, `arrange`, `models`, `list`, `efforts`, `route` and `refresh`. `save` can create an HTTP provider or edit its endpoints and settings. `refresh` accepts `id` and reads an HTTP model directory using the configured credential. |
+| `POST provider/concurrency`, `provider/at-once`, `provider/sessions`, `provider/rpm` | Send `{"id":"work","limit":2}`. Zero clears the bound. For `concurrency` and `at-once`, `null` restores the plugin default. `provider/save` also accepts the [provider limit fields](#provider-limits) for HTTP providers. |
+| `POST provider/account-concurrency` | Send `{"id":"work","account":"primary","limit":1}`. Use `null` to restore inheritance or `0` to clear the cap for this account. |
+| `POST provider/queue` | Send `{"id":"work","limit":4,"wait":15}`. `wait` is optional and measured in seconds. |
 | `POST keys/{action}`, `POST login/{action}` | `keys/set` and `keys/remove` change a provider credential. `login/on`, `login/off` and `login/configure` edit a plugin account. `provider/accountcap`, `provider/windowcap`, `provider/usefirst`, `provider/route` and `provider/affinity` also accept an `account` ID. |
 | `POST signin`, `GET signin/{id}`, `POST signin/{id}/cancel` | Start Codex device authorization with `{"agent":"codex"}`. Pending responses include the vendor URL and code. The initiating administrator can poll or send `{}` to cancel. |
 | `GET gateway-keys`, `GET gateway-keys/models`, `GET gateway-keys/mcp`, `GET gateway-keys/account-windows` | Inspect key metadata and available grants. |
 | `POST gateway-keys/{action}` | `add-key` accepts `name`, optional `readOnly` and optional `models`, `accounts` and `mcp` arrays. `rename-key`, `rotate-key`, `models-key`, `accounts-key`, `mcp-key`, `kinds-key`, `quotas-key`, `limit-key`, `on-key`, `off-key` and `remove-key` identify the target with `id` or `key`. Creation and rotation return a generated credential once. |
 | `POST gateway-keys/access-key`, `redact-key`, `concurrency-key`, `sessions-key` | Supply the target ID and the corresponding field `readOnly`, `redact`, `maxConcurrency` or `maxSessions`. Use zero to clear a numeric cap. |
+| `POST gateway-keys/aliases-key` | Send `{"key":"<id>","aliases":{"Daily":"group/review"}}`. An empty object clears the map. |
+| `POST gateway-keys/routing-key`, `POST gateway-keys/tier-key` | Send `{"key":"<id>","routing":"free-cheap"}` or `{"key":"<id>","serviceTier":"fast"}`. Use `follow` to reset either setting. |
 | `POST gateway-keys/move-key`, `reset-limit-key` | Supply the target ID and a zero-based `index`. Omit the index on reset to clear all budget counters. |
 | `GET account-groups`, `POST account-groups/{action}` | List groups or use `add`, `set` and `remove` with `name`. Creation and edits require an `accounts` array of pins. |
 | `GET routing-groups`, `GET routing-groups/{id}` | Inspect the routing order or one group definition. |
@@ -348,6 +401,8 @@ Successful uncompressed replies support restoration in recognized generated text
 
 **Routes** holds active attempts and up to 128 completed attempts in memory. Each attempt has its own `id`. Fallback attempts share the first attempt's `request_id`. Search for `#` followed by that number, or select an attempt to inspect its request. The graph shows up to four distinct client and provider paths on wide layouts and one on narrow layouts. The list retains repeated attempts. HTTP status can appear while a body is still arriving. Final `elapsed_ms` includes response completion. Session route attempts include `first_token_ms` and `tokens_per_second` when measurable. An HTTP 200 stream can still end with a body error.
 
+Each attempt shows its queue time, requested service tier, any change to the tier sent upstream, the reported tier and the upstream stop reason when available. Search accepts tier and stop codes. In a session route, `tier_asked` belongs to the request. Each entry in `tries` reports `tier`, `tier_served` and `upstream_stop`.
+
 **Usage breakdown** groups reported counts by client session, provider and plugin account, or upstream model. The scope follows the filter or selected request. The cache percentage divides cache reads by reported input. A single measured attempt with a known context size shows the fraction occupied by reported input. Counts come from recognized JSON bodies up to 512 KiB and SSE usage events. A client disconnect can leave partial counts. Missing measurements are excluded. The gateway does not request additional usage events.
 
 Catalog refreshes store supported metadata in the provider’s `catalog_specs`. `/v1/models` publishes available `context_window`, `max_output_tokens`, `modalities` and `pricing`. Pricing uses decimal USD **per token** in `prompt`, `completion`, `input_cache_read` and `input_cache_write`. Configuration, CLI and desktop rates use USD **per million tokens**.
@@ -389,6 +444,8 @@ crabforge-cli usage all --csv > usage.csv
 
 Each CSV row represents one gateway dispatch attempt. `handed_on` indicates that a later attempt took over. Only the final attempt contributes to the request count and outcome. `retried` counts requests recovered by a later attempt. A protocol error after HTTP 200 contributes to failures. An interrupted client connection can leave partial usage. Measured, priced and swapped counts include every attempt with the corresponding data. Requests rejected before dispatch have no usage record.
 
+JSONL and CSV distinguish `tier_asked` (client), `tier_sent` (submission) and `tier_served` (provider report). Claude's `speed` value of `fast` takes precedence over `service_tier`. ChatGPT's `auto` and `default` replies leave the reported tier unknown. Only configured remote gateways can override the sent tier or mark these replies ambiguous through `X-Magpie-Tier-Sent` and `X-Magpie-Tier-Unsaid`. `upstream_stop` preserves recognized protocol codes such as `tool_calls`, `end_turn`, `completed` and `MAX_TOKENS`. Missing and unrecognized values stay empty. These fields do not change tariff calculations.
+
 Historical reports, CSV and self-service estimates use a snapshot of current prices with the original admission time. Renamed providers follow their saved aliases. Removed providers retain their original estimates. Budget settlement is independent of historical repricing.
 
 Daily files under `usage/YYYY-MM-DD.jsonl` use the local date of the attempt. Rows include the provider, model, plugin account ID, timing, status and available token counts. HMAC-SHA256 fingerprints of session IDs, unrecognized client products and provider credentials use separate domains and retain 128 bits. Changing the gateway key changes these fingerprints. Prompt text, response bodies, raw credentials and raw session IDs are excluded. The live Routes view can still display session IDs.
@@ -401,7 +458,7 @@ Recording prunes files older than 30 local calendar days on startup and after a 
 
 `CRABFORGE_OTEL_ENABLED`, `CRABFORGE_OTEL_ENDPOINT` and `CRABFORGE_OTEL_METRICS` override saved settings at startup. `CRABFORGE_OTEL_HEADERS` requires an explicit environment endpoint. Headers and `OTEL_RESOURCE_ATTRIBUTES` accept comma-separated `name=value` pairs with percent encoding. `OTEL_SERVICE_NAME` sets `service.name`.
 
-The exporter accepts a valid W3C `traceparent`. Request and attempt spans include timing, operation, client type, requested and upstream model IDs, provider, named gateway key label, outcome and available token and cost measurements. Prompts, replies, credentials, raw session IDs and plugin account names are excluded. Key labels, model names and operator-supplied resource attributes are visible to the collector.
+The exporter accepts a valid W3C `traceparent`. Request and attempt spans include timing, operation, client type, requested and upstream model IDs, provider, named gateway key label, outcome and available token and cost measurements. Attempt spans include admission waits and report nonzero queue time as `crabforge.queued_ms`. Prompts, replies, credentials, raw session IDs and plugin account names are excluded. Key labels, model names and operator-supplied resource attributes are visible to the collector.
 
 The queue holds 128 records. A batch flushes at 32 records or after five seconds. Transport errors and HTTP 429, 502, 503 and 504 allow up to three delivery attempts. Rejected or dropped records contribute to the live failure counter. Shutdown allows three seconds to drain outstanding work. A slow or unavailable collector can lose records.
 

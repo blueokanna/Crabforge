@@ -1259,10 +1259,39 @@ class AppLocalizationsHi extends AppLocalizations {
   String get routeFirstToken => 'पहला टोकन';
 
   @override
+  String get routeQueued => 'कतार में समय';
+
+  @override
+  String get routeTierAsked => 'अनुरोधित सेवा स्तर';
+
+  @override
+  String get routeTierSent => 'भेजा गया सेवा स्तर';
+
+  @override
+  String get routeTierServed => 'बताया गया सेवा स्तर';
+
+  @override
+  String get routeUpstreamStop => 'प्रदाता के रुकने का कारण';
+
+  @override
   String get routeCheap => 'सबसे कम निर्धारित कीमत';
 
   @override
-  String get routeFree => 'पहले मुफ़्त, फिर सबसे कम कीमत';
+  String get keyRoutingFollow => 'समूह की रणनीति अपनाएँ';
+
+  @override
+  String get quotaDrain => 'बारी-बारी से हर खाते का कोटा पूरा इस्तेमाल करें';
+
+  @override
+  String get routeFree => 'पहले मुफ़्त मॉडल, फिर सूची का क्रम';
+
+  @override
+  String get routeExpiring =>
+      'पहले जल्द समाप्त होने वाला मुफ़्त कोटा, फिर अगला रीसेट';
+
+  @override
+  String get routeFreeCheap =>
+      'पहले जल्द समाप्त होने वाला मुफ़्त कोटा, फिर सबसे कम कीमत';
 
   @override
   String get routeSmall => 'अनुरोध के लिए सबसे छोटा उपयुक्त संदर्भ';
@@ -1463,7 +1492,56 @@ class AppLocalizationsHi extends AppLocalizations {
   String get keyFollow => 'गेटवे की सेटिंग इस्तेमाल करें';
 
   @override
+  String get keyServiceTier => 'OpenAI सेवा स्तर';
+
+  @override
+  String get keyTierFollow => 'अनुरोध में दिया गया स्तर इस्तेमाल करें';
+
+  @override
+  String get keyTierStandard => 'मानक';
+
+  @override
+  String get keyAliases => 'मॉडल के उपनाम';
+
+  @override
+  String get keyAliasesHelp =>
+      'इस कुंजी के लिए किसी मॉडल या समूह को नाम दें। अनुमतियाँ और बजट मूल लक्ष्य पर ही लागू होते हैं।';
+
+  @override
+  String get keyAliasAdd => 'नाम देने के लिए मॉडल या समूह चुनें';
+
+  @override
+  String get keyAliasName => 'क्लाइंट को दिखने वाला नाम';
+
+  @override
+  String get keyAliasInvalid =>
+      'अनुमत लक्ष्य और 120 बाइट तक का अनोखा नाम चुनें। स्पेस या पैटर्न का इस्तेमाल न करें।';
+
+  @override
   String get keyConcurrency => 'एक साथ चलने वाले अनुरोध';
+
+  @override
+  String get providerLimits => 'अनुरोध सीमाएँ';
+
+  @override
+  String get providerLimitsHelp =>
+      'हर खाते या API कुंजी की सीमा उसके सभी मॉडल साझा करते हैं। खाली छोड़ने पर प्लगइन के डिफ़ॉल्ट मान उपलब्ध होने पर लागू होंगे। सीमा हटाने के लिए 0 लिखें।';
+
+  @override
+  String get providerRpm => 'प्रति मिनट अनुरोध';
+
+  @override
+  String get providerActiveAccounts => 'एक साथ सक्रिय खाते';
+
+  @override
+  String get providerQueueSize => 'कतार में अनुरोध';
+
+  @override
+  String get providerQueueWait => 'अधिकतम प्रतीक्षा (सेकंड)';
+
+  @override
+  String get providerOverridesHelp =>
+      'हर खाते या कुंजी के लिए एक साथ चलने वाले अनुरोध तय करें। प्रदाता की सीमा अपनाने के लिए खाली छोड़ें या सीमा हटाने के लिए 0 लिखें।';
 
   @override
   String get keyConcurrencyHelp =>

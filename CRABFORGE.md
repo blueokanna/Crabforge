@@ -1,6 +1,6 @@
 # Crabforge
 
-Crabforge 在本机提供模型网关。Flutter 桌面应用和 Rust CLI 共用供应商配置、路由、客户端密钥和 libp2p 身份。Windows 应用标识为 `com.blue.crabforge`，当前版本为 `0.1.0`。
+Crabforge 在本机提供模型网关。Flutter 桌面应用和 Rust CLI 共用供应商配置、路由、客户端密钥和 libp2p 身份。Windows 应用标识为 `com.blue.crabforge`。
 
 ## 启动
 
@@ -28,6 +28,51 @@ Google Vertex AI 预设可使用 Express API key。要使用 Google Cloud 项目
 使用 Gemini 原生接口的中转时，把服务地址填入 `endpoints.gemini`。可以填写 `https://relay.example.com`、带中转前缀的 `https://relay.example.com/relay/v1beta`，或完整的 `…/models/模型:generateContent` 方法地址。网关保留中转前缀，按页读取目录。目录明确列出支持的方法时，只收录支持 `generateContent` 的模型。
 
 Ollama 客户端使用网关根地址（默认 `http://127.0.0.1:3330`）及 `Authorization: Bearer <网关密钥>`。可通过 `/api/version`、`/api/tags` 和 `/api/show` 查询版本与模型，通过 `/api/chat` 或 `/api/generate` 对话。默认逐行返回 NDJSON，设置 `"stream": false` 可获取单个 JSON 回复。支持 `group/组名` 和 `:latest`。模型详情中未知的上下文窗口按 32768 展示。
+
+### 供应商请求上限
+
+在「供应商」页点击卡片上的「请求上限」。同一供应商下，每个订阅账号或 API 密钥分别计数，所有模型和网关客户端共用。命令中的 `work` 是供应商 ID。省略数值可查看当前配置。`account-concurrency` 会列出本机的账号 ID 或密钥指纹。
+
+```sh
+crabforge-cli provider concurrency work 2
+crabforge-cli provider at-once work 3
+crabforge-cli provider sessions work 8
+crabforge-cli provider rpm work 60
+crabforge-cli provider queue work 4 15
+crabforge-cli provider account-concurrency work
+crabforge-cli provider account-concurrency work primary 1
+crabforge-cli provider account-concurrency work primary default
+```
+
+`concurrency`、`at-once`、`sessions` 分别限制每个凭证的并发请求数、供应商同时使用的凭证数和每个凭证的活跃会话数，最大值均为 1,000。成功的会话空闲 30 分钟后释放。`rpm` 和 `queue` 的第一个数值分别限制每分钟请求数和排队长度，最大值均为 10,000。`queue` 的第二个数值是最长等待秒数，最大值为 3,600，省略时保留原值。
+
+填 `0` 或 `off` 解除对应上限。`concurrency` 和 `at-once` 设为 `default` 时沿用插件声明，账号单独设置为 `default` 时沿用供应商配置。桌面端留空即可恢复继承。插件账号的操作锁仍然有效。并发名额在响应体结束或客户端断开后释放，已发出的请求不受降低上限的影响。
+
+路由组优先选择可用成员。等待期间，其他可选成员释放名额或结束冷却后可接手请求。指定账号或严格绑定的会话仍受原有约束。首个有效内容的超时按实际尝试顺序生效，最后一个可用成员沿用常规传输超时。
+
+调低上限后，已发出的请求保留并发名额。网关在提交前按预留顺序复核名额。如果并发数或同时使用的账号数已达新上限，失效的预留会返回 HTTP 503。新会话超过调整后的上限时返回 `account_sessions`。这两种情况都不会消耗 RPM 额度。
+
+网关按实际发出的请求计算 RPM。分类、计数、重试、认证协商和媒体下载产生的 HTTP 请求分别计数。同一次尝试中的后续请求保留并发名额，按开始等待的顺序获取频率额度。滚动窗口包含一秒连接时间余量。等待频率额度最长 120 秒，设置了更短的排队超时时间时采用较短值。
+
+队列已满、排队超时、请求频率超限和账号会话数超限均返回 HTTP 429，对应 `queue_full`、`queue_timeout`、`rpm_limit` 和 `account_sessions`。前三种响应提供 `Retry-After`，最后一种提供 `X-Should-Retry: false`。可通过 `GET /v1/crabforge/concurrency` 查看排队和执行状态。`slot` 表示等待并发名额，`rpm` 表示等待频率额度，`upstream` 表示已预留名额或正在处理上游请求。
+
+### 按网关密钥设置模型和路由
+
+在「网关 → 网关密钥」展开目标密钥。打开「模型别名」，选择有权使用的模型或路由组，输入客户端使用的名称并保存。在同一张卡片中可更改路由策略和 OpenAI 服务等级。新设置从下一次请求起生效。
+
+```sh
+crabforge-cli gateway-key aliases <id> Daily=group/review
+crabforge-cli gateway-key routing <id> free-cheap
+crabforge-cli gateway-key tier <id> fast
+```
+
+`aliases` 一次替换整张别名表，`none` 清空。每把密钥最多保存 200 个别名，名称不区分大小写，长度上限为 120 个 UTF-8 字节。客户端可在模型目录中选择 `Daily`。网关只解析一次别名，随后按实际目标检查权限、账号和预算。权限收窄后，失去授权的别名无法继续调用。
+
+`routing` 可选 `follow`、`order`、`rotate`、`weight`、`smart`、`usage`、`pace`、`drain`、`pace-drain`、`cheap`、`free`、`expiring`、`free-cheap`、`fit` 或 `fast`。策略仅作用于直接请求的路由组，手动选择、嵌套组、后备组和插件显式设置的账号策略继续生效。`follow` 优先继承签发方的当前策略，再沿用路由组设置。各密钥的轮询进度独立。
+
+`tier` 控制 Chat Completions 和 Responses 请求中的 `service_tier`。`follow` 沿用客户端请求，`standard` 移除该字段，`fast` 请求 `priority`。`ultrafast` 在裸模型名、Codex 模型或已有等级目录的模型上无法确认支持时，回退到 `priority`。网关按每次尝试的实际目标重新判断支持情况。别名和等级仅对当前密钥生效。上述命令省略设置值时可查看当前配置。
+
+管理接口 `POST gateway-keys/aliases-key`、`POST gateway-keys/routing-key` 和 `POST gateway-keys/tier-key` 分别接收 `{"key":"<id>","aliases":{"Daily":"group/review"}}`、`{"key":"<id>","routing":"free-cheap"}` 和 `{"key":"<id>","serviceTier":"fast"}`。`GET /v1/crabforge/limit` 返回当前生效的 `routing` 和 `serviceTier`。
 
 ### 路由模板
 
@@ -147,6 +192,10 @@ carbforge-cli omp-roles --profile work --role default --reset
 更换模型时会沿用角色原有的思考级别。给默认角色选模型时，已有的全局 `enabledModels` 会允许该模型。给顾问选模型时，若此前没有显式启停设置，Crabforge 会启用顾问，重置角色时会撤回这次启用。若直接运行 `omp --profile work`，先启动网关，再在该终端设置 `$env:CRABFORGE_GATEWAY_KEY = (carbforge-cli key)`。新启动的 Oh My Pi 会按已保存的默认角色选择模型。
 
 「路由」页在每次尝试旁显示客户端提供的会话 ID。网关优先读取 `X-Crabforge-Session`，也支持部分客户端的原生会话头。带 ID 的已认证请求会在响应中收到 `X-Crabforge-Session`。Pi 和 Oh My Pi 16.0.6 起支持用 `x-session-affinity` 上报会话。路由页保留本网关进程最近 128 次尝试，重启会清空记录。
+
+每次尝试还会显示排队耗时、服务等级和上游停止原因，可按等级或停止原因搜索。用量历史和 CSV 中的 `tier_asked`、`tier_sent`、`tier_served` 分别记录客户端请求、网关提交和上游报告的等级。Claude 的 `speed` 为 `fast` 时优先记录 `fast`。ChatGPT 返回的 `auto` 和 `default` 无法确认实际等级，报告栏留空。`upstream_stop` 保留 `tool_calls`、`end_turn`、`completed` 和 `MAX_TOKENS` 等协议值。未知值留空。费用按配置的价目表估算。
+
+会话路由查询结果中的 `tier_asked` 属于整个请求，`tries` 中每次尝试的 `tier`、`tier_served` 和 `upstream_stop` 分别表示提交等级、报告等级和停止原因。启用 OTLP 后，初次排队时间计入尝试跨度，`crabforge.queued_ms` 汇总该次尝试的所有等待时间，未排队时省略。
 
 浏览器页面需要跨来源访问网关时，在「网关 → 网络设置」中每行填一个来源，例如 `https://app.example.com` 或 `http://localhost:3000`，保存并启动网关。对应配置为 `"cors_origins":["https://app.example.com"]`。支持 HTTP、HTTPS 和具有完整 ID 的 Chrome、Firefox、Safari 扩展来源。页面的实际请求需要网关密钥，获得授权后可用 `response.headers.get('X-Crabforge-Session')` 读取会话 ID。Obsidian 的 `app://obsidian.md` 窗口也可以使用网关密钥访问。
 

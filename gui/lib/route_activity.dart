@@ -240,6 +240,11 @@ class RouteAttempt {
       upstream = data['upstream_model'] ?? data['model'],
       usageModel = data['usage_model'],
       served = data['served_model'],
+      tierAsked = data['tier_asked'],
+      tierSent = data['tier_sent'],
+      tierServed = data['tier_served'],
+      upstreamStop = data['upstream_stop'],
+      queued = data['queued_ms'] ?? 0,
       swapped = data['swapped'] == true,
       groups = List<String>.from(data['via'] ?? const []),
       status = data['status'],
@@ -252,7 +257,7 @@ class RouteAttempt {
       usage = routeUsage(data['tokens']),
       time = DateTime.fromMillisecondsSinceEpoch(data['at'] * 1000);
 
-  final int id, requestId, status, elapsed;
+  final int id, requestId, status, elapsed, queued;
   final bool finished;
   final int? firstToken;
   final double? tokensPerSecond;
@@ -262,6 +267,7 @@ class RouteAttempt {
   final int? contextTokens;
   final String model, provider, upstream, reason;
   final String? served, usageModel;
+  final String? tierAsked, tierSent, tierServed, upstreamStop;
   final bool swapped;
   final List<String> groups;
   final DateTime time;
@@ -303,6 +309,10 @@ class RouteAttempt {
           provider,
           upstream,
           served,
+          tierAsked,
+          tierSent,
+          tierServed,
+          upstreamStop,
           status.toString(),
           reason,
           bodyError,
@@ -316,6 +326,18 @@ class RouteAttempt {
       '${context.strings.routeFirstToken} ${context.strings.routeElapsed(ms)}',
     if (tokensPerSecond case final rate?) '${rate.toStringAsFixed(1)} tok/s',
   ];
+
+  List<String> details(BuildContext context) {
+    final strings = context.strings;
+    return [
+      if (queued > 0) '${strings.routeQueued} ${strings.routeElapsed(queued)}',
+      if (tierAsked != null) '${strings.routeTierAsked} $tierAsked',
+      if (tierSent != null && tierSent != tierAsked)
+        '${strings.routeTierSent} $tierSent',
+      if (tierServed != null) '${strings.routeTierServed} $tierServed',
+      if (upstreamStop != null) '${strings.routeUpstreamStop} $upstreamStop',
+    ];
+  }
 
   String outcome(BuildContext context) => switch (status) {
     0 when pending => context.strings.routeAwaiting,

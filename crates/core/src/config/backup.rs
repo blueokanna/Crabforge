@@ -128,10 +128,10 @@ struct BackupProvider {
     outputs: BTreeMap<String, u32>,
     fallback: Vec<String>,
     patience: Option<i32>,
-    max_concurrency: u16,
-    max_accounts: u16,
+    max_concurrency: Option<u16>,
+    max_accounts: Option<u16>,
     max_sessions: u16,
-    #[njson(rename="maxRPM")]
+    #[njson(rename = "maxRPM")]
     max_rpm: u16,
     queue_limit: u16,
     queue_wait: u16,
@@ -296,6 +296,7 @@ impl BackupProvider {
             free_models,
             model_protocols: BTreeMap::new(),
             model_reasoning_levels: BTreeMap::new(),
+            upstream_names: BTreeMap::new(),
             catalog_specs: BTreeMap::new(),
             price_rate: None,
             rate_windows: Vec::new(),
@@ -854,7 +855,8 @@ mod tests {
                 "providers": [
                     {"id":"lab", "was":["previous"], "key":"fixture-api-key", "models":["m"],
                      "anthropic":"http://127.0.0.1:1", "authHeader":"bearer", "noStandIn":true,
-                     "fallback":["backup/n"], "patience":27},
+                     "fallback":["backup/n"], "patience":27,"maxConcurrency":3,"maxAccounts":1,
+                     "maxSessions":10,"maxRPM":90,"queueLimit":8,"queueWait":15},
                     {"id":"backup", "key":"", "models":["n"], "chat":"http://127.0.0.1:1/v1",
                      "modelsURL":"http://127.0.0.1:1/v1/models", "countFree":true,
                      "decide":"http://127.0.0.1:1/v1"},
@@ -920,6 +922,17 @@ mod tests {
         fs::write(&file, tampered)?;
         assert!(run(PASSPHRASE, &selected, true).is_err());
         assert_eq!(lab.patience, 27);
+        assert_eq!(
+            (
+                lab.max_concurrency,
+                lab.max_accounts,
+                lab.max_sessions,
+                lab.max_rpm,
+                lab.queue_limit,
+                lab.queue_wait
+            ),
+            (Some(3), Some(1), 10, 90, 8, 15)
+        );
         assert_eq!(cfg.providers[0].patience, -1);
         assert_eq!(fs::read_to_string(&settings)?, before);
         Ok(())

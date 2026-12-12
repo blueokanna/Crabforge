@@ -1,4 +1,4 @@
-use super::{Gateway, failure, json_response, upstream_response};
+use super::{Api, Gateway, failure, json_response, lanes, upstream_response};
 use crate::config::{Provider, authenticate};
 use crate::media::video::{Kind, route};
 use anyhow::{Context, Result, ensure};
@@ -271,6 +271,24 @@ pub(super) async fn retrieve(
     {
         return super::keys::forbidden();
     }
+    let api = Api::Chat(CREATE);
+    let scope = lanes::Scope::new(gateway, access, None, None);
+    let lane = match scope.lane(provider) {
+        Ok(lane) => lane,
+        Err(reason) => return reason.response(api),
+    };
+    let (_, lease) = match scope.take(&[lane]).await {
+        Ok(grant) => grant,
+        Err(reason) => return reason.response(api),
+    };
+    if key.is_some_and(|k| !lease.matches_key(&super::accounts::key_id(gateway, k))) {
+        return lanes::Refusal::Unavailable.response(api);
+    }
+    let client = lanes::Client {
+        scope,
+        lease: &lease,
+        model: &job.model,
+    };
     let mut request = Request::get(url.as_str());
     if content && kind == Kind::OpenAi {
         request = content_headers(request, &parts.headers);
@@ -283,20 +301,26 @@ pub(super) async fn retrieve(
         };
     }
     let response = match request.body(Vec::new()) {
-        Ok(request) => gateway.client.send(request).await,
+        Ok(request) => client.send(request).await,
         Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    let Ok(response) = response else {
-        return failure(StatusCode::BAD_GATEWAY, "upstream video transport failed");
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            return match error.downcast::<lanes::Refusal>() {
+                Ok(reason) => reason.response(api),
+                Err(_) => failure(StatusCode::BAD_GATEWAY, "upstream video transport failed"),
+            };
+        }
     };
     if response.status().is_redirection() {
         return failure(StatusCode::BAD_GATEWAY, "upstream video redirected");
     }
     if !response.status().is_success() {
-        return upstream_response(response, permit);
+        return upstream_response(response, (permit, lease));
     }
     if content && kind == Kind::OpenAi {
-        return video_response(response, permit);
+        return video_response(response, permit, lease);
     }
     let status = response.status();
     let Ok(object) = metadata_bytes(response.into_body())
@@ -330,7 +354,7 @@ pub(super) async fn retrieve(
         let request = content_headers(Request::get(asset.as_str()), &parts.headers)
             .body(Vec::new())
             .expect("validated video asset URL and HTTP headers");
-        return match gateway.client.send(request).await {
+        return match client.send(request).await {
             Ok(response)
                 if matches!(
                     response.status(),
@@ -339,7 +363,10 @@ pub(super) async fn retrieve(
                         | StatusCode::RANGE_NOT_SATISFIABLE
                 ) =>
             {
-                video_response(response, permit)
+                video_response(response, permit, lease)
+            }
+            Err(error) if error.is::<lanes::Refusal>() => {
+                error.downcast::<lanes::Refusal>().unwrap().response(api)
             }
             _ => failure(
                 StatusCode::BAD_GATEWAY,
@@ -367,7 +394,11 @@ fn content_headers(
     request
 }
 
-fn video_response(response: Response, permit: Arc<OwnedSemaphorePermit>) -> Response {
+fn video_response(
+    response: Response,
+    permit: Arc<OwnedSemaphorePermit>,
+    lease: Arc<lanes::Lease>,
+) -> Response {
     if response
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -380,7 +411,7 @@ fn video_response(response: Response, permit: Arc<OwnedSemaphorePermit>) -> Resp
     let (parts, body) = response.into_parts();
     upstream_response(
         Response::from_parts(parts, Body::new(Limited::new(body, MAX_VIDEO))),
-        permit,
+        (permit, lease),
     )
 }
 

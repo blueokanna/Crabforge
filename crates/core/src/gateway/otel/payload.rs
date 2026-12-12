@@ -52,6 +52,9 @@ impl Record {
         } else {
             attributes.push(text("gen_ai.provider.name", &self.provider));
             attributes.push(text("gen_ai.request.model", &self.model));
+            if self.queued_ms > 0 {
+                attributes.push(integer("crabforge.queued_ms", self.queued_ms));
+            }
             if let Some(t) = self.tokens {
                 if let Some(n) = t.input {
                     attributes.push(integer("gen_ai.usage.input_tokens", n));

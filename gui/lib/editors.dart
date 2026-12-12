@@ -13,6 +13,7 @@ import 'language.dart';
 import 'model_picker.dart';
 import 'model_limits.dart';
 import 'provider_rates.dart';
+import 'provider_limits.dart';
 import 'src/rust/api.dart' as api;
 
 typedef JsonMap = Map<String, dynamic>;
@@ -718,6 +719,11 @@ class _ProviderEditorState extends State<ProviderEditor> {
                 'id': id.text.trim(),
                 'key_env': keyEnv.text.trim(),
                 ...?rates.currentState?.settings,
+                for (final field in providerLimitFields)
+                  if (widget.provider?[field] case final Object setting)
+                    if (field != 'account_concurrency' ||
+                        keyEnv.text.trim().isNotEmpty)
+                      field: setting,
                 if (catalog.text.trim().isNotEmpty)
                   'catalog': catalog.text.trim(),
                 'models': linesOf(models.text),
@@ -813,13 +819,20 @@ enum GroupStrategy {
   smart,
   usage,
   pace,
+  drain,
   paceDrain,
   cheap,
   free,
+  expiring,
+  freeCheap,
   small,
   fast;
 
-  String get wire => this == paceDrain ? 'pace-drain' : name;
+  String get wire => switch (this) {
+    paceDrain => 'pace-drain',
+    freeCheap => 'free-cheap',
+    _ => name,
+  };
 
   bool get usesQuota => switch (this) {
     order || rotate || weight || manual => false,
@@ -834,9 +847,12 @@ enum GroupStrategy {
     smart => context.strings.quotaSoonest,
     usage => context.strings.quotaLeastUsed,
     pace => context.strings.quotaPace,
+    drain => context.strings.quotaDrain,
     paceDrain => context.strings.quotaPaceDrain,
     cheap => context.strings.routeCheap,
     free => context.strings.routeFree,
+    expiring => context.strings.routeExpiring,
+    freeCheap => context.strings.routeFreeCheap,
     small => context.strings.routeSmall,
     fast => context.strings.routeFast,
   };

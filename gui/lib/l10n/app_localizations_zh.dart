@@ -1215,10 +1215,37 @@ class AppLocalizationsZh extends AppLocalizations {
   String get routeFirstToken => '首个词元';
 
   @override
+  String get routeQueued => '排队耗时';
+
+  @override
+  String get routeTierAsked => '请求等级';
+
+  @override
+  String get routeTierSent => '发送等级';
+
+  @override
+  String get routeTierServed => '上游报告等级';
+
+  @override
+  String get routeUpstreamStop => '上游停止原因';
+
+  @override
   String get routeCheap => '已配置单价最低优先';
 
   @override
-  String get routeFree => '免费优先，其次按价格排序';
+  String get keyRoutingFollow => '沿用路由组策略';
+
+  @override
+  String get quotaDrain => '按顺序逐个用完账号额度';
+
+  @override
+  String get routeFree => '免费模型优先，其余按列表顺序';
+
+  @override
+  String get routeExpiring => '优先使用即将到期的免费额度，其次按重置时间';
+
+  @override
+  String get routeFreeCheap => '优先使用即将到期的免费额度，其次按价格';
 
   @override
   String get routeSmall => '优先选择能容纳请求的最小上下文';
@@ -1415,7 +1442,53 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keyFollow => '跟随网关设置';
 
   @override
+  String get keyServiceTier => 'OpenAI 服务等级';
+
+  @override
+  String get keyTierFollow => '跟随客户端请求';
+
+  @override
+  String get keyTierStandard => '标准';
+
+  @override
+  String get keyAliases => '模型别名';
+
+  @override
+  String get keyAliasesHelp => '为此密钥指定模型或路由组的显示名称。权限和预算仍按原模型或路由组执行。';
+
+  @override
+  String get keyAliasAdd => '选择要设置别名的模型或路由组';
+
+  @override
+  String get keyAliasName => '客户端显示名称';
+
+  @override
+  String get keyAliasInvalid => '请选择有权使用的目标。别名不能重复，最长 120 字节，不能包含空格或匹配模式。';
+
+  @override
   String get keyConcurrency => '并发请求数';
+
+  @override
+  String get providerLimits => '请求上限';
+
+  @override
+  String get providerLimitsHelp =>
+      '每个账号或 API 密钥单独计数，所有模型共用上限。留空时沿用插件提供的默认值。填 0 可解除该项限制。';
+
+  @override
+  String get providerRpm => '每分钟请求数';
+
+  @override
+  String get providerActiveAccounts => '同时使用的账号数';
+
+  @override
+  String get providerQueueSize => '排队请求数';
+
+  @override
+  String get providerQueueWait => '最长等待时间（秒）';
+
+  @override
+  String get providerOverridesHelp => '可为账号或密钥单独设置并发请求数。留空则沿用供应商上限，填 0 表示不限制。';
 
   @override
   String get keyConcurrencyHelp => '填写 1–1000，留空表示不限。达到上限后，新请求按顺序排队，直到有响应结束。';

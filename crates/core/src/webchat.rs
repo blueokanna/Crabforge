@@ -1573,6 +1573,10 @@ pub struct WebPrompt {
     service_tier: Option<String>,
 }
 impl WebPrompt {
+    pub(crate) fn set_model(&mut self, id: &str) {
+        id.clone_into(&mut self.model);
+    }
+
     pub fn parse(body: &[u8]) -> Result<Self> {
         Self::parse_request(body, false)
     }

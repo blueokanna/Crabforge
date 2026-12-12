@@ -43,6 +43,14 @@ struct Row {
     upstream_model: String,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     served_model: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    tier_asked: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    tier_sent: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    tier_served: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    upstream_stop: Option<String>,
     #[njson(default)]
     swapped: bool,
     account: Option<String>,
@@ -274,7 +282,7 @@ pub(crate) struct Event {
     writer: Arc<Writer>,
     billing: config::BillingTime,
     record: OnceLock<Row>,
-    measurement: OnceLock<(Option<Tokens>, Option<super::tokens::ServedModel>)>,
+    measurement: OnceLock<(Option<Tokens>, super::outcome::Reported)>,
     key: OnceLock<String>,
     handed_on: AtomicBool,
 }
@@ -296,11 +304,7 @@ impl Event {
     pub(crate) fn key(&self, id: String) {
         let _ = self.key.set(id);
     }
-    pub(crate) fn measurement(
-        &self,
-        tokens: Option<Tokens>,
-        served: Option<super::tokens::ServedModel>,
-    ) {
+    pub(crate) fn measurement(&self, tokens: Option<Tokens>, served: super::outcome::Reported) {
         let _ = self.measurement.set((tokens, served));
     }
     pub(crate) fn record(&self, a: &Attempt) {
@@ -325,6 +329,10 @@ impl Event {
             provider: a.provider.clone(),
             upstream_model: a.upstream_model.clone(),
             served_model: None,
+            tier_asked: a.tier_asked.map(str::to_owned),
+            tier_sent: a.tier_sent.map(str::to_owned),
+            tier_served: None,
+            upstream_stop: None,
             swapped: false,
             account: a.account.clone(),
             provider_key_id: self.key.get().cloned(),
@@ -344,7 +352,9 @@ impl Event {
             }
             if let Some((tokens, served)) = self.measurement.take() {
                 row.tokens = tokens;
-                if let Some(model) = served {
+                row.tier_served = served.tier.map(str::to_owned);
+                row.upstream_stop = served.stop.map(str::to_owned);
+                if let Some(model) = served.model {
                     row.served_model = Some(model.id);
                     row.swapped = model.swapped;
                 }
@@ -580,7 +590,7 @@ fn cell(value: &str) -> String {
 pub fn csv(root: &Path, days: u8, mut out: impl Write) -> Result<u64> {
     writeln!(
         out,
-        "at,request_id,attempt,agent,session,model,provider,upstream_model,account,provider_key_id,status,elapsed_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_usd,retried,handed_on,body_error,gateway_key_id,served_model,swapped,cache_write_1h_tokens\r"
+        "at,request_id,attempt,agent,session,model,provider,upstream_model,account,provider_key_id,status,elapsed_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_usd,retried,handed_on,body_error,gateway_key_id,served_model,swapped,cache_write_1h_tokens,tier_asked,tier_sent,tier_served,upstream_stop\r"
     )?;
     visit(root, days, |_, row, _| {
         let t = row.tokens.unwrap_or_default();
@@ -619,6 +629,10 @@ pub fn csv(root: &Path, days: u8, mut out: impl Write) -> Result<u64> {
             cell(row.served_model.as_deref().unwrap_or_default()),
             row.swapped.to_string(),
             value(row.tokens.map(|_| t.cache_write_1h)),
+            cell(row.tier_asked.as_deref().unwrap_or_default()),
+            cell(row.tier_sent.as_deref().unwrap_or_default()),
+            cell(row.tier_served.as_deref().unwrap_or_default()),
+            cell(row.upstream_stop.as_deref().unwrap_or_default()),
         ]);
         writeln!(out, "{}\r", fields.join(","))?;
         Ok(())
@@ -649,6 +663,10 @@ mod tests {
             provider: "p".into(),
             upstream_model: "m".into(),
             served_model: None,
+            tier_asked: None,
+            tier_sent: None,
+            tier_served: None,
+            upstream_stop: None,
             swapped: false,
             account: None,
             provider_key_id: None,

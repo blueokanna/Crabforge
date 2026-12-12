@@ -238,7 +238,13 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                         "outputs",
                         "price_rate",
                         "rate_windows",
-                        "max_concurrency","account_concurrency","max_accounts","max_sessions","max_rpm","queue_limit","queue_wait",
+                        "max_concurrency",
+                        "account_concurrency",
+                        "max_accounts",
+                        "max_sessions",
+                        "max_rpm",
+                        "queue_limit",
+                        "queue_wait",
                         "catalog",
                     ],
                 )?;
@@ -274,28 +280,46 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                 p.account_concurrency.clear();
             }
             "provider/concurrency" | "provider/at-once" | "provider/sessions" | "provider/rpm" => {
-                fields(&data,&["limit"])?;
-                let limit = nextjson::from_value(data.get("limit").context("missing limit")?.clone()).map_err(anyhow::Error::msg)?;
+                fields(&data, &["limit"])?;
+                let limit: Option<u16> =
+                    nextjson::from_value(data.get("limit").context("missing limit")?.clone())
+                        .map_err(anyhow::Error::msg)?;
                 match route {
-                    "provider/concurrency" => p.max_concurrency=limit,
-                    "provider/at-once" => p.max_accounts=limit,
-                    "provider/sessions" => p.max_sessions=limit,
-                    _ => p.max_rpm=limit,
+                    "provider/concurrency" => p.max_concurrency = limit,
+                    "provider/at-once" => p.max_accounts = limit,
+                    "provider/sessions" => {
+                        p.max_sessions = limit.context("expected numeric session limit")?
+                    }
+                    _ => p.max_rpm = limit.context("expected numeric RPM limit")?,
                 }
             }
             "provider/queue" => {
-                fields(&data,&["limit","wait"])?;
-                p.queue_limit = nextjson::from_value(data.get("limit").context("missing queue limit")?.clone()).map_err(anyhow::Error::msg)?;
-                if let Some(wait) = data.get("wait") { p.queue_wait=nextjson::from_value(wait.clone()).map_err(anyhow::Error::msg)?; }
+                fields(&data, &["limit", "wait"])?;
+                p.queue_limit =
+                    nextjson::from_value(data.get("limit").context("missing queue limit")?.clone())
+                        .map_err(anyhow::Error::msg)?;
+                if let Some(wait) = data.get("wait") {
+                    p.queue_wait =
+                        nextjson::from_value(wait.clone()).map_err(anyhow::Error::msg)?;
+                }
             }
             "provider/account-concurrency" => {
-                fields(&data,&["account","limit"])?;
-                let account = text(&data,"account")?;
-                let limit:Option<u16> = nextjson::from_value(data.get("limit").context("missing limit")?.clone()).map_err(anyhow::Error::msg)?;
+                fields(&data, &["account", "limit"])?;
+                let account = text(&data, "account")?;
+                let limit: Option<u16> =
+                    nextjson::from_value(data.get("limit").context("missing limit")?.clone())
+                        .map_err(anyhow::Error::msg)?;
                 if let Some(limit) = limit {
-                    ensure!(super::super::provider_accounts(root,p)?.iter().any(|id|id==account),"unknown account");
-                    p.account_concurrency.insert(account.into(),limit);
-                } else {p.account_concurrency.remove(account);}
+                    ensure!(
+                        super::super::provider_accounts(root, p)?
+                            .iter()
+                            .any(|id| id == account),
+                        "unknown account"
+                    );
+                    p.account_concurrency.insert(account.into(), limit);
+                } else {
+                    p.account_concurrency.remove(account);
+                }
             }
             "provider/delete" => {
                 fields(&data, &[])?;

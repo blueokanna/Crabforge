@@ -1,4 +1,4 @@
-//! A pace-drain choice is a preference among eligible routes. It never authorizes a call.
+//! A drain choice is a preference among eligible routes. It never authorizes a call.
 use super::Recent;
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,6 +8,16 @@ use std::{
 
 const LIMIT: usize = 1024;
 type Key = [u8; 32];
+
+/// Resume the circular list at the retained choice. If exhausted, continue
+/// from there, wrapping to the beginning only after trying its successors.
+pub(crate) fn order<T>(items: &mut [T], retained: impl Fn(&T) -> bool, spent: impl Fn(&T) -> bool) {
+    let start = items.iter().position(retained).unwrap_or(0);
+    items.rotate_left(start);
+    if let Some(next) = items.iter().position(|item| !spent(item)) {
+        items.rotate_left(next);
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Choices(Mutex<BTreeMap<Key, (u64, Option<Pick>)>>);
@@ -60,31 +70,6 @@ pub(crate) struct Turn {
     pub credential: OnceLock<String>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Context<'a> {
-    pub choices: &'a Arc<Choices>,
-    pub policy: Key,
-    pub id: u64,
-    pub turn: &'a OnceLock<Box<Turn>>,
-}
-
-impl Context<'_> {
-    pub fn preferred(self, provider: &str, model: &str) -> Option<Weak<Recent>> {
-        self.turn
-            .get_or_init(|| {
-                Box::new(Turn::new(
-                    self.choices,
-                    self.policy,
-                    None,
-                    self.id,
-                    provider,
-                    model,
-                ))
-            })
-            .preferred()
-    }
-}
-
 impl Turn {
     pub fn new(
         choices: &Arc<Choices>,
@@ -103,12 +88,6 @@ impl Turn {
             account: OnceLock::new(),
             credential: OnceLock::new(),
         }
-    }
-
-    pub fn preferred(&self) -> Option<Weak<Recent>> {
-        let choices = self.choices.0.lock().unwrap_or_else(|e| e.into_inner());
-        let pick = choices.get(&self.key)?.1.as_ref()?;
-        pick.account.clone().filter(|_| pick.route == self.route)
     }
 
     pub fn finish(self, success: bool) {

@@ -55,7 +55,7 @@ impl Reply {
         self,
         upstream: Response,
         source: &Url,
-        client: &crate::upstream::ForwardClient,
+        client: &crate::gateway::lanes::Client<'_>,
     ) -> Result<Response> {
         match self {
             Self::GeminiSpeech(format) => format.reply(upstream).await,

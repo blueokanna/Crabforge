@@ -15,6 +15,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+mod aliases;
 pub mod budget;
 mod groups;
 mod issue;
@@ -48,6 +49,73 @@ string_enum! {
 impl Masking {
     fn follows(&self) -> bool {
         *self == Self::Follow
+    }
+}
+
+string_enum! {
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub enum ServiceTier {
+        #[default]
+        Follow => "follow" | "" | "asked" | "off",
+        Standard => "standard" | "none" | "default" | "normal",
+        Priority => "priority" | "fast",
+        Ultrafast => "ultrafast",
+    }
+}
+
+impl ServiceTier {
+    fn follows(&self) -> bool {
+        *self == Self::Follow
+    }
+}
+
+string_enum! {
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub enum Routing {
+        #[default]
+        Follow => "follow" | "" | "group" | "default",
+        Order => "order",
+        Rotate => "rotate",
+        Weight => "weight",
+        Smart => "smart",
+        Usage => "usage",
+        Pace => "pace",
+        Drain => "drain",
+        PaceDrain => "pace-drain",
+        Cheap => "cheap",
+        Free => "free",
+        Expiring => "expiring",
+        FreeCheap => "free-cheap",
+        Small => "fit" | "small",
+        Fast => "fast",
+    }
+}
+
+impl Routing {
+    fn follows(&self) -> bool {
+        *self == Self::Follow
+    }
+
+    pub(super) fn quota(
+        self,
+        configured: Option<config::QuotaStrategy>,
+    ) -> Option<config::QuotaStrategy> {
+        use config::QuotaStrategy as Mode;
+        Some(match self {
+            Self::Follow => return configured,
+            Self::Order | Self::Rotate | Self::Weight => return None,
+            Self::Smart => Mode::Smart,
+            Self::Usage => Mode::Usage,
+            Self::Pace => Mode::Pace,
+            Self::Drain => Mode::Drain,
+            Self::PaceDrain => Mode::PaceDrain,
+            Self::Cheap => Mode::Cheap,
+            Self::Free => Mode::Free,
+            Self::Expiring => Mode::Expiring,
+            Self::FreeCheap => Mode::FreeCheap,
+            Self::Small => Mode::Small,
+            Self::Fast => Mode::Fast,
+        })
     }
 }
 
@@ -102,6 +170,12 @@ struct Entry {
     digest: String,
     suffix: String,
     models: BTreeSet<String>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    aliases: BTreeMap<String, String>,
+    #[njson(default, skip_serializing_if = "ServiceTier::follows")]
+    service_tier: ServiceTier,
+    #[njson(default, skip_serializing_if = "Routing::follows")]
+    routing: Routing,
     #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
     mcp: BTreeSet<String>,
     accounts: BTreeMap<String, String>,
@@ -295,6 +369,9 @@ impl Entry {
             digest: String::new(),
             suffix: String::new(),
             models: models(root, scope.models)?,
+            aliases: BTreeMap::new(),
+            service_tier: ServiceTier::Follow,
+            routing: Routing::Follow,
             mcp: super::mcp::grants(root, scope.mcp)?,
             accounts: groups::bind(root, scope.accounts)?,
             quotas: false,
@@ -328,6 +405,7 @@ impl Entry {
         json!({
             "id":self.id,"name":self.name,"enabled":self.enabled,"suffix":self.suffix,
             "models":self.models,"mcp":self.mcp,"accounts":self.accounts.keys().collect::<Vec<_>>(),
+            "aliases":self.aliases,"serviceTier":self.service_tier,"routing":self.routing,
             "limits":self.limits.iter().map(budget::Limit::owner_view).collect::<Vec<_>>(),
             "issuer":self.issuer,"expires":self.expires.map(issue::timestamp),"issues":self.issues,"readOnly":self.read_only,
             "quotas":self.quotas,"kinds":if self.chat_only{"chat"}else{"all"},"admin":self.admin,"redact":self.redact,
@@ -476,6 +554,14 @@ pub(super) fn manage_locked(
             .iter()
             .position(|e| e.id == id)
             .context("unknown gateway key")?;
+        if matches!(action, "aliases" | "alias-targets") {
+            return aliases::edit(
+                root,
+                &mut keys,
+                index,
+                (action == "aliases").then_some(label),
+            );
+        }
         let entry = &mut keys[index];
         match action {
             "show" => return Ok(entry.view()),
@@ -486,6 +572,19 @@ pub(super) fn manage_locked(
             "kinds-chat" | "kinds-all" => entry.chat_only = action == "kinds-chat",
             "redact" => {
                 entry.redact = Masking::from_wire(label).context("expected follow, on or off")?;
+            }
+            "tier" => {
+                let mode = label
+                    .trim()
+                    .replace(['-', '_', ' '], "")
+                    .to_ascii_lowercase();
+                entry.service_tier = ServiceTier::from_wire(&mode)
+                    .context("expected follow, standard, fast or ultrafast")?;
+            }
+            "routing" => {
+                entry.routing = Routing::from_wire(&label.trim().to_ascii_lowercase()).context(
+                    "expected follow or a built-in group routing strategy other than manual",
+                )?;
             }
             "concurrency" | "sessions" => {
                 let cap = match label {
@@ -582,6 +681,9 @@ pub(super) struct Access {
     renamed: Option<Arc<config::Config>>,
     limits: Vec<budget::Limit>,
     models: BTreeSet<String>,
+    aliases: aliases::Aliases,
+    pub(super) service_tier: ServiceTier,
+    pub(super) routing: Routing,
     pub mcp: BTreeSet<String>,
     pub quotas: bool,
     pub admin: Admin,
@@ -851,6 +953,7 @@ impl Access {
             "quotas":!self.named()||(self.quotas && !self.no_models()),"full":!self.named(),
             "kinds":if self.chat_only{"chat"}else{"all"},"expires":self.expires.map(issue::timestamp),
             "readOnly":self.read_only,"issues":self.issues,"redact":self.redact,"masking":self.masks(gw),
+            "serviceTier":self.service_tier,"routing":self.routing,
             "maxConcurrency":concurrency.unwrap_or_default(),"maxSessions":sessions.unwrap_or_default()
         });
         if !self.mcp.is_empty() {

@@ -53,6 +53,8 @@ pub(super) struct Candidate<'a> {
     // Configuration has whole-second precision. Only materialize Durations
     // for attempts that are actually dispatched.
     first_content_secs: Option<NonZeroU32>,
+    pub later_member: bool,
+    pub cooling: bool,
     patience_secs: u32,
     pub quota: Option<QuotaStrategy>,
     pub drain_group: Option<&'a str>,
@@ -61,10 +63,6 @@ pub(super) struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    pub(super) fn clear_first_content_timeout(&mut self) {
-        self.first_content_secs = None;
-    }
-
     pub(super) fn first_content(&self) -> Option<Duration> {
         self.first_content_secs
             .map(|n| Duration::from_secs(n.get().into()))
@@ -92,7 +90,7 @@ enum Plan<'a> {
     Model(Candidate<'a>),
     Group {
         index: usize,
-        round: Option<&'a Round>,
+        round: Option<std::sync::Arc<Round>>,
         quota: Option<QuotaStrategy>,
         branches: Vec<(usize, Plan<'a>)>,
         preferred: usize,
@@ -275,7 +273,13 @@ struct Limits<'a> {
 }
 
 impl<'a> Limits<'a> {
-    fn within(self, config: &Config, id: &'a str, index: usize) -> Self {
+    fn within(
+        self,
+        config: &Config,
+        id: &'a str,
+        index: usize,
+        quota: Option<QuotaStrategy>,
+    ) -> Self {
         let group = &id["group/".len()..];
         let inherit = |values: &BTreeMap<String, i32>, enclosing| {
             values
@@ -287,10 +291,10 @@ impl<'a> Limits<'a> {
         Self {
             // A nested route selected for a parent belongs to the parent's drain
             // scope. Calling the subgroup directly has an independent choice.
-            drain_group: self.drain_group.or_else(|| {
-                (config.group_quota.get(group) == Some(&QuotaStrategy::PaceDrain)).then_some(index)
-            }),
-            quota: config.group_quota.get(group).copied().or(self.quota),
+            drain_group: self
+                .drain_group
+                .or_else(|| quota.is_some_and(QuotaStrategy::drains).then_some(index)),
+            quota: quota.or(self.quota),
             first_content: self
                 .first_content
                 .map(|seconds| inherit(&config.group_first_content, seconds)),
@@ -437,12 +441,14 @@ impl Gateway {
                                 continue;
                             }
                             unrestricted |= !restricted;
-                            if request.rate_limited.skip(candidate.cooldown(self)) {
+                            candidate.cooling = request.rate_limited.skip(candidate.cooldown(self));
+                            if candidate.cooling && !requested_group {
                                 continue;
                             }
                             // Check for a viable fallback without spending a nested group's turn.
-                            if candidate.first_content_secs.is_some()
-                                && !pending.ready.iter().chain(&pending.later).any(|p| {
+                            candidate.later_member = requested_group
+                                && !candidate.cooling
+                                && pending.ready.iter().chain(&pending.later).any(|p| {
                                     p.has_model(
                                         Eligible {
                                             gateway: self,
@@ -452,10 +458,7 @@ impl Gateway {
                                         },
                                         0,
                                     )
-                                })
-                            {
-                                candidate.first_content_secs = None;
-                            }
+                                });
                             return Some((
                                 candidate,
                                 (
@@ -554,7 +557,11 @@ impl Gateway {
                                 branches = ready;
                                 pending.later.push_back(Plan::Group {
                                     index,
-                                    round: if branches.is_empty() { round } else { None },
+                                    round: if branches.is_empty() {
+                                        round.clone()
+                                    } else {
+                                        None
+                                    },
                                     quota,
                                     branches: later,
                                     preferred: later_preferred,
@@ -578,7 +585,15 @@ impl Gateway {
                                 });
                             } else if preferred == 0 && (round.is_some() || quota.is_some()) {
                                 // A subgroup spends its turn only when forwarding reaches it.
-                                branches.retain(|(_, plan)| plan.has_model(eligible, 0));
+                                // Exclude cooled members from quota scoring and round-robin
+                                // turns. Keep their plans for a possible recovery while queued.
+                                let deferred = pending.ready.len();
+                                pending.ready.extend(
+                                    branches
+                                        .extract_if(.., |(_, plan)| !plan.has_model(eligible, 0))
+                                        .map(|(_, plan)| plan),
+                                );
+                                pending.ready[deferred..].reverse();
                                 if let Some(round) = round {
                                     round.order(&mut branches);
                                 } else if let Some(mode) = quota
@@ -594,10 +609,19 @@ impl Gateway {
                                         );
                                     }
                                     ranks = self.quota_ranks(mode, targets, index, request).await;
-                                    branches.sort_by(|(a, _), (b, _)| {
-                                        let rank = |i| ranks.get(i).copied().unwrap_or_default();
-                                        rank(a).compare(rank(b), mode)
-                                    });
+                                    let rank =
+                                        |i: &usize| ranks.get(i).copied().unwrap_or_default();
+                                    if mode == QuotaStrategy::Drain {
+                                        crate::quota::drain::order(
+                                            &mut branches,
+                                            |(i, _)| rank(i).retained,
+                                            |(i, _)| rank(i).remaining() == Some(0.0),
+                                        );
+                                    } else {
+                                        branches.sort_by(|(a, _), (b, _)| {
+                                            rank(a).compare(rank(b), mode)
+                                        });
+                                    }
                                 }
                             }
                             if let Some(session) = request
@@ -696,6 +720,8 @@ impl Gateway {
                         target,
                         destination,
                         via: via.clone(),
+                        later_member: false,
+                        cooling: false,
                         first_content_secs: limits
                             .first_content
                             .and_then(|n| u32::try_from(n).ok())
@@ -718,8 +744,21 @@ impl Gateway {
         let id = &self.group_ids[index];
         let name = &id["group/".len()..];
         let members = self.live_members(name, request.picks);
+        use super::keys::Routing;
+        // Only the requested group can take a key override. Manual picks,
+        // classifiers, fallback routes and nested groups retain their policy.
+        let routing = if !limits.in_group
+            && via.is_empty()
+            && !request.classifier
+            && !request.picks.contains_key(name)
+        {
+            request.access.routing
+        } else {
+            Routing::Follow
+        };
+        let configured = routing.quota(self.config.group_quota.get(name).copied());
         let outer_limits = limits;
-        let mut limits = outer_limits.within(&self.config, id, index);
+        let mut limits = outer_limits.within(&self.config, id, index, configured);
         let facts = request.facts.filter(|_| !request.picks.contains_key(name));
         let rules = self.rules.get(name).map_or(&[][..], Vec::as_slice);
         let settings = self.config.group_classifiers.get(name);
@@ -840,16 +879,22 @@ impl Gateway {
                 branches.push((i, plan));
             }
         }
-        let quota = self.config.group_quota.get(name).copied().or_else(|| {
-            (limits.quota == Some(QuotaStrategy::PaceDrain)).then_some(QuotaStrategy::PaceDrain)
-        });
+        let quota = configured.or_else(|| limits.quota.filter(|mode| mode.drains()));
         (!branches.is_empty()).then(|| Plan::Group {
-            index: if quota == Some(QuotaStrategy::PaceDrain) {
+            index: if quota.is_some_and(QuotaStrategy::drains) {
                 limits.drain_group.unwrap_or(index)
             } else {
                 index
             },
-            round: self.rounds.get(id).map(std::sync::Arc::as_ref),
+            round: match routing {
+                Routing::Follow => self.rounds.get(id).cloned(),
+                Routing::Rotate | Routing::Weight => Some(self.key_round(
+                    name,
+                    request.access.policy_id(),
+                    routing == Routing::Weight,
+                )),
+                _ => None,
+            },
             quota,
             branches,
             preferred: preferred_count,

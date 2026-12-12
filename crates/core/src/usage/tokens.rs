@@ -1,4 +1,5 @@
 //! Observe reported usage without changing the upstream body or requesting extra events.
+use super::outcome::Reported;
 use crate::{json::unsigned, translate::sse};
 use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
@@ -174,12 +175,13 @@ pub(crate) struct ServedModel {
 // numeric price after releasing that snapshot, even for a long stream.
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Rates {
+    pub(crate) ambiguous_tier: bool,
     price: Option<Prices>,
     tiers: Vec<crate::config::PriceTier>,
     time: crate::config::BillingTime,
     manual: bool,
     lookup: Option<(Arc<crate::config::Config>, usize, usize)>,
-    served: Option<ServedModel>,
+    reported: Reported,
 }
 
 impl Rates {
@@ -191,12 +193,13 @@ impl Rates {
     ) -> Self {
         let provider = &config.providers[index];
         let mut rates = Self {
+            ambiguous_tier: false,
             time,
             lookup: Some((config.clone(), index, model)),
             price: None,
             tiers: Vec::new(),
             manual: false,
-            served: None,
+            reported: Reported::default(),
         };
         if let Some(quote) = config.quote(provider, &provider.models[model], time) {
             rates.set(quote);
@@ -228,6 +231,9 @@ impl Rates {
     }
 
     fn reported(&mut self, body: &Value) {
+        // The model is often known on the first event. The tier and stop
+        // reason can arrive independently on any later event.
+        self.reported.read(body, self.ambiguous_tier);
         if self.lookup.is_none() {
             return;
         }
@@ -260,7 +266,7 @@ impl Rates {
             {
                 self.set(quote);
             }
-            self.served = Some(ServedModel {
+            self.reported.model = Some(ServedModel {
                 id: name.into(),
                 swapped,
             });
@@ -289,7 +295,7 @@ fn body_error(body: &Value) -> Option<BodyError> {
 
 // An HTTP 200 only acknowledges the response head. Keep partial usage even if
 // the provider reports an error later, or the consumer stops reading.
-struct Report<F: FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, Option<Timing>)> {
+struct Report<F: FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>)> {
     counts: Tokens,
     prices: Rates,
     publish: Option<F>,
@@ -298,7 +304,7 @@ struct Report<F: FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, 
     timing: Option<Timing>,
 }
 
-impl<F: FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, Option<Timing>)> Report<F> {
+impl<F: FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>)> Report<F> {
     fn finish(&mut self) {
         let Some(publish) = self.publish.take() else {
             return;
@@ -312,15 +318,13 @@ impl<F: FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, Option<Ti
         publish(
             measured.then_some(self.counts),
             self.error,
-            self.prices.served.take(),
+            std::mem::take(&mut self.prices.reported),
             self.timing,
         );
     }
 }
 
-impl<F: FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, Option<Timing>)> Drop
-    for Report<F>
-{
+impl<F: FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>)> Drop for Report<F> {
     fn drop(&mut self) {
         self.finish();
     }
@@ -403,6 +407,8 @@ impl Events {
                 "\"response.completed\"",
                 "\"message_stop\"",
                 "\"finish_reason\"",
+                "\"service_tier\"",
+                "\"stop_reason\"",
                 "\"finishReason\"",
                 "\"blockReason\"",
             ]
@@ -454,9 +460,7 @@ pub(crate) fn observe(
     prices: Rates,
     start: Instant,
     first_content: impl FnOnce(std::time::Duration) + Send + 'static,
-    publish: impl FnOnce(Option<Tokens>, Option<BodyError>, Option<ServedModel>, Option<Timing>)
-    + Send
-    + 'static,
+    publish: impl FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>) + Send + 'static,
 ) -> Response {
     if !response.status().is_success() || response.status() == http::StatusCode::NO_CONTENT {
         return response;
@@ -602,7 +606,7 @@ mod tests {
                 "{reported}"
             );
             assert_eq!(
-                served.as_ref().map(|s| (s.id.as_str(), s.swapped)),
+                served.model.as_ref().map(|s| (s.id.as_str(), s.swapped)),
                 swap.map(|s| (reported, s))
             );
         }
@@ -728,6 +732,81 @@ mod tests {
             }
             drop(stream);
             assert_eq!(rx.await?, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tier_and_stop_survive_late_events_without_usage_or_a_reported_model()
+    -> anyhow::Result<()> {
+        for (mime, wire, tier, stop, error) in [
+            (
+                "text/event-stream",
+                concat!(
+                    "data: {\"message\":{\"usage\":{\"service_tier\":\"standard\"}}}\n\n",
+                    "data: {\"delta\":{\"text\":\"hello\"}}\n\n",
+                    "data: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                    "event: message_stop\ndata: {}\n\n"
+                ),
+                Some("standard"),
+                Some("end_turn"),
+                None,
+            ),
+            (
+                "text/event-stream",
+                concat!(
+                    "data: {\"response\":{\"service_tier\":\"auto\"}}\n\n",
+                    "data: {\"delta\":\"hello\"}\n\n",
+                    "data: {\"service_tier\":\"priority\"}\n\n",
+                    "event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n"
+                ),
+                Some("priority"),
+                Some("completed"),
+                None,
+            ),
+            (
+                "application/json",
+                r#"{"service_tier":"default","status":"incomplete"}"#,
+                Some("default"),
+                Some("incomplete"),
+                Some(BodyError::Incomplete),
+            ),
+            (
+                "application/json",
+                r#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#,
+                None,
+                Some("MAX_TOKENS"),
+                None,
+            ),
+            (
+                "application/json",
+                r#"{"usage":{"service_tier":"token-issued"},"choices":[{"finish_reason":"private","message":{"service_tier":"priority"}}]}"#,
+                None,
+                None,
+                None,
+            ),
+        ] {
+            let response = Response::builder()
+                .header("content-type", mime)
+                .body(Body::from(wire))?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let response = observe(
+                response,
+                Rates::default(),
+                Instant::now(),
+                |_| (),
+                move |t, e, report, _| {
+                    tx.send((t, e, report.tier, report.stop)).unwrap();
+                },
+            );
+            assert_eq!(response.into_body().collect().await?.to_bytes(), wire);
+            let (counts, observed, got_tier, got_stop) = rx.await?;
+            assert!(counts.is_none());
+            assert_eq!(
+                (got_tier, got_stop, observed),
+                (tier, stop, error),
+                "{wire}"
+            );
         }
         Ok(())
     }

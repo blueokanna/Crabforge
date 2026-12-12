@@ -2,6 +2,7 @@ use super::*;
 
 pub struct Converted {
     pub body: Vec<u8>,
+    pub tier: Option<&'static str>,
     pub stream: bool,
 }
 
@@ -458,6 +459,10 @@ pub fn convert_request(
         }
     }
     Ok(Converted {
+        tier: out
+            .get("service_tier")
+            .and_then(Value::as_str)
+            .and_then(crate::usage::outcome::tier),
         body: nextjson::to_vec(&out).map_err(anyhow::Error::msg)?,
         stream,
     })

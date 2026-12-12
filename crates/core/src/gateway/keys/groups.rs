@@ -219,6 +219,8 @@ impl Entry {
             self.chat_only as u8,
             self.quotas as u8,
             self.redact as u8,
+            self.service_tier as u8,
+            self.routing as u8,
             self.admin as u8,
         ]);
         // Request capacity is checked live with the budget reservation. A
@@ -227,6 +229,9 @@ impl Entry {
         hash.update(self.expires.unwrap_or_default().to_le_bytes());
         hash.update(self.issuer.as_deref().unwrap_or_default());
         hash.update(nextjson::to_vec(&self.models).map_err(anyhow::Error::msg)?);
+        if !self.aliases.is_empty() {
+            hash.update(nextjson::to_vec(&self.aliases).map_err(anyhow::Error::msg)?);
+        }
         hash.update(nextjson::to_vec(&self.mcp).map_err(anyhow::Error::msg)?);
         hash.update(nextjson::to_vec(&self.accounts).map_err(anyhow::Error::msg)?);
         hash.update(nextjson::to_vec(&groups).map_err(anyhow::Error::msg)?);

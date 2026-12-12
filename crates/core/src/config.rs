@@ -66,10 +66,13 @@ string_enum! {
         Smart => "smart",
         Usage => "usage",
         Pace => "pace",
+        Drain => "drain",
         PaceDrain => "pace-drain",
         Cheap => "cheap",
         Free => "free",
-        Small => "small",
+        Expiring => "expiring",
+        FreeCheap => "free-cheap",
+        Small => "small" | "fit",
         Fast => "fast" | "fastest" | "speed",
     }
 }
@@ -77,7 +80,7 @@ string_enum! {
 impl QuotaStrategy {
     pub fn parse(value: &str) -> Result<Self, String> {
         Self::from_wire(value).ok_or_else(|| {
-            "expected smart, usage, pace, pace-drain, cheap, free, small or fast".to_owned()
+            "expected smart, usage, pace, drain, pace-drain, cheap, free, expiring, free-cheap, small or fast".to_owned()
         })
     }
 
@@ -86,9 +89,12 @@ impl QuotaStrategy {
             Self::Smart => "smart",
             Self::Usage => "usage",
             Self::Pace => "pace",
+            Self::Drain => "drain",
             Self::PaceDrain => "pace-drain",
             Self::Cheap => "cheap",
             Self::Free => "free",
+            Self::Expiring => "expiring",
+            Self::FreeCheap => "free-cheap",
             Self::Small => "small",
             Self::Fast => "fast",
         }
@@ -96,14 +102,23 @@ impl QuotaStrategy {
 
     pub(crate) fn accounts(self) -> Option<Self> {
         match self {
-            Self::Cheap => None,
-            Self::Free | Self::Small => Some(Self::Smart),
+            Self::Cheap | Self::Free => None,
+            Self::Small => Some(Self::Smart),
+            Self::FreeCheap => Some(Self::Expiring),
             other => Some(other),
         }
     }
 
     pub(crate) fn by_pace(self) -> bool {
         matches!(self, Self::Pace | Self::PaceDrain)
+    }
+
+    pub(crate) fn drains(self) -> bool {
+        matches!(self, Self::Drain | Self::PaceDrain)
+    }
+
+    pub(crate) fn needs_tokens(self) -> bool {
+        matches!(self, Self::Small | Self::Cheap | Self::FreeCheap)
     }
 }
 
@@ -148,6 +163,9 @@ pub struct Provider {
     #[njson(default)]
     pub key_env: String,
     pub models: Vec<String>,
+    /// HTTP request model names. The catalog, grants and accounting use `models`.
+    #[njson(default, alias = "upstreamNames", skip_serializing_if = "BTreeMap::is_empty")]
+    pub upstream_names: BTreeMap<String, String>,
     #[njson(
         default,
         alias = "refreshEvery",
@@ -166,12 +184,12 @@ pub struct Provider {
     /// Seconds to retry busy upstreams on direct requests. Zero selects sixty seconds.
     #[njson(default = "disabled_patience", skip_serializing_if = "patience_is_off")]
     pub patience: i32,
-    #[njson(default, skip_serializing_if = "no_cap")]
-    pub max_concurrency: u16,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u16>,
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub account_concurrency: BTreeMap<String, u16>,
-    #[njson(default, skip_serializing_if = "no_cap")]
-    pub max_accounts: u16,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub max_accounts: Option<u16>,
     #[njson(default, skip_serializing_if = "no_cap")]
     pub max_sessions: u16,
     #[njson(default, skip_serializing_if = "no_cap")]
@@ -214,6 +232,22 @@ pub enum AccountSubscription {
 }
 
 impl Provider {
+    pub fn supports_wire_names(&self) -> bool {
+        self.subscription().is_none() && self.subscription_plugin.is_none()
+            && self.web_site.is_none() && self.offline_gguf.is_none()
+            && (!self.endpoints.chat.is_empty() || !self.endpoints.responses.is_empty()
+                || !self.endpoints.anthropic.is_empty() || self.endpoints.vertex.is_some())
+    }
+
+    pub fn wire_name<'a>(&'a self, model: &'a str) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        match self.upstream_names.get(model).or_else(|| self.upstream_names.get("*")) {
+            Some(pattern) if pattern.contains('*') => Cow::Owned(pattern.replace('*', model)),
+            Some(name) => Cow::Borrowed(name),
+            None => Cow::Borrowed(model),
+        }
+    }
+
     pub fn token_limits(&self, model: &str) -> (Option<u32>, Option<u32>) {
         let manual =
             |values: &BTreeMap<String, u32>| values.get(model).or_else(|| values.get("*")).copied();
@@ -723,7 +757,9 @@ impl Config {
                 p.id
             );
             ensure!(
-                p.max_concurrency <= 1000 && p.max_sessions <= 1000 && p.max_accounts <= 1000,
+                p.max_concurrency.is_none_or(|n| n <= 1000)
+                    && p.max_sessions <= 1000
+                    && p.max_accounts.is_none_or(|n| n <= 1000),
                 "{}: concurrency, account and session limits must be 0 to 1000",
                 p.id
             );
@@ -864,6 +900,17 @@ impl Config {
                     "duplicate model in {}",
                     p.id
                 );
+            }
+            if !p.upstream_names.is_empty() {
+                ensure!(p.supports_wire_names(), "{}: upstream names require an HTTP Chat, Responses or Messages endpoint", p.id);
+                for (model, name) in &p.upstream_names {
+                    ensure!(model == "*" || refs.contains(&format!("{}/{model}", p.id)), "{}: unknown model {model}",p.id);
+                    ensure!(valid_model_id(name) && !name.chars().any(char::is_whitespace), "{}: invalid upstream name for {model}", p.id);
+                }
+                for model in &p.models {
+                    let name = p.wire_name(model);
+                    ensure!(valid_model_id(&name), "{}: invalid expanded upstream name for {model}",p.id);
+                }
             }
             for (model, levels) in &p.model_reasoning_levels {
                 ensure!(valid_model_id(model), "invalid model ID {model:?}");

@@ -1264,10 +1264,39 @@ class AppLocalizationsPt extends AppLocalizations {
   String get routeFirstToken => 'Primeiro token';
 
   @override
+  String get routeQueued => 'Tempo na fila';
+
+  @override
+  String get routeTierAsked => 'Nível solicitado';
+
+  @override
+  String get routeTierSent => 'Nível enviado';
+
+  @override
+  String get routeTierServed => 'Nível informado';
+
+  @override
+  String get routeUpstreamStop => 'Motivo da parada no provedor';
+
+  @override
   String get routeCheap => 'Menor preço configurado';
 
   @override
-  String get routeFree => 'Grátis, depois menor preço';
+  String get keyRoutingFollow => 'Usar estratégia do grupo';
+
+  @override
+  String get quotaDrain => 'Esgotar a cota de cada conta em ordem';
+
+  @override
+  String get routeFree => 'Modelos gratuitos, depois ordem da lista';
+
+  @override
+  String get routeExpiring =>
+      'Cota gratuita perto de expirar, depois próxima renovação';
+
+  @override
+  String get routeFreeCheap =>
+      'Cota gratuita perto de expirar, depois menor preço';
 
   @override
   String get routeSmall => 'Menor contexto suficiente';
@@ -1468,7 +1497,56 @@ class AppLocalizationsPt extends AppLocalizations {
   String get keyFollow => 'Usar configurações do gateway';
 
   @override
+  String get keyServiceTier => 'Nível de serviço da OpenAI';
+
+  @override
+  String get keyTierFollow => 'Usar o nível solicitado';
+
+  @override
+  String get keyTierStandard => 'Padrão';
+
+  @override
+  String get keyAliases => 'Apelidos de modelos';
+
+  @override
+  String get keyAliasesHelp =>
+      'Dê um nome a um modelo ou grupo para esta chave. As permissões e os orçamentos continuam valendo para o destino original.';
+
+  @override
+  String get keyAliasAdd => 'Escolher um modelo ou grupo';
+
+  @override
+  String get keyAliasName => 'Nome exibido no cliente';
+
+  @override
+  String get keyAliasInvalid =>
+      'Escolha um destino permitido e um nome exclusivo de até 120 bytes, sem espaços ou padrões.';
+
+  @override
   String get keyConcurrency => 'Solicitações simultâneas';
+
+  @override
+  String get providerLimits => 'Limites de solicitações';
+
+  @override
+  String get providerLimitsHelp =>
+      'Cada conta ou chave de API compartilha seus limites entre todos os modelos. Campos em branco usam os padrões do plugin, se houver. Digite 0 para remover um limite.';
+
+  @override
+  String get providerRpm => 'Solicitações por minuto';
+
+  @override
+  String get providerActiveAccounts => 'Contas simultâneas';
+
+  @override
+  String get providerQueueSize => 'Solicitações na fila';
+
+  @override
+  String get providerQueueWait => 'Espera máxima (s)';
+
+  @override
+  String get providerOverridesHelp =>
+      'Defina solicitações simultâneas por conta ou chave. Deixe em branco para herdar o limite do provedor ou digite 0 para removê-lo.';
 
   @override
   String get keyConcurrencyHelp =>

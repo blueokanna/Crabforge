@@ -143,37 +143,63 @@ struct Seen {
 }
 
 #[derive(Default)]
-pub(in crate::gateway) struct Conversations(HashMap<Session, Seen>);
+pub(in crate::gateway) struct Conversations {
+    seen: HashMap<Session, Seen>,
+    next_expiry: Option<Instant>,
+}
 
 impl Conversations {
     pub(in crate::gateway) fn prune(&mut self, now: Instant) {
-        self.0
-            .retain(|_, v| v.active > 0 || v.last.is_some_and(|t| now.duration_since(t) < IDLE));
+        // A queue wake can inspect many accounts. Scan the idle set only
+        // when the earliest possible expiry has actually been reached.
+        if self.next_expiry.is_none_or(|at| at > now) {
+            return;
+        }
+        self.next_expiry = None;
+        self.seen.retain(|_, v| {
+            if v.active > 0 {
+                return true;
+            }
+            let Some(at) = v.last.map(|last| last + IDLE).filter(|at| *at > now) else {
+                return false;
+            };
+            self.next_expiry = Some(self.next_expiry.map_or(at, |old| old.min(at)));
+            true
+        });
     }
 
     pub(in crate::gateway) fn full(&self, session: Session, cap: u16) -> bool {
-        self.0.len() >= usize::from(cap) && !self.0.contains_key(&session)
+        self.seen.len() >= usize::from(cap) && !self.seen.contains_key(&session)
+    }
+
+    pub(in crate::gateway) fn contains(&self, session: &Session) -> bool {
+        self.seen.contains_key(session)
     }
 
     pub(in crate::gateway) fn enter(&mut self, id: Session) {
-        self.0.entry(id).or_default().active += 1;
+        self.seen.entry(id).or_default().active += 1;
     }
 
     pub(in crate::gateway) fn leave(&mut self, id: Session, answered: bool) {
-        let Some(seen) = self.0.get_mut(&id) else {
+        let Some(seen) = self.seen.get_mut(&id) else {
             return;
         };
         seen.active -= 1;
         if answered {
             seen.last = Some(Instant::now());
         }
-        if seen.active == 0 && seen.last.is_none() {
-            self.0.remove(&id);
+        if seen.active == 0 {
+            if let Some(last) = seen.last {
+                let at = last + IDLE;
+                self.next_expiry = Some(self.next_expiry.map_or(at, |old| old.min(at)));
+            } else {
+                self.seen.remove(&id);
+            }
         }
     }
 
     pub(in crate::gateway) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.seen.is_empty()
     }
 }
 
@@ -635,9 +661,9 @@ mod tests {
         state.enter(&key, a, now).unwrap();
         state.leave(&key, a, true);
         assert_eq!(state.enter(&key, b, now + IDLE * 2), Err(1));
-        assert_eq!(state.sessions["child"].0.len(), 1);
+        assert_eq!(state.sessions["child"].seen.len(), 1);
         state.leave(&key, a, true);
-        let last = state.sessions["parent"].0[&a].last.unwrap();
+        let last = state.sessions["parent"].seen[&a].last.unwrap();
         assert_eq!(
             state.enter(&key, b, last + IDLE - Duration::from_secs(1)),
             Err(1)

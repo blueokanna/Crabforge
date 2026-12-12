@@ -79,7 +79,9 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 
 `--window-cap weekly=80` sets a maximum of 80% used for the exact quota ID `weekly`. Other windows inherit the account cap unless they have their own `window_caps` entry. Repeat the flag for distinct IDs or use `--window-cap weekly=default` to remove one override. The editor lists reported windows and saved overrides. Clearing a field restores inheritance. Expired and unrelated model windows do not block the request.
 
-`--routing` and `--session-policy` apply to the **whole plugin**. `default` restores the manifest's original ordering rules. `smart`, `usage`, `pace`, `pace-drain` and `fast` use the [group ranking rules](gateway-behavior.md#ranking). A group's account strategy takes precedence. A session key combines the provider, upstream model, client and session ID. Send `x-crabforge-session` or a recognized client session header to enable binding.
+`--routing` and `--session-policy` apply to the **whole plugin**. An explicit plugin strategy takes precedence over the group and gateway key when choosing an account. `default` removes that override. `smart`, `usage`, `pace`, `drain`, `pace-drain`, `expiring` and `fast` use the [group ranking rules](gateway-behavior.md#ranking). A session key combines the provider, upstream model, client and session ID. Send `x-crabforge-session` or a recognized client session header to enable binding.
+
+`drain` uses accounts in list order and retains a successful choice. `expiring` prefers free or trial plans, then compares the earliest applicable reset or credit expiry. An adapter can return the optional `plan` string in an inspection result. The gateway recognizes `free`, `trial`, `免费`, `试用`, `体验` and `體驗`. A missing plan leaves only the model’s zero-cost tariff as evidence of free service.
 
 `pace-drain` retains an eligible account until failure, exhaustion or loss of eligibility. `fast` compares successful streams by authorization and model, using first-token latency and projected completion time for 200 tokens. A new authorization starts with fresh measurements. Strict selection holds its reservation through response completion. Only a successfully completed turn publishes a new binding. A late response cannot displace a newer successful choice.
 
@@ -94,6 +96,10 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 Bindings live in memory, with up to 128 entries per plugin. Restarting the gateway, disabling affinity, eviction or expiry of the idle pool can end a binding. Affinity applies within a plugin and a single upstream model. A group can select another provider or model on a later request. Each account permits one active adapter operation. At most four directory or quota inspections run concurrently per Crabforge process.
 
 ## Executable protocol v1
+
+Optional manifest fields `max_concurrency` and `max_accounts` specify default limits per credential and per provider respectively. The parser also accepts `maxConcurrency` and `maxAccounts`. Both values are integers from 0 to 1,000. Zero or omission sets no default cap. A [provider setting](gateway-behavior.md#provider-limits) overrides its manifest default, and an account override takes precedence over provider concurrency. These limits apply to gateway requests. The account profile still allows one adapter operation at a time, including sign-in and inspection.
+
+Set `max_concurrency` to `1` to queue simultaneous turns for a single profile. While a turn waits, another eligible account can take it when a slot opens or its cooldown ends. Pins and strict bindings still apply. The gateway checks the account's authorization, supported models and usage caps again before submission. If all eligible accounts are cooling down, the gateway reports unavailability or tries a configured fallback.
 
 Registration stores the manifest under `CRABFORGE_HOME/subscription-plugins`. Shared provider configurations reference the plugin ID. Each gateway host registers its executable locally. A manifest contains an absolute executable path and up to sixteen accounts with unique lowercase IDs. Each account can supply `args`, `disabled` and `env`, a list of environment variable names whose values are supplied outside the manifest.
 
@@ -186,7 +192,9 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 
 `--window-cap weekly=80` 将 ID 为 `weekly` 的额度窗口上限设为 80%。其余窗口沿用账号上限，除非在 `window_caps` 中另有配置。可重复传入该参数设置不同窗口，也可使用 `--window-cap weekly=default` 单独删除一项。账号编辑器列出已上报的窗口及已保存的设置，清空对应输入框即可恢复继承。已过期或仅适用于其他模型的窗口不会阻止当前请求。
 
-`--routing` 和 `--session-policy` 对**整个插件**生效。`default` 恢复清单原有排序，`smart`、`usage`、`pace`、`pace-drain` 和 `fast` 使用[路由组排序规则](gateway-behavior.md#ranking)。路由组指定的账号策略优先。会话按供应商、上游模型、客户端和会话 ID 区分。客户端需发送 `x-crabforge-session` 或受支持的原生会话请求头。
+`--routing` 和 `--session-policy` 对**整个插件**生效。选择账号时，插件显式指定的策略优先于路由组和网关密钥的策略。`default` 清除插件策略。`smart`、`usage`、`pace`、`drain`、`pace-drain`、`expiring` 和 `fast` 使用[路由组排序规则](gateway-behavior.md#ranking)。会话按供应商、上游模型、客户端和会话 ID 区分。客户端需发送 `x-crabforge-session` 或受支持的原生会话请求头。
+
+`drain` 按列表顺序选择账号，成功后持续使用该账号。`expiring` 优先使用免费或试用套餐，按最近的额度重置时间或积分到期时间排序。适配器可以在检查结果中返回可选的 `plan` 字符串。网关识别 `free`、`trial`、`免费`、`试用`、`体验` 和 `體驗`。缺少套餐名称时，仅依据模型的零单价判断是否免费。
 
 `pace-drain` 持续使用选中的账号，直至请求失败、额度耗尽或账号不再满足条件。`fast` 按账号授权和模型分别统计成功的流式请求，比较首个 token 的延迟和生成 200 个 token 的预计总耗时。重新授权后重新测量。严格模式将所选路由保留到响应结束，只有成功完成的请求才会建立新绑定。先发后至的响应无法覆盖更新的成功选择。
 
@@ -201,6 +209,10 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 每个插件在内存中最多保留 128 条绑定。重启网关、关闭绑定、记录被淘汰或空闲账号池过期时，绑定可能结束。绑定范围限于同一插件和上游模型，路由组仍可在后续请求中选择其他供应商或模型。每个账号同时只运行一个适配器操作。每个 Crabforge 进程最多并行执行四次目录或额度检查。
 
 ### 可执行协议与额度路由
+
+清单顶层的 `max_concurrency` 限制每个账号的并发请求数，`max_accounts` 限制供应商同时使用的账号数。两项均接受 0 到 1,000 的整数，也可写作 `maxConcurrency` 和 `maxAccounts`。省略或填 `0` 表示插件未设置默认上限。[供应商设置](gateway-behavior.md#provider-limits)可覆盖插件默认值，账号单独设置的并发上限优先于供应商设置。每个账号的登录、检查和推理操作仍需互斥执行。
+
+要让同一账号的多个请求排队，可将 `max_concurrency` 设为 `1`。等待期间，其他符合条件的账号释放名额或结束冷却后可接手请求。指定账号和严格会话绑定仍然生效。网关会在提交前复核账号授权、模型支持及用量上限。所有可选账号都处于冷却期时，网关会报告暂不可用或尝试已配置的回退路由。
 
 本机清单保存在 `CRABFORGE_HOME/subscription-plugins`，共享配置只引用插件 ID。每份清单可配置最多十六个账号。账号支持 `args`、`disabled` 和要转交的环境变量名 `env`，变量值由本机提供。Crabforge 在 `command` 后追加账号参数和操作名，并设置 `CRABFORGE_SUBSCRIPTION_ACCOUNT` 与 `CRABFORGE_SUBSCRIPTION_DIRECTORY`。
 

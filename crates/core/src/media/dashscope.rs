@@ -1,5 +1,5 @@
 use super::{Upload, asset_url, image_source, image_type};
-use crate::{config::Provider, upstream::ForwardClient};
+use crate::{config::Provider, gateway::lanes::Client};
 use anyhow::{Context, Result, bail, ensure};
 use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -241,7 +241,7 @@ pub(crate) async fn image_reply(
     upstream: Response,
     inline: bool,
     source: &Url,
-    client: &ForwardClient,
+    client: &Client<'_>,
 ) -> Result<Response> {
     let (parts, body) = upstream.into_parts();
     let bytes = Limited::new(body, 1024 * 1024)
@@ -300,7 +300,7 @@ pub(crate) async fn image_reply(
     Ok(response)
 }
 
-async fn download(client: &ForwardClient, source: &Url, url: &Url, limit: usize) -> Result<Bytes> {
+async fn download(client: &Client<'_>, source: &Url, url: &Url, limit: usize) -> Result<Bytes> {
     let mut url = url.clone();
     if public_oss(&url) {
         // DashScope sometimes returns an HTTP signed URL. OSS also serves it over TLS.
@@ -321,7 +321,7 @@ async fn download(client: &ForwardClient, source: &Url, url: &Url, limit: usize)
                     .body(Vec::new())?,
             )
             .await
-            .map_err(|_| anyhow::anyhow!("DashScope result download failed"))?;
+            .context("DashScope result download failed")?;
         ensure!(
             response.status().is_success(),
             "DashScope result download returned HTTP {}",

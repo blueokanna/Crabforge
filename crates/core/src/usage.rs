@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 mod codex;
 pub mod history;
+pub(crate) mod outcome;
 mod plans;
 pub(crate) mod tokens;
 pub use tokens::{BodyError, Prices, Tokens};

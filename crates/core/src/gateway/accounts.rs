@@ -27,11 +27,17 @@ pub(super) fn key_id(gw: &Gateway, key: &str) -> String {
 /// Local identifiers for editing lane limits. No network or adapter calls.
 pub fn provider_accounts(root: &std::path::Path, p: &Provider) -> anyhow::Result<Vec<String>> {
     if let Some(plugin) = &p.subscription_plugin {
-        return Ok(crate::subscription_plugins::account_revisions(root,plugin)?.into_keys().collect());
+        return Ok(
+            crate::subscription_plugins::account_revisions(root, plugin)?
+                .into_keys()
+                .collect(),
+        );
     }
-    if !p.key_env.is_empty() && let Some(key) = config::provider_key(root,&p.key_env)? {
+    if !p.key_env.is_empty()
+        && let Some(key) = config::provider_key(root, &p.key_env)?
+    {
         let key = Zeroizing::new(key);
-        return Ok(vec![fingerprint(&config::gateway_key(root)?.value,&key)]);
+        return Ok(vec![fingerprint(&config::gateway_key(root)?.value, &key)]);
     }
     Ok(Vec::new())
 }

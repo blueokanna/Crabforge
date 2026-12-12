@@ -413,6 +413,7 @@ struct Record {
     provider: String,
     model: String,
     asked: String,
+    queued_ms: u64,
     request: u64,
     status: u16,
     error: Option<BodyError>,
@@ -421,11 +422,15 @@ struct Record {
 }
 
 impl Span {
-    pub(super) fn new(exporter: &Arc<Exporter>, trace: &Arc<Trace>) -> Self {
+    pub(super) fn new(exporter: &Arc<Exporter>, trace: &Arc<Trace>, queued_ms: u64) -> Self {
         Self {
             exporter: exporter.clone(),
             trace: trace.clone(),
-            start: now(),
+            // Include admission in the attempt span. Subsequent exchanges
+            // already run inside the span and only add to its wait attribute.
+            start: now()
+                .saturating_sub(queued_ms.saturating_mul(1_000_000))
+                .max(trace.start),
             record: OnceLock::new(),
             tokens: OnceLock::new(),
             handed_on: false.into(),
@@ -450,6 +455,7 @@ impl Span {
             gateway_key: a.gateway_key.clone(),
             model: a.upstream_model.clone(),
             asked: a.model.clone(),
+            queued_ms: a.queued_ms,
             request: a.request_id,
             status: a.status,
             error: None,

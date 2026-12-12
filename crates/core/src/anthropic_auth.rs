@@ -1,4 +1,4 @@
-use crate::upstream::ForwardClient;
+use crate::gateway::lanes::Client;
 use anyhow::Result;
 use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
@@ -76,7 +76,7 @@ async fn inspect(response: Response) -> Result<(bool, Response)> {
 /// Only a third-party Messages request initially carrying both provider credentials
 /// may negotiate. Other protocols retain their original transport and signing path.
 pub(crate) async fn send(
-    client: &ForwardClient,
+    client: &Client<'_>,
     mut request: Request<Vec<Bytes>>,
     learned: &OnceLock<AuthHeader>,
 ) -> Result<Response> {

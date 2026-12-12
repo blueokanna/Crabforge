@@ -451,7 +451,9 @@ class _AccountSettingsState extends State<_AccountSettings> {
                   'smart': strings.quotaSoonest,
                   'usage': strings.quotaLeastUsed,
                   'pace': strings.quotaPace,
+                  'drain': strings.quotaDrain,
                   'pace-drain': strings.quotaPaceDrain,
+                  'expiring': strings.routeExpiring,
                   'fast': strings.routeFast,
                 }.entries)
                   DropdownMenuItem(

@@ -153,6 +153,9 @@ impl Access {
         access.name = key.name;
         access.limits = key.limits;
         access.models = key.models;
+        access.aliases = key.aliases.into();
+        access.service_tier = key.service_tier;
+        access.routing = key.routing;
         access.mcp = key.mcp;
         access.quotas = key.quotas;
         access.chat_only = key.chat_only;
@@ -177,6 +180,9 @@ impl Access {
         let mut child = Self::single(gw, key, now)?;
         child.policy = combined(child.policy, parent.policy);
         child.quotas &= parent.quotas;
+        if child.routing == super::Routing::Follow {
+            child.routing = parent.routing;
+        }
         child.read_only |= parent.read_only;
         if parent.redact == Masking::On {
             child.redact = Masking::On;
@@ -184,15 +190,19 @@ impl Access {
         child.chat_only |= parent.chat_only;
         child.limits.append(&mut parent.limits);
         intersect_mcp(&mut child.mcp, &parent.mcp);
-        if let Some(accounts) = &mut child.accounts {
+        child.inherit_accounts(parent);
+        Ok(child)
+    }
+
+    pub(super) fn inherit_accounts(&mut self, parent: Access) {
+        if let Some(accounts) = &mut self.accounts {
             for (index, pins) in accounts {
                 if let Some(allowed) = parent.accounts(*index) {
                     pins.retain(|id, revision| allowed.get(id) == Some(revision));
                 }
             }
         }
-        child.issuer = Some(Box::new(parent));
-        Ok(child)
+        self.issuer = Some(Box::new(parent));
     }
 
     pub(super) fn visible_models(&self, gw: &Gateway) -> BTreeSet<String> {

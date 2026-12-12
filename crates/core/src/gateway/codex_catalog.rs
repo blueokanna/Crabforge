@@ -73,19 +73,14 @@ pub(super) fn response(gw: &Gateway, access: &Access, query: Option<&str>) -> Re
     } else {
         LEGACY_LIMIT
     };
-    encode(
-        gw.listed_ids()
-            .filter(|id| access.lists(gw, gw.routes[*id]))
-            .map(String::as_str),
-        limit,
-        |id| {
-            let info = gw.routes[id]
-                .protocols()
-                .expect("listed route")
-                .for_agent(&gw.config, "codex", id);
-            (info.context_window(), info.compact_at())
-        },
-    )
+    encode(access.catalog(gw).map(|(name, _)| name), limit, |name| {
+        let id = access.original(name);
+        let info = gw.routes[id]
+            .protocols()
+            .expect("listed route")
+            .for_agent(&gw.config, "codex", id);
+        (info.context_window(), info.compact_at())
+    })
 }
 
 #[cfg(test)]

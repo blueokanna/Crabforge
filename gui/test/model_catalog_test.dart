@@ -7,6 +7,7 @@ import 'package:crabforge/material_symbols.dart';
 import 'package:crabforge/model_picker.dart';
 import 'package:crabforge/model_limits.dart';
 import 'package:crabforge/model_prices.dart';
+import 'package:crabforge/provider_limits.dart';
 import 'package:crabforge/provider_rates.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +22,60 @@ Finder artwork(String file) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets(
+    'Provider limits preserve explicit zero and independent account overrides across resize',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      Map<String, dynamic>? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                saved = await showDialog<Map<String, dynamic>>(
+                  context: context,
+                  builder: (_) => const ProviderLimits(
+                    provider: {
+                      'id': 'pool',
+                      'subscription_plugin': 'native',
+                      'max_accounts': 3,
+                      'account_concurrency': {'old': 2, 'full': 1},
+                    },
+                    accounts: ['full', 'max_concurrency'],
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      Future<void> edit(String key, String value) async {
+        final field = find.byKey(ValueKey(key));
+        await tester.ensureVisible(field);
+        await tester.enterText(field, value);
+        await tester.pumpAndSettle();
+      }
+
+      await edit('provider-limit-max_concurrency', '0');
+      await tester.binding.setSurfaceSize(const Size(390, 680));
+      await tester.pumpAndSettle();
+      await edit('provider-limit-max_accounts', '');
+      await edit('account-limit-full', '');
+      await edit('account-limit-max_concurrency', '0');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(saved, {
+        'id': 'pool',
+        'subscription_plugin': 'native',
+        'max_concurrency': 0,
+        'account_concurrency': {'old': 2, 'max_concurrency': 0},
+      });
+    },
+  );
   testWidgets(
     'Shared and client policies retain independent overrides on a narrow screen',
     (tester) async {

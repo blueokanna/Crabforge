@@ -120,7 +120,10 @@ impl Gateway {
         if preferred.is_none()
             && matches!(policy, GroupAffinity::Session | GroupAffinity::Strict)
             && matches!(
-                self.config.group_quota.get(name),
+                caller
+                    .access
+                    .routing
+                    .quota(self.config.group_quota.get(name).copied()),
                 Some(
                     crate::config::QuotaStrategy::Smart
                         | crate::config::QuotaStrategy::Usage

@@ -40,7 +40,7 @@ impl Reader {
 
     fn publish(&self, sequence: Option<u64>) {
         self.checked.send_if_modified(|value| {
-            if *value == sequence {
+            if value.is_none() || *value == sequence {
                 return false;
             }
             *value = sequence;
@@ -370,6 +370,91 @@ impl Traffic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
+
+    #[tokio::test]
+    async fn slow_display_resets_after_overflow_and_stays_revoked_after_reenable()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let key = keys::manage(root, "add-read-only", "", "Display", vec![], vec![])?;
+        let gw = crate::gateway::router(
+            crate::config::load(root)?,
+            "owner".into(),
+            Default::default(),
+            root,
+        )?;
+        let feed = &gw.traffic;
+        let access = keys::authenticate(&gw, key["key"].as_str().unwrap().as_bytes())
+            .await
+            .unwrap();
+        let owner = Arc::new(Access::default());
+        let connect = || {
+            assert_eq!(feed.routes().status(), StatusCode::OK);
+            http::Request::get(format!(
+                "/v1/crabforge/route-events?after={}",
+                feed.lock().events.cursor()
+            ))
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+        };
+        let push = || {
+            feed.lock().events.push(
+                "request_started",
+                1,
+                &Activity::new(1, None),
+                &feed.events_changed,
+            )
+        };
+        let original = connect();
+        let mut slow = feed
+            .subscribe(&gw, &owner, &original)
+            .into_body()
+            .into_data_stream();
+        assert!(slow.next().await.unwrap()?.starts_with(b": connected"));
+        for _ in 0..=KEEP {
+            push();
+        }
+        assert!(slow.next().await.unwrap()?.starts_with(b"event: reset\n"));
+        assert!(slow.next().await.is_none());
+        assert_eq!(
+            feed.subscribe(&gw, &owner, &original).status(),
+            StatusCode::CONFLICT
+        );
+        let parts = connect();
+        let mut named = feed
+            .subscribe(&gw, &access, &parts)
+            .into_body()
+            .into_data_stream();
+        let mut active = feed
+            .subscribe(&gw, &owner, &parts)
+            .into_body()
+            .into_data_stream();
+        assert!(named.next().await.unwrap()?.starts_with(b":"));
+        assert!(active.next().await.unwrap()?.starts_with(b":"));
+        let reader = feed.readers.lock().unwrap()[0].upgrade().unwrap();
+        let mut checks = reader.checked.subscribe();
+        push();
+        tokio::time::timeout(Duration::from_secs(4), checks.changed()).await??;
+        assert_eq!(
+            *checks.borrow_and_update(),
+            Some(feed.lock().events.sequence)
+        );
+        let id = key["id"].as_str().unwrap();
+        keys::manage(root, "off", id, "", vec![], vec![])?;
+        push();
+        tokio::time::timeout(Duration::from_secs(4), checks.changed()).await??;
+        assert_eq!(*checks.borrow(), None);
+        keys::manage(root, "on", id, "", vec![], vec![])?;
+        push();
+        assert!(named.next().await.is_none());
+        assert!(active.next().await.unwrap()?.starts_with(b"id: "));
+        gw.stop_streams();
+        assert!(active.next().await.is_none());
+        Ok(())
+    }
 
     #[test]
     fn cursor_covers_exactly_the_retained_interval_in_its_own_epoch() {

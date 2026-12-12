@@ -1,7 +1,7 @@
 use super::{Upload, asset_url, image_reference, image_type};
 use crate::{
     config::{Endpoints, endpoint},
-    upstream::ForwardClient,
+    gateway::lanes::{Client, Refusal},
 };
 use anyhow::{Context, Result, bail, ensure};
 use axum_core::{body::Body, response::Response};
@@ -213,7 +213,7 @@ impl Drawing {
 
     pub(crate) async fn send(
         &self,
-        client: &ForwardClient,
+        client: &Client<'_>,
         request: Request<Vec<Bytes>>,
     ) -> Result<Response> {
         let reply = self.send_batch(client, &request).await?;
@@ -228,10 +228,10 @@ impl Drawing {
                 .headers_mut()
                 .insert(header::CONTENT_LENGTH, body.len().into());
             *plain.body_mut() = vec![body.clone()];
-            if let Ok(retry) = self.send_batch(client, &plain).await
-                && retry.status().is_success()
-            {
-                return Ok(retry);
+            match self.send_batch(client, &plain).await {
+                Ok(retry) if retry.status().is_success() => return Ok(retry),
+                Err(e) if e.is::<Refusal>() => return Err(e),
+                _ => (),
             }
         }
         Ok(reply)
@@ -239,7 +239,7 @@ impl Drawing {
 
     async fn send_batch(
         &self,
-        client: &ForwardClient,
+        client: &Client<'_>,
         request: &Request<Vec<Bytes>>,
     ) -> Result<Response> {
         let mut remaining = MAX_REPLY_BYTES;
@@ -250,6 +250,14 @@ impl Drawing {
         for _ in 0..self.count {
             let upstream = match client.send(request.clone()).await {
                 Ok(reply) => reply,
+                Err(error) if error.is::<Refusal>() => {
+                    if !result.is_empty()
+                        && matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Rate(_)))
+                    {
+                        break;
+                    }
+                    return Err(error);
+                }
                 Err(error) => {
                     first_failure.get_or_insert(Err(error));
                     continue;

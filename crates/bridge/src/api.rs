@@ -1842,8 +1842,14 @@ pub async fn manage_gateway_keys(
         if action == "provider-accounts" {
             let root = config::data_dir()?;
             let config = config::load(&root)?;
-            let provider = config.providers.iter().find(|p| p.id == id).ok_or_else(||anyhow::anyhow!("unknown provider"))?;
-            return encode(&crabforge_core::gateway::provider_accounts(&root,provider)?);
+            let provider = config
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| anyhow::anyhow!("unknown provider"))?;
+            return encode(&crabforge_core::gateway::provider_accounts(
+                &root, provider,
+            )?);
         }
         encode(&keys::manage_scoped(
             &config::data_dir()?,

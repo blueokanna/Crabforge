@@ -52,6 +52,12 @@ HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将
 
 路由组可以包含模型和其他路由组，通过模型 ID、目录匹配模式和请求规则选择成员。网关在转发前检查协议兼容性、成员启用状态及限流窗口。默认按列表顺序尝试。
 
+### 供应商请求上限
+
+在「供应商」页打开对应卡片的「请求上限」。每个账号或 API 密钥单独计数，所有模型和网关客户端共用该额度。例如，运行 `crabforge-cli provider concurrency work 2` 后，每个凭证最多同时处理两个请求。再运行 `crabforge-cli provider queue work 4 15`，每个凭证还可接受四个排队请求，每个请求最多等待 15 秒。首选账号繁忙时，路由组可选择其他符合条件的账号或模型。指定账号和严格会话绑定仍然生效。
+
+用 `off` 解除上限，用 `default` 恢复并发上限的继承关系。账号单独设置、同时使用的账号数、会话数、每分钟请求数及 HTTP 429 响应详见[供应商请求上限](docs/gateway-behavior.md#provider-limits)。
+
 ### 路由模板
 
 在「路由组 → 路由模板」中或运行 `crabforge-cli group templates`，可预览成员、分类器和缺少的条件。运行 `crabforge-cli group template smart "日常工作"` 创建路由组，显示名称可省略。客户端使用命令返回的组 ID。
@@ -78,9 +84,12 @@ HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将
 | 最早重置优先 | `--quota smart` | 优先选择额度充足且较早重置的成员。上游提供周窗口时，先比较周额度重置时间。 |
 | 用量最低优先 | `--quota usage` | 按适用窗口中的最高使用率升序排列，用量相同时比较近期流量。未知额度按未使用处理。 |
 | 额度使用速率优先 | `--quota pace` | 比较距重置或到期前每小时可用的剩余额度。适用的短窗口可限制周额度使用速率。 |
+| 按顺序用完额度 | `--quota drain` | 持续使用当前成员，额度耗尽后按列表顺序切换。 |
 | 持续使用当前额度 | `--quota pace-drain` | 先按 `pace` 选择路由和账号，持续使用至请求失败、额度耗尽或不再满足条件。 |
 | 最低价格优先 | `--quota cheap` | 先比较输入与输出单价之和，再比较缓存读取单价。价格未知的模型排在已知价格的模型之后。 |
-| 免费优先 | `--quota free` | 先选择零单价模型，再按价格升序选择，同价时比较额度。已耗尽的成员排在最后。允许回退到付费模型。 |
+| 免费模型优先 | `--quota free` | 先尝试零单价模型。免费和付费成员分别保留列表顺序。 |
+| 免费额度到期优先 | `--quota expiring` | 先按到期时间使用免费套餐或零单价模型，再按 `smart` 选择付费成员。 |
+| 免费额度优先，其次按价格 | `--quota free-cheap` | 免费额度的顺序与 `expiring` 相同，付费成员按当前价格排序。 |
 | 最小上下文优先 | `--quota small` | 根据请求大小估算值，优先选择能够容纳请求的最小已知上下文窗口。 |
 | 响应速度优先 | `--quota fast` | 比较近期流式请求的首段延迟和生成速率，定期尝试尚无测量数据的成员。 |
 
@@ -125,9 +134,14 @@ crabforge-cli gateway-key limit <id> list
 crabforge-cli gateway-key concurrency <id> 3
 crabforge-cli gateway-key sessions <id> 8
 crabforge-cli gateway-key redact <id> on
+crabforge-cli gateway-key aliases <id> Daily=group/review
+crabforge-cli gateway-key routing <id> free-cheap
+crabforge-cli gateway-key tier <id> fast
 crabforge-cli gateway-key issuer <id> on
 crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 ```
+
+在「网关密钥」中展开某把密钥，可设置模型别名、路由策略和 OpenAI 服务等级。上述设置让客户端在模型目录中选择 `Daily`，网关仍按 `group/review` 和实际选中的上游检查权限与预算。`routing` 仅覆盖直接请求的路由组，手动选择的成员优先。`tier fast` 在兼容的 Chat Completions 和 Responses 接口请求 `priority` 等级。[密钥级模型和路由设置](docs/gateway-behavior.md#per-key-model-and-routing-settings)
 
 临时密钥的有效期为 1 分钟至 720 小时。子密钥继承签发方的当前权限，共享其预算。停用签发方后，其子密钥也无法使用。`--read-only` 仅允许查询自身用量、上限、请求状态和已授权的额度。已有密钥可通过 `gateway-key access <id> read-only` 切换为只读。[临时密钥](docs/gateway-behavior.md#temporary-credentials)
 
@@ -176,6 +190,8 @@ crabforge-cli usage 30d --csv > usage.csv
 「网关 → 本地用量历史」默认关闭，修改后在下次启动网关时生效。「路由 → 本地用量历史」可查看按本地日期统计的最近 30 天用量。记录包含模型与插件账号 ID、会话和上游密钥的带密钥哈希指纹、请求结果及上报用量，不保存提示词和回复正文。`usage off` 从下次启动起停止记录，保留已有文件。详见[保留期限与导出规则](docs/gateway-behavior.md#local-usage-history)。
 
 停止网关后，可在「模型 → 每百万 token 单价（美元）」中设置模型或供应商的单价、一小时缓存写入价格和长上下文分档。供应商设置支持价格倍率和按顺序匹配的 UTC 时段。`model price <id>` 显示当前单价和来源，`--reset` 移除手动设置。历史报表和 CSV 使用当前价目表，按原请求时间重新估算费用。已结算的预算保留原金额。用量别名在各次请求分别计价后合并统计。费用估算不含订阅费。详见[价格与统计规则](docs/gateway-behavior.md#usage-and-prices)。
+
+「路由」页显示排队耗时，支持按服务等级和上游停止原因搜索。用量历史和 CSV 分别记录客户端请求、网关提交和上游报告的服务等级。缺失或无法识别的值留空。
 
 [OTLP/HTTP 导出](docs/gateway-behavior.md#opentelemetry)默认关闭，可独立于本地用量历史启用。网关向指定收集器发送请求及各次转发的追踪记录，也可导出延迟和 token 用量直方图。
 

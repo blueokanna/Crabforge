@@ -545,7 +545,7 @@ enum ProviderCommand {
 enum ProviderSetting {
     FallbackForOthers(bool),
     Patience(i32),
-    Concurrency(u16),
+    Concurrency(Option<u16>),
 }
 
 fn parse_key_env(input: &str) -> Result<(String, String), String> {
@@ -594,7 +594,9 @@ fn backup_passphrase() -> Result<zeroize::Zeroizing<String>> {
 
 fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
     match input.split_once('=') {
-        Some(("concurrency" | "max-concurrency", value)) => provider_limits::number(value).map(ProviderSetting::Concurrency),
+        Some(("concurrency" | "max-concurrency", value)) => {
+            provider_limits::setting(value).map(|n| ProviderSetting::Concurrency(n.0))
+        }
         Some(("fallback-for-others", value)) => match value.to_ascii_lowercase().as_str() {
             "yes" | "on" => Ok(ProviderSetting::FallbackForOthers(true)),
             "no" | "off" => Ok(ProviderSetting::FallbackForOthers(false)),
@@ -736,7 +738,7 @@ enum GroupCommand {
         #[arg(long)]
         rotate: bool,
         /// Rank compatible members by quota, price, context size or recent streaming speed.
-        #[arg(long, visible_alias="rank", value_name="smart|usage|pace|pace-drain|cheap|free|small|fast", value_parser=config::QuotaStrategy::parse, conflicts_with_all=["rotate", "manual", "pick", "weighted", "weight"])]
+        #[arg(long, visible_alias="rank", value_name="smart|usage|pace|drain|pace-drain|cheap|free|expiring|free-cheap|small|fast", value_parser=config::QuotaStrategy::parse, conflicts_with_all=["rotate", "manual", "pick", "weighted", "weight"])]
         quota: Option<config::QuotaStrategy>,
         /// Bind the conversation to the model and account that answered it.
         #[arg(long, visible_alias="affinity", value_name="off|turn|auto|session|strict", value_parser=config::GroupAffinity::parse)]
@@ -826,7 +828,9 @@ async fn dispatch(args: Args) -> Result<()> {
                 nextjson::to_string_pretty(&report).map_err(anyhow::Error::msg)?
             );
         }
-        Command::Provider { command: ProviderCommand::Limits(command) } => provider_limits::run(&dir,command)?,
+        Command::Provider {
+            command: ProviderCommand::Limits(command),
+        } => provider_limits::run(&dir, command)?,
         Command::Provider {
             command:
                 ProviderCommand::ImportBackup {
@@ -1017,6 +1021,7 @@ async fn dispatch(args: Args) -> Result<()> {
             match setting {
                 ProviderSetting::FallbackForOthers(allow) => provider.no_stand_in = !allow,
                 ProviderSetting::Patience(seconds) => provider.patience = seconds,
+                ProviderSetting::Concurrency(n) => provider.max_concurrency = n,
             }
             config::save(&dir, &previous, &cfg.to_json()?)?;
         }

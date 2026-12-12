@@ -1,9 +1,10 @@
-use super::{Destination, Gateway, lanes, routing::Candidate};
+use super::{Caller, Gateway, group_session, lanes, routing::Candidate};
+use crate::subscription_plugins::{GroupChoice, Prepared, Selection};
 use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
 use futures_util::{Stream, StreamExt, stream};
 use http::StatusCode;
-use std::{collections::VecDeque, pin::Pin, time::Duration};
+use std::{collections::VecDeque, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 const MAX_ROUNDS: u32 = 12;
@@ -63,10 +64,86 @@ struct Waiting<'a> {
     ready: Instant,
 }
 
+pub(super) struct Context<'a> {
+    pub gateway: &'a Gateway,
+    pub scope: lanes::Scope<'a>,
+    pub caller: &'a Caller<'a>,
+    pub pin: Option<&'a str>,
+    pub session: Option<&'a group_session::Selection>,
+    pub group: bool,
+}
+
+type PluginPlan = Result<Box<Prepared>, (StatusCode, String)>;
+
+pub(super) struct Acquired {
+    pub lane: Option<Arc<lanes::Lease>>,
+    pub account: usize,
+    pub plugin: Option<PluginPlan>,
+}
+
+impl Context<'_> {
+    async fn choices(
+        &self,
+        candidate: &Candidate<'_>,
+        lanes: &mut Vec<lanes::Choice>,
+    ) -> Result<Option<PluginPlan>, lanes::Refusal> {
+        let gw = self.gateway;
+        let target = candidate.target;
+        let p = &gw.config.providers[target.provider];
+        let Some(plugin) = p.subscription_plugin.as_deref() else {
+            let mut lane = self.scope.lane(p)?;
+            lane.set_target(target);
+            lanes.push(lane);
+            return Ok(None);
+        };
+        let model = &p.models[target.model];
+        let retained = gw.drains.current(
+            self.caller.access.policy_id(),
+            candidate
+                .drain_group
+                .unwrap_or(&format!("{}/{model}", p.id)),
+        );
+        let mut prepared = gw
+            .subscription_plugins
+            .prepare(
+                &gw.root,
+                plugin,
+                model,
+                Selection {
+                    free_model: gw.config.free_model(p, model),
+                    provider: &p.id,
+                    grants: self.caller.access.accounts(target.provider),
+                    pin: self.pin,
+                    client: self.caller.agent.as_deref().unwrap_or(""),
+                    session: self.caller.affinity(),
+                    affinity: self.session.map(|s| GroupChoice {
+                        policy: s.policy,
+                        session: &s.session,
+                        preferred: s.preferred == Some((target.provider, target.model)),
+                        account: s.account.as_ref(),
+                    }),
+                    strategy: candidate.quota,
+                    retained: retained.as_ref(),
+                },
+            )
+            .await;
+        if let Ok(plan) = &mut prepared {
+            gw.lanes.plugin_defaults(plugin, plan.defaults());
+            for lane in &mut plan.lanes {
+                lane.set_target(target);
+            }
+            lanes.extend(plan.lanes.iter().cloned());
+        }
+        Ok(Some(prepared))
+    }
+}
+
 pub(super) struct Attempts<'a, S: Stream<Item = Candidate<'a>>> {
     initial: Pin<Box<stream::Fuse<S>>>,
     next: Option<Candidate<'a>>,
+    later_member: bool,
     current: VecDeque<Candidate<'a>>,
+    cooling: Vec<Candidate<'a>>,
     waiting: Vec<Waiting<'a>>,
     started: Option<Instant>,
     rounds: u32,
@@ -77,89 +154,188 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         Self {
             initial: Box::pin(candidates.fuse()),
             next: None,
+            later_member: false,
             current: VecDeque::new(),
+            cooling: Vec::new(),
             waiting: Vec::new(),
             started: None,
             rounds: 0,
         }
     }
 
+    // Cooldowns alone never create a queue. Keep these members as options
+    // only if a usable member later needs to wait for capacity.
+    async fn pull(&mut self) -> Option<Candidate<'a>> {
+        while let Some(candidate) = self.initial.next().await {
+            if !candidate.cooling {
+                return Some(candidate);
+            }
+            self.cooling.push(candidate);
+        }
+        None
+    }
+
     pub(super) async fn has_more(&mut self) -> bool {
         if self.current.is_empty() && self.next.is_none() {
-            self.next = self.initial.next().await;
+            self.next = self.pull().await;
         }
         !self.current.is_empty() || self.next.is_some()
     }
 
     pub(super) async fn next(&mut self) -> Option<Candidate<'a>> {
-        match self.current.pop_front().or_else(|| self.next.take()) {
-            Some(candidate) => Some(candidate),
-            None => self.initial.next().await,
+        if let Some(candidate) = self.current.pop_front() {
+            return Some(candidate);
         }
+        let next = match self.next.take() {
+            Some(candidate) => Some(candidate),
+            None => self.pull().await,
+        };
+        self.later_member = next.as_ref().is_some_and(|c| c.later_member);
+        next
+    }
+
+    // Arbitration can move the last member ahead of an occupied one. Apply
+    // the deadline in dispatch order, without running a nested classifier.
+    pub(super) fn first_content(
+        &self,
+        gw: &Gateway,
+        candidate: &Candidate<'_>,
+    ) -> Option<Duration> {
+        let timeout = candidate.first_content()?;
+        let fallback = self.later_member
+            || self.current.iter().any(|other| {
+                let p = &gw.config.providers[other.target.provider];
+                other
+                    .api_limits(gw)
+                    .is_none_or(|l| l.active(&p.models[other.target.model]).is_none())
+            });
+        fallback.then_some(timeout)
+    }
+
+    // A synchronous end of the route list leaves the final error body in
+    // charge of its lease. Lazy classification can need that same slot.
+    pub(super) async fn fallback(&mut self, lane: &mut Option<Arc<lanes::Lease>>) -> bool {
+        let mut more = std::pin::pin!(self.has_more());
+        if let std::task::Poll::Ready(ready) = futures_util::poll!(more.as_mut()) {
+            return ready;
+        }
+        drop(lane.take());
+        more.await
     }
 
     // Only expand a group's remaining branches when its preferred credential
     // is busy. A direct model's configured backups are never queue shortcuts.
     pub(super) async fn acquire(
         &mut self,
-        gw: &Gateway,
-        scope: lanes::Scope<'_>,
+        context: &Context<'_>,
         candidate: &mut Candidate<'a>,
-        group: bool,
-    ) -> Result<Option<std::sync::Arc<lanes::Lease>>, lanes::Refusal> {
-        if matches!(candidate.destination, Destination::SubscriptionPlugin(_)) {
-            return Ok(None);
+    ) -> Result<Acquired, lanes::Refusal> {
+        let gw = context.gateway;
+        let scope = context.scope;
+        let mut choices = Vec::new();
+        let first = context.choices(candidate, &mut choices).await?;
+        if choices.is_empty()
+            || (!context.group && choices.iter().all(lanes::Choice::account_paused))
+        {
+            return Ok(Acquired {
+                lane: None,
+                account: 0,
+                plugin: first,
+            });
         }
-        let first = scope.lane(&gw.config.providers[candidate.target.provider])?;
-        if !group || scope.ready(&first) {
-            return scope.take(&[first]).await.map(|(_, lease)| Some(lease));
+        let grant = if context.group {
+            scope.try_take(&choices)
+        } else {
+            Some(scope.take(&choices).await?)
+        };
+        if let Some((account, lease)) = grant {
+            return Ok(Acquired {
+                lane: Some(lease),
+                account,
+                plugin: first,
+            });
         }
-        let mut choices = vec![first];
-        let mut positions = Vec::new();
+        let mut positions = vec![(0, 0, first)];
         let mut pending = VecDeque::new();
+        let mut ready = None;
         while let Some(other) = self.next().await {
             let p = &gw.config.providers[other.target.provider];
             if other
                 .api_limits(gw)
                 .is_some_and(|l| l.active(&p.models[other.target.model]).is_some())
             {
-                pending.push_back(other);
+                self.cooling.push(other);
                 continue;
             }
-            if p.subscription_plugin.is_some() {
-                // The plugin resolves its permitted accounts during selection.
-                pending.push_front(std::mem::replace(candidate, other));
-                pending.append(&mut self.current);
-                self.current = pending;
-                return Ok(None);
-            }
-            let mut ready = false;
-            if let Ok(lane) = scope.lane(p)
-                && !choices.contains(&lane)
+            let start = choices.len();
+            if let Ok(plan) = context.choices(&other, &mut choices).await
+                && start < choices.len()
             {
-                positions.push(pending.len());
-                ready = scope.ready(&lane);
-                choices.push(lane);
+                positions.push((start, pending.len() + 1, plan));
             }
             pending.push_back(other);
-            if ready {
+            if let Some((account, lease)) = scope.try_take(&choices[start..]) {
+                ready = Some((start + account, lease));
                 break;
             }
         }
         pending.append(&mut self.current);
         self.current = pending;
-        let (index, lease) = scope.take(&choices).await?;
-        if index > 0 {
-            let next = self
-                .current
-                .remove(positions[index - 1])
-                .expect("queued route");
+        let active = choices.len();
+        let result = if let Some(grant) = ready {
+            Ok(grant)
+        } else if choices.iter().all(lanes::Choice::account_paused) {
+            // A cooldown by itself does not start a queue. Preserve the
+            // adapter's original refusal and its Retry-After header.
+            return Ok(Acquired {
+                lane: None,
+                account: 0,
+                plugin: positions.remove(0).2,
+            });
+        } else {
+            self.cooling.retain(|other| {
+                let Ok(lane) = scope.lane(&gw.config.providers[other.target.provider]) else {
+                    return false;
+                };
+                choices.push(lane.recovering(other.target));
+                true
+            });
+            scope.take(&choices).await
+        };
+        let (index, lease) = match result {
+            Ok(choice) => choice,
+            Err(reason) => {
+                // Each of these alternatives already participated in this wait.
+                // Do not restart the queue deadline once per model.
+                for (_, pos, _) in positions.into_iter().skip(1).rev() {
+                    self.current.remove(pos - 1);
+                }
+                return Err(reason);
+            }
+        };
+        if index >= active {
+            let next = self.cooling.remove(index - active);
+            self.current.push_front(std::mem::replace(candidate, next));
+            return Ok(Acquired {
+                lane: Some(lease),
+                account: 0,
+                plugin: None,
+            });
+        }
+        let (offset, pos, plugin) = positions
+            .into_iter()
+            .rev()
+            .find(|(start, ..)| *start <= index)
+            .unwrap();
+        if pos > 0 {
+            let next = self.current.remove(pos - 1).expect("queued route");
             self.current.push_front(std::mem::replace(candidate, next));
         }
-        if self.current.is_empty() {
-            candidate.clear_first_content_timeout();
-        }
-        Ok(Some(lease))
+        Ok(Acquired {
+            lane: Some(lease),
+            account: index - offset,
+            plugin,
+        })
     }
 
     pub(super) async fn advance(&mut self) -> bool {
@@ -196,6 +372,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
     }
 
     pub(super) fn replan(&mut self) -> Option<Instant> {
+        self.later_member = false;
         if self.waiting.is_empty() || self.rounds == MAX_ROUNDS {
             return None;
         }

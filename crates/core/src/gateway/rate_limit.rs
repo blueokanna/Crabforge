@@ -32,6 +32,10 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn deadline(self) -> Option<Instant> {
+        self.start.checked_add(self.delay)
+    }
+
     fn remaining(self, now: Instant) -> Duration {
         self.delay
             .saturating_sub(now.saturating_duration_since(self.start))

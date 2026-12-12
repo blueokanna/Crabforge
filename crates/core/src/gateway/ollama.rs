@@ -88,7 +88,7 @@ impl Endpoint {
                         Ok(tools) => tools,
                         Err(e) => return error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
                     };
-                    let models: Vec<_> = gw.listed_ids().filter(|id|caller.access.lists(gw,gw.routes[*id])).map(|id| json!({"name":id, "model":id, "size":0,
+                    let models: Vec<_> = caller.access.catalog(gw).map(|(name,id)| json!({"name":name, "model":name, "size":0,
                         "modified_at":"1970-01-01T00:00:00Z", "digest":hex::encode(Sha256::digest(id.as_bytes())),
                         "details":details(), "capabilities":capabilities(gw, id, &tools)})).collect();
                     json_response(StatusCode::OK, &json!({"models":models}))
@@ -115,8 +115,13 @@ impl Endpoint {
             return error(StatusCode::BAD_REQUEST, "model is required");
         }
         let Some((id, route)) = gw
-            .resolve_for(id, &caller.access)
-            .or_else(|| gw.resolve_for(id.strip_suffix(":latest")?, &caller.access))
+            .resolve_for(caller.access.original(id), &caller.access)
+            .or_else(|| {
+                gw.resolve_for(
+                    caller.access.original(id.strip_suffix(":latest")?),
+                    &caller.access,
+                )
+            })
         else {
             return error(StatusCode::NOT_FOUND, &format!("model '{id}' not found"));
         };

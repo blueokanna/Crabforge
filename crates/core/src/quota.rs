@@ -86,6 +86,8 @@ impl Recent {
 pub(crate) struct Allowance {
     pub remaining: Option<f64>,
     pub reset: Option<u64>,
+    pub free: bool,
+    lapse: Option<u64>,
     weekly_reset: Option<u64>,
     rate: Option<f64>,
     pub recent: f64,
@@ -171,6 +173,12 @@ impl Allowance {
             let Some(left) = w.remaining(now) else {
                 continue;
             };
+            if let Some(end) = w
+                .expires_at
+                .filter(|end| *end > now && w.expiring != Some(0.0))
+            {
+                result.lapse = Some(result.lapse.map_or(end, |old| old.min(end)));
+            }
             minimum(&mut result.remaining, left);
             if let Some(reset) = w.reset {
                 result.reset = Some(result.reset.map_or(reset, |r| r.min(reset)));
@@ -230,8 +238,45 @@ impl Allowance {
         }
     }
 
+    pub fn set_plan(&mut self, plan: Option<&str>) {
+        if let Some(plan) = plan {
+            let name = plan.to_ascii_lowercase();
+            self.free = ["free", "trial", "免费", "试用", "體驗", "体验"]
+                .iter()
+                .any(|word| name.contains(word));
+        }
+    }
+
+    // Equal hours preserve the configured order. An undated balance comes last.
+    fn expiry_hour(self) -> u64 {
+        self.reset
+            .into_iter()
+            .chain(self.lapse)
+            .min()
+            .unwrap_or(u64::MAX)
+            / HOUR
+    }
+
+    pub fn free_first(self, other: Self, paid: impl FnOnce() -> Ordering) -> Ordering {
+        let class = |a: Self| if a.band() >= 3 { 2 } else { u8::from(!a.free) };
+        let expiry = || self.expiry_hour().cmp(&other.expiry_hour());
+        class(self)
+            .cmp(&class(other))
+            .then_with(|| match class(self) {
+                0 => expiry(),
+                1 => paid().then_with(expiry),
+                _ => self.compare(other, QuotaStrategy::Smart),
+            })
+    }
+
     /// Lower sorts first. A balance without a reset never implies a weekly window.
     pub fn compare(self, other: Self, strategy: QuotaStrategy) -> Ordering {
+        if strategy == QuotaStrategy::Drain {
+            return (self.remaining == Some(0.0)).cmp(&(other.remaining == Some(0.0)));
+        }
+        if strategy == QuotaStrategy::Expiring {
+            return self.free_first(other, || self.compare(other, QuotaStrategy::Smart));
+        }
         let remaining = || {
             other
                 .remaining
@@ -315,6 +360,29 @@ mod tests {
         ] {
             assert!(early.compare(Allowance::default(), strategy).is_gt());
         }
+    }
+
+    #[test]
+    fn pace_ties_include_the_exact_ninety_percent_boundary() {
+        let now = 1000;
+        let allowance = |left, seconds| {
+            Allowance::from_windows(
+                [Window {
+                    left: Some(left),
+                    reset: Some(now + seconds),
+                    span: Some(WEEK),
+                    ..Default::default()
+                }],
+                now,
+            )
+        };
+        let fastest = allowance(20., 2 * HOUR).pace();
+        let mut tied = allowance(90., 10 * HOUR);
+        let mut slower = allowance(90., 10 * HOUR + 1);
+        tied.pace_band(fastest);
+        slower.pace_band(fastest);
+        assert_eq!(tied.pace(), fastest);
+        assert!(slower.pace() < fastest * 0.9);
     }
 
     #[test]

@@ -1226,6 +1226,7 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
                     match req["messages"][0]["content"].as_str().unwrap(){
                         "ok"=>{
                             ready.wait_for(|v| *v).await.unwrap();
+                            yield Ok(Bytes::from_static(b"data: {\"service_tier\":\"default\",\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n"));
                             yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
                             std::future::pending::<()>().await;
                         }
@@ -1262,7 +1263,7 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
     let send = |session: &str, action: &str| {
         client.post(format!("{base}/chat/completions")).bearer_auth(&token)
         .header("user-agent","claude-cli/2.1").header("x-magpie-session",session)
-        .body(json!({"model":"group/past","stream":true,"messages":[{"role":"user","content":action}]}).to_string()).send()
+        .body(json!({"model":"group/past","stream":true,"service_tier":"priority","messages":[{"role":"user","content":action}]}).to_string()).send()
     };
     let parse = async |response: crabforge_test_support::Response| -> Result<Value> {
         assert_eq!(response.headers()["cache-control"], "no-store");
@@ -1291,6 +1292,9 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
     let snapshot = parse(get("session=s").await?).await?;
     let route = &snapshot["route"];
     assert_eq!(route["asked"], json!("group/past"));
+    assert_eq!(route["tier_asked"], json!("priority"));
+    assert_eq!(route["tries"][0]["tier"], json!("priority"));
+    assert!(route["tries"][0]["tier_served"].is_null());
     assert_eq!(route["group"], json!("work"));
     assert_eq!(route["rule"]["index"], json!(0));
     assert_eq!(route["tries"][0]["status"], json!(503));
@@ -1308,6 +1312,9 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
     });
     let done = parse(result?).await?;
     assert_eq!(done["route"]["served"], json!("p/m"));
+    assert_eq!(done["route"]["tries"][1]["tier"], json!("priority"));
+    assert_eq!(done["route"]["tries"][1]["tier_served"], json!("default"));
+    assert_eq!(done["route"]["tries"][1]["upstream_stop"], json!("stop"));
     assert_eq!(done["route"]["tokens"]["input"], json!(7));
     drop(stream);
     for (action, expected) in [
@@ -1540,6 +1547,303 @@ async fn scoped_stream_budget_settles_before_eof_and_filters_group_members_after
     assert_eq!(view["limits"][1]["usedTokens"], json!(10));
     assert!(!root.path().join("usage").exists());
     upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_routing_applies_to_the_requested_group_and_keeps_independent_cursors() -> Result<()> {
+    use crabforge_core::gateway::keys::{Issue, issue, manage};
+    let dir = tempdir()?;
+    let root = dir.path();
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let app = Router::new().fallback(post(|Incoming { body, .. }| async move {
+        let data: Value = nextjson::from_slice(&body).unwrap();
+        let model = data["model"].as_str().unwrap();
+        let status = if model == "failed" {StatusCode::SERVICE_UNAVAILABLE} else {StatusCode::OK};
+        (status, [("content-type","application/json")],json!({"model":model,"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}).to_string())
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"a","models":["top","light","gift","dual"],"contexts":{"top":2000,"light":500},"free_models":["gift"],"endpoints":{"chat":base,"responses":base,"anthropic":base}},
+        {"id":"b","models":["dual","failed"],"endpoints":{"chat":base},"fallback":["group/bill"]}],
+        "model_prices":{"a/top":{"input":10,"output":15},"a/light":{"input":1,"output":2}},
+        "groups":{"mix":["a/top","a/gift"],"bill":["a/top","a/light"],"pinned":["a/top","a/gift"],
+        "nested":["group/inner","a/light"],"inner":["a/top","a/gift"],"rotating":["a/top","a/light"]},
+        "former_groups":{"legacy":"mix"},"group_last_weights":{"bill":{"a/light":3}},
+        "group_picks":{"pinned":"a/top"},"rotating_groups":["rotating"]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let owner = config::token(root)?;
+    let parent = manage(root, "add", "", "Client", vec![], vec![])?;
+    let id = parent["id"].as_str().unwrap();
+    let secret = parent["key"].as_str().unwrap();
+    let edit = |action: &str, value: &str| manage(root, action, id, value, vec![], vec![]);
+    edit("issuer", "on")?;
+    let child = issue(
+        root,
+        Some(id),
+        Issue {
+            ttl: "1h".into(),
+            ..Default::default()
+        },
+    )?;
+    let issued = child["key"].as_str().unwrap();
+    let service = Service::start(root).await?;
+    let client = crabforge_test_support::Client::default();
+    let send = async |token: &str, path: &str, model: &str| -> Result<String> {
+        let response = client.post(format!("http://{}/v1/{path}",service.addr)).bearer_auth(token)
+            .body(json!({"model":model,"messages":[{"role":"user","content":"hello"}],"input":"hello","max_tokens":32}).to_string())
+            .send().await?.error_for_status()?;
+        let data: Value =
+            nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
+        Ok(data["model"].as_str().unwrap().to_owned())
+    };
+    let chat = async |token: &str, model: &str| send(token, "chat/completions", model).await;
+    let aliases = edit(
+        "aliases",
+        r#"{"Review":"group/legacy","Pair":"auto/dual","a/top":"a/light","Office":"a/top"}"#,
+    )?;
+    assert_eq!(aliases["aliases"]["Review"], json!("group/mix"));
+    let catalog = client
+        .get(format!("http://{}/v1/models", service.addr))
+        .bearer_auth(secret)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(
+        catalog.contains("\"Pair\"") && !catalog.contains("auto/dual"),
+        "{catalog}"
+    );
+    assert_eq!(catalog.matches("\"id\":\"a/top\"").count(), 1);
+    assert_eq!(chat(secret, "Office").await?, "top");
+    assert_eq!(chat(secret, "a/top").await?, "light");
+    edit("routing", "free")?;
+    for path in ["chat/completions", "messages", "responses"] {
+        assert_eq!(send(secret, path, "REVIEW").await?, "gift");
+    }
+    assert_eq!(chat(&owner, "group/mix").await?, "top");
+    assert_eq!(chat(issued, "group/mix").await?, "gift");
+    assert_eq!(chat(secret, "group/pinned").await?, "top");
+    assert_eq!(chat(secret, "group/nested").await?, "top");
+    assert_eq!(chat(secret, "group/bill").await?, "top");
+    edit("routing", "free-cheap")?;
+    assert_eq!(chat(secret, "group/bill").await?, "light");
+    assert_eq!(chat(secret, "b/failed").await?, "top");
+    edit("routing", "fit")?;
+    assert_eq!(chat(secret, "group/bill").await?, "light");
+    edit("routing", "rotate")?;
+    for key in [secret, issued, &owner] {
+        assert_eq!(chat(key, "group/rotating").await?, "top");
+    }
+    for key in [&owner, issued, secret] {
+        assert_eq!(chat(key, "group/rotating").await?, "light");
+    }
+    edit("routing", "weight")?;
+    for expected in ["light", "top", "light", "light"] {
+        assert_eq!(chat(secret, "group/bill").await?, expected);
+    }
+    edit("routing", "order")?;
+    for _ in 0..2 {
+        assert_eq!(chat(secret, "group/rotating").await?, "top");
+    }
+    service.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_aliases_use_real_permissions_and_tiers_follow_each_submission() -> Result<()> {
+    use crabforge_core::gateway::keys::manage;
+    let dir = tempdir()?;
+    let root = dir.path();
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (send, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let handler = move |Incoming { uri, body, .. }: Incoming| {
+        let path = uri.path().to_owned();
+        let data: Value = nextjson::from_slice(&body).unwrap();
+        send.send((path.clone(), data.clone())).unwrap();
+        async move {
+            let error = path.starts_with("/fail/");
+            let stream = data.get("stream").and_then(Value::as_bool) == Some(true);
+            let (content, reply) = if stream {
+                (
+                    "text/event-stream",
+                    concat!(
+                        "data: {\"service_tier\":\"flex\",\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
+                        "data: {\"service_tier\":\"default\",\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    ),
+                )
+            } else {
+                (
+                    "application/json",
+                    r#"{"model":"m","service_tier":"default","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                )
+            };
+            (
+                if error {
+                    StatusCode::BAD_GATEWAY
+                } else {
+                    StatusCode::OK
+                },
+                [
+                    ("content-type", content),
+                    (
+                        "x-magpie-tier-sent",
+                        if error { "none" } else { "ultrafast" },
+                    ),
+                    ("x-magpie-tier-unsaid", "1"),
+                ],
+                reply,
+            )
+        }
+    };
+    let app = Router::new()
+        .route("/{provider}/chat/completions", post(handler.clone()))
+        .route("/local/responses", post(handler.clone()))
+        .route("/gem/models/{action}", post(handler));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"p","models":["m"],"endpoints":{"chat":format!("http://{addr}/local"),"responses":format!("http://{addr}/local"),"gemini":format!("http://{addr}/gem")}},
+        {"id":"mirror","models":["n"],"remote_gateway":true,"endpoints":{"chat":format!("http://{addr}/remote")}},
+        {"id":"down","models":["q"],"remote_gateway":true,"endpoints":{"chat":format!("http://{addr}/fail")}}],
+        "groups":{"review":["down/q","p/m"]}});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let key = manage(
+        root,
+        "add",
+        "",
+        "Test",
+        vec!["p/m".into(), "group/review".into()],
+        vec![],
+    )?;
+    let id = key["id"].as_str().unwrap();
+    let secret = key["key"].as_str().unwrap();
+    let set = |action: &str, value: &str| manage(root, action, id, value, vec![], vec![]);
+    let svc = Service::start(root).await?;
+    let client = crabforge_test_support::Client::default();
+    let url = |path: &str| format!("http://{}/{path}", svc.addr);
+    let fetch = |path: &str| client.get(url(path)).bearer_auth(secret).send();
+    let call = |path: &str, data: Value| {
+        client
+            .post(url(path))
+            .bearer_auth(secret)
+            .body(data.to_string())
+            .send()
+    };
+    assert!(set("aliases", r#"{"Other":"mirror/n"}"#).is_err());
+    set("aliases", r#"{"My/Model":"p/m","Review":"group/review"}"#)?;
+    set("tier", "fast")?;
+    for path in ["v1/models", "v1/codex/models", "api/tags", "v1beta/models"] {
+        let list = fetch(path).await?.error_for_status()?.text().await?;
+        assert!(
+            list.contains("My/Model")
+                && list.contains("Review")
+                && !list.contains("p/m")
+                && !list.contains("group/review"),
+            "{list}"
+        );
+    }
+    let detail = fetch("v1/models/MY%2Fmodel")
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert_eq!(
+        nextjson::from_str::<Value>(&detail).unwrap()["id"],
+        json!("p/m")
+    );
+    assert_eq!(
+        client
+            .get(url("v1/models/Review"))
+            .bearer_auth(config::token(root)?)
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    let res=call("v1/chat/completions",json!({"service_tier":"flex","model":"REVIEW","messages":[],"metadata":{"service_tier":"batch"}})).await?.error_for_status()?;
+    assert_eq!(res.headers()["x-magpie-tier-sent"], "priority");
+    assert!(!res.headers().contains_key("x-magpie-tier-unsaid"));
+    res.bytes().await?;
+    for model in ["q", "m"] {
+        let (_, data) = requests.recv().await.unwrap();
+        assert_eq!(data["model"], json!(model));
+        assert_eq!(data["service_tier"], json!("priority"));
+        assert_eq!(data["metadata"]["service_tier"], json!("batch"));
+    }
+    let attempts = svc.attempts().1;
+    assert_eq!(attempts[0].model, "group/review");
+    assert_eq!(attempts[0].tier_asked, Some("flex"));
+    assert_eq!(attempts[0].tier_sent, Some("priority"));
+    assert_eq!(attempts[0].tier_served, Some("default"));
+    assert_eq!(attempts[1].tier_sent, None);
+    set("tier", "standard")?;
+    let res = call(
+        "v1/responses",
+        json!({"model":"My/Model","input":"hi","service_tier":"priority"}),
+    )
+    .await?
+    .error_for_status()?;
+    assert_eq!(res.headers()["x-magpie-tier-sent"], "none");
+    res.bytes().await?;
+    let (_, data) = requests.recv().await.unwrap();
+    assert_eq!(data, json!({"model":"m","input":"hi"}));
+    set("tier", "ultrafast")?;
+    for (model, expected) in [("m", "priority"), ("my/model", "ultrafast")] {
+        call("v1/chat/completions", json!({"model":model,"messages":[]}))
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        assert_eq!(
+            requests.recv().await.unwrap().1["service_tier"],
+            json!(expected)
+        );
+    }
+    call(
+        "v1beta/models/my%2FModel:generateContent",
+        json!({"contents":[]}),
+    )
+    .await?
+    .error_for_status()?
+    .bytes()
+    .await?;
+    let (path, data) = requests.recv().await.unwrap();
+    assert_eq!(path, "/gem/models/m:generateContent");
+    assert_eq!(data, json!({"contents":[]}));
+    manage(root, "models", id, "", vec!["mirror/n".into()], vec![])?;
+    assert_eq!(
+        call("v1/chat/completions", json!({"model":"my/model"}))
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(fetch("v1/models/review").await?.status(), 403);
+    assert!(!fetch("v1/models").await?.text().await?.contains("Review"));
+    set("tier", "follow")?;
+    for stream in [false, true] {
+        let res = call(
+            "v1/chat/completions",
+            json!({"model":"mirror/n","messages":[],"service_tier":"fast","stream":stream}),
+        )
+        .await?
+        .error_for_status()?;
+        assert_eq!(res.headers()["x-magpie-tier-sent"], "ultrafast");
+        assert_eq!(res.headers()["x-magpie-tier-unsaid"], "1");
+        res.bytes().await?;
+        assert_eq!(
+            requests.recv().await.unwrap().1["service_tier"],
+            json!("priority")
+        );
+        let last = &svc.attempts().1[0];
+        assert_eq!(last.tier_sent, Some("ultrafast"));
+        assert_eq!(last.tier_served, stream.then_some("flex"));
+    }
+    svc.stop().await;
+    server.abort();
     Ok(())
 }
 
@@ -1941,7 +2245,8 @@ async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> R
             return (StatusCode::SERVICE_UNAVAILABLE,[("content-type","application/json")],"{}".to_owned());
         }
         let usage=json!({"model":"resolved","usage":{"prompt_tokens":23,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}});
-        (StatusCode::OK,[("content-type","text/event-stream")],format!("data: {usage}\n\ndata: [DONE]\n\n"))
+        let end=json!({"service_tier":"flex","choices":[{"finish_reason":"tool_calls"}]});
+        (StatusCode::OK,[("content-type","text/event-stream")],format!("data: {usage}\n\ndata: {end}\n\ndata: [DONE]\n\n"))
     }));
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
     let name = "CRABFORGE_KEY_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1968,7 +2273,7 @@ async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> R
         let svc = Service::start(root.path()).await?;
         let req = |model: &str| {
             client.post(format!("http://{}/v1/chat/completions",svc.addr)).bearer_auth(&token)
-            .header("user-agent","private-product/1").header("x-session-id","sensitive-identifier").body(json!({"stream":true,"model":model,"messages":[{"role":"user","content":"private-text"}]}).to_string()).send()
+            .header("user-agent","private-product/1").header("x-session-id","sensitive-identifier").body(json!({"stream":true,"model":model,"service_tier":"auto","messages":[{"role":"user","content":"private-text"}]}).to_string()).send()
         };
         assert!(
             req("group/work")
@@ -1981,6 +2286,10 @@ async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> R
         assert_eq!(req("bad/m").await?.status(), 503);
         assert!(svc.attempts().1.iter().any(|a| a.swapped
             && a.upstream_model == "m"
+            && a.tier_asked == Some("auto")
+            && a.tier_sent == Some("auto")
+            && a.tier_served == Some("flex")
+            && a.upstream_stop == Some("tool_calls")
             && a.served_model.as_deref() == Some("resolved")));
         svc.flush_usage().await;
         assert_eq!(svc.usage_failures(), 0);
@@ -2017,7 +2326,7 @@ async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> R
     assert_eq!(csv.lines().count(), 7);
     assert_eq!(
         csv.lines()
-            .filter(|line| line.ends_with("\"resolved\",true,0"))
+            .filter(|line| line.ends_with(r#""resolved",true,0,"auto","auto","flex","tool_calls""#))
             .count(),
         2
     );
@@ -2296,12 +2605,13 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
         no_stand_in: false,
         model_protocols: Default::default(),
         model_reasoning_levels: Default::default(),
+        upstream_names: Default::default(),
         catalog_specs: Default::default(),
         price_rate: None,
         rate_windows: Vec::new(),
-        max_concurrency: 0,
+        max_concurrency: None,
         account_concurrency: Default::default(),
-        max_accounts: 0,
+        max_accounts: None,
         max_sessions: 0,
         max_rpm: 0,
         queue_limit: 0,

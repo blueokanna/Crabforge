@@ -59,6 +59,21 @@ pub(super) enum Command {
     },
     /// List key IDs and scope without exposing credentials.
     List,
+    /// Override the requested group's strategy. Use follow to restore inheritance.
+    Routing {
+        id: String,
+        mode: Option<String>,
+    },
+    /// Show or set the OpenAI service tier (follow, standard, fast, ultrafast).
+    Tier {
+        id: String,
+        mode: Option<String>,
+    },
+    /// Show or replace model names with NAME=provider/model pairs. Use none to clear.
+    Aliases {
+        id: String,
+        names: Vec<String>,
+    },
     /// Show or change read-only access. Full access keeps all configured grants and limits.
     Access {
         id: String,
@@ -328,6 +343,8 @@ pub(super) fn run(root: &Path, command: Command) -> Result<()> {
         }
         Command::List => ("list", String::new(), String::new(), vec![], vec![]),
         Command::Concurrency { id, cap: None }
+        | Command::Routing { id, mode: None }
+        | Command::Tier { id, mode: None }
         | Command::Sessions { id, cap: None }
         | Command::Access { id, mode: None }
         | Command::Redact { id, mode: None } => ("show", id, String::new(), vec![], vec![]),
@@ -335,10 +352,42 @@ pub(super) fn run(root: &Path, command: Command) -> Result<()> {
             id,
             mode: Some(mode),
         } => ("access", id, mode, vec![], vec![]),
+        Command::Routing {
+            id,
+            mode: Some(mode),
+        } => ("routing", id, mode, vec![], vec![]),
         Command::Redact {
             id,
             mode: Some(mode),
         } => ("redact", id, mode, vec![], vec![]),
+        Command::Tier {
+            id,
+            mode: Some(mode),
+        } => ("tier", id, mode, vec![], vec![]),
+        Command::Aliases { id, names } if names.is_empty() => {
+            ("show", id, String::new(), vec![], vec![])
+        }
+        Command::Aliases { id, names } => {
+            let mut aliases = std::collections::BTreeMap::new();
+            if names != ["none"] {
+                for pair in &names {
+                    let (name, model) = pair
+                        .split_once('=')
+                        .context("expected NAME=provider/model or none")?;
+                    ensure!(
+                        aliases.insert(name, model).is_none(),
+                        "duplicate model name"
+                    );
+                }
+            }
+            (
+                "aliases",
+                id,
+                nextjson::json!(aliases).to_string(),
+                vec![],
+                vec![],
+            )
+        }
         Command::Move { id, place } => ("move", id, place.to_string(), vec![], vec![]),
         Command::Concurrency { id, cap: Some(cap) } => ("concurrency", id, cap, vec![], vec![]),
         Command::Sessions { id, cap: Some(cap) } => ("sessions", id, cap, vec![], vec![]),

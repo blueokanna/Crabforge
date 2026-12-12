@@ -50,6 +50,9 @@ pub(super) fn pins(cfg: &Config, values: &mut BTreeMap<String, String>) -> Resul
 impl Entry {
     pub(super) fn resolve_names(&mut self, cfg: &Config) -> Result<()> {
         models(cfg, &mut self.models);
+        for target in self.aliases.values_mut() {
+            resolve(cfg, target);
+        }
         pins(cfg, &mut self.accounts)?;
         for limit in &mut self.limits {
             limit.resolve_names(cfg);
@@ -109,6 +112,7 @@ pub(crate) fn before_edit(root: &Path, old: &Config, next: &Config) -> Result<()
             .accounts
             .keys()
             .chain(key.models.iter())
+            .chain(key.aliases.values())
             .chain(key.limits.iter().flat_map(|l| l.references()))
         {
             check(id)?;

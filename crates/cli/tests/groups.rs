@@ -137,6 +137,44 @@ async fn provider_fallback_uses_the_selected_group_member_once_and_preserves_ord
     Ok(())
 }
 
+#[test]
+fn provider_limits_are_independent_and_invalid_edits_do_not_replace_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cfg = json!({"providers":[{"id":"local","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]});
+    let path = dir.path().join("settings.json");
+    fs::write(&path, cfg.to_string())?;
+    let run = |args: &[&str]| group_cli(dir.path(), args);
+    run(&["provider", "set", "local", "concurrency=4"])?;
+    run(&["provider", "queue", "local", "5", "45"])?;
+    run(&["provider", "queue", "local", "6"])?;
+    run(&["provider", "rpm", "local", "120"])?;
+    run(&["provider", "sessions", "local", "8"])?;
+    let before = fs::read(&path)?;
+    assert!(run(&["provider", "sessions", "local", "1001"]).is_err());
+    assert!(run(&["provider", "queue", "local", "3", "3601"]).is_err());
+    assert!(run(&["provider", "account-concurrency", "local", "unknown", "off"]).is_err());
+    assert_eq!(before, fs::read(&path)?);
+    let p = &config::load(dir.path())?.providers[0];
+    assert_eq!(
+        (
+            p.max_concurrency,
+            p.max_rpm,
+            p.max_sessions,
+            p.queue_limit,
+            p.queue_wait
+        ),
+        (Some(4), 120, 8, 6, 45)
+    );
+    run(&["provider", "concurrency", "local", "off"])?;
+    assert_eq!(
+        config::load(dir.path())?.providers[0].max_concurrency,
+        Some(0)
+    );
+    run(&["provider", "concurrency", "local", "default"])?;
+    assert_eq!(config::load(dir.path())?.providers[0].max_concurrency, None);
+    Ok(())
+}
+
 #[tokio::test]
 async fn restricted_providers_only_take_fallbacks_from_other_restricted_providers() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -346,6 +346,57 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             && !saved.contains("temporary-key-value")
             && !saved.contains("CRABFORGE_KEY_")
     );
+    for (action, limit) in [
+        ("concurrency", 2),
+        ("rpm", 10),
+        ("sessions", 3),
+        ("at-once", 1),
+    ] {
+        change(
+            &format!("provider/{action}"),
+            json!({"id":"added","limit":limit}),
+        )
+        .await?
+        .error_for_status()?;
+    }
+    change("provider/queue", json!({"id":"added","limit":5,"wait":9}))
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        change(
+            "provider/queue",
+            json!({"id":"added","limit":2,"wait":3601})
+        )
+        .await?
+        .status(),
+        400
+    );
+    let configured = config::load(root)?;
+    let p = configured
+        .providers
+        .iter()
+        .find(|p| p.id == "added")
+        .unwrap();
+    assert_eq!(
+        (
+            p.max_concurrency,
+            p.max_rpm,
+            p.max_sessions,
+            p.max_accounts,
+            p.queue_limit,
+            p.queue_wait
+        ),
+        (Some(2), 10, 3, Some(1), 5, 9)
+    );
+    let fingerprint = crabforge_core::gateway::provider_accounts(root, p)?
+        .pop()
+        .unwrap();
+    change(
+        "provider/account-concurrency",
+        json!({"id":"added","account":fingerprint,"limit":0}),
+    )
+    .await?
+    .error_for_status()?;
     change("provider/name", json!({"id":"added","name":"renamed"}))
         .await?
         .error_for_status()?;
@@ -506,6 +557,23 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         ("access-key", json!({"key":id,"readOnly":true}), 403),
         ("redact-key", json!({"key":id,"id":cid,"redact":"off"}), 400),
         ("redact-key", json!({"key":cid,"redact":"invalid"}), 400),
+        ("tier-key", json!({"key":id,"serviceTier":"priority"}), 403),
+        ("tier-key", json!({"key":cid,"serviceTier":"fast"}), 200),
+        ("tier-key", json!({"key":cid,"serviceTier":"invalid"}), 400),
+        ("routing-key", json!({"key":id,"routing":"usage"}), 403),
+        ("routing-key", json!({"key":cid,"routing":"fit"}), 200),
+        ("routing-key", json!({"key":cid,"routing":"manual"}), 400),
+        (
+            "aliases-key",
+            json!({"key":cid,"aliases":{"Review":"group/review"}}),
+            200,
+        ),
+        (
+            "aliases-key",
+            json!({"key":cid,"aliases":{"Review":"work/draft"}}),
+            400,
+        ),
+        ("aliases-key", json!({"key":cid,"aliases":null}), 400),
         ("access-key", json!({"key":cid,"readOnly":"false"}), 400),
         ("add-key", json!({"name":"Screen","readOnly":null}), 400),
         ("move-key", json!({"key":cid,"index":2}), 400),
@@ -544,6 +612,9 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     assert_eq!(rows[0]["id"], json!(cid));
     assert_eq!(rows[0]["readOnly"], json!(true));
     assert_eq!(rows[0]["redact"], json!("on"));
+    assert_eq!(rows[0]["serviceTier"], json!("priority"));
+    assert_eq!(rows[0]["routing"], json!("fit"));
+    assert_eq!(rows[0]["aliases"], json!({"Review":"group/review"}));
     assert_eq!(
         client
             .get(format!("{base}/models"))
@@ -567,7 +638,11 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         .error_for_status()?
         .text()
         .await?;
-    assert!(models.contains("group/review") && !models.contains("work/review"));
+    assert!(
+        models.contains("\"Review\"")
+            && !models.contains("group/review")
+            && !models.contains("work/review")
+    );
     assert_eq!(
         change("gateway-keys/admin-key", json!({"id":cid,"admin":"any"}))
             .await?
@@ -599,6 +674,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     .unwrap();
     assert_eq!(info["limit"]["tokens"], json!(2500));
     assert_eq!(info["masking"], json!(true));
+    assert_eq!(info["serviceTier"], json!("priority"));
+    assert_eq!(info["routing"], json!("fit"));
     assert_eq!(info["maxConcurrency"], json!(2));
     assert_eq!(info["maxSessions"], json!(3));
     for (index, status) in [(1, 400), (0, 200)] {

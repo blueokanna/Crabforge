@@ -1254,10 +1254,37 @@ class AppLocalizationsEn extends AppLocalizations {
   String get routeFirstToken => 'First token';
 
   @override
+  String get routeQueued => 'Queue time';
+
+  @override
+  String get routeTierAsked => 'Requested tier';
+
+  @override
+  String get routeTierSent => 'Sent tier';
+
+  @override
+  String get routeTierServed => 'Reported tier';
+
+  @override
+  String get routeUpstreamStop => 'Upstream stop reason';
+
+  @override
   String get routeCheap => 'Lowest configured price';
 
   @override
-  String get routeFree => 'Free, then lowest price';
+  String get keyRoutingFollow => 'Use group strategy';
+
+  @override
+  String get quotaDrain => 'Use each account until exhausted';
+
+  @override
+  String get routeFree => 'Free models first, then listed order';
+
+  @override
+  String get routeExpiring => 'Free quota expiring soonest, then quota reset';
+
+  @override
+  String get routeFreeCheap => 'Free quota expiring soonest, then lowest price';
 
   @override
   String get routeSmall => 'Smallest fitting context';
@@ -1458,7 +1485,56 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keyFollow => 'Use gateway settings';
 
   @override
+  String get keyServiceTier => 'OpenAI service tier';
+
+  @override
+  String get keyTierFollow => 'Use the requested tier';
+
+  @override
+  String get keyTierStandard => 'Standard';
+
+  @override
+  String get keyAliases => 'Model aliases';
+
+  @override
+  String get keyAliasesHelp =>
+      'Give a model or group a name for this key. Permissions and budgets still apply to the original target.';
+
+  @override
+  String get keyAliasAdd => 'Choose a model or group to name';
+
+  @override
+  String get keyAliasName => 'Name shown to the client';
+
+  @override
+  String get keyAliasInvalid =>
+      'Choose an allowed target and a unique name of up to 120 bytes without spaces or patterns.';
+
+  @override
   String get keyConcurrency => 'Concurrent requests';
+
+  @override
+  String get providerLimits => 'Request limits';
+
+  @override
+  String get providerLimitsHelp =>
+      'Each account or API key shares its limits across all models. Leave fields blank to use plugin defaults where available. Enter 0 to remove a limit.';
+
+  @override
+  String get providerRpm => 'Requests per minute';
+
+  @override
+  String get providerActiveAccounts => 'Accounts in use at once';
+
+  @override
+  String get providerQueueSize => 'Queued requests';
+
+  @override
+  String get providerQueueWait => 'Queue timeout (seconds)';
+
+  @override
+  String get providerOverridesHelp =>
+      'Set concurrency for individual accounts or keys. Leave blank to inherit the provider limit or enter 0 for unlimited requests.';
 
   @override
   String get keyConcurrencyHelp =>

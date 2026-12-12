@@ -48,13 +48,14 @@ mod round;
 mod routing;
 mod session;
 mod telemetry;
+mod tier;
 mod video;
 
 use crate::config::{AccountSubscription, Config, Provider};
 use crate::media::{self, ark, dashscope, minimax, modelscope, speech};
 use crate::translate::{self, Format};
 use crate::webchat::{Site, WebPrompt};
-pub use accounts::{local_directory,provider_accounts};
+pub use accounts::{local_directory, provider_accounts};
 use round::Round;
 use routing::Route;
 use session::Caller;
@@ -94,6 +95,7 @@ pub struct Gateway {
     skip_in_sorted_catalog: std::collections::BTreeSet<String>,
     ordered_group_refs: Vec<String>,
     rounds: BTreeMap<String, Arc<Round>>,
+    key_rounds: Arc<std::sync::Mutex<round::KeyRounds>>,
     rules: BTreeMap<String, Vec<rules::Rule>>,
     classifier_cache: Arc<classifier::Cache>,
     turn_affinity: Arc<affinity::Cache>,
@@ -251,7 +253,7 @@ impl Gateway {
         state.key_queue = self.key_queue.clone();
         state.traffic = self.traffic.clone();
         state.lanes = self.lanes.clone();
-        state.lanes.configure(&state.config.providers);
+        state.lanes.configure(&state.config);
         state.mcp = self.mcp.clone();
         state.signins = self.signins.clone();
         state.exporter = self.exporter.clone();
@@ -265,6 +267,7 @@ impl Gateway {
         state.turn_affinity = self.turn_affinity.clone();
         state.group_sessions = self.group_sessions.clone();
         state.drains = self.drains.clone();
+        state.key_rounds = self.key_rounds.clone();
         state.classifier_cache = self.classifier_cache.clone();
         let providers: BTreeMap<_, _> = previous
             .config
@@ -400,12 +403,41 @@ pub(crate) fn router_with_key(
 }
 
 fn router_with_client(
-    mut config: Config,
+    config: Config,
     token: impl Into<crate::config::GatewayKey>,
     history: History,
     root: &Path,
     client: impl Into<Arc<ForwardClient>>,
 ) -> Result<Arc<Gateway>> {
+    #[derive(NsonSerialize)]
+    struct ModelList<'a> {
+        object: &'static str,
+        data: Vec<Model<'a>>,
+    }
+    let mut state = build_routes(config, token, history, root, client)?;
+    state.lanes.configure(&state.config);
+    state.models = Bytes::from(
+        nextjson::to_vec(&ModelList {
+            object: "list",
+            data: state
+                .listed_ids()
+                .map(|id| listed_model(id, state.routes[id], &state.config))
+                .collect(),
+        })
+        .map_err(anyhow::Error::msg)?,
+    );
+    Ok(Arc::new(state))
+}
+
+// Editing a key uses the same resolved groups and permissions as a request,
+// without starting a service or materializing the full public catalog.
+fn build_routes(
+    mut config: Config,
+    token: impl Into<crate::config::GatewayKey>,
+    history: History,
+    root: &Path,
+    client: impl Into<Arc<ForwardClient>>,
+) -> Result<Gateway> {
     config.validate()?;
     let source_config = config.clone();
     for p in &mut config.providers {
@@ -454,7 +486,11 @@ fn router_with_client(
             )
         })
         .collect();
-    for (group, weights) in &mut config.group_weights {
+    for (group, weights) in config
+        .group_weights
+        .iter_mut()
+        .chain(&mut config.group_last_weights)
+    {
         let original = std::mem::take(weights);
         for (id, target) in resolved
             .expanded
@@ -540,11 +576,6 @@ fn router_with_client(
             }
         }
     }
-    #[derive(NsonSerialize)]
-    struct ModelList<'a> {
-        object: &'static str,
-        data: Vec<Model<'a>>,
-    }
     hidden_aliases.extend(ordered_group_refs.iter().cloned());
     let mut rounds: BTreeMap<_, _> = config
         .rotating_groups
@@ -563,7 +594,7 @@ fn router_with_client(
             .collect();
         rounds.insert(format!("group/{name}"), Arc::new(Round::weighted(weights)));
     }
-    let mut state = Gateway {
+    Ok(Gateway {
         lanes: Arc::default(),
         provider_sessions: config.providers.iter().any(|p| p.max_sessions > 0),
         smallest_window: routes
@@ -598,6 +629,7 @@ fn router_with_client(
         modelscope_queues: Default::default(),
         video_key: Arc::default(),
         rounds,
+        key_rounds: Arc::default(),
         rules,
         classifier_cache: Default::default(),
         turn_affinity: Default::default(),
@@ -628,19 +660,7 @@ fn router_with_client(
         antigravity: Arc::default(),
         subscription_plugins: Arc::default(),
         refreshed: Default::default(),
-    };
-    state.lanes.configure(&state.config.providers);
-    state.models = Bytes::from(
-        nextjson::to_vec(&ModelList {
-            object: "list",
-            data: state
-                .listed_ids()
-                .map(|id| listed_model(id, state.routes[id], &state.config))
-                .collect(),
-        })
-        .map_err(anyhow::Error::msg)?,
-    );
-    Ok(Arc::new(state))
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -996,11 +1016,25 @@ fn credential(headers: &HeaderMap) -> Option<&[u8]> {
     selected
 }
 
-fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
+struct Selected {
+    model: String,
+    range: Range<usize>,
+    tier: Option<&'static str>,
+    field: Option<tier::Field>,
+}
+
+fn selection(bytes: &[u8], api: Api<'_>) -> nextjson::Result<Selected> {
     let mut decoder = nextjson::Decoder::new(bytes);
     decoder.begin_object()?;
     let mut model = None;
-    while let Some(key) = decoder.object_key()? {
+    let mut tier = None;
+    let mut field = None;
+    let mut fast = false;
+    loop {
+        let member = decoder.save().pos();
+        let Some(key) = decoder.object_key()? else {
+            break;
+        };
         if key == "model" {
             if model.is_some() {
                 return Err(nextjson::Error::custom("duplicate model field"));
@@ -1010,6 +1044,27 @@ fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
             let end = decoder.save().pos();
             let literal = bytes[start..end].trim_ascii_start();
             model = Some((id, end - literal.len()..end));
+        } else if key == "service_tier" {
+            if field.is_some() {
+                return Err(nextjson::Error::custom("duplicate service_tier field"));
+            }
+            let start = decoder.save().pos();
+            if bytes[start..].trim_ascii_start().starts_with(b"\"") {
+                tier = crate::usage::outcome::tier(&decoder.string()?);
+            } else {
+                decoder.skip_value()?;
+            }
+            field = Some(tier::Field {
+                member,
+                value: start..decoder.save().pos(),
+            });
+        } else if key == "speed"
+            && matches!(api, Api::Messages(_))
+            && bytes[decoder.save().pos()..]
+                .trim_ascii_start()
+                .starts_with(b"\"")
+        {
+            fast = decoder.string()? == "fast";
         } else {
             decoder.skip_value()?;
         }
@@ -1019,7 +1074,13 @@ fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
     }
     decoder.end_object()?;
     decoder.end()?;
-    model.ok_or_else(|| nextjson::Error::custom("missing model field"))
+    let (model, range) = model.ok_or_else(|| nextjson::Error::custom("missing model field"))?;
+    Ok(Selected {
+        model,
+        range,
+        tier: if fast { Some("fast") } else { tier },
+        field,
+    })
 }
 
 pub(crate) async fn dispatch(
@@ -1286,10 +1347,12 @@ async fn serve_http(
         });
         if path == "models" {
             if access.named() || client.is_some() {
-                let data: Vec<_> = gw
-                    .listed_ids()
-                    .filter(|id| access.lists(gw, gw.routes[*id]))
-                    .map(|id| client_model(id, gw.routes[id], &gw.config, client))
+                let data: Vec<_> = access
+                    .catalog(gw)
+                    .map(|(name, id)| Model {
+                        id: name,
+                        ..client_model(id, gw.routes[id], &gw.config, client)
+                    })
                     .collect();
                 return json_response(StatusCode::OK, &json!({"object":"list","data":data}));
             }
@@ -1302,7 +1365,7 @@ async fn serve_http(
         if path == "v1beta/models" {
             return json_response(
                 StatusCode::OK,
-                &json!({"models":gw.listed_ids().filter(|id|access.lists(gw,gw.routes[*id])).map(|id|gemini_model(id)).collect::<Vec<_>>()}),
+                &json!({"models":access.catalog(gw).map(|(name,_)|gemini_model(name)).collect::<Vec<_>>()}),
             );
         }
         if let Some((is_gemini, id)) = path
@@ -1313,7 +1376,7 @@ async fn serve_http(
             let Ok(decoded) = percent_encoding::percent_decode_str(id).decode_utf8() else {
                 return failure(StatusCode::BAD_REQUEST, "invalid model ID encoding");
             };
-            let id = decoded.as_ref();
+            let id = access.original(decoded.as_ref());
             let route = match gw.resolve_for(id, access) {
                 Some((route, Route::Disabled)) => {
                     return unavailable(route);
@@ -1386,7 +1449,7 @@ async fn serve_http(
         .is_some_and(|v| v == "true");
     if !web_only
         && let Some((api, format)) = streaming
-        && let Ok((model, _)) = selection(&bytes)
+        && let Ok(Selected { model, .. }) = selection(&bytes, api)
         && (keepalive
             || matches!(gw.resolve(&model), Some((_, Route::Model(target)))
                 if gw.config.providers[target.provider].subscription() == Some(AccountSubscription::Codex)))
@@ -1464,7 +1527,7 @@ async fn forward(
         return dispatch_model(gw, caller, input, permit, conversation).await;
     }
     // Validate the original wire representation before any JSON rewrite can collapse duplicate fields.
-    if input.path_model.is_none() && selection(&input.bytes).is_err() {
+    if input.path_model.is_none() && selection(&input.bytes, input.api).is_err() {
         return failure(StatusCode::BAD_REQUEST, "expected one string model field");
     }
     let Ok((masked, replacements)) = crate::redaction::reversible(
@@ -1547,11 +1610,18 @@ async fn dispatch_logged(
         None
     };
     // Check model selection before redaction can normalize the request JSON.
-    let (asked, mut range) = match (path_model, &upload) {
+    let mut tier_field = None;
+    let (requested, mut range) = match (path_model, &upload) {
         (_, Some(form)) => (form.model.clone(), None),
         (Some(m), _) => (m.to_owned(), None),
-        _ => match selection(&bytes) {
-            Ok((m, r)) => (m, Some(r)),
+        _ => match selection(&bytes, api) {
+            Ok(selected) => {
+                if api.format().is_some() || matches!(api, Api::Responses("responses/compact")) {
+                    request_id.tier_asked = selected.tier;
+                }
+                tier_field = selected.field;
+                (selected.model, Some(selected.range))
+            }
             Err(_) => {
                 return failure(
                     StatusCode::BAD_REQUEST,
@@ -1560,16 +1630,24 @@ async fn dispatch_logged(
             }
         },
     };
+    let asked = if classifier || ollama.is_some() {
+        requested.as_str()
+    } else {
+        caller.access.original(&requested)
+    };
+    let mut native_tier = request_id.tier_asked;
     let bytes = if caller.access.masks(gw)
         && (!gw.config.restore_redactions || api.format().is_none() || classifier)
     {
         match crate::redaction::apply(&bytes) {
             Ok(Some(body)) => {
                 if range.is_some() {
-                    let Ok((_, updated)) = selection(&body) else {
+                    let Ok(updated) = selection(&body, api) else {
                         return failure(StatusCode::BAD_REQUEST, "invalid redacted model field");
                     };
-                    range = Some(updated);
+                    range = Some(updated.range);
+                    native_tier = updated.tier;
+                    tier_field = updated.field;
                 }
                 body
             }
@@ -1587,12 +1665,12 @@ async fn dispatch_logged(
     // A classifier is chosen by the group's saved policy. An alias supplied
     // by a client must never substitute another target for that policy.
     let resolved = if classifier {
-        gw.resolve(&asked)
+        gw.resolve(asked)
     } else {
-        gw.resolve_for(&asked, &caller.access)
+        gw.resolve_for(asked, &caller.access)
     };
     let Some((route_id, route)) = resolved else {
-        return unknown_model(&asked);
+        return unknown_model(asked);
     };
     if matches!(route, Route::Disabled) {
         return unavailable(route_id);
@@ -1606,7 +1684,7 @@ async fn dispatch_logged(
             Api::Messages("messages/count_tokens") | Api::Gemini("countTokens")
         )
     {
-        request_id.ticket = match gw.traffic.start(caller, &asked, conversation) {
+        request_id.ticket = match gw.traffic.start(caller, asked, conversation) {
             Ok(ticket) => Some(ticket),
             Err(refusal) => return refusal.response(api),
         };
@@ -1730,14 +1808,12 @@ async fn dispatch_logged(
                                 )
                             }))
                     || !gw.config.group_classifiers.is_empty()
-                    || gw.config.group_quota.values().any(|m| {
-                        matches!(
-                            m,
-                            crate::config::QuotaStrategy::Small
-                                | crate::config::QuotaStrategy::Cheap
-                                | crate::config::QuotaStrategy::Free
-                        )
-                    }))
+                    || caller
+                        .access
+                        .routing
+                        .quota(None)
+                        .is_some_and(crate::config::QuotaStrategy::needs_tokens)
+                    || gw.config.group_quota.values().any(|m| m.needs_tokens()))
                 && needs_group_rules
         })
         .and_then(|format| rules::Facts::read(format, &bytes, caller, headers));
@@ -1807,11 +1883,20 @@ async fn dispatch_logged(
         request_id.ticket.as_deref(),
         conversation,
     );
+    let context = patience::Context {
+        gateway: gw,
+        scope,
+        caller,
+        pin: pin.as_ref().map(|p| p.id.as_str()),
+        session: session.as_deref(),
+        group: group_id.is_some(),
+    };
     while let Some(mut candidate) = candidates.next().await {
-        let lane = match candidates
-            .acquire(gw, scope, &mut candidate, group_id.is_some())
-            .await
-        {
+        let patience::Acquired {
+            mut lane,
+            account,
+            plugin: prepared,
+        } = match candidates.acquire(&context, &mut candidate).await {
             Ok(lane) => lane,
             Err(lanes::Refusal::Revoked) => return keys::denied(api),
             Err(reason) => {
@@ -1826,11 +1911,34 @@ async fn dispatch_logged(
         let api_limits = candidate.api_limits(gw);
         // Another in-flight request can extend the window after route planning.
         if rate_limited.skip(api_limits.and_then(|limits| limits.active(model))) {
+            drop(lane);
             if candidates.advance().await {
                 continue;
             }
             break;
         }
+        let (bytes, range, native_tier) = if !classifier
+            && ollama.is_none()
+            && matches!(api, Api::Chat("chat/completions") | Api::Responses(_))
+        {
+            let edit = tier::decide(
+                caller.access.service_tier,
+                native_tier,
+                asked,
+                p,
+                model,
+                &candidate.destination,
+            );
+            let (body, pos, sent) = edit.apply(
+                &bytes,
+                range.as_ref().expect("OpenAI model"),
+                tier_field.as_ref(),
+                native_tier,
+            );
+            (body, Some(pos), sent)
+        } else {
+            (bytes.clone(), range.clone(), native_tier)
+        };
         if caller.access.named() {
             let price = || {
                 gw.config
@@ -1849,6 +1957,8 @@ async fn dispatch_logged(
             match decision {
                 Ok(None) => (),
                 Ok(Some(limit)) => {
+                    drop(lane);
+                    drop(prepared);
                     if candidates.advance().await {
                         continue;
                     }
@@ -1863,17 +1973,21 @@ async fn dispatch_logged(
                 }
             }
         }
-        let attempt = gw.begin_attempt(request_id, caller, &asked, &candidate, session.clone());
-        if let Some(lane) = &lane {
-            attempt.queued(lane.queued_ms);
-        }
+        let attempt = gw.begin_attempt(
+            request_id,
+            caller,
+            asked,
+            &candidate,
+            session.clone(),
+            lane.as_ref().map_or(0, |l| l.queued_ms),
+        );
         let record = |status| attempt.record(status);
         let retry_candidate = (!classifier
             && api.format().is_some()
             && !candidate.patience().is_zero()
             && matches!(candidate.destination, Destination::Upstream(..)))
         .then(|| candidate.clone());
-        let first_content_timeout = candidate.first_content();
+        let first_content_timeout = candidates.first_content(gw, &candidate);
         let destination = candidate.destination;
         let mut offline_key = None;
         let (mut url, mut native, mut translation) = match destination {
@@ -1887,6 +2001,7 @@ async fn dispatch_logged(
                     }
                     Err(error) => {
                         record(503);
+                        drop(lane);
                         if candidates.advance().await {
                             continue;
                         }
@@ -1929,38 +2044,23 @@ async fn dispatch_logged(
                         return failure(StatusCode::BAD_REQUEST, &error.to_string());
                     }
                 };
-                let answer = gw
-                    .subscription_plugins
-                    .answer(
-                        &gw.root,
-                        plugin,
-                        model,
-                        &converted.body,
-                        converted.stream,
-                        crate::subscription_plugins::Selection {
-                            scope,
-                            provider: &p.id,
-                            grants: caller.access.accounts(candidate.target.provider),
-                            pin: pin.as_ref().map(|p| p.id.as_str()),
-                            client: caller.agent.as_deref().unwrap_or(""),
-                            session: caller.affinity(),
-                            affinity: session.as_ref().map(|s| {
-                                crate::subscription_plugins::GroupChoice {
-                                    policy: s.policy,
-                                    session: &s.session,
-                                    preferred: s.preferred
-                                        == Some((
-                                            candidate.target.provider,
-                                            candidate.target.model,
-                                        )),
-                                    account: s.account.as_ref(),
-                                }
-                            }),
-                            strategy: candidate.quota,
-                            drain: attempt.drain_context(gw, &caller.access),
-                        },
-                    )
-                    .await;
+                let answer = match prepared.expect("subscription selection") {
+                    Err((status, message)) => Ok(Answer::Rejected(status, message)),
+                    Ok(plan) => {
+                        if plan.drain {
+                            attempt.drain_provider(gw, &caller.access, &p.id, model);
+                        }
+                        plan.answer(
+                            scope.for_attempt(&attempt, converted.tier),
+                            plugin,
+                            model,
+                            &converted.body,
+                            converted.stream,
+                            lane.map(|l| (account, l)),
+                        )
+                        .await
+                    }
+                };
                 let response = match answer {
                     Ok(Answer::Capacity(reason)) => {
                         let response = reason.response(api);
@@ -1972,13 +2072,14 @@ async fn dispatch_logged(
                         return response;
                     }
                     Ok(Answer::Reply(response, measurement)) => {
-                        let response = attempt.measure(gw, candidate.target, response, measurement);
+                        let response =
+                            attempt.measure(gw, candidate.target, response, measurement, None);
                         if format != Format::Chat {
                             translate::convert_reply(
                                 response,
                                 Format::Chat,
                                 format,
-                                &asked,
+                                asked,
                                 converted.stream,
                                 permit.clone(),
                             )
@@ -2044,7 +2145,7 @@ async fn dispatch_logged(
                         format,
                         Format::Chat,
                         &bytes,
-                        &asked,
+                        asked,
                         None,
                         matches!(api, Api::Gemini("streamGenerateContent")),
                         |input, output| {
@@ -2073,7 +2174,12 @@ async fn dispatch_logged(
                     WebPrompt::parse(body)
                 };
                 let prompt = match prompt {
-                    Ok(prompt) => prompt,
+                    Ok(mut prompt) => {
+                        if requested != asked {
+                            prompt.set_model(asked);
+                        }
+                        prompt
+                    }
                     Err(e) => {
                         record(400);
                         return failure(StatusCode::BAD_REQUEST, &e.to_string());
@@ -2084,19 +2190,29 @@ async fn dispatch_logged(
                     .affinity()
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
                 let attempt = Arc::new(attempt);
-                if let Some(lane) = &lane {
-                    lane.submit();
+                if let Some(lane) = &lane
+                    && let Err(reason) = lane.submit(model)
+                {
+                    let response = reason.response(api);
+                    attempt.record(response.status().as_u16());
+                    return response;
                 }
-                let convert = async |response: Result<Response>, ollama: Option<ollama::Output>| {
-                    attempt.hold(lane.clone());
-                    let response = response
-                        .map(|response| attempt.measure(gw, candidate.target, response, None));
+                if let Some(tier) = prompt.service_tier().and_then(crate::usage::outcome::tier) {
+                    attempt.sent(Some(tier));
+                }
+                let convert = async |response: Result<Response>,
+                                     ollama: Option<ollama::Output>,
+                                     lane| {
+                    attempt.hold(lane);
+                    let response = response.map(|response| {
+                        attempt.measure(gw, candidate.target, response, None, None)
+                    });
                     match response {
                         Ok(resp) if format != Format::Chat => translate::convert_reply(
                             resp,
                             Format::Chat,
                             format,
-                            &asked,
+                            asked,
                             stream,
                             permit.clone(),
                         )
@@ -2130,11 +2246,11 @@ async fn dispatch_logged(
                             Err(error) => {
                                 attempt.record(crate::webchat::error_status(&error).as_u16());
                                 if crate::webchat::can_fallback(&error)
-                                    && candidates.has_more().await
+                                    && candidates.fallback(&mut lane).await
                                 {
                                     continue;
                                 }
-                                return convert(Err(error), ollama).await;
+                                return convert(Err(error), ollama, lane).await;
                             }
                         };
                         let attempt = attempt.clone();
@@ -2143,7 +2259,7 @@ async fn dispatch_logged(
                                 attempt.record(status)
                             })
                             .await;
-                        return convert(response, ollama).await;
+                        return convert(response, ollama, lane).await;
                     }
                     Conversation::Subscription(AccountSubscription::Codex) => {
                         let effort = prompt
@@ -2169,11 +2285,11 @@ async fn dispatch_logged(
                         if response
                             .as_ref()
                             .is_err_and(|error| error.is::<crate::codex_subscription::Busy>())
-                            && candidates.has_more().await
+                            && candidates.fallback(&mut lane).await
                         {
                             continue;
                         }
-                        return convert(response, ollama).await;
+                        return convert(response, ollama, lane).await;
                     }
                     Conversation::Subscription(AccountSubscription::Antigravity) => {
                         gw.antigravity
@@ -2181,7 +2297,7 @@ async fn dispatch_logged(
                             .await
                     }
                 };
-                let response = convert(response, ollama).await;
+                let response = convert(response, ollama, lane).await;
                 attempt.record(response.status().as_u16());
                 // The backend may already have submitted the turn when it failed.
                 return response;
@@ -2235,6 +2351,7 @@ async fn dispatch_logged(
                         None
                     } else {
                         record(400);
+                        drop(lane);
                         if candidates.advance().await {
                             continue;
                         }
@@ -2269,6 +2386,7 @@ async fn dispatch_logged(
             };
             if let Err(error) = prepared {
                 record(400);
+                drop(lane);
                 if candidates.advance().await {
                     continue;
                 }
@@ -2319,6 +2437,7 @@ async fn dispatch_logged(
             Ok(media) => media.unzip(),
             Err(error) => {
                 record(400);
+                drop(lane);
                 if candidates.advance().await {
                     continue;
                 }
@@ -2332,6 +2451,7 @@ async fn dispatch_logged(
                 Ok(body) => body,
                 Err(error) => {
                     record(400);
+                    drop(lane);
                     if candidates.advance().await {
                         continue;
                     }
@@ -2357,6 +2477,7 @@ async fn dispatch_logged(
                     Ok((body, reply)) => (Some(body), Some(reply)),
                     Err(error) => {
                         record(400);
+                        drop(lane);
                         if candidates.advance().await {
                             continue;
                         }
@@ -2375,7 +2496,7 @@ async fn dispatch_logged(
                     format,
                     &bytes,
                     model,
-                    range.is_some() && &asked != model,
+                    range.is_some() && &requested != model,
                     effort,
                     gw.config.model_levels(p, model),
                 )
@@ -2463,6 +2584,7 @@ async fn dispatch_logged(
         } else {
             let Ok(Some(key)) = crate::config::provider_key(&gw.root, &p.key_env) else {
                 record(503);
+                drop(lane);
                 if candidates.advance().await {
                     continue;
                 }
@@ -2492,9 +2614,28 @@ async fn dispatch_logged(
                 "provider credential does not match the requested account",
             );
         }
+        let client = lanes::Client {
+            scope: scope.for_attempt(
+                &attempt,
+                converted.as_ref().map_or(native_tier, |body| body.tier),
+            ),
+            lease: lane.as_deref().expect("HTTP upstream lease"),
+            model,
+        };
+        if !p.key_env.is_empty()
+            && key
+                .as_deref()
+                .is_none_or(|k| !client.lease.matches_key(&accounts::key_id(gw, k)))
+        {
+            record(503);
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provider credential changed during selection",
+            );
+        }
         if workers_ai {
             match gw.workers_accounts[candidate.target.provider]
-                .run_url(&url, model, &gw.client, key.as_deref())
+                .run_url(&url, model, &client, key.as_deref())
                 .await
             {
                 Ok(run_url) => {
@@ -2502,7 +2643,13 @@ async fn dispatch_logged(
                     request = request.uri(url.as_str());
                 }
                 Err(error) => {
+                    if let Some(reason) = error.downcast_ref::<lanes::Refusal>() {
+                        let response = reason.response(api);
+                        record(response.status().as_u16());
+                        return response;
+                    }
                     record(502);
+                    drop(lane);
                     if candidates.advance().await {
                         continue;
                     }
@@ -2527,16 +2674,6 @@ async fn dispatch_logged(
         let mut meter = None;
         if let Some(key) = key {
             if !p.key_env.is_empty() {
-                if lane
-                    .as_ref()
-                    .is_none_or(|l| !l.matches_key(&accounts::key_id(gw, &key)))
-                {
-                    record(503);
-                    return failure(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "provider credential changed during selection",
-                    );
-                }
                 meter = attempt.provider_key(gw, candidate.target.provider, &key);
             }
             let protocol = match native {
@@ -2558,6 +2695,7 @@ async fn dispatch_logged(
                 }
                 Err(e) => {
                     record(503);
+                    drop(lane);
                     if candidates.advance().await {
                         continue;
                     }
@@ -2585,7 +2723,7 @@ async fn dispatch_logged(
             vec![rewritten]
         } else {
             match &range {
-                Some(r) if &asked != model => {
+                Some(r) if &requested != model => {
                     let wire = Bytes::from(nextjson::to_vec(model).expect("string serialization"));
                     vec![bytes.slice(..r.start), wire, bytes.slice(r.end..)]
                 }
@@ -2604,15 +2742,10 @@ async fn dispatch_logged(
         let mut measurement = meter.filter(|_| metered).and_then(|m| m.begin(model));
         let send = async {
             let mut request = request.header(header::CONTENT_LENGTH, length).body(parts)?;
-            if let Some(lane) = &lane {
-                lane.submit();
-            }
             let upstream = if let Some(drawing) = ark_drawing {
-                drawing.send(&gw.client, request).await
+                drawing.send(&client, request).await
             } else if let Some(drawing) = modelscope_drawing {
-                drawing
-                    .send(&gw.client, request, &gw.modelscope_queues)
-                    .await
+                drawing.send(&client, request, &gw.modelscope_queues).await
             } else if matches!(native, Api::Messages(_))
                 && !p.key_env.is_empty()
                 && p.endpoints.vertex.is_none()
@@ -2620,14 +2753,14 @@ async fn dispatch_logged(
             {
                 let learned = &gw.anthropic_auth[candidate.target.provider];
                 let unknown = learned.get().is_none();
-                let result = crate::anthropic_auth::send(&gw.client, request, learned).await;
+                let result = crate::anthropic_auth::send(&client, request, learned).await;
                 if unknown && let Some(&mode) = learned.get() {
                     let _ = crate::config::remember_auth(&gw.root, p, mode);
                 }
                 result
             } else {
                 crate::bedrock::authenticate(&mut request, &url, &p.key_env)?;
-                gw.client.send(request).await
+                client.send(request).await
             }?;
             let upstream = match video_kind {
                 Some(kind) => video::business_status(kind, upstream).await?,
@@ -2651,8 +2784,14 @@ async fn dispatch_logged(
         };
         let upstream = match result {
             Ok(resp) => resp,
+            Err(error) if error.is::<lanes::Refusal>() => {
+                let response = error.downcast::<lanes::Refusal>().unwrap().response(api);
+                record(response.status().as_u16());
+                return response;
+            }
             Err(_) => {
                 record(502);
+                drop(lane);
                 if candidates.advance().await {
                     continue;
                 }
@@ -2660,6 +2799,9 @@ async fn dispatch_logged(
             }
         };
         let status = upstream.status();
+        if metered {
+            attempt.received(p.remote_gateway, &url, upstream.headers());
+        }
         if status.is_client_error()
             && status != StatusCode::REQUEST_TIMEOUT
             && let Some(m) = measurement.take()
@@ -2671,29 +2813,33 @@ async fn dispatch_logged(
         {
             limits.observe(model, upstream.headers());
         }
-        let mut upstream = upstream;
-        if status == StatusCode::TOO_MANY_REQUESTS
-            || status.is_server_error()
-            || status == StatusCode::REQUEST_TIMEOUT && retry_candidate.is_some()
-        {
-            if patience::retryable(status) {
-                upstream = candidates.observe(retry_candidate, upstream).await;
+        if !status.is_success() {
+            let mut upstream = upstream;
+            if status == StatusCode::TOO_MANY_REQUESTS
+                || status.is_server_error()
+                || status == StatusCode::REQUEST_TIMEOUT && retry_candidate.is_some()
+            {
+                if patience::retryable(status) {
+                    upstream = candidates.observe(retry_candidate, upstream).await;
+                }
+                if candidates.fallback(&mut lane).await {
+                    record(status.as_u16());
+                    continue;
+                }
+                if let Some(retry_at) = candidates.replan() {
+                    record(status.as_u16());
+                    drop(upstream);
+                    drop(lane);
+                    tokio::time::sleep_until(retry_at).await;
+                    continue;
+                }
             }
-            if candidates.has_more().await {
-                record(status.as_u16());
-                continue;
-            }
-            if let Some(retry_at) = candidates.replan() {
-                record(status.as_u16());
-                drop(upstream);
-                drop(lane);
-                tokio::time::sleep_until(retry_at).await;
-                continue;
-            }
+            gw.quotas[candidate.target.provider].traffic(model).add(1);
+            attempt.hold(lane);
+            record(status.as_u16());
+            return upstream_response(upstream, permit.clone());
         }
-        if let Some((kind, signer)) = video
-            && status.is_success()
-        {
+        if let Some((kind, signer)) = video {
             let response = video::created(
                 upstream,
                 &signer,
@@ -2707,44 +2853,45 @@ async fn dispatch_logged(
             record(response.status().as_u16());
             return response;
         }
-        let upstream = if status.is_success() && metered {
-            attempt.measure(gw, candidate.target, upstream, measurement)
+        let upstream = if metered {
+            attempt.measure(gw, candidate.target, upstream, measurement, Some(&url))
         } else {
             gw.quotas[candidate.target.provider].traffic(model).add(1);
             upstream
         };
-        let response = if let Some((to, from)) = translation
-            && status.is_success()
-        {
-            translate::convert_reply(upstream, from, to, &asked, stream, permit.clone()).await
-        } else if let Some(reply) = media_reply
-            && status.is_success()
-        {
-            reply.convert(upstream, &url, &gw.client).await
-        } else if let Some(reply) = decision_reply
-            && status.is_success()
-        {
-            reply.convert(upstream, &asked).await
+        let response = if let Some((to, from)) = translation {
+            translate::convert_reply(upstream, from, to, asked, stream, permit.clone()).await
+        } else if let Some(reply) = media_reply {
+            reply.convert(upstream, &url, &client).await
+        } else if let Some(reply) = decision_reply {
+            reply.convert(upstream, asked).await
         } else {
             Ok(upstream_response(upstream, permit.clone()))
         };
         let response = match (response, &ollama) {
-            (Ok(resp), Some(out)) if status.is_success() => out.clone().convert(resp).await,
+            (Ok(resp), Some(out)) => out.clone().convert(resp).await,
             (result, _) => result,
         };
         let response = match response {
             Ok(r) => r,
-            Err(_) if candidates.advance().await => {
-                record(502);
-                continue;
+            Err(error) if error.is::<lanes::Refusal>() => {
+                let response = error.downcast::<lanes::Refusal>().unwrap().response(api);
+                record(response.status().as_u16());
+                return response;
             }
-            Err(e) => failure(StatusCode::BAD_GATEWAY, &e.to_string()),
+            Err(error) => {
+                record(502);
+                drop(lane);
+                if candidates.advance().await {
+                    continue;
+                }
+                return failure(StatusCode::BAD_GATEWAY, &error.to_string());
+            }
         };
         record(response.status().as_u16());
         if matches!(native, Api::Chat(minimax::IMAGE))
-            && status.is_success()
             && response.status() == StatusCode::TOO_MANY_REQUESTS
-            && candidates.has_more().await
+            && candidates.fallback(&mut lane).await
         {
             continue;
         }
@@ -2756,7 +2903,7 @@ async fn dispatch_logged(
         .unwrap_or_else(|| failure(StatusCode::BAD_GATEWAY, "no upstream available"))
 }
 
-fn upstream_response(upstream: Response, permit: Arc<OwnedSemaphorePermit>) -> Response {
+fn upstream_response(upstream: Response, permit: impl Send + 'static) -> Response {
     let mut response = Response::builder().status(upstream.status());
     for h in [
         "content-type",
@@ -2863,9 +3010,22 @@ mod tests {
     #[test]
     fn selection_locates_only_the_top_level_model_literal() {
         let bytes = br#"{ "extra": {"model": "nested"}, "mo\u0064el":  "x\u002fy" , "tail": [1] }"#;
-        let (name, range) = selection(bytes).unwrap();
-        assert_eq!(name, "x/y");
+        let api = Api::Chat("chat/completions");
+        let Selected { model, range, .. } = selection(bytes, api).unwrap();
+        assert_eq!(model, "x/y");
         assert_eq!(&bytes[range], br#""x\u002fy""#);
+        let body = br#"{"speed":"fast","model":"m","service_\u0074ier":"auto","metadata":{"service_tier":"priority"}}"#;
+        assert_eq!(selection(body, api).unwrap().tier, Some("auto"));
+        assert_eq!(
+            selection(body, Api::Messages("messages")).unwrap().tier,
+            Some("fast")
+        );
+        assert_eq!(
+            selection(br#"{"model":"m","service_tier":"private"}"#, api)
+                .unwrap()
+                .tier,
+            None
+        );
         for invalid in [
             r#"{"model":"x","model":"y"}"#,
             r#"{"model":1}"#,
@@ -2873,7 +3033,7 @@ mod tests {
             r#"{"model":"x"} []"#,
             r#"{"fields":{"model":"x"}}"#,
         ] {
-            assert!(selection(invalid.as_bytes()).is_err(), "{invalid}");
+            assert!(selection(invalid.as_bytes(), api).is_err(), "{invalid}");
         }
     }
 
@@ -2990,12 +3150,13 @@ mod tests {
             no_stand_in: false,
             model_protocols: Default::default(),
             model_reasoning_levels: Default::default(),
+            upstream_names: Default::default(),
             catalog_specs: Default::default(),
             price_rate: None,
             rate_windows: Vec::new(),
-            max_concurrency: 0,
+            max_concurrency: None,
             account_concurrency: Default::default(),
-            max_accounts: 0,
+            max_accounts: None,
             max_sessions: 0,
             max_rpm: 0,
             queue_limit: 0,

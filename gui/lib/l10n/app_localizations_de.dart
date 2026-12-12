@@ -1267,10 +1267,39 @@ class AppLocalizationsDe extends AppLocalizations {
   String get routeFirstToken => 'Erstes Token';
 
   @override
+  String get routeQueued => 'Wartezeit';
+
+  @override
+  String get routeTierAsked => 'Angeforderte Dienststufe';
+
+  @override
+  String get routeTierSent => 'Gesendete Dienststufe';
+
+  @override
+  String get routeTierServed => 'Gemeldete Dienststufe';
+
+  @override
+  String get routeUpstreamStop => 'Stoppgrund des Anbieters';
+
+  @override
   String get routeCheap => 'Niedrigster festgelegter Preis';
 
   @override
-  String get routeFree => 'Kostenlos, dann günstigster Preis';
+  String get keyRoutingFollow => 'Gruppenstrategie verwenden';
+
+  @override
+  String get quotaDrain => 'Kontingente nacheinander aufbrauchen';
+
+  @override
+  String get routeFree => 'Kostenlose Modelle zuerst, dann Listenreihenfolge';
+
+  @override
+  String get routeExpiring =>
+      'Ablaufendes Freikontingent, dann nächste Erneuerung';
+
+  @override
+  String get routeFreeCheap =>
+      'Ablaufendes Freikontingent, dann günstigster Preis';
 
   @override
   String get routeSmall => 'Kleinstes passendes Kontextfenster';
@@ -1471,7 +1500,56 @@ class AppLocalizationsDe extends AppLocalizations {
   String get keyFollow => 'Gateway-Einstellungen verwenden';
 
   @override
+  String get keyServiceTier => 'OpenAI-Servicestufe';
+
+  @override
+  String get keyTierFollow => 'Angeforderte Stufe verwenden';
+
+  @override
+  String get keyTierStandard => 'Standard';
+
+  @override
+  String get keyAliases => 'Modellaliase';
+
+  @override
+  String get keyAliasesHelp =>
+      'Benennen Sie ein Modell oder eine Gruppe für diesen Schlüssel. Berechtigungen und Budgets gelten weiterhin für das ursprüngliche Ziel.';
+
+  @override
+  String get keyAliasAdd => 'Modell oder Gruppe auswählen';
+
+  @override
+  String get keyAliasName => 'Name im Client';
+
+  @override
+  String get keyAliasInvalid =>
+      'Wählen Sie ein erlaubtes Ziel und einen eindeutigen Namen mit bis zu 120 Byte ohne Leerzeichen oder Muster.';
+
+  @override
   String get keyConcurrency => 'Gleichzeitige Anfragen';
+
+  @override
+  String get providerLimits => 'Anfragelimits';
+
+  @override
+  String get providerLimitsHelp =>
+      'Die Limits gelten pro Konto oder API-Schlüssel für alle Modelle zusammen. Leere Felder übernehmen die Vorgaben des Plugins, sofern vorhanden. 0 hebt das Limit auf.';
+
+  @override
+  String get providerRpm => 'Anfragen pro Minute';
+
+  @override
+  String get providerActiveAccounts => 'Gleichzeitige Konten';
+
+  @override
+  String get providerQueueSize => 'Wartende Anfragen';
+
+  @override
+  String get providerQueueWait => 'Max. Wartezeit (Sek.)';
+
+  @override
+  String get providerOverridesHelp =>
+      'Gleichzeitige Anfragen pro Konto oder Schlüssel festlegen. Leer übernimmt das Anbieterlimit, 0 hebt es auf.';
 
   @override
   String get keyConcurrencyHelp =>

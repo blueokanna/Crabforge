@@ -50,7 +50,7 @@ void main() {
         await request.response.flush();
         await finish.future;
         request.response.write(
-          'data: {"usage":{"prompt_tokens":20,"completion_tokens":4}}\n\ndata: [DONE]\n\n',
+          'data: {"service_tier":"default","choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4}}\n\ndata: [DONE]\n\n',
         );
       }
       await request.response.close();
@@ -133,6 +133,43 @@ void main() {
     }
 
     await waitFor(find.text(strings.addProvider));
+    final limits = find.byKey(const ValueKey('provider-limits-deepseek'));
+    await tester.ensureVisible(limits);
+    await tester.pumpAndSettle();
+    await tester.tap(limits);
+    final concurrency = find.byKey(
+      const ValueKey('provider-limit-max_concurrency'),
+    );
+    await waitFor(concurrency);
+    await tester.pumpAndSettle();
+    await tester.enterText(concurrency, '1001');
+    await tester.tap(find.text(strings.save));
+    await tester.pumpAndSettle();
+    expect(concurrency, findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('provider-limit-queue_wait')),
+      '15',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(concurrency);
+    await tester.pump();
+    await tester.enterText(concurrency, '2');
+    await tester.pumpAndSettle();
+    expect(find.text('1001'), findsNothing);
+    await screenshot('provider-limits');
+    tester.view.physicalSize = const Size(560, 760);
+    await tester.pumpAndSettle();
+    await screenshot('provider-limits-narrow');
+    tester.view.physicalSize = const Size(1280, 880);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.save));
+    await tester.pumpAndSettle();
+    expect(concurrency, findsNothing);
+    final savedProvider = jsonDecode(
+      await File('${home.path}/settings.json').readAsString(),
+    )['providers'][1];
+    expect(savedProvider['max_concurrency'], 2);
+    expect(savedProvider['queue_wait'], 15);
     Future<void> gatewayAction(String label) async {
       await tester.tap(find.byKey(const ValueKey('gateway-menu')));
       await tester.pumpAndSettle();
@@ -181,6 +218,41 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(strings.pluginEnabled).last);
     await tester.pumpAndSettle();
+    final routing = find.text(strings.keyRoutingFollow);
+    await tester.ensureVisible(routing);
+    await tester.pumpAndSettle();
+    await tester.tap(routing);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.rotateMembers).last);
+    await tester.pumpAndSettle();
+    final tier = find.text(strings.keyTierFollow);
+    await tester.ensureVisible(tier);
+    await tester.pumpAndSettle();
+    await tester.tap(tier);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fast · priority').last);
+    await tester.pumpAndSettle();
+    final aliases = find.widgetWithText(ListTile, strings.keyAliases);
+    await tester.ensureVisible(aliases);
+    await tester.pumpAndSettle();
+    await tester.tap(aliases);
+    await waitFor(find.text(strings.keyAliasAdd));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.keyAliasAdd));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'group/review').last);
+    await tester.pumpAndSettle();
+    final alias = find.byKey(const ValueKey('gateway-alias-0'));
+    final saveAlias = find.widgetWithText(FilledButton, strings.save);
+    await tester.enterText(alias, 'bad name');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(saveAlias).onPressed, isNull);
+    await tester.enterText(alias, 'Daily');
+    await tester.pumpAndSettle();
+    await screenshot('key-aliases');
+    await tester.tap(saveAlias);
+    await tester.pumpAndSettle();
+    await waitFor(find.text('Daily'));
     await tester.ensureVisible(access);
     await tester.pumpAndSettle();
     await screenshot('key-access');
@@ -214,6 +286,9 @@ void main() {
       ),
     );
     expect(saved.single['redact'], 'on');
+    expect(saved.single['serviceTier'], 'priority');
+    expect(saved.single['routing'], 'rotate');
+    expect(saved.single['aliases'], {'Daily': 'group/review'});
     expect(saved.single['readOnly'], isFalse);
     expect(saved.single['maxConcurrency'], 3);
     expect(saved.single['maxSessions'], 12);
@@ -323,6 +398,7 @@ void main() {
       request.write(
         jsonEncode({
           'model': model,
+          'service_tier': 'priority',
           'stream': true,
           'messages': [
             {'role': 'user', 'content': 'Review the latest changes.'},
@@ -384,6 +460,15 @@ void main() {
     await response.drain<void>().timeout(const Duration(seconds: 15));
     await waitFor(inGraph('200 OK'));
     await waitFor(find.textContaining(strings.routeFirstToken));
+    await waitFor(find.textContaining('${strings.routeTierServed} default'));
+    expect(
+      find.textContaining('${strings.routeTierAsked} priority'),
+      findsWidgets,
+    );
+    expect(
+      find.textContaining('${strings.routeUpstreamStop} stop'),
+      findsOneWidget,
+    );
     expect(find.textContaining('tok/s'), findsWidgets);
     await waitFor(find.text('${strings.tokenInput} 20'));
     expect(find.text('${strings.tokenOutput} 4'), findsOneWidget);

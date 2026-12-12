@@ -1271,10 +1271,39 @@ class AppLocalizationsFr extends AppLocalizations {
   String get routeFirstToken => 'Premier jeton';
 
   @override
+  String get routeQueued => 'Temps d’attente';
+
+  @override
+  String get routeTierAsked => 'Niveau demandé';
+
+  @override
+  String get routeTierSent => 'Niveau transmis';
+
+  @override
+  String get routeTierServed => 'Niveau indiqué';
+
+  @override
+  String get routeUpstreamStop => 'Motif d’arrêt du fournisseur';
+
+  @override
   String get routeCheap => 'Tarif configuré le plus bas';
 
   @override
-  String get routeFree => 'Gratuit, puis tarif le plus bas';
+  String get keyRoutingFollow => 'Utiliser la stratégie du groupe';
+
+  @override
+  String get quotaDrain => 'Épuiser le quota de chaque compte dans l’ordre';
+
+  @override
+  String get routeFree => 'Modèles gratuits, puis ordre de la liste';
+
+  @override
+  String get routeExpiring =>
+      'Quota gratuit proche de l’expiration, puis prochain renouvellement';
+
+  @override
+  String get routeFreeCheap =>
+      'Quota gratuit proche de l’expiration, puis tarif le plus bas';
 
   @override
   String get routeSmall => 'Plus petit contexte suffisant';
@@ -1475,7 +1504,56 @@ class AppLocalizationsFr extends AppLocalizations {
   String get keyFollow => 'Utiliser les paramètres de la passerelle';
 
   @override
+  String get keyServiceTier => 'Niveau de service OpenAI';
+
+  @override
+  String get keyTierFollow => 'Utiliser le niveau demandé';
+
+  @override
+  String get keyTierStandard => 'Standard';
+
+  @override
+  String get keyAliases => 'Alias de modèles';
+
+  @override
+  String get keyAliasesHelp =>
+      'Donnez un nom à un modèle ou à un groupe pour cette clé. Les autorisations et les budgets s’appliquent toujours à la cible d’origine.';
+
+  @override
+  String get keyAliasAdd => 'Choisir un modèle ou un groupe';
+
+  @override
+  String get keyAliasName => 'Nom affiché dans le client';
+
+  @override
+  String get keyAliasInvalid =>
+      'Choisissez une cible autorisée et un nom unique de 120 octets maximum, sans espaces ni motifs.';
+
+  @override
   String get keyConcurrency => 'Requêtes simultanées';
+
+  @override
+  String get providerLimits => 'Limites de requêtes';
+
+  @override
+  String get providerLimitsHelp =>
+      'Chaque compte ou clé API partage ses limites entre tous les modèles. Les champs vides reprennent les valeurs par défaut du module, le cas échéant. Saisissez 0 pour supprimer une limite.';
+
+  @override
+  String get providerRpm => 'Requêtes par minute';
+
+  @override
+  String get providerActiveAccounts => 'Comptes simultanés';
+
+  @override
+  String get providerQueueSize => 'Requêtes en attente';
+
+  @override
+  String get providerQueueWait => 'Attente maximale (s)';
+
+  @override
+  String get providerOverridesHelp =>
+      'Requêtes simultanées par compte ou clé. Un champ vide reprend la limite du fournisseur. La valeur 0 la supprime.';
 
   @override
   String get keyConcurrencyHelp =>
