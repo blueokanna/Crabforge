@@ -163,6 +163,177 @@ async fn vendor(
 }
 
 #[tokio::test]
+async fn token_limits_are_consistent_for_discovery_nested_groups_and_messages_defaults()
+-> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener,Router::new().route("/v1/messages",post(move |Incoming {body,..}| {
+        let request: Value = nextjson::from_slice(&body).unwrap();
+        tx.send(request["max_tokens"].as_u64().unwrap()).unwrap();
+        async { Json(json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}})) }
+    }))));
+    let root = tempfile::tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"anthropic","models":["claude-sonnet-4-5","unknown","extended"],"catalog_specs":{"extended":{"context_window":272000,"max_context_window":872000,"max_output_tokens":32000}},"endpoints":{"anthropic":endpoint}},
+        {"id":"relay","models":["large","small"],"contexts":{"*":20000,"small":4000},"outputs":{"*":5000,"small":6000},
+         "catalog_specs":{"small":{"context_window":1024,"max_output_tokens":512}},"endpoints":{"anthropic":endpoint}}
+    ],"groups":{"nested":["relay/large","relay/small"],"all":["anthropic/claude-sonnet-4-5","group/nested"],
+                "fixed":["relay/large"],"tight":["relay/small","relay/large"]},
+       "group_context":{"tight":"smallest","fixed":"3k"},
+       "agent_windows":{"codex":{"group/all":35000,"relay/*":16000},"pi":{"*":1500,"large":9000}},
+       "model_compact":{"relay/*":12000,"relay/small":6000,"group/all":25000},
+       "agent_compact":{"codex":150000,"grok":"off","claude":"window"},"agent_compact_pct":{"codex":80}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let client = crabforge_test_support::Client::default();
+    let key = config::token(root.path())?;
+    let base = format!("http://{}/v1", svc.addr);
+    for (prefix, context, maximum) in [
+        ("", 272000, Some(872000)),
+        ("/agent/claude", 272000, Some(872000)),
+        ("/agent/grok", 872000, None),
+        ("/agent/pi", 1500, None),
+    ] {
+        let raw = client
+            .get(format!(
+                "http://{}{prefix}/v1/models/anthropic/extended",
+                svc.addr
+            ))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let row: Value = nextjson::from_slice(&raw).unwrap();
+        assert_eq!(row["context_window"], json!(context), "{prefix}");
+        assert_eq!(
+            row.get("max_context_window").and_then(Value::as_u64),
+            maximum,
+            "{prefix}"
+        );
+        let list = client
+            .get(format!("http://{}{prefix}/v1/models", svc.addr))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let list: Value = nextjson::from_slice(&list).unwrap();
+        assert!(list["data"].as_array().unwrap().contains(&row), "{prefix}");
+    }
+    for (id, window, reply) in [
+        ("anthropic/claude-sonnet-4-5", 200000, 64000),
+        ("relay/large", 20000, 5000),
+        ("relay/small", 4000, 4000),
+        ("group/all", 200000, 4000),
+        ("group/nested", 20000, 4000),
+        ("group/tight", 4000, 4000),
+        ("group/fixed", 3000, 3000),
+    ] {
+        let raw = client
+            .get(format!("{base}/models/{id}"))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let row: Value = nextjson::from_slice(&raw).unwrap();
+        assert_eq!(row["context_window"], json!(window), "{id}");
+        assert_eq!(row["max_output_tokens"], json!(reply), "{id}");
+    }
+    let raw = client
+        .get(format!("{base}/codex/models"))
+        .bearer_auth(&key)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let catalog: Value = nextjson::from_slice(&raw).unwrap();
+    let codex = |id: &str| {
+        catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["slug"].as_str() == Some(id))
+            .unwrap()
+    };
+    for (id, window, compact) in [
+        ("group/all", 35000, 20000),
+        ("group/nested", 20000, 4800),
+        ("relay/large", 16000, 9600),
+        ("anthropic/claude-sonnet-4-5", 200000, 120000),
+    ] {
+        assert_eq!(codex(id)["context_window"], json!(window), "{id}");
+        assert_eq!(
+            codex(id)["auto_compact_token_limit"],
+            json!(compact),
+            "{id}"
+        );
+    }
+    let pi = format!("http://{}/agent/pi/v1/models", svc.addr);
+    let raw = client
+        .get(&pi)
+        .bearer_auth(&key)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let pi_list: Value = nextjson::from_slice(&raw).unwrap();
+    for (id, window, reply) in [("relay/large", 9000, 5000), ("group/all", 1500, 1500)] {
+        let raw = client
+            .get(format!("{pi}/{id}"))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let row: Value = nextjson::from_slice(&raw).unwrap();
+        assert_eq!(row["context_window"], json!(window));
+        assert_eq!(row["max_output_tokens"], json!(reply));
+        assert!(pi_list["data"].as_array().unwrap().contains(&row));
+    }
+    for (id, explicit, expected) in [
+        ("anthropic/claude-sonnet-4-5", None, 64000),
+        ("anthropic/unknown", None, 16384),
+        ("relay/small", None, 4000),
+        ("relay/small", Some(7100), 7100),
+        ("group/fixed", None, 5000),
+    ] {
+        let mut payload = json!({"model":id,"input":"city?"});
+        if let Some(tokens) = explicit {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("max_output_tokens".into(), json!(tokens));
+        }
+        client
+            .post(format!("{base}/responses"))
+            .bearer_auth(&key)
+            .body(payload.to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        assert_eq!(rx.recv().await, Some(expected), "{id}");
+    }
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -> Result<()> {
     let bind: SocketAddr = "127.0.0.1:0".parse()?;
     let listener = TcpListener::bind(bind).await?;
@@ -182,7 +353,18 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                 no_stand_in: false,
                 model_protocols: Default::default(),
                 model_reasoning_levels: Default::default(),
+                catalog_specs: Default::default(),
+                price_rate: None,
+                rate_windows: Vec::new(),
+                max_concurrency: 0,
+                account_concurrency: Default::default(),
+                max_accounts: 0,
+                max_sessions: 0,
+                max_rpm: 0,
+                queue_limit: 0,
+                queue_wait: 0,
                 contexts: Default::default(),
+                outputs: Default::default(),
                 free_models: Default::default(),
                 id: name.to_string(),
                 catalog: String::new(),

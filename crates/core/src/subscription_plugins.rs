@@ -3,7 +3,7 @@
 use crate::process_group::ProcessGroup;
 use crate::{
     antigravity_subscription::Rejection as AntigravityRejection, catalog::ModelCatalog, config,
-    webchat::WebPrompt,
+    config::QuotaStrategy, quota::Allowance, webchat::WebPrompt,
 };
 use anyhow::{Context, Result, ensure};
 use axum_core::{body::Body, response::Response};
@@ -16,16 +16,19 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout, Command},
-    sync::Mutex as AsyncMutex,
-    time::{Instant, timeout_at},
+    sync::{Mutex as AsyncMutex, Semaphore},
+    time::{Instant, timeout, timeout_at},
 };
 
+mod policy;
+pub(crate) use policy::update_account_locked;
+pub use policy::{AccountChanges, SessionPolicy, update_account};
 mod registry;
 pub use registry::{browse_registry, install_from_registry};
 
@@ -42,13 +45,17 @@ const COOLDOWN: Duration = Duration::from_secs(30);
 const BUSY: Duration = Duration::from_secs(1);
 const SESSION_AFFINITY_LIMIT: usize = 128;
 
+// A quota or directory read may launch both an adapter and the official CLI.
+// Login and inference use their own per-account locks and never need a scan slot.
+static INSPECTION_SLOTS: Semaphore = Semaphore::const_new(4);
+
 #[derive(Clone, Copy)]
 enum Operation {
     Login,
     Logout,
     Catalog,
     Inspect,
-    Complete,
+    Complete(AuthStamp),
 }
 
 impl Operation {
@@ -57,7 +64,7 @@ impl Operation {
             Self::Login => "login",
             Self::Logout => "logout",
             Self::Catalog | Self::Inspect => "inspect",
-            Self::Complete => "complete",
+            Self::Complete(_) => "complete",
         }
     }
 }
@@ -87,6 +94,8 @@ struct Manifest {
     reset_first: bool,
     #[njson(default)]
     session_affinity: bool,
+    session_policy: Option<SessionPolicy>,
+    routing: Option<QuotaStrategy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, NsonDeserialize)]
@@ -99,9 +108,51 @@ struct Account {
     env: Vec<String>,
     #[njson(default)]
     disabled: bool,
+    max_used_percent: Option<u8>,
+    #[njson(default)]
+    window_caps: BTreeMap<String, u8>,
+    #[njson(default)]
+    excluded_models: Vec<String>,
+}
+
+impl Account {
+    fn serves(&self, model: &str) -> bool {
+        !self.disabled && !self.excluded_models.iter().any(|m| m == model)
+    }
+
+    fn capped_until(&self, status: &AccountStatus, model: &str, now: u64) -> Option<Duration> {
+        status
+            .quotas
+            .iter()
+            .filter(|q| {
+                let cap = self
+                    .window_caps
+                    .get(&q.id)
+                    .copied()
+                    .or(self.max_used_percent)
+                    .unwrap_or(100);
+                q.model.as_deref().is_none_or(|id| id == model)
+                    && q.reset_at.is_none_or(|end| end > now)
+                    && q.remaining_percent
+                        .is_some_and(|n| n <= f64::from(100 - cap))
+            })
+            .map(|q| {
+                q.reset_at
+                    .map_or(FRESH, |end| Duration::from_secs(end - now))
+            })
+            .max()
+    }
 }
 
 impl Manifest {
+    fn policy(&self) -> SessionPolicy {
+        self.session_policy.unwrap_or(if self.session_affinity {
+            SessionPolicy::Prefer
+        } else {
+            SessionPolicy::Off
+        })
+    }
+
     fn parse(bytes: &[u8]) -> Result<Self> {
         let manifest: Self = nextjson::from_slice(bytes)
             .map_err(|_| anyhow::anyhow!("invalid subscription plugin manifest"))?;
@@ -123,6 +174,10 @@ impl Manifest {
         );
         let mut ids = BTreeSet::new();
         ensure!(
+            manifest.routing.is_none_or(|m| m.accounts() == Some(m)),
+            "invalid account routing strategy"
+        );
+        ensure!(
             (1..=MAX_ACCOUNTS).contains(&manifest.accounts.len())
                 && manifest
                     .accounts
@@ -131,6 +186,27 @@ impl Manifest {
             "expected one to sixteen unique subscription account IDs"
         );
         for account in &manifest.accounts {
+            ensure!(
+                account
+                    .max_used_percent
+                    .is_none_or(|n| (1..=100).contains(&n)),
+                "account usage cap must be between 1 and 100 percent"
+            );
+            ensure!(
+                account.window_caps.len() <= 128
+                    && account
+                        .window_caps
+                        .iter()
+                        .all(|(id, n)| valid_window_id(id) && (1..=100).contains(n)),
+                "expected up to 128 named quota windows with caps between 1 and 100 percent"
+            );
+            ensure!(
+                account
+                    .excluded_models
+                    .iter()
+                    .all(|id| config::valid_model_id(id)),
+                "invalid model exclusion"
+            );
             ensure!(
                 account.env.iter().all(|key| {
                     !key.is_empty()
@@ -157,6 +233,33 @@ fn manifest_path(root: &Path, plugin: &str) -> Result<PathBuf> {
     Ok(root
         .join("subscription-plugins")
         .join(format!("{plugin}.json")))
+}
+
+pub(crate) fn has_account(root: &Path, plugin: &str, id: &str) -> Result<bool> {
+    Ok(load(root, plugin)?.account(id).is_ok())
+}
+
+pub(crate) fn account_revisions(root: &Path, plugin: &str) -> Result<BTreeMap<String, String>> {
+    let manifest = load(root, plugin)?;
+    Ok(manifest
+        .accounts
+        .iter()
+        .filter(|a| !a.disabled)
+        .filter_map(|a| {
+            let stamp = auth_stamp(&profile(root, plugin, a)).ok()?;
+            Some((a.id.clone(), format!("{plugin}/{}", revision(stamp))))
+        })
+        .collect())
+}
+
+pub(crate) fn account_revision(root: &Path, plugin: &str, id: &str) -> Result<String> {
+    let manifest = load(root, plugin)?;
+    let account = manifest.account(id)?;
+    ensure!(!account.disabled, "disabled subscription account");
+    Ok(format!(
+        "{plugin}/{}",
+        revision(auth_stamp(&profile(root, plugin, account))?)
+    ))
 }
 
 fn load(root: &Path, plugin: &str) -> Result<Manifest> {
@@ -210,7 +313,8 @@ fn register_manifest(
             Err(error) => return Err(error.into()),
         }
     }
-    let mut settings = config::load(root)?;
+    let current = config::load(root)?;
+    let mut settings = current.clone();
     let provider_exists = settings
         .providers
         .iter()
@@ -228,6 +332,7 @@ fn register_manifest(
         );
     }
     settings.validate()?;
+    crate::gateway::keys::before_edit(root, &current, &settings)?;
     if let Some(adapter) = adapter {
         adapter.publish(root)?;
     }
@@ -240,23 +345,54 @@ fn register_manifest(
     config::write_settings(root, &settings)
 }
 
-#[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
-#[njson(deny_unknown_fields)]
-pub struct Quota {
-    pub id: String,
-    pub remaining_percent: Option<f64>,
-    pub reset_at: Option<u64>,
-    pub model: Option<String>,
+fn valid_window_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
 #[njson(deny_unknown_fields)]
-struct AccountStatus {
-    connected: bool,
+pub struct Quota {
+    pub id: String,
+    #[njson(skip)]
+    measured: Option<crate::quota::Capacity>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
+    pub remaining_percent: Option<f64>,
+    pub reset_at: Option<u64>,
+    pub model: Option<String>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub expiring: Option<f64>,
+}
+
+impl Quota {
+    fn span(&self) -> Option<u64> {
+        self.duration_seconds.or_else(|| {
+            self.id
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|word| {
+                    ["weekly", "week", "7d"]
+                        .iter()
+                        .any(|id| word.eq_ignore_ascii_case(id))
+                })
+                .then_some(604800)
+        })
+    }
+}
+
+#[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
+#[njson(deny_unknown_fields)]
+pub(crate) struct AccountStatus {
+    pub(crate) connected: bool,
     #[njson(default)]
-    models: Vec<String>,
+    pub(crate) models: Vec<String>,
     #[njson(default)]
-    quotas: Vec<Quota>,
+    pub(crate) quotas: Vec<Quota>,
 }
 
 impl AccountStatus {
@@ -269,7 +405,14 @@ impl AccountStatus {
                 .iter()
                 .all(|model| config::valid_model_id(model))
                 && status.quotas.iter().all(|q| {
-                    q.model.as_deref().is_none_or(config::valid_model_id)
+                    valid_window_id(&q.id)
+                        && q.model.as_deref().is_none_or(config::valid_model_id)
+                        && q.unit.as_deref().is_none_or(valid_window_id)
+                        && q.limit.is_none_or(|n| n.is_finite() && n > 0.)
+                        && q.expiring.is_none_or(|n| {
+                            q.expires_at.is_some()
+                                && q.limit.is_some_and(|cap| (0.0..=cap).contains(&n))
+                        })
                         && q.remaining_percent
                             .is_none_or(|n| (0.0..=100.0).contains(&n))
                 }),
@@ -278,22 +421,22 @@ impl AccountStatus {
         Ok(status)
     }
 
-    fn remaining(&self, model: &str, now: u64) -> Option<f64> {
-        self.quotas
+    fn allowance(&self, model: &str, now: u64) -> Allowance {
+        let windows = self
+            .quotas
             .iter()
             .filter(|q| q.model.as_deref().is_none_or(|id| id == model))
-            .filter(|q| q.reset_at.is_none_or(|reset| reset > now))
-            .filter_map(|q| q.remaining_percent)
-            .reduce(f64::min)
-    }
-
-    fn next_reset(&self, model: &str, now: u64) -> Option<u64> {
-        self.quotas
-            .iter()
-            .filter(|q| q.model.as_deref().is_none_or(|id| id == model))
-            .filter(|q| q.remaining_percent.is_some_and(|remaining| remaining > 0.0))
-            .filter_map(|q| q.reset_at.filter(|reset| *reset > now))
-            .min()
+            .map(|quota| crate::quota::Window {
+                left: quota.remaining_percent,
+                reset: quota.reset_at,
+                span: quota.span(),
+                measured: quota.measured,
+                limit: quota.limit,
+                unit: quota.unit.as_deref(),
+                expires_at: quota.expires_at,
+                expiring: quota.expiring,
+            });
+        Allowance::from_windows(windows, now)
     }
 }
 
@@ -319,15 +462,21 @@ struct Exchange {
 }
 
 #[derive(Debug)]
-struct AccountInUse;
+enum Busy {
+    Account,
+    InspectionQueue,
+}
 
-impl std::fmt::Display for AccountInUse {
+impl std::fmt::Display for Busy {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("subscription account already has an active operation")
+        formatter.write_str(match self {
+            Self::Account => "subscription account already has an active operation",
+            Self::InspectionQueue => "subscription account inspection queue is busy",
+        })
     }
 }
 
-impl std::error::Error for AccountInUse {}
+impl std::error::Error for Busy {}
 
 async fn start(
     root: &Path,
@@ -360,8 +509,27 @@ async fn start(
         .open(profile.join(".crabforge-operation"))?;
     match lock.try_lock() {
         Ok(()) => (),
-        Err(fs::TryLockError::WouldBlock) => return Err(AccountInUse.into()),
+        Err(fs::TryLockError::WouldBlock) => return Err(Busy::Account.into()),
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    // Login, logout and another manifest edit may have finished while a different
+    // account was being inspected. Recheck before writing a prompt to the adapter.
+    if let Operation::Complete(expected) = operation {
+        ensure!(
+            auth_stamp(&profile)? == expected && &load(root, plugin)? == manifest,
+            "subscription account changed during selection"
+        );
+    } else if matches!(operation, Operation::Login | Operation::Logout) {
+        // An adapter can change credentials and then fail, time out or be
+        // cancelled. Invalidate old bindings before it can touch the profile.
+        ensure!(
+            &load(root, plugin)? == manifest,
+            "subscription account changed during authorization"
+        );
+        let mut generation = [0; 16];
+        getrandom::fill(&mut generation)
+            .map_err(|_| anyhow::anyhow!("cannot generate account revision"))?;
+        config::replace_contents(&profile.join(".crabforge-auth"), &generation, None)?;
     }
     let mut command = Command::new(&manifest.command[0]);
     #[cfg(windows)]
@@ -528,12 +696,8 @@ async fn control(
     })
     .await
     .context("subscription account response timed out")??;
-    let result = nextjson::from_slice(&body)
-        .map_err(|_| anyhow::anyhow!("invalid subscription account response"))?;
-    if matches!(operation, Operation::Login | Operation::Logout) {
-        config::replace_contents(&profile(root, plugin, a).join(".crabforge-auth"), b"", None)?;
-    }
-    Ok(result)
+    nextjson::from_slice(&body)
+        .map_err(|_| anyhow::anyhow!("invalid subscription account response"))
 }
 
 pub async fn authorize(root: &Path, plugin: &str, account: &str, sign_in: bool) -> Result<()> {
@@ -559,6 +723,9 @@ async fn inspect(
     account: &Account,
     operation: Operation,
 ) -> Result<AccountStatus> {
+    let _slot = timeout(INSPECT_TIMEOUT, INSPECTION_SLOTS.acquire())
+        .await
+        .map_err(|_| Busy::InspectionQueue)??;
     AccountStatus::read(control(root, plugin, manifest, account, operation).await?)
 }
 
@@ -573,7 +740,10 @@ pub async fn accounts(root: &Path, plugin: &str) -> Result<Value> {
                 Err(error) => (None, Some(error.to_string())),
             }
         };
-        json!({"id":account.id, "disabled":account.disabled, "status":status, "error":error})
+        json!({"id":account.id, "disabled":account.disabled, "status":status, "error":error,
+            "max_used_percent":account.max_used_percent.unwrap_or(100), "excluded_models":account.excluded_models,
+            "window_caps":account.window_caps,
+            "session_policy":manifest.policy(), "routing":manifest.routing})
     }))
     .await;
     Ok(json!(rows))
@@ -603,11 +773,14 @@ pub(crate) async fn models(root: &Path, plugin: &str) -> Result<ModelCatalog> {
         results.is_empty() || results.iter().any(Result::is_ok),
         "subscription plugin account directories are unavailable"
     );
-    let models: BTreeSet<_> = results
-        .into_iter()
-        .flatten()
-        .filter(|s| s.connected)
-        .flat_map(|s| s.models)
+    let models: BTreeSet<_> = manifest
+        .accounts
+        .iter()
+        .filter(|a| !a.disabled)
+        .zip(results)
+        .filter_map(|(account, status)| Some((account, status.ok()?)))
+        .filter(|(_, s)| s.connected)
+        .flat_map(|(account, s)| s.models.into_iter().filter(move |id| account.serves(id)))
         .collect();
     Ok(ModelCatalog {
         models: models.into_iter().collect(),
@@ -637,25 +810,282 @@ struct CachedPlugin {
 
 type SessionKey = (String, String, String, String);
 type AccountReadings = Vec<Arc<AsyncMutex<Reading>>>;
-type SessionAffinity = Arc<Mutex<VecDeque<(SessionKey, usize)>>>;
+type SessionAffinity = Arc<Mutex<Sessions>>;
+const SESSION_RECENCY: Duration = Duration::from_secs(30 * 60);
 
-pub(crate) struct SessionScope<'a> {
+#[derive(Default)]
+struct Sessions {
+    bindings: VecDeque<Binding>,
+    selecting: BTreeMap<SessionKey, Weak<()>>,
+    probes: BTreeMap<String, crate::quota::Probes>,
+}
+
+impl Sessions {
+    // A guard lives only through account selection and publication of the binding.
+    // A dropped/cancelled request automatically releases it.
+    fn reserve(&mut self, key: &SessionKey) -> Option<Arc<()>> {
+        self.selecting.retain(|_, guard| guard.strong_count() != 0);
+        if self.selecting.contains_key(key) {
+            return None;
+        }
+        let guard = Arc::new(());
+        self.selecting.insert(key.clone(), Arc::downgrade(&guard));
+        Some(guard)
+    }
+}
+
+struct Binding {
+    attempt: u64,
+    key: SessionKey,
+    account: Weak<AsyncMutex<Reading>>,
+    identity: Weak<crate::quota::Recent>,
+    used: Instant,
+    cache: Arc<CacheActivity>,
+}
+
+pub(crate) struct PendingBinding {
+    affinity: SessionAffinity,
+    key: SessionKey,
+    account: Weak<AsyncMutex<Reading>>,
+    identity: Weak<crate::quota::Recent>,
+    cache: Arc<CacheActivity>,
+    _reservation: Option<Arc<()>>,
+}
+
+impl PendingBinding {
+    pub(crate) fn answered(&self, attempt: u64) {
+        let mut sessions = self.affinity.lock().unwrap_or_else(|e| e.into_inner());
+        let bindings = &mut sessions.bindings;
+        if bindings
+            .iter()
+            .any(|b| b.key == self.key && b.attempt > attempt)
+        {
+            return;
+        }
+        bindings.retain(|b| b.key != self.key);
+        if bindings.len() >= SESSION_AFFINITY_LIMIT {
+            bindings.pop_front();
+        }
+        bindings.push_back(Binding {
+            attempt,
+            key: self.key.clone(),
+            account: self.account.clone(),
+            identity: self.identity.clone(),
+            used: Instant::now(),
+            cache: self.cache.clone(),
+        });
+    }
+}
+
+// A new response gets a private counter so late usage from an older stream cannot
+// change the decision for the last turn. A missing report keeps only an in-flight turn.
+#[derive(Default)]
+pub(crate) struct CacheActivity(std::sync::atomic::AtomicU8);
+
+impl CacheActivity {
+    pub(crate) fn cacheable(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) == 1
+    }
+
+    pub(crate) fn record(&self, usage: Option<crate::usage::Tokens>) {
+        let cacheable = usage.is_some_and(|tokens| {
+            tokens.cache_read.saturating_add(tokens.cache_write) >= 1024
+                || (tokens.cache_read == 0
+                    && tokens.cache_write == 0
+                    && tokens.input.unwrap_or(0) >= 1024)
+        });
+        self.0.store(
+            if cacheable { 1 } else { 2 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
+impl Binding {
+    fn prefers(&self, policy: SessionPolicy) -> bool {
+        policy != SessionPolicy::Auto
+            || (self.used.elapsed() < Duration::from_secs(300)
+                && self.cache.0.load(std::sync::atomic::Ordering::Relaxed) != 2)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GroupChoice<'a> {
+    pub policy: config::GroupAffinity,
+    pub session: &'a str,
+    pub preferred: bool,
+    pub account: Option<&'a Weak<crate::quota::Recent>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Selection<'a> {
+    pub scope: crate::gateway::lanes::Scope<'a>,
     pub provider: &'a str,
+    pub grants: Option<&'a BTreeMap<String, String>>,
+    pub pin: Option<&'a str>,
     pub client: &'a str,
-    pub id: &'a str,
+    pub session: Option<&'a str>,
+    pub affinity: Option<GroupChoice<'a>>,
+    pub strategy: Option<QuotaStrategy>,
+    pub drain: crate::quota::drain::Context<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ranking<'a> {
+    pub strategy: QuotaStrategy,
+    pub pin: Option<&'a str>,
+    pub grants: Option<&'a BTreeMap<String, String>>,
+    pub retained: Option<&'a crate::quota::drain::Pick>,
+    pub provider: &'a str,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Rating {
+    pub allowance: Allowance,
+    pub retained: bool,
+    pub seconds: Option<f64>,
+}
+
+type AuthStamp = Option<([u8; 16], SystemTime)>;
+
+fn revision(auth: AuthStamp) -> String {
+    auth.map(|(bytes, ts)| {
+        format!(
+            "{}-{}",
+            hex::encode(bytes),
+            ts.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        )
+    })
+    .unwrap_or_default()
+}
+
+fn auth_stamp(directory: &Path) -> Result<AuthStamp> {
+    use std::io::Read;
+    let mut file = match fs::File::open(directory.join(".crabforge-auth")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    let mut generation = [0; 16];
+    // Older gateways used an empty marker and its modification time alone.
+    if metadata.len() != 0 {
+        ensure!(
+            metadata.len() == 16,
+            "invalid subscription account revision"
+        );
+        file.read_exact(&mut generation)?;
+    }
+    Ok(Some((generation, metadata.modified()?)))
 }
 
 #[derive(Default)]
 struct Reading {
+    recent: Arc<crate::quota::Recent>,
+    meter: Arc<crate::quota::Meter>,
+    speeds: BTreeMap<String, Arc<crate::quota::Speed>>,
     status: Option<AccountStatus>,
     rejection: Option<AntigravityRejection>,
-    auth_modified: Option<SystemTime>,
+    auth: AuthStamp,
     refresh_at: Option<Instant>,
     pause: Option<(Instant, StatusCode)>,
     model_pauses: BTreeMap<String, (Instant, StatusCode)>,
 }
 
+struct Eligible<'a> {
+    account: &'a Account,
+    state: &'a Arc<AsyncMutex<Reading>>,
+    allowance: Allowance,
+    identity: Weak<crate::quota::Recent>,
+    seconds: Option<f64>,
+}
+
+enum Availability<'a> {
+    Ready(Eligible<'a>),
+    Paused(Duration, StatusCode),
+    Rejected(AntigravityRejection),
+}
+
 impl Reading {
+    fn speed(&mut self, model: &str) -> Arc<crate::quota::Speed> {
+        if let Some(value) = self.speeds.get(model) {
+            return value.clone();
+        }
+        if self.speeds.len() >= 128 {
+            let now = Instant::now();
+            self.speeds.retain(|_, s| s.seconds(now).is_some());
+            if self.speeds.len() >= 128 {
+                self.speeds.pop_first();
+            }
+        }
+        self.speeds.entry(model.to_owned()).or_default().clone()
+    }
+
+    fn permitted(&self, grants: Option<&BTreeMap<String, String>>, plugin: &str, id: &str) -> bool {
+        grants.is_none_or(|g| {
+            g.get(id)
+                .is_some_and(|v| *v == format!("{plugin}/{}", revision(self.auth)))
+        })
+    }
+
+    fn check_identity(&mut self, root: &Path, plugin: &str, account: &Account) -> Result<()> {
+        let auth = auth_stamp(&profile(root, plugin, account))?;
+        if self.auth != auth {
+            *self = Self {
+                auth,
+                ..Default::default()
+            };
+        }
+        Ok(())
+    }
+
+    async fn refresh(
+        &mut self,
+        root: &Path,
+        plugin: &str,
+        manifest: &Manifest,
+        account: &Account,
+    ) -> Result<(), Busy> {
+        if self.refresh_at.is_some_and(|at| at > Instant::now()) {
+            return Ok(());
+        }
+        self.rejection = None;
+        self.status = match inspect(root, plugin, manifest, account, Operation::Inspect).await {
+            Ok(status) => Some(status),
+            Err(error) => match error.downcast::<Busy>() {
+                Ok(busy) => return Err(busy),
+                Err(error) => {
+                    self.rejection = error.downcast_ref::<AntigravityRejection>().copied();
+                    None
+                }
+            },
+        };
+        let now = unix_seconds();
+        if let Some(status) = self.status.as_mut().filter(|s| s.connected) {
+            for q in &mut status.quotas {
+                q.measured = self.meter.sample(
+                    q.span(),
+                    q.reset_at,
+                    q.model.as_deref(),
+                    q.remaining_percent,
+                    now,
+                );
+            }
+        }
+        let delay = self.status.as_ref().map_or(COOLDOWN, |status| {
+            status
+                .quotas
+                .iter()
+                .flat_map(|q| [q.reset_at, q.expires_at])
+                .flatten()
+                .filter(|t| *t > now)
+                .map(|reset| Duration::from_secs(reset - now))
+                .fold(FRESH, Duration::min)
+        });
+        self.refresh_at = Some(Instant::now() + delay);
+        Ok(())
+    }
+
     fn pause_for(&mut self, model: &str) -> Option<(Instant, StatusCode)> {
         let now = Instant::now();
         self.model_pauses.retain(|_, (until, _)| *until > now);
@@ -676,7 +1106,8 @@ impl Reading {
 }
 
 pub(crate) enum Answer {
-    Reply(Response),
+    Capacity(crate::gateway::lanes::Refusal),
+    Reply(Response, Option<crate::quota::Measurement>),
     Rejected(StatusCode, String),
     AntigravityRejected {
         rejection: AntigravityRejection,
@@ -686,6 +1117,16 @@ pub(crate) enum Answer {
         status: StatusCode,
         retry_after: Option<u64>,
     },
+}
+
+#[derive(Clone)]
+pub(crate) struct ServedBy {
+    pub lane: Arc<crate::gateway::lanes::Lease>,
+    pub account: String,
+    pub revision: String,
+    pub recent: Arc<crate::quota::Recent>,
+    pub speed: Option<Arc<crate::quota::Speed>>,
+    pub binding: Option<Arc<PendingBinding>>,
 }
 
 impl Exchange {
@@ -718,11 +1159,95 @@ impl Exchange {
     }
 }
 
+pub(crate) struct AccountView {
+    pub id: String,
+    pub revision: Option<String>,
+    pub enabled: bool,
+    pub status: Option<AccountStatus>,
+}
+
 impl Pool {
+    pub(crate) async fn directory_filtered(
+        &self,
+        root: &Path,
+        plugin: &str,
+        kept: bool,
+        only: Option<&str>,
+        grants: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<AccountView>> {
+        let manifest = load(root, plugin)?;
+        let (readings, _) = self.readings(plugin, &manifest);
+        let rows = join_all(
+            manifest
+                .accounts
+                .iter()
+                .zip(&readings)
+                .filter(|(account, _)| {
+                    only.is_none_or(|id| id == account.id)
+                        && grants.is_none_or(|g| g.contains_key(&account.id))
+                })
+                .map(|(account, state)| {
+                    let manifest = &manifest;
+                    async move {
+                        let mut row = AccountView {
+                            id: account.id.clone(),
+                            revision: None,
+                            enabled: !account.disabled,
+                            status: None,
+                        };
+                        if account.disabled {
+                            return row;
+                        }
+                        // An account-window budget has its own deadline and needs
+                        // the refresh already in progress. A directory listing
+                        // can skip a busy row without blocking unrelated accounts.
+                        let mut reading = if only.is_some() && !kept {
+                            state.lock().await
+                        } else if let Ok(reading) = state.try_lock() {
+                            reading
+                        } else {
+                            return row;
+                        };
+                        if reading.check_identity(root, plugin, account).is_err() {
+                            return row;
+                        }
+                        if !reading.permitted(grants, plugin, &account.id) {
+                            return row;
+                        }
+                        row.revision = Some(revision(reading.auth));
+                        if !kept
+                            && reading
+                                .refresh(root, plugin, manifest, account)
+                                .await
+                                .is_err()
+                        {
+                            return row;
+                        }
+                        if only.is_some()
+                            && (reading.check_identity(root, plugin, account).is_err()
+                                || !reading.permitted(grants, plugin, &account.id))
+                        {
+                            row.revision = None;
+                            return row;
+                        }
+                        if reading.refresh_at.is_some_and(|at| at > Instant::now())
+                            && let Some(status) = &reading.status
+                        {
+                            let mut view = status.clone();
+                            view.models.retain(|id| account.serves(id));
+                            row.status = Some(view);
+                        }
+                        row
+                    }
+                }),
+        )
+        .await;
+        Ok(rows)
+    }
     fn readings(&self, plugin: &str, manifest: &Manifest) -> (AccountReadings, SessionAffinity) {
         let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|_, v| {
-            v.used.elapsed() < LOGIN_TIMEOUT
+            v.used.elapsed() < SESSION_RECENCY
                 || v.accounts.iter().any(|account| {
                     account.try_lock().map_or(true, |cached| {
                         let now = Instant::now();
@@ -740,12 +1265,132 @@ impl Pool {
                 used: Instant::now(),
             });
         if state.manifest != *manifest || state.accounts.is_empty() {
+            let same_command = state.manifest.command == manifest.command;
+            state.accounts = manifest
+                .accounts
+                .iter()
+                .map(|account| {
+                    state
+                        .manifest
+                        .accounts
+                        .iter()
+                        .zip(&state.accounts)
+                        .find(|(old, _)| {
+                            same_command
+                                && old.id == account.id
+                                && old.args == account.args
+                                && old.env == account.env
+                        })
+                        .map(|(_, reading)| Arc::clone(reading))
+                        .unwrap_or_default()
+                })
+                .collect();
+            if manifest.policy() == SessionPolicy::Off {
+                state.affinity = Arc::default();
+            }
             state.manifest = manifest.clone();
-            state.accounts = manifest.accounts.iter().map(|_| Arc::default()).collect();
-            state.affinity = Arc::default();
         }
         state.used = Instant::now();
         (state.accounts.clone(), state.affinity.clone())
+    }
+
+    /// Inspect each enabled account at most once, even when the group advertises
+    /// several models from this adapter. The inference path shares these readings.
+    pub(crate) async fn allowances(
+        &self,
+        root: &Path,
+        plugin: &str,
+        models: &[&str],
+        ranking: Ranking<'_>,
+    ) -> Result<Vec<Rating>> {
+        let Ranking {
+            strategy,
+            pin,
+            grants,
+            retained,
+            provider,
+        } = ranking;
+        let manifest = load(root, plugin)?;
+        let (readings, _) = self.readings(plugin, &manifest);
+        let accounts = join_all(manifest.accounts.iter().zip(&readings).map(|(a, state)| {
+            let manifest = &manifest;
+            async move {
+                if a.disabled
+                    || pin.is_some_and(|id| id != a.id)
+                    || grants.is_some_and(|g| !g.contains_key(&a.id))
+                {
+                    return None;
+                }
+                let mut cached = state.try_lock().ok()?;
+                cached.check_identity(root, plugin, a).ok()?;
+                if !cached.permitted(grants, plugin, &a.id) {
+                    return None;
+                }
+                if models
+                    .iter()
+                    .all(|m| !a.serves(m) || cached.pause_for(m).is_some())
+                {
+                    return None;
+                }
+                if strategy != QuotaStrategy::Fast {
+                    cached.refresh(root, plugin, manifest, a).await.ok()?;
+                }
+                let status = cached.status.as_ref().filter(|s| s.connected)?;
+                let listed: BTreeSet<_> = status.models.iter().map(String::as_str).collect();
+                let now = unix_seconds();
+                Some(
+                    models
+                        .iter()
+                        .map(|&model| {
+                            (a.serves(model)
+                                && listed.contains(model)
+                                && !cached.model_pauses.contains_key(model))
+                            .then(|| {
+                                let mut value = status.allowance(model, now);
+                                if a.capped_until(status, model, now).is_some() {
+                                    value.remaining = Some(0.0);
+                                }
+                                value.recent = cached.recent.at(Instant::now());
+                                Rating {
+                                    allowance: value,
+                                    retained: value.remaining != Some(0.0)
+                                        && retained
+                                            .filter(|p| p.matches(provider, model))
+                                            .and_then(|p| p.account())
+                                            .is_some_and(|id| {
+                                                id.ptr_eq(&Arc::downgrade(&cached.recent))
+                                            }),
+                                    seconds: cached
+                                        .speeds
+                                        .get(model)
+                                        .and_then(|s| s.seconds(Instant::now())),
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+        }))
+        .await;
+        let mut best: Vec<Option<Rating>> = vec![None; models.len()];
+        for account in accounts.into_iter().flatten() {
+            for (allowance, best) in account.into_iter().zip(&mut best) {
+                let Some(rating) = allowance else { continue };
+                if best.is_none_or(|old| {
+                    if rating.retained != old.retained {
+                        rating.retained
+                    } else if strategy == QuotaStrategy::Fast {
+                        rating.seconds.unwrap_or(f64::INFINITY)
+                            < old.seconds.unwrap_or(f64::INFINITY)
+                    } else {
+                        rating.allowance.compare(old.allowance, strategy).is_lt()
+                    }
+                }) {
+                    *best = Some(rating);
+                }
+            }
+        }
+        Ok(best.into_iter().map(Option::unwrap_or_default).collect())
     }
 
     pub(crate) async fn answer(
@@ -755,10 +1400,18 @@ impl Pool {
         model: &str,
         request: &[u8],
         stream: bool,
-        session: Option<SessionScope<'_>>,
+        selection: Selection<'_>,
     ) -> Result<Answer> {
         let manifest = load(root, plugin)?;
-        let deadline = Instant::now() + TURN_TIMEOUT;
+        let mut deadline = Instant::now() + TURN_TIMEOUT;
+        if let Some(pin) = selection.pin
+            && !manifest.account(pin).is_ok_and(|a| a.serves(model))
+        {
+            return Ok(Answer::Rejected(
+                StatusCode::FORBIDDEN,
+                "account is disabled, unknown or excluded from this model".into(),
+            ));
+        }
         let rewritten;
         let (request, stream, decode_tools) = if manifest.text_prompt {
             let Ok(prompt) = WebPrompt::parse(request) else {
@@ -783,160 +1436,317 @@ impl Pool {
             (request, stream, None)
         };
         let (readings, affinity) = self.readings(plugin, &manifest);
-        let session = session
-            .filter(|_| manifest.session_affinity)
-            .map(|session| {
+        use config::GroupAffinity;
+        let group = selection
+            .affinity
+            .filter(|_| manifest.policy() != SessionPolicy::Strict);
+        let policy = match group.map(|g| g.policy) {
+            None => manifest.policy(),
+            Some(GroupAffinity::Off) => SessionPolicy::Off,
+            Some(GroupAffinity::Turn | GroupAffinity::Auto) => SessionPolicy::Prefer,
+            Some(GroupAffinity::Session) => SessionPolicy::Session,
+            Some(GroupAffinity::Strict) => SessionPolicy::Strict,
+        };
+        let required = selection
+            .affinity
+            .filter(|g| g.policy == GroupAffinity::Strict && g.preferred);
+        if required.is_some_and(|g| g.account.is_none()) {
+            return Ok(Answer::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session's subscription identity has changed".into(),
+            ));
+        }
+        let strategy = selection
+            .strategy
+            .and_then(QuotaStrategy::accounts)
+            .or(manifest.routing);
+        let session = group
+            .map(|g| g.session)
+            .or(selection.session)
+            .filter(|_| policy != SessionPolicy::Off)
+            .map(|id| {
                 (
-                    session.provider.to_owned(),
+                    selection.provider.to_owned(),
                     model.to_owned(),
-                    session.client.to_owned(),
-                    session.id.to_owned(),
+                    selection.client.to_owned(),
+                    id.to_owned(),
                 )
             });
+        let reservation =
+            if let Some(key) = session.as_ref().filter(|_| policy == SessionPolicy::Strict) {
+                let Some(guard) = affinity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reserve(key)
+                else {
+                    return Ok(Answer::Rejected(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "subscription session already has a pending turn".into(),
+                    ));
+                };
+                Some(guard)
+            } else {
+                None
+            };
+        let mut loads = BTreeMap::new();
         let preferred = session.as_ref().and_then(|key| {
-            affinity
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
+            let mut sessions = affinity.lock().unwrap_or_else(|error| error.into_inner());
+            let bindings = &mut sessions.bindings;
+            while bindings
+                .front()
+                .is_some_and(|b| b.used.elapsed() >= SESSION_RECENCY)
+            {
+                bindings.pop_front();
+            }
+            if policy != SessionPolicy::Strict {
+                bindings
+                    .retain(|b| b.account.strong_count() != 0 && b.identity.strong_count() != 0);
+            }
+            let preferred = bindings
                 .iter()
-                .find(|(existing, _)| existing == key)
-                .map(|(_, index)| *index)
+                .find(|b| &b.key == key && b.prefers(policy) && group.is_none_or(|g| g.preferred));
+            if preferred.is_none()
+                && matches!(policy, SessionPolicy::Session | SessionPolicy::Strict)
+                && !matches!(
+                    strategy,
+                    Some(QuotaStrategy::Fast | QuotaStrategy::PaceDrain)
+                )
+            {
+                for b in bindings.iter().filter(|b| {
+                    b.used.elapsed() < SESSION_RECENCY
+                        && b.key.0 == selection.provider
+                        && b.key.1 == model
+                }) {
+                    *loads.entry(b.account.as_ptr() as usize).or_insert(0usize) += 1;
+                }
+            }
+            preferred.map(|b| (b.account.clone(), b.identity.clone()))
         });
+        let bound = policy == SessionPolicy::Strict && preferred.is_some();
+        let is_preferred = |account| {
+            preferred
+                .as_ref()
+                .is_some_and(|(saved, _)| saved.ptr_eq(&Arc::downgrade(account)))
+        };
         let mut retry_after = None;
         let mut candidates = Vec::new();
         let results = join_all(manifest.accounts.iter().zip(&readings).map(|(a, state)| {
             let manifest = &manifest;
+            let preferred = &preferred;
             async move {
-                if a.disabled {
+                if selection.pin.is_some_and(|id| id != a.id)
+                    || selection.grants.is_some_and(|g| !g.contains_key(&a.id))
+                    || !a.serves(model)
+                    || (bound && !is_preferred(state))
+                {
                     return None;
                 }
-                let busy = || {
-                    Some(Ok((
-                        a,
-                        state,
-                        (None, None),
-                        Some((BUSY, StatusCode::SERVICE_UNAVAILABLE)),
-                    )))
-                };
+                let busy = || Some(Availability::Paused(BUSY, StatusCode::SERVICE_UNAVAILABLE));
                 let Ok(mut cached) = state.try_lock() else {
                     return busy();
                 };
-                let modified = fs::metadata(profile(root, plugin, a).join(".crabforge-auth"))
-                    .and_then(|m| m.modified())
-                    .ok();
-                if cached.auth_modified != modified {
-                    *cached = Reading {
-                        auth_modified: modified,
-                        ..Default::default()
-                    };
+                cached.check_identity(root, plugin, a).ok()?;
+                if !cached.permitted(selection.grants, plugin, &a.id) {
+                    return None;
+                }
+                if required
+                    .and_then(|g| g.account)
+                    .is_some_and(|identity| !identity.ptr_eq(&Arc::downgrade(&cached.recent)))
+                {
+                    return None;
+                }
+                if bound
+                    && preferred
+                        .as_ref()
+                        .is_some_and(|(_, old)| !old.ptr_eq(&Arc::downgrade(&cached.recent)))
+                {
+                    return None;
                 }
                 if let Some((until, status)) = cached.pause_for(model) {
                     if status == StatusCode::BAD_REQUEST {
-                        return Some(Err(AntigravityRejection::UnsupportedLocation));
+                        return Some(Availability::Rejected(
+                            AntigravityRejection::UnsupportedLocation,
+                        ));
                     }
-                    return Some(Ok((
-                        a,
-                        state,
-                        (None, None),
-                        Some((until.saturating_duration_since(Instant::now()), status)),
-                    )));
+                    return Some(Availability::Paused(
+                        until.saturating_duration_since(Instant::now()),
+                        status,
+                    ));
                 }
-                if cached.refresh_at.is_none_or(|at| at <= Instant::now()) {
-                    cached.rejection = None;
-                    cached.status =
-                        match inspect(root, plugin, manifest, a, Operation::Inspect).await {
-                            Ok(status) => Some(status),
-                            Err(error) if error.is::<AccountInUse>() => return busy(),
-                            Err(error) => {
-                                cached.rejection =
-                                    error.downcast_ref::<AntigravityRejection>().copied();
-                                None
-                            }
-                        };
-                    let now = unix_seconds();
-                    let delay = cached.status.as_ref().map_or(COOLDOWN, |status| {
-                        status
-                            .quotas
-                            .iter()
-                            .filter_map(|q| q.reset_at.filter(|reset| *reset > now))
-                            .map(|reset| Duration::from_secs(reset - now))
-                            .fold(FRESH, Duration::min)
-                    });
-                    cached.refresh_at = Some(Instant::now() + delay);
+                if cached.refresh(root, plugin, manifest, a).await.is_err() {
+                    return busy();
                 }
                 let now = unix_seconds();
-                let (remaining, reset) = match &cached.status {
+                let allowance = match &cached.status {
                     Some(status)
                         if !status.connected || !status.models.iter().any(|m| m == model) =>
                     {
                         return None;
                     }
-                    Some(status) => (status.remaining(model, now), status.next_reset(model, now)),
-                    None => return cached.rejection.map(Err),
+                    Some(status) => {
+                        if let Some(delay) = a.capped_until(status, model, now) {
+                            return Some(Availability::Paused(
+                                delay,
+                                StatusCode::TOO_MANY_REQUESTS,
+                            ));
+                        }
+                        let mut value = status.allowance(model, now);
+                        value.recent = cached.recent.at(Instant::now());
+                        value
+                    }
+                    None => return cached.rejection.map(Availability::Rejected),
                 };
-                if remaining == Some(0.0) {
-                    let delay = cached.status.as_ref().and_then(|s| {
-                        s.quotas
-                            .iter()
-                            .filter(|q| {
-                                q.model.as_deref().is_none_or(|m| m == model)
-                                    && q.remaining_percent == Some(0.0)
-                            })
-                            .filter_map(|q| q.reset_at.filter(|reset| *reset > now))
-                            .max()
-                    });
-                    return Some(Ok((
-                        a,
-                        state,
-                        (remaining, reset),
-                        Some((
-                            delay.map_or(FRESH, |reset| Duration::from_secs(reset - now)),
-                            StatusCode::TOO_MANY_REQUESTS,
-                        )),
-                    )));
-                }
-                Some(Ok((a, state, (remaining, reset), None)))
+                Some(Availability::Ready(Eligible {
+                    account: a,
+                    state,
+                    allowance,
+                    identity: Arc::downgrade(&cached.recent),
+                    seconds: cached
+                        .speeds
+                        .get(model)
+                        .and_then(|s| s.seconds(Instant::now())),
+                }))
             }
         }))
         .await;
         let mut status = StatusCode::SERVICE_UNAVAILABLE;
         let mut rejection = None;
-        for (index, result) in results
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, result)| result.map(|result| (index, result)))
-        {
-            let (a, state, (remaining, reset), paused) = match result {
-                Ok(candidate) => candidate,
-                Err(error) => {
+        for result in results.into_iter().flatten() {
+            match result {
+                Availability::Ready(candidate) => candidates.push(candidate),
+                Availability::Rejected(error) => {
                     rejection.get_or_insert(error);
-                    continue;
                 }
-            };
-            if let Some((pause, code)) = paused {
-                let seconds = pause
-                    .as_secs()
-                    .saturating_add(u64::from(pause.subsec_nanos() != 0));
-                if retry_after.is_none_or(|old| seconds < old) {
-                    retry_after = Some(seconds);
-                    status = code;
+                Availability::Paused(pause, code) => {
+                    let seconds = pause
+                        .as_secs()
+                        .saturating_add(u64::from(pause.subsec_nanos() != 0));
+                    if retry_after.is_none_or(|old| seconds < old) {
+                        retry_after = Some(seconds);
+                        status = code;
+                    }
                 }
+            }
+        }
+        let retained = if strategy == Some(QuotaStrategy::PaceDrain) && selection.pin.is_none() {
+            selection.drain.preferred(selection.provider, model)
+        } else {
+            None
+        };
+        if strategy.is_some_and(QuotaStrategy::by_pace) {
+            let top = candidates
+                .iter()
+                .map(|a| a.allowance)
+                .filter(|a| a.band() < 2)
+                .map(Allowance::pace)
+                .fold(0.0, f64::max);
+            for candidate in &mut candidates {
+                candidate.allowance.pace_band(top);
+            }
+        }
+        let sticky = |candidate: &Eligible| {
+            (preferred
+                .as_ref()
+                .is_some_and(|(_, identity)| identity.ptr_eq(&candidate.identity))
+                || group
+                    .filter(|g| g.preferred)
+                    .and_then(|g| g.account)
+                    .is_some_and(|a| a.ptr_eq(&candidate.identity)))
+                && (strategy.is_none() || candidate.allowance.remaining.is_none_or(|n| n > 2.0))
+        };
+        if strategy == Some(QuotaStrategy::Fast) && candidates.len() > 1 {
+            let best = candidates
+                .iter()
+                .filter_map(|c| c.seconds)
+                .fold(f64::INFINITY, f64::min);
+            let unknown = candidates.iter().filter(|c| c.seconds.is_none()).count();
+            let probe = if unknown > 0 && !candidates.iter().any(sticky) {
+                let mut sessions = affinity.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions.probes.len() >= 128 && !sessions.probes.contains_key(model) {
+                    sessions.probes.pop_first();
+                }
+                sessions
+                    .probes
+                    .entry(model.to_owned())
+                    .or_default()
+                    .choose(unknown, best.is_finite())
             } else {
-                candidates.push((index, a, state, remaining, reset));
+                None
+            };
+            let mut unseen = 0;
+            for candidate in &mut candidates {
+                let mut seconds = crate::quota::speed_rank(candidate.seconds, best);
+                if candidate.seconds.is_none() {
+                    if probe == Some(unseen) {
+                        seconds = -1.;
+                    }
+                    unseen += 1;
+                }
+                candidate.seconds = Some(seconds);
             }
         }
         candidates.sort_by(|a, b| {
-            (preferred != Some(a.0))
-                .cmp(&(preferred != Some(b.0)))
+            let draining =
+                |c: &Eligible| retained.as_ref().is_some_and(|id| id.ptr_eq(&c.identity));
+            let load = |state: &Arc<AsyncMutex<Reading>>, value: Allowance| {
+                if loads.is_empty() {
+                    0
+                } else if value.remaining.is_some_and(|n| n <= 10.0) {
+                    usize::MAX
+                } else {
+                    loads
+                        .get(&(Arc::as_ptr(state) as usize))
+                        .copied()
+                        .unwrap_or_default()
+                }
+            };
+            sticky(b)
+                .cmp(&sticky(a))
+                .then_with(|| draining(b).cmp(&draining(a)))
+                .then_with(|| load(a.state, a.allowance).cmp(&load(b.state, b.allowance)))
                 .then_with(|| {
-                    if manifest.reset_first {
-                        a.4.unwrap_or(u64::MAX).cmp(&b.4.unwrap_or(u64::MAX))
+                    if strategy == Some(QuotaStrategy::Fast) {
+                        a.seconds
+                            .partial_cmp(&b.seconds)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    } else if let Some(mode) = strategy {
+                        a.allowance.compare(b.allowance, mode)
+                    } else if manifest.reset_first {
+                        a.allowance
+                            .reset
+                            .unwrap_or(u64::MAX)
+                            .cmp(&b.allowance.reset.unwrap_or(u64::MAX))
                     } else {
                         std::cmp::Ordering::Equal
                     }
                 })
-                .then_with(|| b.3.unwrap_or(-1.0).total_cmp(&a.3.unwrap_or(-1.0)))
+                .then_with(|| {
+                    if strategy == Some(QuotaStrategy::Fast) {
+                        return std::cmp::Ordering::Equal;
+                    }
+                    b.allowance
+                        .remaining
+                        .unwrap_or(-1.0)
+                        .total_cmp(&a.allowance.remaining.unwrap_or(-1.0))
+                })
         });
-        for (index, account, state, _, _) in candidates {
+        let mut lanes = candidates
+            .iter()
+            .map(|c| format!("{}@{}", selection.provider, c.account.id))
+            .collect::<Vec<_>>();
+        while !candidates.is_empty() {
+            let (chosen, lane) = match selection.scope.take(&lanes).await {
+                Ok(choice) => choice,
+                Err(reason) => return Ok(Answer::Capacity(reason)),
+            };
+            deadline += Duration::from_millis(lane.queued_ms);
+            lanes.remove(chosen);
+            let Eligible {
+                account,
+                state,
+                identity,
+                ..
+            } = candidates.remove(chosen);
             let Ok(mut cached) = state.try_lock() else {
                 retry_after = Some(BUSY.as_secs());
                 status = StatusCode::SERVICE_UNAVAILABLE;
@@ -957,19 +1767,43 @@ impl Pool {
                 }
                 continue;
             }
+            if !identity.ptr_eq(&Arc::downgrade(&cached.recent)) {
+                continue;
+            }
+            if lane.queued_ms > 0 {
+                cached.check_identity(root, plugin, account)?;
+                if !identity.ptr_eq(&Arc::downgrade(&cached.recent))
+                    || cached
+                        .refresh(root, plugin, &manifest, account)
+                        .await
+                        .is_err()
+                    || !cached.status.as_ref().is_some_and(|s| {
+                        s.connected
+                            && s.models.iter().any(|m| m == model)
+                            && account.capped_until(s, model, unix_seconds()).is_none()
+                    })
+                {
+                    continue;
+                }
+            }
+            let measurement = cached.meter.begin(model);
+            lane.submit();
             let exchange = match start(
                 root,
                 plugin,
                 &manifest,
                 account,
-                Operation::Complete,
+                Operation::Complete(cached.auth),
                 request,
                 deadline,
             )
             .await
             {
                 Ok(exchange) => exchange,
-                Err(error) if error.is::<AccountInUse>() => {
+                Err(error) if error.is::<Busy>() => {
+                    if let Some(m) = measurement {
+                        m.rejected();
+                    }
                     retry_after = Some(BUSY.as_secs());
                     status = StatusCode::SERVICE_UNAVAILABLE;
                     continue;
@@ -982,14 +1816,21 @@ impl Pool {
             if exchange.retryable
                 && let Some(delay) = exchange.cooldown
             {
+                if let Some(m) = measurement {
+                    m.rejected();
+                }
                 let seconds = delay.as_secs();
                 if retry_after.is_none_or(|old| seconds < old) {
                     retry_after = Some(seconds);
                     status = exchange.status;
                 }
             } else if exchange.status == StatusCode::OK {
+                let recent = cached.recent.clone();
+                let speed = stream.then(|| cached.speed(model));
+                let revision = revision(cached.auth);
+                recent.add(1);
                 drop(cached);
-                let response = if let Some(prompt) = decode_tools {
+                let mut response = if let Some(prompt) = decode_tools {
                     let body = complete_json(exchange).await?;
                     let text = body
                         .pointer("/choices/0/message/content")
@@ -1000,19 +1841,36 @@ impl Pool {
                 } else {
                     reply(exchange, stream).await?
                 };
-                if let Some(key) = session {
-                    let mut affinity = affinity.lock().unwrap_or_else(|error| error.into_inner());
-                    affinity.retain(|(existing, _)| existing != &key);
-                    if affinity.len() >= SESSION_AFFINITY_LIMIT {
-                        affinity.pop_front();
+                let binding = session.map(|key| {
+                    let cache = Arc::new(CacheActivity::default());
+                    if policy == SessionPolicy::Auto {
+                        response.extensions_mut().insert(cache.clone());
                     }
-                    affinity.push_back((key, index));
-                }
-                return Ok(Answer::Reply(response));
+                    Arc::new(PendingBinding {
+                        key,
+                        affinity,
+                        account: Arc::downgrade(state),
+                        identity: Arc::downgrade(&recent),
+                        cache,
+                        _reservation: reservation,
+                    })
+                });
+                response.extensions_mut().insert(ServedBy {
+                    lane,
+                    account: account.id.clone(),
+                    speed,
+                    binding,
+                    revision,
+                    recent,
+                });
+                return Ok(Answer::Reply(response, measurement));
             } else {
                 // An error after submission must not replay this request on another account.
                 let status = exchange.status;
                 let retryable = exchange.retryable;
+                if retryable && let Some(m) = measurement {
+                    m.rejected();
+                }
                 if let Some(error) = exchange.antigravity_rejection().await {
                     if error == AntigravityRejection::UnsupportedLocation {
                         // Regional eligibility is account-wide. Auth changes invalidate the reading.
@@ -1032,6 +1890,12 @@ impl Pool {
                     "subscription plugin rejected the request".into(),
                 ));
             }
+        }
+        if bound || required.is_some() || selection.pin.is_some() {
+            return Ok(Answer::Rejected(
+                status,
+                "the session's subscription account is unavailable".into(),
+            ));
         }
         if retry_after.is_none()
             && let Some(error) = rejection
@@ -1128,6 +1992,51 @@ async fn reply(exchange: Exchange, stream: bool) -> Result<Response> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn account_state_follows_the_profile_through_manifest_edits() -> Result<()> {
+        let pool = Pool::default();
+        let mut manifest = Manifest::parse(
+            json!({"version":1,"command":[env::current_exe()?.to_string_lossy()],
+            "session_affinity":true,"accounts":[{"id":"work"},{"id":"home"}]})
+            .to_string()
+            .as_bytes(),
+        )?;
+        let (first, affinity) = pool.readings("adapter", &manifest);
+        first[0]
+            .lock()
+            .await
+            .pause("m", StatusCode::TOO_MANY_REQUESTS, COOLDOWN);
+        let key = ("p".into(), "m".into(), "client".into(), "s".into());
+        let identity = Arc::downgrade(&first[0].lock().await.recent);
+        affinity.lock().unwrap().bindings.push_back(Binding {
+            attempt: 1,
+            key,
+            account: Arc::downgrade(&first[0]),
+            identity,
+            used: Instant::now(),
+            cache: Arc::default(),
+        });
+        manifest.accounts.reverse();
+        manifest.reset_first = true;
+        let (reordered, affinity) = pool.readings("adapter", &manifest);
+        assert!(reordered[0].lock().await.pause_for("m").is_none());
+        assert!(reordered[1].lock().await.pause_for("m").is_some());
+        let preferred = affinity.lock().unwrap().bindings[0]
+            .account
+            .upgrade()
+            .unwrap();
+        assert!(Arc::ptr_eq(&preferred, &reordered[1]));
+        manifest.accounts[1].args.push("new-profile".into());
+        let (replaced, _) = pool.readings("adapter", &manifest);
+        assert!(replaced[1].lock().await.pause_for("m").is_none());
+        assert!(
+            !replaced
+                .iter()
+                .any(|account| Arc::ptr_eq(account, &preferred))
+        );
+        Ok(())
+    }
+
     #[test]
     fn model_rate_limit_does_not_pause_or_replace_another_model() {
         let mut cached = Reading::default();
@@ -1171,6 +2080,38 @@ mod tests {
     }
 
     #[test]
+    fn pace_uses_only_matching_units_and_unexpired_credit_tranches() -> Result<()> {
+        let status = AccountStatus::read(json!({"connected":true,"quotas":[
+            {"id":"month","model":"early","duration_seconds":2592000,"remaining_percent":100,"reset_at":2419200,"limit":500,"expiring":70,"expires_at":50400},
+            {"id":"plan","model":"later","duration_seconds":2592000,"remaining_percent":80,"reset_at":36000,"limit":500,"expiring":300,"expires_at":360000},
+            {"id":"month","model":"unknown-amount","remaining_percent":50,"reset_at":604800,"expires_at":7200},
+            {"id":"weekly","model":"limited","remaining_percent":60,"reset_at":360000,"limit":1000,"unit":"credits"},
+            {"id":"short","model":"limited","duration_seconds":18000,"remaining_percent":12,"reset_at":16200,"limit":100,"unit":"credits"},
+            {"id":"rate","model":"limited","duration_seconds":60,"remaining_percent":40,"reset_at":60}
+        ]}))?;
+        let check = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        check(status.allowance("early", 0).pace(), 1.0);
+        check(status.allowance("later", 0).pace(), 2.0);
+        check(status.allowance("unknown-amount", 0).pace(), 25.0);
+        check(status.allowance("early", 50400).pace(), 100.0 / 658.0);
+        check(status.allowance("limited", 0).pace(), 12.0 / 10.0 / 4.5);
+        let mut different = status.clone();
+        different.quotas[4].unit = Some("tokens".into());
+        check(different.allowance("limited", 0).pace(), 12.0 / 7.0 / 4.5);
+        different.quotas[4].unit = Some("credits".into());
+        different.quotas[4].limit = Some(10.0);
+        check(different.allowance("limited", 0).pace(), 12.0 / 7.0 / 4.5);
+        for invalid in [
+            json!({"id":"bad","limit":0}),
+            json!({"id":"bad","expiring":1,"limit":2}),
+            json!({"id":"bad","expiring":3,"limit":2,"expires_at":42}),
+        ] {
+            assert!(AccountStatus::read(json!({"connected":true,"quotas":[invalid]})).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn quota_uses_the_lowest_applicable_unexpired_window() -> Result<()> {
         let status =
             AccountStatus::read(json!({"connected": true, "models": ["a", "b"], "quotas": [
@@ -1179,9 +2120,9 @@ mod tests {
                 {"id":"unknown"},
                 {"id":"monthly", "remaining_percent":70}
             ]}))?;
-        assert_eq!(status.remaining("a", 99), Some(0.0));
-        assert_eq!(status.remaining("a", 100), Some(24.0));
-        assert_eq!(status.remaining("b", 100), Some(70.0));
+        assert_eq!(status.allowance("a", 99).remaining, Some(0.0));
+        assert_eq!(status.allowance("a", 100).remaining, Some(24.0));
+        assert_eq!(status.allowance("b", 100).remaining, Some(70.0));
         Ok(())
     }
 }

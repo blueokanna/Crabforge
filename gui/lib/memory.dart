@@ -7,7 +7,7 @@ import 'material_symbols.dart';
 import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
-import 'memory_sync.dart';
+import 'backup_dialog.dart';
 import 'src/rust/api.dart' as api;
 
 const _kinds = [
@@ -232,7 +232,8 @@ class _MemoryLibraryState extends State<MemoryLibrary> {
                       final changed = await showDialog<bool>(
                         context: context,
                         barrierDismissible: false,
-                        builder: (_) => const MemorySync(),
+                        builder: (_) =>
+                            const BackupDialog(action: BackupAction.memories),
                       );
                       if (mounted && changed == true) refresh();
                     },

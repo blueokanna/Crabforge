@@ -95,10 +95,17 @@ pub const CLIENTS: &[(&str, &str)] = &[
 ];
 
 pub fn by_path(path: &str) -> (&str, Option<&'static str>) {
+    let (path, client) = client_by_path(path);
+    (path, client.map(|(_, name)| name))
+}
+
+pub(crate) type ClientInfo = (&'static str, &'static str);
+
+pub(crate) fn client_by_path(path: &str) -> (&str, Option<ClientInfo>) {
     if let Some((id, rest)) = path.strip_prefix("agent/").and_then(|s| s.split_once('/'))
-        && let Some((_, name)) = CLIENTS.iter().find(|(known, _)| *known == id)
+        && let Some(&client) = CLIENTS.iter().find(|(known, _)| *known == id)
     {
-        return (rest, Some(name));
+        return (rest, Some(client));
     }
     (path, None)
 }
@@ -169,6 +176,10 @@ pub(crate) use user_agent::client_name;
 #[derive(nextjson::NsonSerialize)]
 pub struct PiModel<'a> {
     id: &'a str,
+    #[njson(rename = "contextWindow", skip_serializing_if = "Option::is_none")]
+    context_window: Option<u32>,
+    #[njson(rename = "maxTokens", skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
     #[njson(skip_serializing_if = "Option::is_none")]
     api: Option<&'a str>,
     #[njson(rename = "baseUrl", skip_serializing_if = "Option::is_none")]
@@ -192,6 +203,8 @@ pub fn pi_model<'a>(
 ) -> PiModel<'a> {
     let mut model = PiModel {
         id,
+        context_window: protocols.and_then(|info| info.context_window()),
+        max_tokens: protocols.and_then(|info| info.max_output_tokens()),
         api: None,
         base_url: None,
         compat: None,

@@ -29,6 +29,14 @@ Google Vertex AI 预设可使用 Express API key。要使用 Google Cloud 项目
 
 Ollama 客户端使用网关根地址（默认 `http://127.0.0.1:3330`）及 `Authorization: Bearer <网关密钥>`。可通过 `/api/version`、`/api/tags` 和 `/api/show` 查询版本与模型，通过 `/api/chat` 或 `/api/generate` 对话。默认逐行返回 NDJSON，设置 `"stream": false` 可获取单个 JSON 回复。支持 `group/组名` 和 `:latest`。模型详情中未知的上下文窗口按 32768 展示。
 
+### 路由模板
+
+「路由组 → 路由模板」显示各模板当前选中的模型、分类器及不可用原因。命令行用 `crabforge-cli group templates` 预览，用 `crabforge-cli group template fast "快速响应"` 创建路由组。省略名称时使用默认名称。名称和 ID 冲突时分别追加序号，客户端使用返回的组地址。
+
+`smart` 用分类器区分常规任务和复杂任务，对话压缩优先使用低价模型。`thrifty` 优先尝试低价模型，推理强度达到 `high` 时先用综合排名最高的模型。两种模板都可为图片请求生成单独的路由规则。`steady` 按排名跨供应商回退，`plan` 优先使用订阅和令牌套餐，`fast` 按实测流式响应速度排序，`even` 在提供同一模型的供应商间轮询。`group set --quota smart` 按剩余额度和重置时间排序。
+
+模板组随模型目录更新。暂时停用的供应商可在恢复后重新入选。删除部分成员且暂时无法重新生成模板时，保留仍有配置的成员。全部成员都将失效时，先修改或移除该组。修改组名、备注或上下文窗口会保留模板关联。手动修改成员、策略、规则或分类器后，组按保存的设置运行。复制、分享得到的组独立管理。
+
 ### 命令行
 
 在「供应商」页选择「重命名供应商」，或运行 `carbforge-cli provider rename 旧ID 新ID`。下次启动网关时，原有会话仍可请求旧地址。旧 ID 被另一家供应商使用后，请求归当前供应商。改名同时更新路由组成员、固定供应商前缀的通配规则、权重和手选项，以及 Oh My Pi 各 profile 的角色、回退链、作用域、角色备份和模型目录。如果某个 profile 文件无法读取，修复文件后可重跑原命令。
@@ -105,7 +113,9 @@ carbforge-cli agents
 
 把示例中的模型替换为供应商实际提供的 ID，并安装相应客户端。启动器通过环境变量向子进程传递网关密钥。Pi 的 `agents/pi/models.json` 和 Goose 的 `agents/goose/config/custom_providers/crabforge.json` 包含裸模型名、供应商前缀名和路由组，启动器在每次运行时更新这两个文件。文件中只保存密钥变量名。Agent 请求的可用参数取决于上游协议，使用客户端的原生协议端点可保留其专用字段。 [Antigravity 配置步骤](docs/antigravity.md#简体中文)
 
-Qwen Code 使用 `agents/qwen` 作为自己的配置目录。启动器选择 OpenAI 认证和该 Agent 的 Chat Completions 地址，并通过 `OPENAI_API_KEY` 将网关密钥传给子进程。
+Qwen Code 和 Grok Build 的启动器分别使用 `agents/qwen` 和 `agents/grok`，通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 提供网关密钥。可用 `CRABFORGE_QWEN` 和 `CRABFORGE_GROK` 指定客户端的可执行文件。Qwen Code 0.x 在 `modelProviders.openai` 中读取模型列表，1.x 格式使用 `providers.crabforge`。Grok Build 按模型的原生能力选择 Responses、Messages 或 Chat Completions。
+
+直接启动使用原生配置的客户端时，需在客户端环境中设置 `CRABFORGE_GATEWAY_KEY`。同步时会分别核对上下文窗口和输出上限，保留手动修改的数值。更换 Qwen 版本或移除模型时，只有整条配置仍与写入记录一致的生成项才会被清理。项目 MCP 路由关闭时，自动恢复直连会跳过包含明文请求头或可识别内嵌凭证的共享服务。可在服务库中改用 `${变量名}` 引用后重新同步。
 
 Pi、mu、OmO 和 Prime Agent 各用 `agents/<客户端>/models.json`。启动器只更新其中的 `crabforge` 供应商，保留个人供应商条目，并为每个客户端写入它能解析的环境变量引用。
 

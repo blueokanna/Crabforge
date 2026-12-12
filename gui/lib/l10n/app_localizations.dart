@@ -463,8 +463,80 @@ abstract class AppLocalizations {
   /// No description provided for @memorySync.
   ///
   /// In en, this message translates to:
-  /// **'WebDAV memory sync'**
+  /// **'Sync memories'**
   String get memorySync;
+
+  /// No description provided for @backupBucket.
+  ///
+  /// In en, this message translates to:
+  /// **'S3 bucket and folder'**
+  String get backupBucket;
+
+  /// No description provided for @backupAzureContainer.
+  ///
+  /// In en, this message translates to:
+  /// **'Azure account, container and folder'**
+  String get backupAzureContainer;
+
+  /// No description provided for @backupAzureEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Blob endpoint URL (optional)'**
+  String get backupAzureEndpoint;
+
+  /// No description provided for @backupAzureCredential.
+  ///
+  /// In en, this message translates to:
+  /// **'Container SAS URL, SAS token or account key'**
+  String get backupAzureCredential;
+
+  /// No description provided for @backupEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint URL (optional for AWS)'**
+  String get backupEndpoint;
+
+  /// No description provided for @backupRegion.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing region (optional)'**
+  String get backupRegion;
+
+  /// No description provided for @backupPathStyle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the bucket name in the URL path'**
+  String get backupPathStyle;
+
+  /// No description provided for @backupAccessKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Access key ID'**
+  String get backupAccessKey;
+
+  /// No description provided for @backupSecretKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Secret access key'**
+  String get backupSecretKey;
+
+  /// No description provided for @backupRepository.
+  ///
+  /// In en, this message translates to:
+  /// **'Private GitHub repository and folder'**
+  String get backupRepository;
+
+  /// No description provided for @backupBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch (optional)'**
+  String get backupBranch;
+
+  /// No description provided for @backupToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository token with Contents read and write access'**
+  String get backupToken;
 
   /// No description provided for @memorySyncUrl.
   ///
@@ -1130,6 +1202,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Server name'**
   String get mcpServerName;
+
+  /// No description provided for @mcpShared.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the MCP router when enabled'**
+  String get mcpShared;
+
+  /// No description provided for @mcpOnDemand.
+  ///
+  /// In en, this message translates to:
+  /// **'Load tools on demand above 10 tools for clients without tool search'**
+  String get mcpOnDemand;
+
+  /// No description provided for @mcpKeepAlive.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the server running when idle'**
+  String get mcpKeepAlive;
+
+  /// No description provided for @mcpIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle timeout in seconds'**
+  String get mcpIdle;
+
+  /// No description provided for @mcpDisabledTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled tools, separated by commas'**
+  String get mcpDisabledTools;
 
   /// No description provided for @addRule.
   ///
@@ -2181,6 +2283,840 @@ abstract class AppLocalizations {
   /// **'Weighted round robin'**
   String get weightedOrder;
 
+  /// No description provided for @quotaSoonest.
+  ///
+  /// In en, this message translates to:
+  /// **'Earliest quota reset'**
+  String get quotaSoonest;
+
+  /// No description provided for @quotaLeastUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Least used first'**
+  String get quotaLeastUsed;
+
+  /// No description provided for @quotaPace.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly quota left per hour'**
+  String get quotaPace;
+
+  /// No description provided for @quotaPaceDrain.
+  ///
+  /// In en, this message translates to:
+  /// **'Use expiring quota one account at a time'**
+  String get quotaPaceDrain;
+
+  /// No description provided for @routeReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving response'**
+  String get routeReceiving;
+
+  /// No description provided for @routeFirstToken.
+  ///
+  /// In en, this message translates to:
+  /// **'First token'**
+  String get routeFirstToken;
+
+  /// No description provided for @routeCheap.
+  ///
+  /// In en, this message translates to:
+  /// **'Lowest configured price'**
+  String get routeCheap;
+
+  /// No description provided for @routeFree.
+  ///
+  /// In en, this message translates to:
+  /// **'Free, then lowest price'**
+  String get routeFree;
+
+  /// No description provided for @routeSmall.
+  ///
+  /// In en, this message translates to:
+  /// **'Smallest fitting context'**
+  String get routeSmall;
+
+  /// No description provided for @routeFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Fastest recent streams'**
+  String get routeFast;
+
+  /// No description provided for @accountFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Move to the top of the account list'**
+  String get accountFirst;
+
+  /// No description provided for @accountCap.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximum quota used'**
+  String get accountCap;
+
+  /// No description provided for @accountExcluded.
+  ///
+  /// In en, this message translates to:
+  /// **'Excluded model IDs, one per line'**
+  String get accountExcluded;
+
+  /// No description provided for @accountPool.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings for all accounts in this plugin'**
+  String get accountPool;
+
+  /// No description provided for @accountAffinity.
+  ///
+  /// In en, this message translates to:
+  /// **'Session affinity'**
+  String get accountAffinity;
+
+  /// No description provided for @accountPrefer.
+  ///
+  /// In en, this message translates to:
+  /// **'Prefer the last account'**
+  String get accountPrefer;
+
+  /// No description provided for @accountSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance new sessions'**
+  String get accountSession;
+
+  /// No description provided for @accountStrict.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the same account or return an error'**
+  String get accountStrict;
+
+  /// No description provided for @reportedTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported tokens'**
+  String get reportedTokens;
+
+  /// No description provided for @modelProfiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Client model profiles'**
+  String get modelProfiles;
+
+  /// No description provided for @modelProfileName.
+  ///
+  /// In en, this message translates to:
+  /// **'Profile name'**
+  String get modelProfileName;
+
+  /// No description provided for @modelProfileHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a list for each client. The first model is the default where supported. Applying a profile updates the selected clients’ configuration files.'**
+  String get modelProfileHelp;
+
+  /// No description provided for @applyModelProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply profile'**
+  String get applyModelProfile;
+
+  /// No description provided for @tokenInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Input'**
+  String get tokenInput;
+
+  /// No description provided for @tokenOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get tokenOutput;
+
+  /// No description provided for @tokenCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache read / write'**
+  String get tokenCache;
+
+  /// No description provided for @tokenRates.
+  ///
+  /// In en, this message translates to:
+  /// **'USD per million tokens'**
+  String get tokenRates;
+
+  /// No description provided for @modelLimits.
+  ///
+  /// In en, this message translates to:
+  /// **'Token limits and usage'**
+  String get modelLimits;
+
+  /// No description provided for @contextWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Context window'**
+  String get contextWindow;
+
+  /// No description provided for @outputLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximum output tokens'**
+  String get outputLimit;
+
+  /// No description provided for @limitHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a token count such as 128k or 1m. Clear a field to inherit its default.'**
+  String get limitHelp;
+
+  /// No description provided for @invalidLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 1–4,294,967,295 tokens.'**
+  String get invalidLimit;
+
+  /// No description provided for @usageAlias.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage alias'**
+  String get usageAlias;
+
+  /// No description provided for @usageAliasHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Group usage under this model ID across providers. Each request keeps its own price. Clear to remove the alias.'**
+  String get usageAliasHelp;
+
+  /// No description provided for @largestWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Largest member window'**
+  String get largestWindow;
+
+  /// No description provided for @smallestWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Smallest member window'**
+  String get smallestWindow;
+
+  /// No description provided for @fixedWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom window'**
+  String get fixedWindow;
+
+  /// No description provided for @compactAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact at (tokens)'**
+  String get compactAt;
+
+  /// No description provided for @longConversations.
+  ///
+  /// In en, this message translates to:
+  /// **'Long conversations'**
+  String get longConversations;
+
+  /// No description provided for @compactHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Model, provider and group thresholds take priority. Grok Build uses its own default under the shared automatic policy. Reapply saved profiles to update client files.'**
+  String get compactHelp;
+
+  /// No description provided for @compactPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Compaction policy'**
+  String get compactPolicy;
+
+  /// No description provided for @sharedPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared policy'**
+  String get sharedPolicy;
+
+  /// No description provided for @compactPercent.
+  ///
+  /// In en, this message translates to:
+  /// **'Window used before compaction (%)'**
+  String get compactPercent;
+
+  /// No description provided for @percentRange.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a whole number from 1 to 100.'**
+  String get percentRange;
+
+  /// No description provided for @defaultWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Catalog default window'**
+  String get defaultWindow;
+
+  /// No description provided for @fullWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Full available window'**
+  String get fullWindow;
+
+  /// No description provided for @clientWindows.
+  ///
+  /// In en, this message translates to:
+  /// **'Client context windows'**
+  String get clientWindows;
+
+  /// No description provided for @clientWindowsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Set the window each client sees. Clear a field to inherit its default. Reapply saved profiles to update their files.'**
+  String get clientWindowsHelp;
+
+  /// No description provided for @catalogRates.
+  ///
+  /// In en, this message translates to:
+  /// **'Catalog rates'**
+  String get catalogRates;
+
+  /// No description provided for @otelExport.
+  ///
+  /// In en, this message translates to:
+  /// **'OTLP export'**
+  String get otelExport;
+
+  /// No description provided for @gatewayKeys.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway keys'**
+  String get gatewayKeys;
+
+  /// No description provided for @keyAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add key'**
+  String get keyAdd;
+
+  /// No description provided for @keyGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Account groups'**
+  String get keyGroups;
+
+  /// No description provided for @keyGroupExport.
+  ///
+  /// In en, this message translates to:
+  /// **'Export encrypted backup'**
+  String get keyGroupExport;
+
+  /// No description provided for @keyGroupImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import encrypted backup'**
+  String get keyGroupImport;
+
+  /// No description provided for @keyGroupSync.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync account groups'**
+  String get keyGroupSync;
+
+  /// No description provided for @keyGroupLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes on this device'**
+  String get keyGroupLocal;
+
+  /// No description provided for @keyGroupRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes in remote storage'**
+  String get keyGroupRemote;
+
+  /// No description provided for @keyGroupUnchanged.
+  ///
+  /// In en, this message translates to:
+  /// **'No changes'**
+  String get keyGroupUnchanged;
+
+  /// No description provided for @routeServedModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported model {model}'**
+  String routeServedModel(String model);
+
+  /// No description provided for @keyAddGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account group'**
+  String get keyAddGroup;
+
+  /// No description provided for @keyShareQuotas.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow local quota queries'**
+  String get keyShareQuotas;
+
+  /// No description provided for @keyChatOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'List chat models only'**
+  String get keyChatOnly;
+
+  /// No description provided for @shareLan.
+  ///
+  /// In en, this message translates to:
+  /// **'Share on the local network'**
+  String get shareLan;
+
+  /// No description provided for @keyAdmin.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway administration'**
+  String get keyAdmin;
+
+  /// No description provided for @keyAdminLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer only'**
+  String get keyAdminLocal;
+
+  /// No description provided for @keyAdminAny.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer and shared network'**
+  String get keyAdminAny;
+
+  /// No description provided for @keyAdminHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Administrators can create keys, change budgets and edit routing and account groups.'**
+  String get keyAdminHelp;
+
+  /// No description provided for @keyReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only access'**
+  String get keyReadOnly;
+
+  /// No description provided for @keyReadOnlyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow usage, limits and permitted quota and activity queries only. Enabling this removes administrator and issuer roles.'**
+  String get keyReadOnlyHelp;
+
+  /// No description provided for @keyFollow.
+  ///
+  /// In en, this message translates to:
+  /// **'Use gateway settings'**
+  String get keyFollow;
+
+  /// No description provided for @keyConcurrency.
+  ///
+  /// In en, this message translates to:
+  /// **'Concurrent requests'**
+  String get keyConcurrency;
+
+  /// No description provided for @keyConcurrencyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 1–1,000 or leave blank for no limit. Extra requests wait in order until a response finishes.'**
+  String get keyConcurrencyHelp;
+
+  /// No description provided for @keySessions.
+  ///
+  /// In en, this message translates to:
+  /// **'Active conversations'**
+  String get keySessions;
+
+  /// No description provided for @keySessionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 1–1,000 or leave blank for no limit. At the limit, existing conversations can continue. Inactive conversations expire after 30 minutes.'**
+  String get keySessionsHelp;
+
+  /// No description provided for @keyTemporary.
+  ///
+  /// In en, this message translates to:
+  /// **'Temporary key'**
+  String get keyTemporary;
+
+  /// No description provided for @keyMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Lifetime in minutes (1–43,200)'**
+  String get keyMinutes;
+
+  /// No description provided for @keyExpiry.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires'**
+  String get keyExpiry;
+
+  /// No description provided for @keyParent.
+  ///
+  /// In en, this message translates to:
+  /// **'Issuing key'**
+  String get keyParent;
+
+  /// No description provided for @keyIssuer.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow issuing temporary keys'**
+  String get keyIssuer;
+
+  /// No description provided for @keyIssuerHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Temporary keys inherit the issuing key’s permissions and share its budgets. Additional limits apply to each key separately.'**
+  String get keyIssuerHelp;
+
+  /// No description provided for @shareLanHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Listen on all interfaces over HTTP. Remote clients need a named gateway key.'**
+  String get shareLanHelp;
+
+  /// No description provided for @allowedIps.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed IPs or CIDR ranges, one per line (empty allows all)'**
+  String get allowedIps;
+
+  /// No description provided for @keyExclude.
+  ///
+  /// In en, this message translates to:
+  /// **'Exclude the next selection'**
+  String get keyExclude;
+
+  /// No description provided for @keyNoModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny all models'**
+  String get keyNoModels;
+
+  /// No description provided for @keyNoMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny all MCP servers'**
+  String get keyNoMcp;
+
+  /// No description provided for @mcpRouterHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Authenticated clients can run library tools, including local commands. Limit access per key. Saving updates supported project files automatically. Routed projects require a fixed port.'**
+  String get mcpRouterHelp;
+
+  /// No description provided for @keyLimits.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage limits'**
+  String get keyLimits;
+
+  /// No description provided for @keyResetLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset usage'**
+  String get keyResetLimit;
+
+  /// No description provided for @keyAddLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a limit'**
+  String get keyAddLimit;
+
+  /// No description provided for @keyReserved.
+  ///
+  /// In en, this message translates to:
+  /// **'Reserved {amount}'**
+  String keyReserved(String amount);
+
+  /// No description provided for @keyAccountWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Account quota window'**
+  String get keyAccountWindow;
+
+  /// No description provided for @keyCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Existing client key (optional)'**
+  String get keyCustom;
+
+  /// No description provided for @keyCustomHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank to generate a key. Use 8–256 printable ASCII characters without spaces or the sk-forge- prefix.'**
+  String get keyCustomHelp;
+
+  /// No description provided for @keyCountCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Count cache reads'**
+  String get keyCountCache;
+
+  /// No description provided for @keyPeriodHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a window or enter an interval in hours (5h) or days (10d). Set a token cap, a cost cap or both. All active limits apply.'**
+  String get keyPeriodHelp;
+
+  /// No description provided for @keyRename.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get keyRename;
+
+  /// No description provided for @rotateKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Rotate key'**
+  String get rotateKey;
+
+  /// No description provided for @rotateKeyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The current credential will stop working for new requests.'**
+  String get rotateKeyHelp;
+
+  /// No description provided for @keyAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed accounts'**
+  String get keyAccounts;
+
+  /// No description provided for @keyAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Unrestricted'**
+  String get keyAll;
+
+  /// No description provided for @keyOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy this key now. It can only be displayed once.'**
+  String get keyOnce;
+
+  /// No description provided for @keyScopeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'An empty list allows all. A group grants access through that group. Account restrictions also apply to fallback requests.'**
+  String get keyScopeHelp;
+
+  /// No description provided for @otelHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Send request timing, model and provider IDs, client type, status, token counts and estimated costs to a collector. Prompts, replies, session IDs and account names stay local.'**
+  String get otelHelp;
+
+  /// No description provided for @otelEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Collector base URL'**
+  String get otelEndpoint;
+
+  /// No description provided for @otelInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an HTTP or HTTPS URL without credentials, query or fragment.'**
+  String get otelInvalid;
+
+  /// No description provided for @otelMetrics.
+  ///
+  /// In en, this message translates to:
+  /// **'Export latency and token histograms'**
+  String get otelMetrics;
+
+  /// No description provided for @otelFailures.
+  ///
+  /// In en, this message translates to:
+  /// **'Incomplete OTLP exports'**
+  String get otelFailures;
+
+  /// No description provided for @cacheReadPrice.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache read'**
+  String get cacheReadPrice;
+
+  /// No description provided for @cacheWritePrice.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get cacheWritePrice;
+
+  /// No description provided for @cacheWriteHour.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write (1 hour)'**
+  String get cacheWriteHour;
+
+  /// No description provided for @contextRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Long-context price'**
+  String get contextRate;
+
+  /// No description provided for @contextAbove.
+  ///
+  /// In en, this message translates to:
+  /// **'Input tokens above'**
+  String get contextAbove;
+
+  /// No description provided for @invalidPriceThreshold.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a positive whole number not used by another tier.'**
+  String get invalidPriceThreshold;
+
+  /// No description provided for @priceStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start'**
+  String get priceStart;
+
+  /// No description provided for @priceEnd.
+  ///
+  /// In en, this message translates to:
+  /// **'End'**
+  String get priceEnd;
+
+  /// No description provided for @priceMultiplier.
+  ///
+  /// In en, this message translates to:
+  /// **'Price multiplier'**
+  String get priceMultiplier;
+
+  /// No description provided for @priceWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Rate window (UTC)'**
+  String get priceWindow;
+
+  /// No description provided for @priceWindowHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The first matching window multiplies the provider rate. Leave days or models empty to include all. Overnight windows start on the selected day.'**
+  String get priceWindowHelp;
+
+  /// No description provided for @tokenReasoning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get tokenReasoning;
+
+  /// No description provided for @estimatedCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated cost'**
+  String get estimatedCost;
+
+  /// No description provided for @usageBreakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage breakdown'**
+  String get usageBreakdown;
+
+  /// No description provided for @bySession.
+  ///
+  /// In en, this message translates to:
+  /// **'By session'**
+  String get bySession;
+
+  /// No description provided for @byAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'By provider and account'**
+  String get byAccount;
+
+  /// No description provided for @byModel.
+  ///
+  /// In en, this message translates to:
+  /// **'By model'**
+  String get byModel;
+
+  /// No description provided for @contextUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Context used'**
+  String get contextUsed;
+
+  /// No description provided for @affinityDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Use provider settings'**
+  String get affinityDefault;
+
+  /// No description provided for @affinityTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the route for one turn'**
+  String get affinityTurn;
+
+  /// No description provided for @affinityStrict.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the route or return an error'**
+  String get affinityStrict;
+
+  /// No description provided for @usageHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Local usage history'**
+  String get usageHistory;
+
+  /// No description provided for @usageHistoryHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Store request metadata and token counts for 30 days. Session IDs are hashed.'**
+  String get usageHistoryHelp;
+
+  /// No description provided for @usageDays.
+  ///
+  /// In en, this message translates to:
+  /// **'Last {days} days'**
+  String usageDays(int days);
+
+  /// No description provided for @usageCounts.
+  ///
+  /// In en, this message translates to:
+  /// **'{requests} requests · {retried} recovered on retry · {failed} failed · {cancelled} cancelled'**
+  String usageCounts(int requests, int retried, int failed, int cancelled);
+
+  /// No description provided for @usageIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Missing or unreadable records'**
+  String get usageIncomplete;
+
+  /// No description provided for @usageOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other entries'**
+  String get usageOther;
+
+  /// No description provided for @routeBodyError.
+  ///
+  /// In en, this message translates to:
+  /// **'{kind, select, cancelled {Response cancelled} incomplete {Incomplete response} other {Response failed}}'**
+  String routeBodyError(String kind);
+
+  /// No description provided for @byProviderKey.
+  ///
+  /// In en, this message translates to:
+  /// **'By upstream key'**
+  String get byProviderKey;
+
+  /// No description provided for @byDay.
+  ///
+  /// In en, this message translates to:
+  /// **'By day'**
+  String get byDay;
+
+  /// No description provided for @restoreRedactions.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore masked values in replies and tool arguments'**
+  String get restoreRedactions;
+
   /// No description provided for @memberWeight.
   ///
   /// In en, this message translates to:
@@ -2432,6 +3368,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New group'**
   String get newGroup;
+
+  /// No description provided for @routingTemplates.
+  ///
+  /// In en, this message translates to:
+  /// **'Routing templates'**
+  String get routingTemplates;
+
+  /// No description provided for @templateHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The group follows catalog changes until you edit its members, strategy, rules or classifier.'**
+  String get templateHelp;
+
+  /// No description provided for @templateName.
+  ///
+  /// In en, this message translates to:
+  /// **'Group name (optional)'**
+  String get templateName;
+
+  /// No description provided for @templateClassifier.
+  ///
+  /// In en, this message translates to:
+  /// **'Classifier'**
+  String get templateClassifier;
+
+  /// No description provided for @templateSmart.
+  ///
+  /// In en, this message translates to:
+  /// **'Route by task complexity'**
+  String get templateSmart;
+
+  /// No description provided for @templateThrifty.
+  ///
+  /// In en, this message translates to:
+  /// **'Low cost first, upgrade for high reasoning'**
+  String get templateThrifty;
+
+  /// No description provided for @templateSteady.
+  ///
+  /// In en, this message translates to:
+  /// **'Fall back across providers'**
+  String get templateSteady;
+
+  /// No description provided for @templatePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Use subscriptions and token plans first'**
+  String get templatePlan;
+
+  /// No description provided for @templateFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Try the fastest provider first'**
+  String get templateFast;
+
+  /// No description provided for @templateEven.
+  ///
+  /// In en, this message translates to:
+  /// **'Rotate providers for the same model'**
+  String get templateEven;
+
+  /// No description provided for @templateNeedsProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'Add chat models from at least two providers.'**
+  String get templateNeedsProviders;
+
+  /// No description provided for @templateNeedsCheap.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a lower-cost chat model.'**
+  String get templateNeedsCheap;
+
+  /// No description provided for @templateNeedsPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a subscription or token plan.'**
+  String get templateNeedsPlan;
+
+  /// No description provided for @templateNeedsClassifier.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a model that supports classification.'**
+  String get templateNeedsClassifier;
 
   /// No description provided for @stopToEdit.
   ///

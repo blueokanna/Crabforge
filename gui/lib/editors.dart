@@ -10,6 +10,9 @@ import 'integration_icon.dart';
 import 'material_symbols.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'model_picker.dart';
+import 'model_limits.dart';
+import 'provider_rates.dart';
 import 'src/rust/api.dart' as api;
 
 typedef JsonMap = Map<String, dynamic>;
@@ -219,6 +222,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
       } else {
         models.text = {...linesOf(models.text), ...ids}.join('\n');
         freeModels = Set<String>.from(result['free_models']);
+        catalogSpecs = Map<String, dynamic>.from(result['catalog_specs'] ?? {});
+        discoveredBases = bases;
         modelProtocols = Map<String, dynamic>.from(
           result['model_protocols'] ?? {},
         );
@@ -235,9 +240,14 @@ class _ProviderEditorState extends State<ProviderEditor> {
   }
 
   late final id = TextEditingController(text: widget.provider?['id']);
+  final rates = GlobalKey<ProviderRatesState>();
   late Set<String> freeModels = Set<String>.from(
     widget.provider?['free_models'] ?? [],
   );
+  late JsonMap catalogSpecs = Map<String, dynamic>.from(
+    widget.provider?['catalog_specs'] ?? {},
+  );
+  String? discoveredBases;
   late JsonMap modelProtocols = Map<String, dynamic>.from(
     widget.provider?['model_protocols'] ?? {},
   );
@@ -308,6 +318,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
   void select(JsonMap? p) {
     if (p == null) return;
     freeModels.clear();
+    catalogSpecs.clear();
     modelProtocols.clear();
     reasoningLevels.clear();
     apiKey.clear();
@@ -363,6 +374,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
       catalog.clear();
       modelsUrl.clear();
       freeModels.clear();
+      catalogSpecs.clear();
       modelProtocols.clear();
       reasoningLevels.clear();
       for (final url in urls.values) {
@@ -525,6 +537,10 @@ class _ProviderEditorState extends State<ProviderEditor> {
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
                   child: DropdownMenu<String>(
+                    trailingIcon: const Icon(CrabforgeSymbols.arrowDropDown),
+                    selectedTrailingIcon: const Icon(
+                      CrabforgeSymbols.arrowDropUp,
+                    ),
                     label: Text(context.strings.providerProtocol),
                     initialSelection: protocol,
                     expandedInsets: EdgeInsets.zero,
@@ -581,6 +597,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
                       context.strings.keyEnv,
                       hint: context.strings.keyHint,
                     ),
+                    ProviderRates(key: rates, provider: widget.provider),
                     field(
                       context,
                       refreshEvery,
@@ -700,6 +717,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
               configuration: <String, dynamic>{
                 'id': id.text.trim(),
                 'key_env': keyEnv.text.trim(),
+                ...?rates.currentState?.settings,
                 if (catalog.text.trim().isNotEmpty)
                   'catalog': catalog.text.trim(),
                 'models': linesOf(models.text),
@@ -715,6 +733,13 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   'fallback': linesOf(fallback.text),
                 if (wait != -1) 'patience': wait,
                 if (!allowFallback) 'no_stand_in': true,
+                if (catalogSpecs.isNotEmpty &&
+                    (discoveredBases == null ||
+                        discoveredBases == jsonEncode(endpoints)))
+                  'catalog_specs': {
+                    for (final id in directoryMetadataIds)
+                      if (catalogSpecs.containsKey(id)) id: catalogSpecs[id],
+                  },
                 if (modelProtocols.isNotEmpty)
                   'model_protocols': {
                     for (final id in directoryMetadataIds)
@@ -729,6 +754,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   },
                 if (widget.provider?['contexts'] case final JsonMap contexts)
                   'contexts': contexts,
+                if (widget.provider?['outputs'] case final JsonMap outputs)
+                  'outputs': outputs,
                 if (freeModels.isNotEmpty)
                   'free_models': directoryMetadataIds
                       .where(freeModels.contains)
@@ -736,6 +763,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
                 'endpoints': endpoints,
               },
             ));
+          } else if (!advanced) {
+            setState(() => advanced = true);
           }
         },
         child: Text(context.strings.save),
@@ -776,10 +805,47 @@ Widget field(
 List<String> linesOf(String text) =>
     text.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
-enum GroupStrategy { order, rotate, weight, manual }
+enum GroupStrategy {
+  order,
+  rotate,
+  weight,
+  manual,
+  smart,
+  usage,
+  pace,
+  paceDrain,
+  cheap,
+  free,
+  small,
+  fast;
+
+  String get wire => this == paceDrain ? 'pace-drain' : name;
+
+  bool get usesQuota => switch (this) {
+    order || rotate || weight || manual => false,
+    _ => true,
+  };
+
+  String label(BuildContext context) => switch (this) {
+    order => context.strings.listedOrder,
+    rotate => context.strings.rotateMembers,
+    weight => context.strings.weightedOrder,
+    manual => context.strings.manualRouting,
+    smart => context.strings.quotaSoonest,
+    usage => context.strings.quotaLeastUsed,
+    pace => context.strings.quotaPace,
+    paceDrain => context.strings.quotaPaceDrain,
+    cheap => context.strings.routeCheap,
+    free => context.strings.routeFree,
+    small => context.strings.routeSmall,
+    fast => context.strings.routeFast,
+  };
+}
 
 typedef GroupSelection = ({
   String name,
+  Object? window,
+  ClientLimits clients,
   String note,
   int firstContent,
   int patience,
@@ -790,6 +856,7 @@ typedef GroupSelection = ({
   List<String> patterns,
   List<String> placed,
   GroupStrategy strategy,
+  String affinity,
   Map<String, int> weights,
   String? pick,
 });
@@ -797,12 +864,16 @@ typedef GroupSelection = ({
 class GroupEditor extends StatefulWidget {
   const GroupEditor({
     super.key,
+    this.followsTemplate = false,
+    this.agents = const [],
     required this.choices,
     required this.configuration,
     required this.patterns,
     required this.placed,
     required this.members,
     required this.strategy,
+    this.affinity = '',
+    this.window,
     required this.weights,
     required this.off,
     required this.listMembers,
@@ -814,11 +885,15 @@ class GroupEditor extends StatefulWidget {
     this.note,
   });
   final String? name, note;
+  final bool followsTemplate;
+  final List<(String, String)> agents;
   final bool listMembers;
   final int firstContent;
   final int patience;
   final JsonMap routingRules;
   final GroupStrategy strategy;
+  final String affinity;
+  final Object? window;
   final Map<String, int> weights;
   final String? pick;
   final String configuration;
@@ -828,12 +903,26 @@ class GroupEditor extends StatefulWidget {
 }
 
 class _GroupEditorState extends State<GroupEditor> {
+  late final clients = ClientLimitDraft(
+    jsonDecode(widget.configuration),
+    'group/${widget.name ?? ''}',
+  );
   late final name = TextEditingController(text: widget.name);
   late final note = TextEditingController(text: widget.note);
   final firstContent = GlobalKey<FormFieldState<String>>();
   final patience = GlobalKey<FormFieldState<String>>();
   final routingRules = GlobalKey<FormFieldState<String>>();
   late bool listMembers = widget.listMembers;
+  late String affinity = widget.affinity;
+  late String windowMode = switch (widget.window) {
+    null || 'largest' => 'largest',
+    'smallest' => 'smallest',
+    _ => 'fixed',
+  };
+  late String fixedWindow = switch (widget.window) {
+    null || 'largest' || 'smallest' => '',
+    final value => value.toString(),
+  };
   late final named = [...widget.members];
   late final patterns = TextEditingController(text: widget.patterns.join('\n'));
   late List<String> placed = [...widget.placed];
@@ -915,8 +1004,56 @@ class _GroupEditorState extends State<GroupEditor> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (widget.followsTemplate) Text(context.strings.templateHelp),
               field(context, name, context.strings.groupId),
               field(context, note, context.strings.groupNote),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                icon: const Icon(CrabforgeSymbols.arrowDropDown),
+                initialValue: windowMode,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: context.strings.contextWindow,
+                ),
+                items: [
+                  for (final choice in {
+                    'largest': context.strings.largestWindow,
+                    'smallest': context.strings.smallestWindow,
+                    'fixed': context.strings.fixedWindow,
+                  }.entries)
+                    DropdownMenuItem(
+                      value: choice.key,
+                      child: Text(
+                        choice.value,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (v) => setState(() => windowMode = v!),
+              ),
+              if (windowMode == 'fixed')
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: TextFormField(
+                    initialValue: fixedWindow,
+                    decoration: InputDecoration(
+                      labelText: context.strings.fixedWindow,
+                      hintText: '200k',
+                      errorMaxLines: 3,
+                      errorText:
+                          fixedWindow.isNotEmpty &&
+                              tokenLimit(fixedWindow) == null
+                          ? context.strings.invalidLimit
+                          : null,
+                    ),
+                    onChanged: (v) => setState(() => fixedWindow = v),
+                  ),
+                ),
+              ClientLimitFields(
+                draft: clients,
+                agents: widget.agents,
+                onChanged: () => setState(() {}),
+              ),
               _SecondsField(
                 fieldKey: firstContent,
                 seconds: widget.firstContent,
@@ -954,6 +1091,7 @@ class _GroupEditorState extends State<GroupEditor> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<GroupStrategy>(
+                isExpanded: true,
                 borderRadius: MaterialShape.large,
                 icon: const Icon(CrabforgeSymbols.arrowDropDown),
                 decoration: InputDecoration(
@@ -961,26 +1099,42 @@ class _GroupEditorState extends State<GroupEditor> {
                 ),
                 initialValue: strategy,
                 items: [
-                  DropdownMenuItem(
-                    value: GroupStrategy.order,
-                    child: Text(context.strings.listedOrder),
-                  ),
-                  DropdownMenuItem(
-                    value: GroupStrategy.rotate,
-                    child: Text(context.strings.rotateMembers),
-                  ),
-                  DropdownMenuItem(
-                    value: GroupStrategy.weight,
-                    child: Text(context.strings.weightedOrder),
-                  ),
-                  DropdownMenuItem(
-                    value: GroupStrategy.manual,
-                    child: Text(context.strings.manualRouting),
-                  ),
+                  for (final mode in GroupStrategy.values)
+                    DropdownMenuItem(
+                      value: mode,
+                      child: Text(
+                        mode.label(context),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => strategy = v);
                 },
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                icon: const Icon(CrabforgeSymbols.arrowDropDown),
+                isExpanded: true,
+                initialValue: affinity,
+                decoration: InputDecoration(
+                  labelText: context.strings.accountAffinity,
+                ),
+                items: [
+                  for (final entry in {
+                    '': context.strings.affinityDefault,
+                    'off': context.strings.localAgentWebOff,
+                    'turn': context.strings.affinityTurn,
+                    'auto': context.strings.thinkingAuto,
+                    'session': context.strings.accountSession,
+                    'strict': context.strings.affinityStrict,
+                  }.entries)
+                    DropdownMenuItem(
+                      value: entry.key,
+                      child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) => setState(() => affinity = v!),
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 14),
@@ -1106,24 +1260,10 @@ class _GroupEditorState extends State<GroupEditor> {
                   );
                 },
               ),
-              DropdownMenu<String>(
-                trailingIcon: const Icon(CrabforgeSymbols.arrowDropDown),
-                selectedTrailingIcon: const Icon(CrabforgeSymbols.arrowDropUp),
-                key: ValueKey(('choices', members.join('\n'))),
-                label: Text(context.strings.addCandidate),
-                expandedInsets: EdgeInsets.zero,
-                menuHeight: 220,
-                dropdownMenuEntries: [
-                  for (final m in widget.choices.where(
-                    (m) => !memberSet.contains(m),
-                  ))
-                    DropdownMenuEntry(value: m, label: m),
-                ],
-                onSelected: (v) {
-                  if (v != null) {
-                    setState(() => named.add(v));
-                  }
-                },
+              ModelPickerField(
+                label: context.strings.addCandidate,
+                models: widget.choices.where((id) => !memberSet.contains(id)),
+                onSelected: (id) => setState(() => named.add(id)),
               ),
             ],
           ),
@@ -1137,6 +1277,8 @@ class _GroupEditorState extends State<GroupEditor> {
         FilledButton(
           onPressed:
               matching ||
+                  (windowMode == 'fixed' && tokenLimit(fixedWindow) == null) ||
+                  !clients.valid ||
                   patternError != null ||
                   (members.isEmpty && rules.isEmpty) ||
                   (rules.isEmpty &&
@@ -1156,6 +1298,12 @@ class _GroupEditorState extends State<GroupEditor> {
                   }
                   Navigator.pop<GroupSelection>(context, (
                     name: name.text.trim(),
+                    clients: clients.value,
+                    window: switch (windowMode) {
+                      'smallest' => 'smallest',
+                      'fixed' => tokenLimit(fixedWindow),
+                      _ => null,
+                    },
                     note: note.text,
                     firstContent: int.parse(field.value!.trim()),
                     patience: int.parse(wait.value!.trim()),
@@ -1166,6 +1314,7 @@ class _GroupEditorState extends State<GroupEditor> {
                     patterns: rules,
                     placed: rules.isEmpty ? [] : placed,
                     strategy: strategy,
+                    affinity: affinity,
                     pick:
                         strategy == GroupStrategy.manual ||
                             memberSet.contains(pick)
@@ -1313,6 +1462,12 @@ class _NetworkEditorState extends State<NetworkEditor> {
     text: (widget.config['cors_origins'] as List? ?? []).join('\n'),
   );
   late final listen = TextEditingController(text: widget.config['listen']);
+  late bool shareLan = widget.config['share_lan'] == true;
+  late bool mcpRouter = widget.config['mcp_router'] == true;
+  late bool onDemand = widget.config['mcp_all_tools'] != true;
+  late final allowedIps = TextEditingController(
+    text: (widget.config['allowed_ips'] as List? ?? []).join('\n'),
+  );
   late final peer = TextEditingController(text: widget.config['peer_listen']);
   late final allowed = TextEditingController(
     text: (widget.config['allowed_peers'] as List).join('\n'),
@@ -1320,6 +1475,7 @@ class _NetworkEditorState extends State<NetworkEditor> {
   @override
   void dispose() {
     listen.dispose();
+    allowedIps.dispose();
     peer.dispose();
     allowed.dispose();
     origins.dispose();
@@ -1336,6 +1492,35 @@ class _NetworkEditorState extends State<NetworkEditor> {
           mainAxisSize: MainAxisSize.min,
           children: [
             field(context, listen, context.strings.loopback),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.strings.mcpLibrary),
+              subtitle: Text(context.strings.mcpRouterHelp),
+              value: mcpRouter,
+              onChanged: (value) => setState(() => mcpRouter = value),
+            ),
+            if (mcpRouter)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.mcpOnDemand),
+                value: onDemand,
+                onChanged: (value) => setState(() => onDemand = value),
+              ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.strings.shareLan),
+              subtitle: Text(context.strings.shareLanHelp),
+              value: shareLan,
+              onChanged: (value) => setState(() => shareLan = value),
+            ),
+            if (shareLan)
+              field(
+                context,
+                allowedIps,
+                context.strings.allowedIps,
+                hint: '192.168.1.0/24',
+                lines: 3,
+              ),
             field(
               context,
               peer,
@@ -1394,6 +1579,10 @@ class _NetworkEditorState extends State<NetworkEditor> {
           }
           Navigator.pop(context, <String, dynamic>{
             'listen': listen.text.trim(),
+            'share_lan': shareLan,
+            'mcp_router': mcpRouter,
+            'mcp_all_tools': !onDemand,
+            'allowed_ips': linesOf(allowedIps.text),
             'peer_listen': peer.text.trim(),
             'allowed_peers': linesOf(allowed.text),
             'cors_origins': linesOf(origins.text),

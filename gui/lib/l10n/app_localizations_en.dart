@@ -234,7 +234,45 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get memorySync => 'WebDAV memory sync';
+  String get memorySync => 'Sync memories';
+
+  @override
+  String get backupBucket => 'S3 bucket and folder';
+
+  @override
+  String get backupAzureContainer => 'Azure account, container and folder';
+
+  @override
+  String get backupAzureEndpoint => 'Blob endpoint URL (optional)';
+
+  @override
+  String get backupAzureCredential =>
+      'Container SAS URL, SAS token or account key';
+
+  @override
+  String get backupEndpoint => 'Endpoint URL (optional for AWS)';
+
+  @override
+  String get backupRegion => 'Signing region (optional)';
+
+  @override
+  String get backupPathStyle => 'Use the bucket name in the URL path';
+
+  @override
+  String get backupAccessKey => 'Access key ID';
+
+  @override
+  String get backupSecretKey => 'Secret access key';
+
+  @override
+  String get backupRepository => 'Private GitHub repository and folder';
+
+  @override
+  String get backupBranch => 'Branch (optional)';
+
+  @override
+  String get backupToken =>
+      'Repository token with Contents read and write access';
 
   @override
   String get memorySyncUrl => 'WebDAV collection or backup URL';
@@ -592,6 +630,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mcpServerName => 'Server name';
+
+  @override
+  String get mcpShared => 'Use the MCP router when enabled';
+
+  @override
+  String get mcpOnDemand =>
+      'Load tools on demand above 10 tools for clients without tool search';
+
+  @override
+  String get mcpKeepAlive => 'Keep the server running when idle';
+
+  @override
+  String get mcpIdle => 'Idle timeout in seconds';
+
+  @override
+  String get mcpDisabledTools => 'Disabled tools, separated by commas';
 
   @override
   String get addRule => 'Add rule';
@@ -1182,6 +1236,461 @@ class AppLocalizationsEn extends AppLocalizations {
   String get weightedOrder => 'Weighted round robin';
 
   @override
+  String get quotaSoonest => 'Earliest quota reset';
+
+  @override
+  String get quotaLeastUsed => 'Least used first';
+
+  @override
+  String get quotaPace => 'Weekly quota left per hour';
+
+  @override
+  String get quotaPaceDrain => 'Use expiring quota one account at a time';
+
+  @override
+  String get routeReceiving => 'Receiving response';
+
+  @override
+  String get routeFirstToken => 'First token';
+
+  @override
+  String get routeCheap => 'Lowest configured price';
+
+  @override
+  String get routeFree => 'Free, then lowest price';
+
+  @override
+  String get routeSmall => 'Smallest fitting context';
+
+  @override
+  String get routeFast => 'Fastest recent streams';
+
+  @override
+  String get accountFirst => 'Move to the top of the account list';
+
+  @override
+  String get accountCap => 'Maximum quota used';
+
+  @override
+  String get accountExcluded => 'Excluded model IDs, one per line';
+
+  @override
+  String get accountPool => 'Settings for all accounts in this plugin';
+
+  @override
+  String get accountAffinity => 'Session affinity';
+
+  @override
+  String get accountPrefer => 'Prefer the last account';
+
+  @override
+  String get accountSession => 'Balance new sessions';
+
+  @override
+  String get accountStrict => 'Keep the same account or return an error';
+
+  @override
+  String get reportedTokens => 'Reported tokens';
+
+  @override
+  String get modelProfiles => 'Client model profiles';
+
+  @override
+  String get modelProfileName => 'Profile name';
+
+  @override
+  String get modelProfileHelp =>
+      'Choose a list for each client. The first model is the default where supported. Applying a profile updates the selected clients’ configuration files.';
+
+  @override
+  String get applyModelProfile => 'Apply profile';
+
+  @override
+  String get tokenInput => 'Input';
+
+  @override
+  String get tokenOutput => 'Output';
+
+  @override
+  String get tokenCache => 'Cache read / write';
+
+  @override
+  String get tokenRates => 'USD per million tokens';
+
+  @override
+  String get modelLimits => 'Token limits and usage';
+
+  @override
+  String get contextWindow => 'Context window';
+
+  @override
+  String get outputLimit => 'Maximum output tokens';
+
+  @override
+  String get limitHelp =>
+      'Use a token count such as 128k or 1m. Clear a field to inherit its default.';
+
+  @override
+  String get invalidLimit => 'Enter 1–4,294,967,295 tokens.';
+
+  @override
+  String get usageAlias => 'Usage alias';
+
+  @override
+  String get usageAliasHelp =>
+      'Group usage under this model ID across providers. Each request keeps its own price. Clear to remove the alias.';
+
+  @override
+  String get largestWindow => 'Largest member window';
+
+  @override
+  String get smallestWindow => 'Smallest member window';
+
+  @override
+  String get fixedWindow => 'Custom window';
+
+  @override
+  String get compactAt => 'Compact at (tokens)';
+
+  @override
+  String get longConversations => 'Long conversations';
+
+  @override
+  String get compactHelp =>
+      'Model, provider and group thresholds take priority. Grok Build uses its own default under the shared automatic policy. Reapply saved profiles to update client files.';
+
+  @override
+  String get compactPolicy => 'Compaction policy';
+
+  @override
+  String get sharedPolicy => 'Shared policy';
+
+  @override
+  String get compactPercent => 'Window used before compaction (%)';
+
+  @override
+  String get percentRange => 'Enter a whole number from 1 to 100.';
+
+  @override
+  String get defaultWindow => 'Catalog default window';
+
+  @override
+  String get fullWindow => 'Full available window';
+
+  @override
+  String get clientWindows => 'Client context windows';
+
+  @override
+  String get clientWindowsHelp =>
+      'Set the window each client sees. Clear a field to inherit its default. Reapply saved profiles to update their files.';
+
+  @override
+  String get catalogRates => 'Catalog rates';
+
+  @override
+  String get otelExport => 'OTLP export';
+
+  @override
+  String get gatewayKeys => 'Gateway keys';
+
+  @override
+  String get keyAdd => 'Add key';
+
+  @override
+  String get keyGroups => 'Account groups';
+
+  @override
+  String get keyGroupExport => 'Export encrypted backup';
+
+  @override
+  String get keyGroupImport => 'Import encrypted backup';
+
+  @override
+  String get keyGroupSync => 'Sync account groups';
+
+  @override
+  String get keyGroupLocal => 'Changes on this device';
+
+  @override
+  String get keyGroupRemote => 'Changes in remote storage';
+
+  @override
+  String get keyGroupUnchanged => 'No changes';
+
+  @override
+  String routeServedModel(String model) {
+    return 'Reported model $model';
+  }
+
+  @override
+  String get keyAddGroup => 'Add account group';
+
+  @override
+  String get keyShareQuotas => 'Allow local quota queries';
+
+  @override
+  String get keyChatOnly => 'List chat models only';
+
+  @override
+  String get shareLan => 'Share on the local network';
+
+  @override
+  String get keyAdmin => 'Gateway administration';
+
+  @override
+  String get keyAdminLocal => 'This computer only';
+
+  @override
+  String get keyAdminAny => 'This computer and shared network';
+
+  @override
+  String get keyAdminHelp =>
+      'Administrators can create keys, change budgets and edit routing and account groups.';
+
+  @override
+  String get keyReadOnly => 'Read-only access';
+
+  @override
+  String get keyReadOnlyHelp =>
+      'Allow usage, limits and permitted quota and activity queries only. Enabling this removes administrator and issuer roles.';
+
+  @override
+  String get keyFollow => 'Use gateway settings';
+
+  @override
+  String get keyConcurrency => 'Concurrent requests';
+
+  @override
+  String get keyConcurrencyHelp =>
+      'Enter 1–1,000 or leave blank for no limit. Extra requests wait in order until a response finishes.';
+
+  @override
+  String get keySessions => 'Active conversations';
+
+  @override
+  String get keySessionsHelp =>
+      'Enter 1–1,000 or leave blank for no limit. At the limit, existing conversations can continue. Inactive conversations expire after 30 minutes.';
+
+  @override
+  String get keyTemporary => 'Temporary key';
+
+  @override
+  String get keyMinutes => 'Lifetime in minutes (1–43,200)';
+
+  @override
+  String get keyExpiry => 'Expires';
+
+  @override
+  String get keyParent => 'Issuing key';
+
+  @override
+  String get keyIssuer => 'Allow issuing temporary keys';
+
+  @override
+  String get keyIssuerHelp =>
+      'Temporary keys inherit the issuing key’s permissions and share its budgets. Additional limits apply to each key separately.';
+
+  @override
+  String get shareLanHelp =>
+      'Listen on all interfaces over HTTP. Remote clients need a named gateway key.';
+
+  @override
+  String get allowedIps =>
+      'Allowed IPs or CIDR ranges, one per line (empty allows all)';
+
+  @override
+  String get keyExclude => 'Exclude the next selection';
+
+  @override
+  String get keyNoModels => 'Deny all models';
+
+  @override
+  String get keyNoMcp => 'Deny all MCP servers';
+
+  @override
+  String get mcpRouterHelp =>
+      'Authenticated clients can run library tools, including local commands. Limit access per key. Saving updates supported project files automatically. Routed projects require a fixed port.';
+
+  @override
+  String get keyLimits => 'Usage limits';
+
+  @override
+  String get keyResetLimit => 'Reset usage';
+
+  @override
+  String get keyAddLimit => 'Add a limit';
+
+  @override
+  String keyReserved(String amount) {
+    return 'Reserved $amount';
+  }
+
+  @override
+  String get keyAccountWindow => 'Account quota window';
+
+  @override
+  String get keyCustom => 'Existing client key (optional)';
+
+  @override
+  String get keyCustomHelp =>
+      'Leave blank to generate a key. Use 8–256 printable ASCII characters without spaces or the sk-forge- prefix.';
+
+  @override
+  String get keyCountCache => 'Count cache reads';
+
+  @override
+  String get keyPeriodHelp =>
+      'Choose a window or enter an interval in hours (5h) or days (10d). Set a token cap, a cost cap or both. All active limits apply.';
+
+  @override
+  String get keyRename => 'Rename';
+
+  @override
+  String get rotateKey => 'Rotate key';
+
+  @override
+  String get rotateKeyHelp =>
+      'The current credential will stop working for new requests.';
+
+  @override
+  String get keyAccounts => 'Allowed accounts';
+
+  @override
+  String get keyAll => 'Unrestricted';
+
+  @override
+  String get keyOnce => 'Copy this key now. It can only be displayed once.';
+
+  @override
+  String get keyScopeHelp =>
+      'An empty list allows all. A group grants access through that group. Account restrictions also apply to fallback requests.';
+
+  @override
+  String get otelHelp =>
+      'Send request timing, model and provider IDs, client type, status, token counts and estimated costs to a collector. Prompts, replies, session IDs and account names stay local.';
+
+  @override
+  String get otelEndpoint => 'Collector base URL';
+
+  @override
+  String get otelInvalid =>
+      'Enter an HTTP or HTTPS URL without credentials, query or fragment.';
+
+  @override
+  String get otelMetrics => 'Export latency and token histograms';
+
+  @override
+  String get otelFailures => 'Incomplete OTLP exports';
+
+  @override
+  String get cacheReadPrice => 'Cache read';
+
+  @override
+  String get cacheWritePrice => 'Cache write';
+
+  @override
+  String get cacheWriteHour => 'Cache write (1 hour)';
+
+  @override
+  String get contextRate => 'Long-context price';
+
+  @override
+  String get contextAbove => 'Input tokens above';
+
+  @override
+  String get invalidPriceThreshold =>
+      'Enter a positive whole number not used by another tier.';
+
+  @override
+  String get priceStart => 'Start';
+
+  @override
+  String get priceEnd => 'End';
+
+  @override
+  String get priceMultiplier => 'Price multiplier';
+
+  @override
+  String get priceWindow => 'Rate window (UTC)';
+
+  @override
+  String get priceWindowHelp =>
+      'The first matching window multiplies the provider rate. Leave days or models empty to include all. Overnight windows start on the selected day.';
+
+  @override
+  String get tokenReasoning => 'Reasoning';
+
+  @override
+  String get estimatedCost => 'Estimated cost';
+
+  @override
+  String get usageBreakdown => 'Usage breakdown';
+
+  @override
+  String get bySession => 'By session';
+
+  @override
+  String get byAccount => 'By provider and account';
+
+  @override
+  String get byModel => 'By model';
+
+  @override
+  String get contextUsed => 'Context used';
+
+  @override
+  String get affinityDefault => 'Use provider settings';
+
+  @override
+  String get affinityTurn => 'Keep the route for one turn';
+
+  @override
+  String get affinityStrict => 'Keep the route or return an error';
+
+  @override
+  String get usageHistory => 'Local usage history';
+
+  @override
+  String get usageHistoryHelp =>
+      'Store request metadata and token counts for 30 days. Session IDs are hashed.';
+
+  @override
+  String usageDays(int days) {
+    return 'Last $days days';
+  }
+
+  @override
+  String usageCounts(int requests, int retried, int failed, int cancelled) {
+    return '$requests requests · $retried recovered on retry · $failed failed · $cancelled cancelled';
+  }
+
+  @override
+  String get usageIncomplete => 'Missing or unreadable records';
+
+  @override
+  String get usageOther => 'Other entries';
+
+  @override
+  String routeBodyError(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'cancelled': 'Response cancelled',
+      'incomplete': 'Incomplete response',
+      'other': 'Response failed',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get byProviderKey => 'By upstream key';
+
+  @override
+  String get byDay => 'By day';
+
+  @override
+  String get restoreRedactions =>
+      'Restore masked values in replies and tool arguments';
+
+  @override
   String get memberWeight => 'Member weight';
 
   @override
@@ -1319,6 +1828,51 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get newGroup => 'New group';
+
+  @override
+  String get routingTemplates => 'Routing templates';
+
+  @override
+  String get templateHelp =>
+      'The group follows catalog changes until you edit its members, strategy, rules or classifier.';
+
+  @override
+  String get templateName => 'Group name (optional)';
+
+  @override
+  String get templateClassifier => 'Classifier';
+
+  @override
+  String get templateSmart => 'Route by task complexity';
+
+  @override
+  String get templateThrifty => 'Low cost first, upgrade for high reasoning';
+
+  @override
+  String get templateSteady => 'Fall back across providers';
+
+  @override
+  String get templatePlan => 'Use subscriptions and token plans first';
+
+  @override
+  String get templateFast => 'Try the fastest provider first';
+
+  @override
+  String get templateEven => 'Rotate providers for the same model';
+
+  @override
+  String get templateNeedsProviders =>
+      'Add chat models from at least two providers.';
+
+  @override
+  String get templateNeedsCheap => 'Add a lower-cost chat model.';
+
+  @override
+  String get templateNeedsPlan => 'Add a subscription or token plan.';
+
+  @override
+  String get templateNeedsClassifier =>
+      'Add a model that supports classification.';
 
   @override
   String get stopToEdit => 'Stop the gateway to edit its configuration.';

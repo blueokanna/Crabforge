@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -20,17 +20,42 @@ use tokio::{
 
 mod http1;
 
-pub(crate) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Unpin, app: Arc<Gateway>) {
-    let _ = timeout(Duration::from_secs(3600), http1::serve(io, &app)).await;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Connection {
+    Local,
+    Network,
+    Peer,
+    Denied,
+}
+
+fn connection(ip: IpAddr, shared: bool, allowed: &[ipnet::IpNet]) -> Connection {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        Connection::Local
+    } else if shared && (allowed.is_empty() || allowed.iter().any(|network| network.contains(&ip)))
+    {
+        Connection::Network
+    } else {
+        Connection::Denied
+    }
+}
+
+pub(crate) async fn serve_connection(
+    io: impl AsyncRead + AsyncWrite + Unpin,
+    app: Arc<Gateway>,
+    source: Connection,
+) {
+    let _ = timeout(Duration::from_secs(3600), http1::serve(io, &app, source)).await;
 }
 
 pub(crate) async fn serve_local(listener: TcpListener, app: Arc<Gateway>) -> std::io::Result<()> {
     let mut workers = JoinSet::new();
+    let (shared, allowed) = app.network_policy().map_err(std::io::Error::other)?;
     loop {
         tokio::select! {
             socket=listener.accept(), if workers.len()<64=>{
-                let (socket,_)=socket?;
-                workers.spawn(serve_connection(socket,app.clone()));
+                let (socket,addr)=socket?;
+                workers.spawn(serve_connection(socket,app.clone(),connection(addr.ip(),shared,&allowed)));
             }
             _=workers.join_next(), if !workers.is_empty()=>(),
         }
@@ -59,7 +84,17 @@ impl Service {
     ) -> Result<Self> {
         let cfg = config::load(dir)?;
         let history = History::default();
-        let addr = cfg.listen;
+        // Keep the loopback origin in client profiles even while the same
+        // port accepts requests on the system's other interfaces.
+        let mut local = cfg.listen;
+        let mut addr = local;
+        if cfg.share_lan {
+            addr.set_ip(if addr.is_ipv4() {
+                Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                Ipv6Addr::UNSPECIFIED.into()
+            });
+        }
         let peer_listen = cfg.peer_listen.clone();
         let allowed = cfg
             .allowed_peers
@@ -70,7 +105,7 @@ impl Service {
             gateway::router_with_key(cfg, config::gateway_key(dir)?, history.clone(), dir)?;
         Gateway::use_browsers(&mut app, browsers);
         let listener = TcpListener::bind(addr).await?;
-        let addr = listener.local_addr()?;
+        local.set_port(listener.local_addr()?.port());
         let peer = if peer_listen.is_empty() {
             None
         } else {
@@ -97,7 +132,7 @@ impl Service {
             );
         });
         Ok(Self {
-            addr,
+            addr: local,
             peer,
             history,
             root: dir.to_owned(),
@@ -114,6 +149,26 @@ impl Service {
 
     pub fn attempts(&self) -> (Vec<Attempt>, Vec<Attempt>) {
         self.app.attempts()
+    }
+
+    pub fn usage_failures(&self) -> u64 {
+        self.app
+            .journal
+            .as_ref()
+            .map_or(0, |writer| writer.failures())
+    }
+
+    pub fn otel_failures(&self) -> u64 {
+        self.app
+            .exporter
+            .as_ref()
+            .map_or(0, |exporter| exporter.failures())
+    }
+
+    pub async fn flush_usage(&self) {
+        if let Some(writer) = &self.app.journal {
+            writer.flush().await;
+        }
     }
 
     pub fn reload_model_catalog(&self) -> Result<()> {
@@ -147,6 +202,7 @@ impl Service {
     }
 
     pub async fn stop(mut self) {
+        self.app.stop_streams();
         self.http.abort();
         self.memory.abort();
         self.catalogs.abort();
@@ -157,16 +213,54 @@ impl Service {
         let _ = (&mut self.http).await;
         let _ = (&mut self.memory).await;
         let _ = (&mut self.catalogs).await;
+        self.app.key_queue.flush().await;
+        self.flush_usage().await;
+        if let Some(exporter) = &self.app.exporter {
+            exporter.stop().await;
+        }
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
+        self.app.stop_streams();
         self.http.abort();
         self.memory.abort();
         self.catalogs.abort();
         if let Some(p) = &self.peer {
             p.task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restrict_network_clients_by_connection_address() -> Result<()> {
+        let cfg = config::Config::parse(
+            r#"{"share_lan":true,"allowed_ips":["192.0.2.0/24","2001:db8::1"]}"#,
+        )?;
+        let allowed = cfg.networks()?;
+        for (ip, expected) in [
+            ("127.0.0.1", Connection::Local),
+            ("::1", Connection::Local),
+            ("::ffff:192.0.2.5", Connection::Network),
+            ("192.0.2.100", Connection::Network),
+            ("192.0.3.1", Connection::Denied),
+            ("2001:db8::1", Connection::Network),
+            ("2001:db8::2", Connection::Denied),
+        ] {
+            assert_eq!(connection(ip.parse()?, true, &allowed), expected);
+        }
+        assert_eq!(
+            connection("192.0.2.5".parse()?, false, &allowed),
+            Connection::Denied
+        );
+        for bad in ["example.com", "0.0.0.0/33", "127.0.0.1/8", "::/129"] {
+            assert!(config::Config::parse(&format!(r#"{{"allowed_ips":["{bad}"]}}"#)).is_err());
+        }
+        Ok(())
     }
 }

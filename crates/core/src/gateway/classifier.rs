@@ -180,13 +180,21 @@ impl Cache {
 
 pub(super) struct Classification<'a> {
     permit: &'a Arc<OwnedSemaphorePermit>,
+    access: &'a Arc<super::keys::Access>,
+    budget: Option<&'a Arc<super::keys::budget::Reservation>>,
     deadline: Option<Instant>,
 }
 
 impl<'a> Classification<'a> {
-    pub fn new(permit: &'a Arc<OwnedSemaphorePermit>) -> Self {
+    pub fn new(
+        permit: &'a Arc<OwnedSemaphorePermit>,
+        access: &'a Arc<super::keys::Access>,
+        budget: Option<&'a Arc<super::keys::budget::Reservation>>,
+    ) -> Self {
         Self {
             permit,
+            access,
+            budget,
             deadline: None,
         }
     }
@@ -341,7 +349,7 @@ impl<'a> Classification<'a> {
 
     async fn ask(&self, gateway: &Gateway, endpoint: &str, body: Value) -> Option<Value> {
         let headers = HeaderMap::new();
-        let caller = Caller::new(Some("classifier"), &headers);
+        let caller = Caller::new(Some("classifier"), &headers, self.access.clone());
         let request = Inbound {
             api: Api::Chat(endpoint),
             path_model: None,
@@ -349,6 +357,7 @@ impl<'a> Classification<'a> {
             bytes: body.to_string().into(),
             ollama: None,
             classifier: true,
+            parent_budget: self.budget.cloned(),
             web_only: false,
         };
         let response = Box::pin(forward(gateway, &caller, request, self.permit.clone())).await;

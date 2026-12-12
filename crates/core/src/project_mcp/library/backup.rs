@@ -36,10 +36,11 @@ fn transport_config(fields: BTreeMap<String, Value>) -> Result<(Config, Vec<Stri
     let mut skipped_fields = Vec::new();
     for (key, value) in fields {
         match key.as_str() {
-            "transport" | "command" | "args" | "env" | "url" | "headers" => {
+            "transport" | "command" | "args" | "env" | "url" | "headers" | "hub" | "hidden"
+            | "disabledTools" | "idleTimeout" | "keepAlive" => {
                 transport.insert(key, value);
             }
-            "note" | "hub" | "idleTimeout" | "keepAlive" => skipped_fields.push(key),
+            "note" => skipped_fields.push(key),
             _ if value.is_null()
                 || value.as_str() == Some("")
                 || value.as_bool() == Some(false)
@@ -183,11 +184,16 @@ mod tests {
         ]);
         let (_, skipped) = transport_config(fields.clone())?;
         assert_eq!(skipped, ["note"]);
+        let mut managed = fields.clone();
+        managed.insert("disabledTools".into(), json!(["write"]));
+        managed.insert("hidden".into(), json!(true));
+        managed.insert("idleTimeout".into(), json!(45));
+        let (config, _) = transport_config(managed)?;
+        assert!(config.hidden && config.disabled_tools.contains("write"));
+        assert_eq!(config.idle().unwrap().as_secs(), 45);
         for (key, value) in [
-            ("disabledTools", json!(["write"])),
             ("oauth", json!({"clientId": "example"})),
             ("account", json!("secondary")),
-            ("hidden", json!(true)),
         ] {
             let mut restricted = fields.clone();
             restricted.insert(key.into(), value);

@@ -2,13 +2,19 @@ use http::{HeaderMap, HeaderValue, header::USER_AGENT};
 use std::borrow::Cow;
 
 pub(super) struct Caller<'a> {
+    pub access: std::sync::Arc<super::keys::Access>,
+    partition: Option<String>,
     pub agent: Option<Cow<'static, str>>,
     pub session: Option<&'a str>,
     pub native_session: Option<&'a str>,
 }
 
 impl<'a> Caller<'a> {
-    pub fn new(agent: Option<&'static str>, headers: &'a HeaderMap) -> Self {
+    pub fn new(
+        agent: Option<&'static str>,
+        headers: &'a HeaderMap,
+        access: std::sync::Arc<super::keys::Access>,
+    ) -> Self {
         let id = |name: &str| {
             let value = headers.get(name)?.to_str().ok()?.trim();
             // HTTP text header values are ASCII, so the byte bound is a character boundary.
@@ -27,15 +33,25 @@ impl<'a> Caller<'a> {
         ]
         .into_iter()
         .find_map(id);
+        let session = id("x-crabforge-session")
+            .or_else(|| id("x-magpie-session"))
+            .or(native_session);
         Self {
+            partition: access
+                .named()
+                .then(|| format!("{}\0{}", access.id, session.unwrap_or_default())),
+            access,
             agent: agent
                 .map(Cow::Borrowed)
                 .or_else(|| crate::agents::client_name(headers.get(USER_AGENT)?.to_str().ok()?)),
-            session: id("x-crabforge-session")
-                .or_else(|| id(concat!("x-mag", "pie-session")))
-                .or(native_session),
+            session,
             native_session,
         }
+    }
+
+    pub fn affinity(&self) -> Option<&str> {
+        self.session
+            .map(|session| self.partition.as_deref().unwrap_or(session))
     }
 
     pub fn set_response_headers(&self, headers: &mut HeaderMap) {

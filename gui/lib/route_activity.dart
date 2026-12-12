@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show PathMetric;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -12,28 +11,265 @@ import 'workspace_motion.dart';
 
 part 'route_motion.dart';
 
+typedef RouteUsage = ({
+  int? input,
+  int? output,
+  int read,
+  int write,
+  int writeHour,
+  int reasoning,
+  double? usd,
+});
+
+RouteUsage? routeUsage(Map<String, dynamic>? data) => data == null
+    ? null
+    : (
+        input: data['input'] as int?,
+        output: data['output'] as int?,
+        read: data['cache_read'] as int? ?? 0,
+        write: data['cache_write'] as int? ?? 0,
+        writeHour: data['cache_write_1h'] as int? ?? 0,
+        reasoning: data['reasoning'] as int? ?? 0,
+        usd: (data['estimated_usd'] as num?)?.toDouble(),
+      );
+
+class RouteUsageSummary extends StatelessWidget {
+  const RouteUsageSummary({
+    super.key,
+    required this.attempts,
+    this.breakdown = true,
+    this.requireAllPrices = false,
+  });
+  final Iterable<RouteAttempt> attempts;
+  final bool breakdown;
+  final bool requireAllPrices;
+
+  @override
+  Widget build(BuildContext context) {
+    final measured = attempts
+        .where((a) => a.usage != null)
+        .toList(growable: false);
+    if (measured.isEmpty) return const SizedBox.shrink();
+    final rows = measured.map((a) => a.usage!).toList(growable: false);
+    final strings = context.strings;
+    final costs = rows
+        .map((row) => row.usd)
+        .whereType<double>()
+        .toList(growable: false);
+    String total(int? Function(RouteUsage) read) {
+      final values = rows.map(read).whereType<int>();
+      return values.isEmpty ? '—' : values.reduce((a, b) => a + b).toString();
+    }
+
+    final input = rows.fold<int>(0, (sum, r) => sum + (r.input ?? 0));
+    final cached = rows.fold<int>(
+      0,
+      (sum, r) => sum + (r.input == null ? 0 : r.read),
+    );
+    final capacity = measured.length == 1
+        ? measured.single.contextTokens
+        : null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Wrap(
+        spacing: 18,
+        runSpacing: 6,
+        children: [
+          if (breakdown)
+            TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => _UsageBreakdown(attempts: measured),
+              ),
+              child: Text('${strings.usageBreakdown} (${rows.length})'),
+            )
+          else
+            Text(
+              '${strings.reportedTokens} (${rows.length})',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          Text('${strings.tokenInput} ${total((r) => r.input)}'),
+          Text('${strings.tokenOutput} ${total((r) => r.output)}'),
+          Text(
+            '${strings.tokenCache} ${total((r) => r.read)} / ${total((r) => r.write)}${input > 0 && cached <= input ? ' (${(100 * cached / input).toStringAsFixed(1)}%)' : ''}',
+          ),
+          if (rows.any((r) => r.writeHour != 0))
+            Text('${strings.cacheWriteHour} ${total((r) => r.writeHour)}'),
+          if (capacity != null && capacity > 0 && rows.single.input != null)
+            Text(
+              '${strings.contextUsed} $input / $capacity (${(100 * input / capacity).toStringAsFixed(1)}%)',
+            ),
+          Text('${strings.tokenReasoning} ${total((r) => r.reasoning)}'),
+          if (costs.isNotEmpty &&
+              (!requireAllPrices || costs.length == rows.length))
+            Text(
+              '${strings.estimatedCost} (${costs.length}/${rows.length}) USD ${costs.reduce((a, b) => a + b).toStringAsFixed(6)}',
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _UsageDimension { session, account, model, gatewayKey }
+
+class _UsageBreakdown extends StatefulWidget {
+  const _UsageBreakdown({required this.attempts});
+  final List<RouteAttempt> attempts;
+
+  @override
+  State<_UsageBreakdown> createState() => _UsageBreakdownState();
+}
+
+class _UsageBreakdownState extends State<_UsageBreakdown> {
+  _UsageDimension dimension = _UsageDimension.session;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final groups = <(String?, String?, String?), List<RouteAttempt>>{};
+    for (final attempt in widget.attempts) {
+      final key = switch (dimension) {
+        _UsageDimension.session => (
+          attempt.agent,
+          attempt.session,
+          attempt.gatewayKeyId,
+        ),
+        _UsageDimension.account => (attempt.provider, attempt.account, null),
+        _UsageDimension.model => (
+          attempt.provider,
+          attempt.usageModel ?? attempt.upstream,
+          null,
+        ),
+        _UsageDimension.gatewayKey => (null, null, attempt.gatewayKeyId),
+      };
+      (groups[key] ??= []).add(attempt);
+    }
+    final rows = groups.entries.toList(growable: false);
+    return AlertDialog(
+      title: Text(strings.usageBreakdown),
+      content: SizedBox(
+        width: 620,
+        height: 460,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButton<_UsageDimension>(
+              value: dimension,
+              isExpanded: true,
+              items: [
+                for (final entry in {
+                  _UsageDimension.session: strings.bySession,
+                  _UsageDimension.account: strings.byAccount,
+                  _UsageDimension.model: strings.byModel,
+                  _UsageDimension.gatewayKey: strings.gatewayKeys,
+                }.entries)
+                  DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (v) => setState(() => dimension = v!),
+            ),
+            Expanded(
+              child: ListView.separated(
+                key: ValueKey(dimension),
+                itemCount: rows.length,
+                separatorBuilder: (_, _) => const Divider(height: 32),
+                itemBuilder: (context, index) {
+                  final row = rows[index];
+                  final (owner, id, keyId) = row.key;
+                  final name = row.value.last.gatewayKey;
+                  final label = switch (dimension) {
+                    _UsageDimension.session => [
+                      ?name,
+                      owner ?? strings.routeUnknownClient,
+                      strings.routeSession(id ?? '—'),
+                    ].join(' · '),
+                    _UsageDimension.account => [owner, ?id].join(' · '),
+                    _UsageDimension.model => '$owner/$id',
+                    _UsageDimension.gatewayKey => [
+                      ?name,
+                      keyId ?? 'owner',
+                    ].join(' · '),
+                  };
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SelectableText(
+                        label,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      RouteUsageSummary(
+                        attempts: row.value,
+                        breakdown: false,
+                        requireAllPrices:
+                            dimension == _UsageDimension.model &&
+                            row.value.any((a) => a.usageModel != null),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      ],
+    );
+  }
+}
+
 class RouteAttempt {
   RouteAttempt(Map<String, dynamic> data)
     : id = data['id'],
+      requestId = data['request_id'] ?? data['id'],
       agent = data['agent'],
       session = data['session'],
+      account = data['account'],
+      gatewayKey = data['gateway_key'],
+      gatewayKeyId = data['gateway_key_id'],
+      contextTokens = data['context_tokens'],
       model = data['model'],
       provider = data['provider'],
       upstream = data['upstream_model'] ?? data['model'],
+      usageModel = data['usage_model'],
+      served = data['served_model'],
+      swapped = data['swapped'] == true,
       groups = List<String>.from(data['via'] ?? const []),
       status = data['status'],
+      finished = data['finished'] ?? true,
+      firstToken = data['first_token_ms'],
+      tokensPerSecond = (data['tokens_per_second'] as num?)?.toDouble(),
+      bodyError = data['body_error'],
       reason = data['reason'] ?? '',
       elapsed = data['elapsed_ms'] ?? 0,
+      usage = routeUsage(data['tokens']),
       time = DateTime.fromMillisecondsSinceEpoch(data['at'] * 1000);
 
-  final int id, status, elapsed;
-  final String? agent, session;
+  final int id, requestId, status, elapsed;
+  final bool finished;
+  final int? firstToken;
+  final double? tokensPerSecond;
+  final RouteUsage? usage;
+  final String? agent, session, account, bodyError;
+  final String? gatewayKey, gatewayKeyId;
+  final int? contextTokens;
   final String model, provider, upstream, reason;
+  final String? served, usageModel;
+  final bool swapped;
   final List<String> groups;
   final DateTime time;
 
-  bool get pending => status == 0 && reason.isEmpty;
-  bool get cancelled => status == 0 && !pending;
+  bool get pending =>
+      (status == 0 && reason.isEmpty) ||
+      (status >= 200 && status < 300 && !finished && bodyError == null);
+  bool get cancelled => (status == 0 && !pending) || bodyError == 'cancelled';
 
   String clientId(Map<String, String> clients) =>
       clients.entries.where((entry) => entry.value == agent).firstOrNull?.key ??
@@ -48,26 +284,45 @@ class RouteAttempt {
   }
 
   Color color(ColorScheme scheme) => switch (status) {
-    0 when pending => scheme.primary,
-    0 => scheme.onSurfaceVariant,
+    _ when pending => scheme.primary,
+    _ when cancelled => scheme.onSurfaceVariant,
+    _ when bodyError != null => scheme.error,
     >= 400 => scheme.error,
     _ => scheme.tertiary,
   };
 
-  bool matches(String query) => [
-    agent,
-    session,
-    model,
-    provider,
-    upstream,
-    status.toString(),
-    reason,
-    ...groups,
-  ].whereType<String>().any((value) => value.toLowerCase().contains(query));
+  bool matches(String query) => query.startsWith('#')
+      ? query == '#$requestId'
+      : [
+          agent,
+          session,
+          account,
+          gatewayKey,
+          gatewayKeyId,
+          model,
+          provider,
+          upstream,
+          served,
+          status.toString(),
+          reason,
+          bodyError,
+          ...groups,
+        ].whereType<String>().any(
+          (value) => value.toLowerCase().contains(query),
+        );
+
+  List<String> performance(BuildContext context) => [
+    if (firstToken case final ms?)
+      '${context.strings.routeFirstToken} ${context.strings.routeElapsed(ms)}',
+    if (tokensPerSecond case final rate?) '${rate.toStringAsFixed(1)} tok/s',
+  ];
 
   String outcome(BuildContext context) => switch (status) {
     0 when pending => context.strings.routeAwaiting,
+    _ when pending => context.strings.routeReceiving,
     0 => context.strings.routeCancelled,
+    _ when bodyError != null && status >= 200 && status < 300 =>
+      '$status · ${context.strings.routeBodyError(bodyError!)}',
     _ => '$status $reason',
   };
 }
@@ -193,11 +448,21 @@ class _RouteActivityState extends State<RouteActivity> {
               for (final attempt in attempts)
                 (
                   id: attempt.id,
+                  request: attempt.requestId,
                   pending: attempt.pending,
                   color: attempt.color(colors),
                 ),
             ];
             _playback.update(lanes, widget.arrivals);
+            // Keep the animated layer within the rails plus room for the arrival rings.
+            final inset = horizontal
+                ? math.max(0.0, (size.width - hubWidth) / 2 - gap - 28)
+                : math.max(0.0, size.width - 54);
+            final nodeWidth = horizontal
+                ? (size.width - hubWidth) / 2 - gap
+                : size.width - 38;
+            final showMetrics =
+                nodeWidth >= textScaler.scale(300) && textScaler.scale(16) < 21;
             Widget node(RouteAttempt attempt, {required bool caller}) {
               final client = attempt.agent;
               return _RouteNode(
@@ -214,8 +479,16 @@ class _RouteActivityState extends State<RouteActivity> {
                           client ??
                           context.strings.routeUnknownClient
                     : attempt.provider,
-                detail: caller ? attempt.model : attempt.upstream,
+                detail: caller
+                    ? attempt.model
+                    : [attempt.upstream, ?attempt.account].join(' · '),
                 indicator: caller ? null : attempt.outcome(context),
+                metrics: caller || attempt.pending || !showMetrics
+                    ? const []
+                    : [
+                        context.strings.routeElapsed(attempt.elapsed),
+                        ...attempt.performance(context),
+                      ],
                 pending: attempt.pending,
                 trackSpace: horizontal || caller
                     ? EdgeInsets.zero
@@ -296,21 +569,27 @@ class _RouteActivityState extends State<RouteActivity> {
                       ],
                     ),
                   IgnorePointer(
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        painter: _RouteRail(geometry, lanes, colors),
-                      ),
+                    child: CustomPaint(
+                      painter: _RouteRail(geometry, lanes, colors),
                     ),
                   ),
                   if (_playback.enabled)
-                    IgnorePointer(
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          painter: _RouteCrabs(
-                            geometry,
-                            lanes,
-                            colors,
-                            _playback,
+                    Positioned(
+                      left: inset,
+                      right: horizontal ? inset : 0,
+                      top: 0,
+                      bottom: 0,
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            willChange: true,
+                            painter: _RouteCrabs(
+                              geometry,
+                              lanes,
+                              colors,
+                              _playback,
+                              inset,
+                            ),
                           ),
                         ),
                       ),
@@ -333,6 +612,7 @@ class _RouteNode extends StatelessWidget {
     required this.title,
     required this.detail,
     this.indicator,
+    this.metrics = const [],
     this.selected = false,
     this.pending = false,
     this.hub = false,
@@ -344,6 +624,7 @@ class _RouteNode extends StatelessWidget {
   final Widget icon;
   final String title, detail;
   final String? indicator;
+  final List<String> metrics;
   final bool selected, pending, hub;
   final EdgeInsets trackSpace;
   final VoidCallback? onTap;
@@ -374,9 +655,9 @@ class _RouteNode extends StatelessWidget {
             color: selected || pending ? color : colors.outlineVariant,
           ),
         ),
-        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          borderRadius: radius,
           child: Padding(
             padding:
                 const EdgeInsets.symmetric(horizontal: 11, vertical: 8) +
@@ -384,9 +665,15 @@ class _RouteNode extends StatelessWidget {
             child: Row(
               children: [
                 if (hub)
-                  IconTheme.merge(
-                    data: IconThemeData(color: colors.onPrimaryContainer),
-                    child: icon,
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.onPrimaryContainer,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: icon,
+                    ),
                   )
                 else
                   DecoratedBox(
@@ -424,17 +711,56 @@ class _RouteNode extends StatelessWidget {
                         ),
                       ),
                       if (indicator case final value?)
-                        Text(
-                          value,
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: color,
-                          ),
+                        Row(
+                          children: [
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: color,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const SizedBox.square(dimension: 6),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                value,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: color,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                     ],
                   ),
                 ),
+                if (metrics.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 150),
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          for (final line in metrics)
+                            Text(
+                              line,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

@@ -17,6 +17,7 @@ pub(crate) struct Parser {
     name: String,
     data: String,
     after_cr: bool,
+    started: bool,
 }
 
 impl Parser {
@@ -34,21 +35,27 @@ impl Parser {
             self.line.push(byte);
             return Ok(None);
         }
-        if self.line.is_empty() {
+        let mut line = self.line.as_slice();
+        if !self.started {
+            self.started = true;
+            line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+        }
+        if line.is_empty() {
+            self.line.clear();
             let name = std::mem::take(&mut self.name);
             return Ok(self
                 .data
                 .pop()
                 .map(|_| (name, std::mem::take(&mut self.data))));
         }
-        if self.line == b"data" {
+        if line == b"data" {
             self.data.push('\n');
-        } else if let Some(value) = self.line.strip_prefix(b"data:") {
+        } else if let Some(value) = line.strip_prefix(b"data:") {
             self.data.push_str(std::str::from_utf8(
                 value.strip_prefix(b" ").unwrap_or(value),
             )?);
             self.data.push('\n');
-        } else if let Some(value) = self.line.strip_prefix(b"event:") {
+        } else if let Some(value) = line.strip_prefix(b"event:") {
             self.name =
                 String::from_utf8_lossy(value.strip_prefix(b" ").unwrap_or(value)).into_owned();
         }

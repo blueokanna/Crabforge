@@ -208,6 +208,10 @@ impl Rule {
         })
     }
 
+    pub fn has_intent(&self) -> bool {
+        !self.intent.is_empty()
+    }
+
     pub fn matches(&self, facts: &Facts) -> bool {
         let under = |root: &String| {
             facts.folder.as_ref().is_some_and(|folder| {
@@ -236,7 +240,7 @@ impl Rule {
 
 pub(super) struct Facts {
     at: jiff::Timestamp,
-    tokens: usize,
+    pub(super) tokens: usize,
     images: bool,
     reasoning: bool,
     effort: Option<usize>,
@@ -315,7 +319,7 @@ impl Facts {
             Format::Responses => "input",
             Format::Gemini => "contents",
         };
-        let mut turn_hash = caller.session.map(|session| {
+        let mut turn_hash = caller.affinity().map(|session| {
             let mut hash = Sha256::new();
             hash_text(&mut hash, session);
             hash_text(&mut hash, &facts.agent);

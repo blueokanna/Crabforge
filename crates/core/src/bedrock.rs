@@ -1,19 +1,11 @@
+use crate::aws::{Credentials, ENCODE};
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Request, header::AUTHORIZATION};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use ring::hmac;
+use http::{HeaderMap, Request};
+use percent_encoding::utf8_percent_encode;
 use sha2::{Digest, Sha256};
 use std::{env, time::SystemTime};
-use time::{OffsetDateTime, macros::format_description};
 use url::Url;
-use zeroize::Zeroizing;
-
-struct Credentials {
-    access: String,
-    secret: Zeroizing<String>,
-    token: Option<Zeroizing<String>>,
-}
 
 pub(crate) fn scope(url: &Url) -> Option<(&str, &'static str)> {
     let (prefix, rest) = url.host_str()?.split_once('.')?;
@@ -91,11 +83,6 @@ pub(crate) fn catalog_headers(url: &Url) -> Result<HeaderMap> {
 // AWS SigV4 signs the normalized, double-encoded path and sorts query pairs
 // after encoding. Url already removed dot segments when it parsed the request.
 fn canonical_target(url: &Url) -> (String, String) {
-    const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
-        .remove(b'-')
-        .remove(b'.')
-        .remove(b'_')
-        .remove(b'~');
     let mut path = String::from("/");
     let segments = url.path().split('/').filter(|s| !s.is_empty());
     for segment in segments {
@@ -132,46 +119,9 @@ fn signature(
     credentials: Credentials,
     now: SystemTime,
 ) -> Result<HeaderMap> {
-    let (region, service) = scope(url).context("invalid Bedrock signing host")?;
-    let timestamp = OffsetDateTime::from(now).format(format_description!(
-        "[year][month][day]T[hour][minute][second]Z"
-    ))?;
-    let date = &timestamp[..8];
-    let scope = format!("{date}/{region}/{service}/aws4_request");
-    let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
-    let mut fields = format!("host:{host}\nx-amz-date:{timestamp}\n");
-    let mut names = String::from("host;x-amz-date");
-    let mut headers = HeaderMap::new();
-    headers.insert("x-amz-date", HeaderValue::from_str(&timestamp)?);
-    if let Some(token) = credentials.token {
-        let mut value = HeaderValue::from_str(&token)?;
-        value.set_sensitive(true);
-        headers.insert("x-amz-security-token", value);
-        fields.push_str("x-amz-security-token:");
-        fields.push_str(&token.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
-        fields.push('\n');
-        names.push_str(";x-amz-security-token");
-    }
+    let scope = scope(url).context("invalid Bedrock signing host")?;
     let (path, query) = canonical_target(url);
-    let canonical = format!("{method}\n{path}\n{query}\n{fields}\n{names}\n{payload_hash}");
-    let hash = hex::encode(Sha256::digest(canonical.as_bytes()));
-    let to_sign = format!("AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{hash}");
-    let secret = Zeroizing::new(format!("AWS4{}", credentials.secret.as_str()));
-    let mut key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    for component in [date, region, service, "aws4_request"] {
-        key = hmac::Key::new(
-            hmac::HMAC_SHA256,
-            hmac::sign(&key, component.as_bytes()).as_ref(),
-        );
-    }
-    let mac = hex::encode(hmac::sign(&key, to_sign.as_bytes()).as_ref());
-    let mut auth = HeaderValue::from_str(&format!(
-        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={mac}",
-        credentials.access
-    ))?;
-    auth.set_sensitive(true);
-    headers.insert(AUTHORIZATION, auth);
-    Ok(headers)
+    credentials.sign(scope, method, url, (&path, &query), payload_hash, now)
 }
 
 #[cfg(test)]

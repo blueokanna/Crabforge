@@ -10,14 +10,22 @@ use std::{
 
 #[path = "src/model_name.rs"]
 mod model_name;
+#[path = "build/prices.rs"]
+mod prices;
 use model_name::same_model;
 
 #[derive(NsonDeserialize)]
 struct Catalog {
+    api: Option<String>,
     models: BTreeMap<String, Model>,
 }
 #[derive(NsonDeserialize)]
 struct Model {
+    cost: Option<nextjson::Value>,
+    limit: Option<nextjson::Value>,
+    release_date: Option<String>,
+    reasoning: Option<bool>,
+    modalities: Option<nextjson::Value>,
     canonical_model_id: Option<String>,
     provider: Option<ModelProvider>,
 }
@@ -35,10 +43,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     const SOURCE: &str = "data/models.dev.json.gz";
     println!("cargo:rerun-if-changed={SOURCE}");
     println!("cargo:rerun-if-changed=src/model_name.rs");
+    println!("cargo:rerun-if-changed=build/prices.rs");
     let mut bytes = Vec::new();
     GzDecoder::new(File::open(SOURCE)?).read_to_end(&mut bytes)?;
     let catalogs: BTreeMap<String, Catalog> =
         nextjson::from_slice(&bytes).map_err(|e| format!("{SOURCE}: {e}"))?;
+    prices::generate(&catalogs)?;
     let mut votes = BTreeMap::new();
     let mut canonical = BTreeMap::new();
     for catalog in catalogs.values() {

@@ -495,9 +495,24 @@ pub enum Connection {
 pub struct Login {
     server: Server,
     id: String,
+    _guard: std::fs::File,
+}
+
+fn authorization_lock(root: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(root)?;
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join("codex-authorization.lock"))?;
+    file.try_lock()
+        .context("a Codex authorization change is already in progress")?;
+    Ok(file)
 }
 
 pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
+    let guard = authorization_lock(root)?;
     let mut server = Server::start(root).await?;
     if server.signed_in().await? {
         return server.models().await.map(Connection::Ready);
@@ -564,6 +579,7 @@ pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
         Box::new(Login {
             server,
             id: field("loginId")?.to_owned(),
+            _guard: guard,
         }),
     ))
 }
@@ -603,6 +619,11 @@ impl Login {
 }
 
 pub async fn logout(root: &Path) -> Result<()> {
+    let _guard = authorization_lock(root)?;
+    logout_new_server(root).await
+}
+
+async fn logout_new_server(root: &Path) -> Result<()> {
     Server::start(root)
         .await?
         .call("account/logout", json!({}), None)
@@ -686,6 +707,7 @@ impl LiveReply<'_> {
 impl Threads {
     pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
         let mut state = self.0.lock().await;
+        let _guard = authorization_lock(root)?;
         if let Some(mut runtime) = state.take()
             && runtime
                 .server
@@ -695,7 +717,7 @@ impl Threads {
         {
             return Ok(());
         }
-        logout(root).await
+        logout_new_server(root).await
     }
 
     pub(crate) async fn answer(

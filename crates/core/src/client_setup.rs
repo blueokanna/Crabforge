@@ -1,4 +1,9 @@
-use crate::{config, gateway::native_protocols, native_settings, project_mcp::jsonc};
+use crate::{
+    config,
+    gateway::{NativeProtocols, native_protocols},
+    native_settings,
+    project_mcp::jsonc,
+};
 use anyhow::{Context, Result, bail, ensure};
 use nextjson::{
     Map, Value,
@@ -6,6 +11,7 @@ use nextjson::{
     json,
 };
 use std::{
+    collections::BTreeMap,
     env,
     io::ErrorKind,
     net::SocketAddr,
@@ -14,6 +20,11 @@ use std::{
 use toml_edit::{DocumentMut, value};
 
 mod dsh;
+mod grok;
+mod limits;
+mod qwen;
+use limits::ManagedLimits;
+pub mod profiles;
 
 pub const GATEWAY_KEY_ENV: &str = "CRABFORGE_GATEWAY_KEY";
 const OPENCODE_PACKAGE: &str = "@opencode/ai/providers/openai-compatible";
@@ -25,6 +36,8 @@ pub enum Client {
     Codex,
     Claude,
     Dsh,
+    Grok,
+    Qwen,
 }
 
 impl Client {
@@ -34,6 +47,8 @@ impl Client {
             "codex" => Self::Codex,
             "claude" => Self::Claude,
             "dsh" => Self::Dsh,
+            "grok" => Self::Grok,
+            "qwen" => Self::Qwen,
             _ => bail!("unsupported client configuration target"),
         })
     }
@@ -44,6 +59,8 @@ impl Client {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Dsh => "dsh",
+            Self::Grok => "grok",
+            Self::Qwen => "qwen",
         }
     }
 
@@ -74,6 +91,12 @@ impl Client {
                 }
             }
             Self::Codex => codex_home()?.join("crabforge.config.toml"),
+            Self::Grok => env_path("GROK_HOME")
+                .map_or_else(|| home().map(|p| p.join(".grok")), Ok)?
+                .join("config.toml"),
+            Self::Qwen => env_path("QWEN_HOME")
+                .map_or_else(|| home().map(|p| p.join(".qwen")), Ok)?
+                .join("settings.json"),
             Self::Claude => env_path("CLAUDE_CONFIG_DIR")
                 .map_or_else(|| home().map(|p| p.join(".claude")), Ok)?
                 .join("crabforge.settings.json"),
@@ -111,19 +134,75 @@ fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-pub fn gateway_root(mut address: SocketAddr, client: &str) -> String {
+pub(crate) fn local_address(mut address: SocketAddr) -> SocketAddr {
     address.set_ip(match address.ip() {
         std::net::IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
         std::net::IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
         ip => ip,
     });
-    format!("http://{address}/agent/{client}")
+    address
+}
+
+pub fn gateway_root(address: SocketAddr, client: &str) -> String {
+    format!("http://{}/agent/{client}", local_address(address))
 }
 
 pub fn opencode_provider(root: &str, models: &[String]) -> Value {
+    opencode_catalog(root, models, &BTreeMap::new())
+}
+
+type Catalog = BTreeMap<String, NativeProtocols>;
+
+struct ModelList<'a> {
+    config: &'a config::Config,
+    catalog: &'a Catalog,
+    models: &'a [String],
+    selected: Option<&'a str>,
+    url: String,
+}
+
+impl ModelList<'_> {
+    fn provider_model<'a>(&self, id: &'a str) -> Option<(&config::Provider, &'a str)> {
+        let (provider, model) = id.split_once('/')?;
+        let p = self.config.providers.iter().find(|p| p.id == provider)?;
+        Some((p, model))
+    }
+
+    fn efforts(&self, id: &str) -> impl Iterator<Item = u8> {
+        self.provider_model(id)
+            .into_iter()
+            .flat_map(|(p, m)| self.config.model_levels(p, m))
+            .filter_map(|level| config::effort::rank(level))
+    }
+}
+
+fn gateway_url(url: &str, suffix: &str) -> bool {
+    url.strip_prefix("http://")
+        .and_then(|s| s.strip_suffix(suffix))
+        .is_some_and(|address| address.parse::<SocketAddr>().is_ok())
+}
+
+pub fn opencode_catalog(root: &str, models: &[String], catalog: &Catalog) -> Value {
     let models: Map = models
         .iter()
-        .map(|id| (id.clone(), json!({"name":id})))
+        .map(|id| {
+            let mut row = json!({"name":id});
+            if let Some(info) = catalog.get(id) {
+                let mut limit = Map::new();
+                if let Some(n) = info.context_window() {
+                    limit.insert("context".into(), n.into());
+                }
+                if let Some(n) = info.max_output_tokens() {
+                    limit.insert("output".into(), n.into());
+                }
+                if !limit.is_empty() {
+                    row.as_object_mut()
+                        .unwrap()
+                        .insert("limit".into(), limit.into());
+                }
+            }
+            (id.clone(), row)
+        })
         .collect();
     json!({
         "name":"Crabforge", "env":[GATEWAY_KEY_ENV], "package":OPENCODE_PACKAGE,
@@ -140,7 +219,16 @@ pub fn claude_picker(models: &[String]) -> Value {
 }
 
 pub fn codex_model(model: &str, priority: usize) -> Value {
-    json!({
+    codex_entry(model, priority, None, None)
+}
+
+pub fn codex_entry(
+    model: &str,
+    priority: usize,
+    window: Option<u32>,
+    compact: Option<u32>,
+) -> Value {
+    let mut entry = json!({
         "slug":model, "display_name":model, "supported_reasoning_levels":[],
         "shell_type":"unified_exec", "visibility":"list", "supported_in_api":true,
         "priority":priority,
@@ -148,7 +236,20 @@ pub fn codex_model(model: &str, priority: usize) -> Value {
         "default_reasoning_summary":"none", "support_verbosity":false,
         "truncation_policy":{"mode":"bytes","limit":10000},
         "experimental_supported_tools":[], "use_responses_lite":false,
-    })
+    });
+    if let Some(n) = window {
+        entry
+            .as_object_mut()
+            .unwrap()
+            .insert("context_window".into(), n.into());
+    }
+    if let Some(n) = compact {
+        entry
+            .as_object_mut()
+            .unwrap()
+            .insert("auto_compact_token_limit".into(), n.into());
+    }
+    entry
 }
 
 pub fn install(
@@ -158,24 +259,109 @@ pub fn install(
     file: Option<&Path>,
 ) -> Result<PathBuf> {
     let config = config::load(data)?;
+    let models = listed_models(&config)?;
+    let _lock = native_settings::lock(data)?;
+    let catalog = native_protocols(&config, &config.resolved_groups())?;
+    let (path, edits) = prepare(data, &config, &catalog, client, model, file, &models)?;
+    profiles::commit(&edits)?;
+    Ok(path)
+}
+
+/// Build a launcher-owned home without touching the user's native profile.
+pub fn launch_profile(
+    data: &Path,
+    config: &config::Config,
+    client: Client,
+    models: &[String],
+    model: &str,
+) -> Result<(PathBuf, String)> {
+    let name = match client {
+        Client::Grok => "config.toml",
+        Client::Qwen => "settings.json",
+        _ => bail!("unsupported launcher profile"),
+    };
+    let home = std::path::absolute(data.join("agents").join(client.id()))?;
+    let file = home.join(name);
+    let catalog = native_protocols(config, &config.resolved_groups())?;
+    let _lock = native_settings::lock(data)?;
+    let (target, edits) = prepare(
+        data,
+        config,
+        &catalog,
+        client,
+        Some(model),
+        Some(&file),
+        models,
+    )?;
+    let selected = if client == Client::Qwen {
+        let profile = edits
+            .iter()
+            .find(|edit| native_settings::conventional_path(&edit.file) == target)
+            .context("missing Qwen settings")?;
+        json_object(&profile.updated)?
+            .pointer("/model/name")
+            .and_then(Value::as_str)
+            .context("missing Qwen model")?
+            .to_owned()
+    } else {
+        format!("crabforge/{model}")
+    };
+    profiles::commit(&edits)?;
+    Ok((home, selected))
+}
+
+fn listed_models(config: &config::Config) -> Result<Vec<String>> {
     ensure!(
         config.listen.port() != 0,
         "save a fixed gateway port before configuring a client"
     );
     let groups = config.resolved_groups();
     let hidden = config.unlisted_model_ids(&groups);
-    let mut models = groups.listed_refs(&config);
-    models.extend(config.providers.iter().flat_map(|provider| {
-        provider
-            .models
+    let mut models = groups.listed_refs(config);
+    models.extend(
+        config
+            .providers
             .iter()
-            .filter(|name| !provider.delisted(name))
-            .map(|name| format!("{}/{name}", provider.id))
-    }));
+            .filter(|p| !config.disabled_providers.contains(&p.id))
+            .flat_map(|provider| {
+                provider
+                    .models
+                    .iter()
+                    .filter(|name| !provider.delisted(name))
+                    .map(|name| format!("{}/{name}", provider.id))
+            }),
+    );
     models.retain(|id| !hidden.contains(id));
     let mut seen = std::collections::HashSet::new();
     models.retain(|id| seen.insert(id.clone()));
     ensure!(!models.is_empty(), "the gateway has no listed models");
+    Ok(models)
+}
+
+struct Edit {
+    file: PathBuf,
+    before: Option<String>,
+    updated: String,
+}
+
+impl Edit {
+    fn commit(&self) -> Result<()> {
+        if self.before.as_deref() != Some(&self.updated) {
+            native_settings::write(&self.file, self.before.as_deref(), Some(&self.updated))?;
+        }
+        Ok(())
+    }
+}
+
+fn prepare(
+    data: &Path,
+    config: &config::Config,
+    base: &Catalog,
+    client: Client,
+    model: Option<&str>,
+    file: Option<&Path>,
+    models: &[String],
+) -> Result<(PathBuf, Vec<Edit>)> {
     if let Some(model) = model {
         ensure!(
             models.iter().any(|id| id == model),
@@ -187,42 +373,130 @@ pub fn install(
         None => client.default_path()?,
     };
     let file = native_settings::path(&file)?;
-    let _lock = native_settings::lock(data)?;
     let before = native_settings::read(&file)?;
     let root = gateway_root(config.listen, client.id());
+    let catalog = &models
+        .iter()
+        .filter_map(|id| {
+            base.get(id)
+                .map(|info| (id.clone(), info.for_agent(config, client.id(), id)))
+        })
+        .collect::<Catalog>();
+    use sha2::{Digest, Sha256};
+    let id = hex::encode(Sha256::digest(file.as_os_str().as_encoded_bytes()));
+    let mut limits = ManagedLimits::default();
+    let mut receipt = None;
+    let mut edits = Vec::new();
+    if matches!(
+        client,
+        Client::Claude | Client::Dsh | Client::Grok | Client::Qwen
+    ) {
+        let path = native_settings::path(&data.join(format!("{}-limits-{id}.json", client.id())))?;
+        let previous = native_settings::read(&path)?;
+        if let Some(text) = &previous {
+            limits.saved = nextjson::from_str(text).map_err(anyhow::Error::msg)?;
+        }
+        receipt = Some(Edit {
+            file: path,
+            before: previous,
+            updated: String::new(),
+        });
+    }
     let updated = match client {
+        Client::Grok | Client::Qwen => {
+            let list = ModelList {
+                config,
+                catalog,
+                models,
+                selected: model,
+                url: format!("{root}/v1"),
+            };
+            if client == Client::Grok {
+                grok::edit(before.as_deref().unwrap_or_default(), &list, &mut limits)?
+            } else {
+                qwen::edit(
+                    before.as_deref().unwrap_or("{}\n"),
+                    &list,
+                    &mut limits,
+                    qwen::installed_major(),
+                )?
+            }
+        }
         Client::Opencode => {
-            edit_opencode(before.as_deref().unwrap_or("{}\n"), &root, &models, model)?
+            // A manually entered limit can look exactly like a generated one.
+            // Track only a digest of the last managed provider, never its key.
+            let path = native_settings::path(&data.join(format!("opencode-catalog-{id}.sha256")))?;
+            let previous = native_settings::read(&path)?;
+            let provider = opencode_catalog(&root, models, catalog);
+            let (text, managed) = edit_opencode(
+                before.as_deref().unwrap_or("{}\n"),
+                &provider,
+                model,
+                previous.as_deref(),
+            )?;
+            if managed {
+                receipt = Some(Edit {
+                    file: path,
+                    before: previous,
+                    updated: catalog_digest(&provider),
+                });
+            }
+            text
         }
         Client::Claude => {
-            let protocols = native_protocols(&config, &groups)?;
             let translated = models.iter().any(|id| {
-                !protocols
+                !catalog
                     .get(id)
                     .is_some_and(|protocol| protocol.messages_natively())
             });
-            edit_claude(
+            let text = edit_claude(
                 before.as_deref().unwrap_or("{}\n"),
                 &root,
-                &models,
+                models,
                 model,
                 translated,
+            )?;
+            limits.claude(
+                text,
+                models,
+                catalog,
+                config.agent_compact_pct.get("claude").copied(),
             )?
         }
-        Client::Codex => edit_codex(&file, before.as_deref(), &root, &models, model)?,
+        Client::Codex => {
+            let (profile, catalog) =
+                edit_codex(&file, before.as_deref(), &root, models, model, catalog)?;
+            edits.push(catalog);
+            profile
+        }
         Client::Dsh => dsh::edit(
             &file,
             before
                 .as_deref()
                 .context("select an existing DeepSeek Harness configuration file")?,
             &root,
-            &models,
+            models,
+            catalog,
+            &mut limits,
         )?,
     };
-    if before.as_deref() != Some(&updated) {
-        native_settings::write(&file, before.as_deref(), Some(&updated))?;
+    if let Some(edit) = &mut receipt
+        && edit.updated.is_empty()
+    {
+        if limits.next.is_empty() && edit.before.is_none() {
+            receipt = None;
+        } else {
+            edit.updated = nextjson::to_string(&limits.next).map_err(anyhow::Error::msg)?;
+        }
     }
-    Ok(native_settings::conventional_path(&file))
+    let path = native_settings::conventional_path(&file);
+    edits.push(Edit {
+        file,
+        before,
+        updated,
+    });
+    edits.extend(receipt);
+    Ok((path, edits))
 }
 
 fn json_object(source: &str) -> Result<Value> {
@@ -232,26 +506,58 @@ fn json_object(source: &str) -> Result<Value> {
         .map_err(anyhow::Error::msg)
 }
 
+fn catalog_digest(provider: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    // An editor may reformat the provider or reorder object keys. The order
+    // of arrays is significant, the order of object keys is not.
+    fn hash(value: &Value, digest: &mut Sha256) {
+        if let Some(map) = value.as_object() {
+            let mut entries = map.iter().collect::<Vec<_>>();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            digest.update(b"{");
+            for (key, child) in entries {
+                digest.update((key.len() as u64).to_le_bytes());
+                digest.update(key.as_bytes());
+                hash(child, digest);
+            }
+            digest.update(b"}");
+        } else if let Some(items) = value.as_array() {
+            digest.update(b"[");
+            for child in items {
+                hash(child, digest);
+            }
+            digest.update(b"]");
+        } else {
+            digest.update(value.to_string());
+            digest.update(b",");
+        }
+    }
+    let mut digest = Sha256::new();
+    hash(provider, &mut digest);
+    hex::encode(digest.finalize())
+}
+
 fn edit_opencode(
     source: &str,
-    root: &str,
-    models: &[String],
+    provider: &Value,
     model: Option<&str>,
-) -> Result<String> {
+    previous: Option<&str>,
+) -> Result<(String, bool)> {
     let value = json_object(source)?;
     ensure!(
         value.pointer("/provider/crabforge").is_none(),
         "this file already defines a legacy Crabforge provider"
     );
-    let provider = opencode_provider(root, models);
     let mut text = source.to_owned();
     if value.get("$schema").is_none() {
         text = jsonc::set(&text, &[], "$schema", json!(OPENCODE_SCHEMA))?;
     }
+    let managed;
     if let Some(old) = value.pointer("/providers/crabforge") {
-        text = merge_opencode_provider(text, old, &provider)?;
+        (text, managed) = merge_opencode_provider(text, old, provider, previous)?;
     } else {
-        text = jsonc::set(&text, &["providers"], "crabforge", provider)?;
+        text = jsonc::set(&text, &["providers"], "crabforge", provider.clone())?;
+        managed = true;
     }
     if let Some(model) = model {
         let selected = json!(format!("crabforge/{model}"));
@@ -259,10 +565,15 @@ fn edit_opencode(
             text = jsonc::set(&text, &[], "model", selected)?;
         }
     }
-    Ok(text)
+    Ok((text, managed))
 }
 
-fn merge_opencode_provider(mut text: String, old: &Value, provider: &Value) -> Result<String> {
+fn merge_opencode_provider(
+    mut text: String,
+    old: &Value,
+    provider: &Value,
+    previous: Option<&str>,
+) -> Result<(String, bool)> {
     const PROVIDER: &[&str] = &["providers", "crabforge"];
     const SETTINGS: &[&str] = &["providers", "crabforge", "settings"];
     const MODELS: &[&str] = &["providers", "crabforge", "models"];
@@ -296,7 +607,10 @@ fn merge_opencode_provider(mut text: String, old: &Value, provider: &Value) -> R
         .flat_map(|models| models.keys().map(str::to_owned))
         .collect();
     // Only a previously generated catalog can be replaced as a snapshot.
-    let generated = old == &opencode_provider(old_root, &old_ids);
+    let generated = previous.map_or_else(
+        || old == &opencode_provider(old_root, &old_ids),
+        |hash| catalog_digest(old) == hash,
+    );
 
     let new_url = &provider["settings"]["baseURL"];
     if Some(old_url) != new_url.as_str() {
@@ -307,26 +621,35 @@ fn merge_opencode_provider(mut text: String, old: &Value, provider: &Value) -> R
     }
     let new_models = &provider["models"];
     if existing_models.is_none() {
-        return jsonc::set(&text, PROVIDER, "models", new_models.clone());
-    }
-    if generated {
-        for id in old_ids.iter().filter(|id| new_models.get(id).is_none()) {
-            text = jsonc::parse(&text, MODELS)?
-                .context("missing OpenCode model catalog")?
-                .edit(&text, id, None)?;
-        }
+        return Ok((
+            jsonc::set(&text, PROVIDER, "models", new_models.clone())?,
+            generated,
+        ));
     }
     let old_models = &old["models"];
+    if generated {
+        if old_models != new_models {
+            text = jsonc::sync_object(&text, MODELS, old_models, new_models)?;
+        }
+        return Ok((text, true));
+    }
+    let mut merged = None;
     for (id, model) in new_models
         .as_object()
         .expect("generated model catalog")
         .iter()
     {
         if old_models.get(id).is_none() {
-            text = jsonc::set(&text, MODELS, id, model.clone())?;
+            let all = merged.get_or_insert_with(|| old_models.clone());
+            all.as_object_mut()
+                .expect("validated OpenCode models")
+                .insert(id.to_owned(), model.clone());
         }
     }
-    Ok(text)
+    if let Some(all) = merged {
+        text = jsonc::sync_object(&text, MODELS, old_models, &all)?;
+    }
+    Ok((text, false))
 }
 
 fn edit_claude(
@@ -415,7 +738,8 @@ fn edit_codex(
     root: &str,
     models: &[String],
     model: Option<&str>,
-) -> Result<String> {
+    metadata: &Catalog,
+) -> Result<(String, Edit)> {
     const MANAGED: &str = "# Crabforge gateway profile\n";
     ensure!(
         file.file_name()
@@ -485,7 +809,10 @@ fn edit_codex(
     let catalog: Vec<_> = models
         .iter()
         .enumerate()
-        .map(|(index, model)| codex_model(model, index + 1))
+        .map(|(index, model)| {
+            let info = metadata.get(model).copied().unwrap_or_default();
+            codex_entry(model, index + 1, info.context_window(), info.compact_at())
+        })
         .collect();
     let catalog =
         nextjson::to_string_pretty(&json!({"models":catalog})).map_err(anyhow::Error::msg)?;
@@ -496,20 +823,29 @@ fn edit_codex(
         "crabforge-models-{}.json",
         hex::encode(Sha256::digest(catalog.as_bytes()))
     )))?;
-    match native_settings::read(&catalog_path)? {
-        Some(old) => ensure!(old == catalog, "the Codex catalog file was modified"),
-        None => native_settings::write(&catalog_path, None, Some(&catalog))?,
-    }
+    let existing = native_settings::read(&catalog_path)?;
+    ensure!(
+        existing.as_ref().is_none_or(|old| *old == catalog),
+        "the Codex catalog file was modified"
+    );
     doc["model_catalog_json"] = value(
         native_settings::conventional_path(&catalog_path)
             .to_str()
             .context("Codex catalog path must be UTF-8")?,
     );
-    if before.is_some() {
-        Ok(doc.to_string())
+    let profile = if before.is_some() {
+        doc.to_string()
     } else {
-        Ok(format!("{MANAGED}{doc}"))
-    }
+        format!("{MANAGED}{doc}")
+    };
+    Ok((
+        profile,
+        Edit {
+            file: catalog_path,
+            before: existing,
+            updated: catalog,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -570,11 +906,354 @@ mod tests {
     }
 
     #[test]
+    fn grok_profiles_preserve_session_and_per_model_choices() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let file = root.join("config.toml");
+        std::fs::write(&file, "# profile\n[model.personal]\nmodel = 'private'\n")?;
+        let save = |policy: Value, pct: Value| {
+            config::save(root,&config::snapshot(root)?,&json!({
+            "providers":[{"id":"p","models":["big","small"],"endpoints":{"responses":"http://localhost:9999/v1"},
+                "catalog_specs":{"big":{"context_window":1000000},"small":{"context_window":160000}}}],
+            "model_efforts":{"p/big":["high","low"]},"agent_compact":policy,"agent_compact_pct":pct
+        }).to_string())
+        };
+        let refresh = || -> Result<DocumentMut> {
+            install(root, Client::Grok, Some("p/big"), Some(&file))?;
+            Ok(std::fs::read_to_string(&file)?.parse()?)
+        };
+        let big = "crabforge/p/big";
+        let small = "crabforge/p/small";
+        let key = "auto_compact_threshold_percent";
+        save(json!({}), json!({}))?;
+        let first = refresh()?;
+        assert_eq!(first["models"]["default"].as_str(), Some(big));
+        let row = &first["model"][big];
+        assert_eq!(row["env_key"].as_str(), Some(GATEWAY_KEY_ENV));
+        assert!(row.get("api_key").is_none());
+        assert_eq!(row["api_backend"].as_str(), Some("responses"));
+        assert_eq!(row["reasoning_efforts"][0].as_str(), Some("low"));
+        assert!(row.get(key).is_none());
+        save(json!({"grok":"on"}), json!({}))?;
+        assert_eq!(refresh()?["model"][big][key].as_integer(), Some(27));
+        save(json!({"grok":300000}), json!({"grok":65}))?;
+        let second = refresh()?;
+        assert_eq!(second["model"][big][key].as_integer(), Some(19));
+        assert_eq!(second["model"][small][key].as_integer(), Some(65));
+        let custom = second
+            .to_string()
+            .replace("= 19\n", "= 51 # custom\n")
+            .replace("= 1000000\n", "= 800000\n");
+        std::fs::write(&file, format!("{custom}\n[session]\n{key} = 72\n"))?;
+        save(json!({}), json!({"grok":75}))?;
+        let third = refresh()?;
+        assert_eq!(third["model"][big][key].as_integer(), Some(51));
+        assert_eq!(
+            third["model"][big]["context_window"].as_integer(),
+            Some(800000)
+        );
+        assert!(third["model"][small].get(key).is_none());
+        assert_eq!(
+            third["model"]["personal"]["model"].as_str(),
+            Some("private")
+        );
+        assert!(third.to_string().contains("# custom"));
+        let conflict = third.to_string().replace("env_key =", "api_key =");
+        std::fs::write(&file, &conflict)?;
+        assert!(refresh().is_err());
+        assert_eq!(std::fs::read_to_string(&file)?, conflict);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_models_and_migrating_clients_preserves_customized_rows() -> Result<()> {
+        let cfg = config::Config::parse(
+            r#"{"providers":[{"id":"p","models":["a","b","c"],"contexts":{"*":123000},"endpoints":{"chat":"https://example.org/v1"}}]}"#,
+        )?;
+        let models = ["p/a".to_owned(), "p/b".to_owned(), "p/c".to_owned()];
+        for client in ["grok", "qwen"] {
+            let catalog = crate::gateway::agent_protocols(&cfg, &cfg.resolved_groups(), client)?;
+            let mut limits = ManagedLimits::default();
+            let mut edit = |src: &str, count: usize, version| -> Result<String> {
+                let list = ModelList {
+                    config: &cfg,
+                    catalog: &catalog,
+                    models: &models[..count],
+                    selected: Some("p/a"),
+                    url: format!("http://127.0.0.1:3330/agent/{client}/v1"),
+                };
+                let updated = if client == "grok" {
+                    grok::edit(src, &list, &mut limits)?
+                } else {
+                    qwen::edit(src, &list, &mut limits, Some(version))?
+                };
+                limits.saved = std::mem::take(&mut limits.next);
+                Ok(updated)
+            };
+            if client == "grok" {
+                let mut doc: DocumentMut = edit("", 3, 0)?.parse()?;
+                doc["model"]["crabforge/p/b"]["context_window"] = toml_edit::value(765432);
+                doc["model"]["crabforge/p/b"]["api_backend"] = toml_edit::value("messages");
+                let refreshed = edit(&doc.to_string(), 3, 0)?;
+                let result: DocumentMut = edit(&refreshed, 1, 0)?.parse()?;
+                let entries = &result["model"];
+                assert_eq!(
+                    entries["crabforge/p/b"]["context_window"].as_integer(),
+                    Some(765432)
+                );
+                assert_eq!(
+                    entries["crabforge/p/b"]["api_backend"].as_str(),
+                    Some("messages")
+                );
+                assert!(entries.get("crabforge/p/c").is_none(), "{result}");
+            } else {
+                let initial = edit("{}", 3, 0)?.replace("\"name\":\"p/b\"", "\"name\":\"custom\"");
+                let upgraded = edit(&initial, 3, 1)?;
+                let legacy = &json_object(&upgraded)?["modelProviders"]["openai"];
+                assert_eq!(legacy.as_array().unwrap().len(), 1);
+                assert_eq!(legacy[0]["name"].as_str(), Some("custom"));
+                let custom =
+                    upgraded.replace("\"displayName\":\"p/b\"", "\"displayName\":\"custom 1.x\"");
+                let trimmed = edit(&custom, 1, 1)?;
+                let reduced = json_object(&trimmed)?;
+                let entries = &reduced["providers"]["crabforge"]["models"];
+                assert_eq!(entries.as_array().unwrap().len(), 2);
+                assert_eq!(entries[1]["displayName"].as_str(), Some("custom 1.x"));
+                let restored = json_object(&edit(&trimmed, 1, 0)?)?;
+                assert_eq!(
+                    restored["providers"]["crabforge"],
+                    reduced["providers"]["crabforge"]
+                );
+                assert_eq!(
+                    restored["modelProviders"]["openai"][0]["name"].as_str(),
+                    Some("custom")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn qwen_upgrades_managed_entries_and_keeps_manual_values_and_annotations() -> Result<()> {
+        let mut cfg = config::Config::parse(
+            r#"{
+            "providers":[{"id":"p","models":["m","n"],"endpoints":{"chat":"https://example.org/v1"},
+            "outputs":{"m":32768,"n":150000},
+            "catalog_specs":{"m":{"context_window":250000,"modalities":{"input":["image","pdf"]}}}}],
+            "model_efforts":{"p/m":["high","low"]},"agent_windows":{"qwen":{"p/n":128000}},"agent_compact_pct":{"qwen":65}
+        }"#,
+        )?;
+        let models = ["p/m".to_owned(), "p/n".to_owned()];
+        let mut limits = ManagedLimits::default();
+        let mut refresh = |cfg: &config::Config, source: &str, version| -> Result<String> {
+            let catalog = crate::gateway::agent_protocols(cfg, &cfg.resolved_groups(), "qwen")?;
+            let list = ModelList {
+                config: cfg,
+                catalog: &catalog,
+                models: &models,
+                selected: Some("p/n"),
+                url: "http://127.0.0.1:9789/agent/qwen/v1".into(),
+            };
+            let text = qwen::edit(source, &list, &mut limits, version)?;
+            limits.saved = std::mem::take(&mut limits.next);
+            Ok(text)
+        };
+        let initial = "\u{feff}// settings\n{\"context\":{\"keep\":true},\"modelProviders\":{\"openai\":[/* business */{\"id\":\"work\"}]}}\n";
+        let first = refresh(&cfg, initial, None)?;
+        let old = json_object(&first)?;
+        assert_eq!(old["model"]["name"], json!("p/n"));
+        assert_eq!(old["context"]["autoCompactThreshold"].as_f64(), Some(0.65));
+        let rows = &old["modelProviders"]["openai"];
+        assert_eq!(
+            rows[1]["generationConfig"]["modalities"],
+            json!({"image":true,"pdf":true})
+        );
+        assert_eq!(
+            rows[2]["generationConfig"]["contextWindowSize"],
+            json!(128000)
+        );
+        assert_eq!(rows[1]["envKey"], json!(GATEWAY_KEY_ENV));
+        assert!(!first.contains("maxOutputTokens"));
+        assert_eq!(refresh(&cfg, &first, Some(0))?, first);
+        cfg.agent_compact_pct.insert("qwen".into(), 100);
+        let second = refresh(&cfg, &first, Some(0))?;
+        assert_eq!(
+            json_object(&second)?["context"]["autoCompactThreshold"].as_f64(),
+            Some(1.)
+        );
+        let modern = refresh(&cfg, &second, Some(1))?;
+        assert!(modern.starts_with("\u{feff}// settings") && modern.contains("/* business */"));
+        let new = json_object(&modern)?;
+        assert_eq!(new["modelProviders"]["openai"], json!([{"id":"work"}]));
+        assert_eq!(new["context"], json!({"keep":true}));
+        assert!(new["model"].get("baseUrl").is_none());
+        assert_eq!(new["model"]["name"], json!("crabforge/p/n"));
+        let p = &new["providers"]["crabforge"];
+        assert_eq!(p["model"], json!("p/n"));
+        assert_eq!(p["apiKey"], json!("${CRABFORGE_GATEWAY_KEY}"));
+        assert_eq!(
+            p["models"][0]["capabilities"]["thinking"]["supportedEffortLevels"],
+            json!(["low", "high"])
+        );
+        assert_eq!(p["models"][0]["capabilities"]["vision"], json!(true));
+        assert_eq!(p["models"][0]["maxOutputTokens"], json!(32768));
+        assert_eq!(p["models"][1]["maxOutputTokens"], json!(128000));
+        let edited = modern
+            .replace("32768", "12000")
+            .replace("\"contextWindow\":128000", "\"contextWindow\":123456")
+            .replace("\"vision\":true", "\"vision\":false");
+        let edited = refresh(&cfg, &edited, None)?;
+        let current = json_object(&edited)?;
+        let entries = &current["providers"]["crabforge"]["models"];
+        assert_eq!(entries[0]["maxOutputTokens"], json!(12000));
+        assert_eq!(entries[1]["maxOutputTokens"], json!(123456));
+        assert_eq!(refresh(&cfg, &edited, None)?, edited);
+        let provider = &mut cfg.providers[0];
+        provider.outputs.clear();
+        provider
+            .model_reasoning_levels
+            .insert("m".into(), vec!["extra_high".into(), "light".into()]);
+        provider
+            .catalog_specs
+            .get_mut("m")
+            .unwrap()
+            .modalities
+            .as_mut()
+            .unwrap()
+            .input = vec!["text".into()];
+        let changed = json_object(&refresh(&cfg, &edited, Some(1))?)?;
+        assert_eq!(
+            changed["providers"]["crabforge"]["models"][0]["maxOutputTokens"],
+            json!(12000)
+        );
+        assert!(
+            changed["providers"]["crabforge"]["models"][1]
+                .get("maxOutputTokens")
+                .is_none()
+        );
+        let capabilities = &changed["providers"]["crabforge"]["models"][0]["capabilities"];
+        assert_eq!(capabilities["vision"], json!(false));
+        assert_eq!(
+            capabilities["thinking"]["supportedEffortLevels"],
+            json!(["low", "xhigh"])
+        );
+        assert_eq!(
+            changed["providers"]["crabforge"]["models"][1]["contextWindow"],
+            json!(123456)
+        );
+        let manual = first.replace("0.65", "0.42");
+        let kept = refresh(&cfg, &manual, Some(0))?;
+        assert_eq!(
+            json_object(&kept)?["context"]["autoCompactThreshold"].as_f64(),
+            Some(0.42)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn client_catalogs_refresh_limits_and_keep_manual_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let save = |size: u32| {
+            config::save(root, &config::snapshot(root)?, &json!({"providers":[
+            {"id":"api","models":["a","b"],"contexts":{"*":size,"b":8000},"outputs":{"a":3000,"b":1000},"endpoints":{"chat":"https://example.org/v1"}}
+        ],"groups":{"work":["api/a","api/b"]}}).to_string())
+        };
+        save(16000)?;
+        let path = root.join("opencode.jsonc");
+        let install_catalog = || install(root, Client::Opencode, None, Some(&path));
+        install_catalog()?;
+        let read = || -> Result<Value> {
+            Ok(
+                json_object(&std::fs::read_to_string(&path)?)?["providers"]["crabforge"]["models"]
+                    .clone(),
+            )
+        };
+        assert_eq!(
+            read()?["group/work"]["limit"],
+            json!({"context":16000,"output":1000})
+        );
+        let annotated = std::fs::read_to_string(&path)?.replace(
+            "\"context\":16000,\"output\":1000",
+            "\"output\":1000, /* retain this comment */ \"context\":16000",
+        );
+        assert!(annotated.contains("retain this comment"));
+        std::fs::write(&path, annotated)?;
+        save(32000)?;
+        install_catalog()?;
+        assert_eq!(read()?["group/work"]["limit"]["context"], json!(32000));
+        assert!(std::fs::read_to_string(&path)?.contains("retain this comment"));
+        let cfg = config::load(root)?;
+        let catalog = native_protocols(&cfg, &cfg.resolved_groups())?;
+        let pi = crate::agents::pi_model(
+            "group/work",
+            "http://localhost",
+            "openai-completions",
+            catalog.get("group/work"),
+            "pi",
+        );
+        let row = nextjson::to_value(&pi).unwrap();
+        assert_eq!(row["contextWindow"], json!(32000));
+        assert_eq!(row["maxTokens"], json!(1000));
+        let custom = std::fs::read_to_string(&path)?.replace("32000", "18000");
+        std::fs::write(&path, &custom)?;
+        save(64000)?;
+        install_catalog()?;
+        assert_eq!(std::fs::read_to_string(&path)?, custom);
+        Ok(())
+    }
+
+    #[test]
+    fn harness_limits_refresh_both_file_formats_and_retain_custom_fields() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let provider = |window: u32, output: u32| {
+            config::save(root,&config::snapshot(root)?,&json!({
+            "providers":[{"id":"api","models":["m"],"contexts":{"m":90000},"outputs":{"m":output},"endpoints":{"chat":"http://localhost:12345/v1"}}],
+            "agent_windows":{"dsh":{"api/m":window}}
+        }).to_string())
+        };
+        for (file, initial) in [
+            ("cordis.patch.yml", "- id: unrelated\n"),
+            ("settings.yaml", "theme: dark\n"),
+        ] {
+            let path = root.join(file);
+            std::fs::write(&path, initial)?;
+            let apply = || -> Result<String> {
+                install(root, Client::Dsh, None, Some(&path))?;
+                Ok(std::fs::read_to_string(&path)?)
+            };
+            provider(65000, 7000)?;
+            let first = apply()?;
+            assert!(
+                first.contains("contextWindow: 65000") && first.contains("maxTokens: 7000"),
+                "{first}"
+            );
+            assert_eq!(first, apply()?);
+            std::fs::write(&path, first.replace("7000", "6000"))?;
+            provider(81000, 10000)?;
+            let second = apply()?;
+            assert!(
+                second.contains("contextWindow: 81000") && second.contains("maxTokens: 6000"),
+                "{second}"
+            );
+            assert_eq!(second, apply()?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn refreshes_the_generated_open_code_catalog() -> Result<()> {
         let models = ["api/new".into()];
         let root = "http://127.0.0.1:3330/agent/opencode";
-        let source = edit_opencode("{}", root, &["api/old".into()], None)?;
-        let updated = edit_opencode(&source, root, &models, Some("api/new"))?;
+        let (source, _) = edit_opencode(
+            "{}",
+            &opencode_provider(root, &["api/old".into()]),
+            None,
+            None,
+        )?;
+        let provider = opencode_provider(root, &models);
+        let (updated, _) = edit_opencode(&source, &provider, Some("api/new"), None)?;
         let config = json_object(&updated)?;
         assert_eq!(
             config["providers"]["crabforge"],
@@ -582,7 +1261,7 @@ mod tests {
         );
         assert_eq!(config["model"], json!("crabforge/api/new"));
         let unrelated = source.replace(root, "https://example.invalid");
-        let error = edit_opencode(&unrelated, root, &models, None).unwrap_err();
+        let error = edit_opencode(&unrelated, &provider, None, None).unwrap_err();
         assert_eq!(
             error.to_string(),
             "the Crabforge provider points to a different endpoint"

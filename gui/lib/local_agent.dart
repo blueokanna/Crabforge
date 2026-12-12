@@ -4,10 +4,11 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
-import 'appearance.dart';
 import 'language.dart';
 import 'material_symbols.dart';
+import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
+import 'workspace_motion.dart';
 
 class LocalAgent extends StatefulWidget {
   const LocalAgent({super.key, required this.models, required this.webModels});
@@ -88,6 +89,10 @@ class _LocalAgentState extends State<LocalAgent> {
 
   void _scrollToEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (mounted && _scroll.hasClients) {
+      if (!WorkspaceMotion.enabled(context)) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        return;
+      }
       unawaited(
         _scroll.animateTo(
           _scroll.position.maxScrollExtent,
@@ -151,20 +156,11 @@ class _LocalAgentState extends State<LocalAgent> {
     final strings = context.strings;
     return ListView(
       children: [
-        DropdownButtonFormField<String>(
-          borderRadius: MaterialShape.large,
-          initialValue: _model,
-          isExpanded: true,
-          icon: const Icon(CrabforgeSymbols.arrowDropDown),
-          decoration: InputDecoration(labelText: strings.models),
-          items: [
-            for (final model in [...widget.models, ...widget.webModels])
-              DropdownMenuItem(
-                value: model,
-                child: Text(model, overflow: TextOverflow.ellipsis),
-              ),
-          ],
-          onChanged: _busy ? null : (model) => setState(() => _model = model!),
+        ModelPickerField(
+          label: strings.models,
+          value: _model,
+          models: widget.models.followedBy(widget.webModels),
+          onSelected: _busy ? null : (model) => setState(() => _model = model),
         ),
         if (widget.webModels.contains(_model))
           Padding(
@@ -173,23 +169,12 @@ class _LocalAgentState extends State<LocalAgent> {
           ),
         if (widget.webModels.isNotEmpty) ...[
           const SizedBox(height: 14),
-          DropdownButtonFormField<String>(
-            borderRadius: MaterialShape.large,
-            initialValue: _webModel ?? '',
-            isExpanded: true,
-            decoration: InputDecoration(labelText: strings.localAgentWebModel),
-            items: [
-              DropdownMenuItem(
-                value: '',
-                child: Text(strings.localAgentWebOff),
-              ),
-              for (final model in widget.webModels)
-                DropdownMenuItem(
-                  value: model,
-                  child: Text(model, overflow: TextOverflow.ellipsis),
-                ),
-            ],
-            onChanged: _busy
+          ModelPickerField(
+            label: strings.localAgentWebModel,
+            value: _webModel ?? '',
+            noneLabel: strings.localAgentWebOff,
+            models: widget.webModels,
+            onSelected: _busy
                 ? null
                 : (model) =>
                       setState(() => _webModel = model == '' ? null : model),

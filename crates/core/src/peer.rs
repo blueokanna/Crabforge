@@ -204,7 +204,7 @@ pub async fn serve(
                     }
                 }
                 Some((peer,stream))=incoming.next()=>if clients.contains(&peer) && connections.len()<32 {
-                    connections.spawn(crate::service::serve_connection(stream.compat(),app.clone()));
+                    connections.spawn(crate::service::serve_connection(stream.compat(),app.clone(),crate::service::Connection::Peer));
                 },
                 _=connections.join_next(), if !connections.is_empty()=>(),
             }

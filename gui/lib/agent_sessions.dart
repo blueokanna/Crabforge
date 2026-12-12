@@ -9,6 +9,7 @@ import 'collection_view.dart';
 import 'language.dart';
 import 'memory.dart';
 import 'memory_tidy.dart';
+import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
 
 const _agentNames = {
@@ -308,7 +309,9 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
   Widget build(BuildContext context) {
     final strings = context.strings;
     final locale = MaterialLocalizations.of(context);
-    final models = {...widget.models, if (saved?['model'] case String id) id};
+    final models = widget.models.followedBy([
+      if (saved?['model'] case String id) id,
+    ]);
     final dirty =
         enabled != (saved != null) ||
         (enabled && (model != saved?['model'] || days != saved?['days']));
@@ -336,22 +339,11 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
                     : (value) => setState(() => enabled = value),
               ),
               if (enabled) ...[
-                DropdownButtonFormField<String>(
-                  borderRadius: MaterialShape.large,
-                  key: ValueKey<String?>(saved?['model'] as String?),
-                  icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                  initialValue: model,
-                  isExpanded: true,
-                  menuMaxHeight: 360,
-                  decoration: InputDecoration(labelText: strings.models),
-                  items: [
-                    for (final id in models)
-                      DropdownMenuItem(
-                        value: id,
-                        child: Text(id, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: busy
+                ModelPickerField(
+                  label: strings.models,
+                  value: model,
+                  models: models,
+                  onSelected: busy
                       ? null
                       : (value) => setState(() => model = value),
                 ),
@@ -510,21 +502,11 @@ class _SessionMemoryPreviewState extends State<_SessionMemoryPreview> {
                   if (ready) ...[
                     Text(strings.distillPreview),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      borderRadius: MaterialShape.large,
-                      icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                      initialValue: model,
-                      isExpanded: true,
-                      menuMaxHeight: 360,
-                      decoration: InputDecoration(labelText: strings.models),
-                      items: [
-                        for (final id in widget.models)
-                          DropdownMenuItem(
-                            value: id,
-                            child: Text(id, overflow: TextOverflow.ellipsis),
-                          ),
-                      ],
-                      onChanged: busy
+                    ModelPickerField(
+                      label: strings.models,
+                      value: model,
+                      models: widget.models,
+                      onSelected: busy
                           ? null
                           : (value) => setState(() => model = value),
                     ),

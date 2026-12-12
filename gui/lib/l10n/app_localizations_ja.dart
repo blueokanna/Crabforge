@@ -174,7 +174,7 @@ class AppLocalizationsJa extends AppLocalizations {
       'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
 
   @override
-  String get requestRedaction => 'Redact outgoing requests';
+  String get requestRedaction => '送信リクエストの機密情報をマスク';
 
   @override
   String get requestRedactionHelp =>
@@ -233,7 +233,43 @@ class AppLocalizationsJa extends AppLocalizations {
   }
 
   @override
-  String get memorySync => 'WebDAV メモリ同期';
+  String get memorySync => 'メモリを同期';
+
+  @override
+  String get backupBucket => 'S3 バケットとフォルダー';
+
+  @override
+  String get backupAzureContainer => 'Azure アカウント、コンテナー、フォルダー';
+
+  @override
+  String get backupAzureEndpoint => 'Blob エンドポイント URL（任意）';
+
+  @override
+  String get backupAzureCredential => 'コンテナーの SAS URL、SAS トークン、またはアカウントキー';
+
+  @override
+  String get backupEndpoint => 'エンドポイント URL（AWS では省略可）';
+
+  @override
+  String get backupRegion => '署名リージョン（省略可）';
+
+  @override
+  String get backupPathStyle => 'URL のパスにバケット名を含める';
+
+  @override
+  String get backupAccessKey => 'アクセスキー ID';
+
+  @override
+  String get backupSecretKey => 'シークレットアクセスキー';
+
+  @override
+  String get backupRepository => 'GitHub の非公開リポジトリとフォルダー';
+
+  @override
+  String get backupBranch => 'ブランチ（省略可）';
+
+  @override
+  String get backupToken => 'Contents の読み書き権限を持つトークン';
 
   @override
   String get memorySyncUrl => 'WebDAV フォルダーまたはバックアップの URL';
@@ -588,6 +624,21 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get mcpServerName => 'サーバー名';
+
+  @override
+  String get mcpShared => 'MCP ルーターが有効な場合に使用';
+
+  @override
+  String get mcpOnDemand => '検索機能のないクライアントでツールが 10 個を超えたら必要時に読み込む';
+
+  @override
+  String get mcpKeepAlive => 'アイドル時もサーバーを実行';
+
+  @override
+  String get mcpIdle => 'アイドルタイムアウト（秒）';
+
+  @override
+  String get mcpDisabledTools => '無効にするツール（カンマ区切り）';
 
   @override
   String get addRule => 'ルールを追加';
@@ -1169,6 +1220,454 @@ class AppLocalizationsJa extends AppLocalizations {
   String get weightedOrder => '重み付きラウンドロビン';
 
   @override
+  String get quotaSoonest => '利用枠のリセットが早い順';
+
+  @override
+  String get quotaLeastUsed => '使用率が低い順';
+
+  @override
+  String get quotaPace => '時間あたりの週間残量が多い順';
+
+  @override
+  String get quotaPaceDrain => '期限の近い利用枠をアカウントごとに使い切る';
+
+  @override
+  String get routeReceiving => '応答を受信中';
+
+  @override
+  String get routeFirstToken => '最初のトークン';
+
+  @override
+  String get routeCheap => '設定単価が低い順';
+
+  @override
+  String get routeFree => '無料優先、次に低価格順';
+
+  @override
+  String get routeSmall => '必要な容量を満たす最小のコンテキスト';
+
+  @override
+  String get routeFast => '直近のストリームが速い順';
+
+  @override
+  String get accountFirst => 'アカウント一覧の先頭に移動';
+
+  @override
+  String get accountCap => '利用枠の使用上限';
+
+  @override
+  String get accountExcluded => '除外するモデル ID（1 行に 1 件）';
+
+  @override
+  String get accountPool => 'プラグインの全アカウントに適用する設定';
+
+  @override
+  String get accountAffinity => 'セッションとアカウントの関連付け';
+
+  @override
+  String get accountPrefer => '前回のアカウントを優先';
+
+  @override
+  String get accountSession => '新規セッションを分散';
+
+  @override
+  String get accountStrict => '同じアカウントを使用し、使えない場合はエラー';
+
+  @override
+  String get reportedTokens => '報告されたトークン数';
+
+  @override
+  String get modelProfiles => 'クライアントのモデルプロファイル';
+
+  @override
+  String get modelProfileName => 'プロファイル名';
+
+  @override
+  String get modelProfileHelp =>
+      'クライアントごとにモデルを選びます。対応するクライアントでは先頭のモデルが既定になります。適用すると選択したクライアントの設定ファイルが更新されます。';
+
+  @override
+  String get applyModelProfile => 'プロファイルを適用';
+
+  @override
+  String get tokenInput => '入力';
+
+  @override
+  String get tokenOutput => '出力';
+
+  @override
+  String get tokenCache => 'キャッシュ読み取り / 書き込み';
+
+  @override
+  String get tokenRates => '100 万トークンあたりの単価（米ドル）';
+
+  @override
+  String get modelLimits => 'トークン上限と使用量';
+
+  @override
+  String get contextWindow => 'コンテキストウィンドウ';
+
+  @override
+  String get outputLimit => '最大出力トークン数';
+
+  @override
+  String get limitHelp => '128k や 1m などのトークン数を入力します。空欄にすると既定値を継承します。';
+
+  @override
+  String get invalidLimit => '1～4,294,967,295 の範囲で入力してください。';
+
+  @override
+  String get usageAlias => '使用量集計用の別名';
+
+  @override
+  String get usageAliasHelp =>
+      '各プロバイダーでこのモデル ID に使用量をまとめます。料金はリクエストごとの単価で計算します。空欄にすると別名を削除します。';
+
+  @override
+  String get largestWindow => 'メンバーの最大ウィンドウ';
+
+  @override
+  String get smallestWindow => 'メンバーの最小ウィンドウ';
+
+  @override
+  String get fixedWindow => 'カスタムウィンドウ';
+
+  @override
+  String get compactAt => '自動圧縮のしきい値（トークン）';
+
+  @override
+  String get longConversations => '長い会話';
+
+  @override
+  String get compactHelp =>
+      'モデル、プロバイダー、グループのしきい値が優先されます。共通設定が自動の場合、Grok Build は独自の既定値を使用します。ファイルの更新にはプロファイルを再適用してください。';
+
+  @override
+  String get compactPolicy => '自動圧縮ポリシー';
+
+  @override
+  String get sharedPolicy => '共通設定';
+
+  @override
+  String get compactPercent => '圧縮を開始する使用率（%）';
+
+  @override
+  String get percentRange => '1～100 の整数を入力してください。';
+
+  @override
+  String get defaultWindow => 'カタログの既定ウィンドウ';
+
+  @override
+  String get fullWindow => '利用可能な最大ウィンドウ';
+
+  @override
+  String get clientWindows => 'クライアント別のコンテキストウィンドウ';
+
+  @override
+  String get clientWindowsHelp =>
+      '各クライアントに表示するサイズを設定します。空欄で既定値に戻ります。保存したプロファイルを再適用するとファイルが更新されます。';
+
+  @override
+  String get catalogRates => 'カタログ単価';
+
+  @override
+  String get otelExport => 'OTLP エクスポート';
+
+  @override
+  String get gatewayKeys => 'ゲートウェイキー';
+
+  @override
+  String get keyAdd => 'キーを追加';
+
+  @override
+  String get keyGroups => 'アカウントグループ';
+
+  @override
+  String get keyGroupExport => '暗号化バックアップをエクスポート';
+
+  @override
+  String get keyGroupImport => '暗号化バックアップをインポート';
+
+  @override
+  String get keyGroupSync => 'アカウントグループを同期';
+
+  @override
+  String get keyGroupLocal => 'このデバイスの変更';
+
+  @override
+  String get keyGroupRemote => 'リモートストレージの変更';
+
+  @override
+  String get keyGroupUnchanged => '変更なし';
+
+  @override
+  String routeServedModel(String model) {
+    return '応答のモデル $model';
+  }
+
+  @override
+  String get keyAddGroup => 'アカウントグループを追加';
+
+  @override
+  String get keyShareQuotas => 'ローカルでの割り当て照会を許可';
+
+  @override
+  String get keyChatOnly => 'チャットモデルのみ一覧に表示';
+
+  @override
+  String get shareLan => 'ローカルネットワークで共有';
+
+  @override
+  String get keyAdmin => 'ゲートウェイ管理権限';
+
+  @override
+  String get keyAdminLocal => 'このコンピューターのみ';
+
+  @override
+  String get keyAdminAny => 'このコンピューターと共有ネットワーク';
+
+  @override
+  String get keyAdminHelp => '管理者はキーの発行、予算の変更、ルーティンググループとアカウントグループの編集ができます。';
+
+  @override
+  String get keyReadOnly => '読み取り専用';
+
+  @override
+  String get keyReadOnlyHelp =>
+      '使用量、上限、許可されたクォータとリクエスト状況の照会のみに制限します。有効にすると管理権限とキー発行権限が解除されます。';
+
+  @override
+  String get keyFollow => 'ゲートウェイの設定を使用';
+
+  @override
+  String get keyConcurrency => '同時リクエスト数';
+
+  @override
+  String get keyConcurrencyHelp =>
+      '1～1,000 を入力します。空欄の場合は無制限です。上限に達すると、応答が完了するまで後続のリクエストは順番に待機します。';
+
+  @override
+  String get keySessions => 'アクティブな会話数';
+
+  @override
+  String get keySessionsHelp =>
+      '1～1,000 を入力します。空欄の場合は無制限です。上限に達しても既存の会話は続行できます。30 分間操作がないと枠が解放されます。';
+
+  @override
+  String get keyTemporary => '一時キー';
+
+  @override
+  String get keyMinutes => '有効期間（1～43,200 分）';
+
+  @override
+  String get keyExpiry => '有効期限';
+
+  @override
+  String get keyParent => '発行元のキー';
+
+  @override
+  String get keyIssuer => '一時キーの発行を許可';
+
+  @override
+  String get keyIssuerHelp => '一時キーは発行元のキーの権限を継承し、予算を共有します。追加の制限はキーごとに適用されます。';
+
+  @override
+  String get shareLanHelp =>
+      'すべてのインターフェースで HTTP を受け付けます。リモート接続には名前付きゲートウェイキーが必要です。';
+
+  @override
+  String get allowedIps => '許可する IP または CIDR 範囲（1 行に 1 件、空欄ですべて許可）';
+
+  @override
+  String get keyExclude => '次の選択を除外';
+
+  @override
+  String get keyNoModels => 'すべてのモデルを拒否';
+
+  @override
+  String get keyNoMcp => 'すべての MCP サーバーを拒否';
+
+  @override
+  String get mcpRouterHelp =>
+      '認証済みクライアントはローカルコマンドを含むライブラリのツールを実行できます。キーごとにアクセスを制限できます。保存時に対応プロジェクトの設定を自動更新します。ルーティングには固定ポートが必要です。';
+
+  @override
+  String get keyLimits => '使用量の上限';
+
+  @override
+  String get keyResetLimit => '使用量をリセット';
+
+  @override
+  String get keyAddLimit => '上限を追加';
+
+  @override
+  String keyReserved(String amount) {
+    return '予約済み $amount';
+  }
+
+  @override
+  String get keyAccountWindow => 'アカウントの割り当て期間';
+
+  @override
+  String get keyCustom => '既存のクライアントキー（任意）';
+
+  @override
+  String get keyCustomHelp =>
+      '空欄の場合は自動生成します。空白を含まず、sk-forge- で始まらない 8～256 文字の印字可能な ASCII 文字を使用してください。';
+
+  @override
+  String get keyCountCache => 'キャッシュ読み取りを含める';
+
+  @override
+  String get keyPeriodHelp =>
+      '期間を選ぶか、時間（5h）または日数（10d）を入力します。トークンと費用の上限を個別または両方に設定できます。有効な上限はすべて適用されます。';
+
+  @override
+  String get keyRename => '名前を変更';
+
+  @override
+  String get rotateKey => 'キーを再発行';
+
+  @override
+  String get rotateKeyHelp => '現在のキーは新しいリクエストに使えなくなります。';
+
+  @override
+  String get keyAccounts => '許可するアカウント';
+
+  @override
+  String get keyAll => '制限なし';
+
+  @override
+  String get keyOnce => 'キーは一度だけ表示されます。今すぐコピーしてください。';
+
+  @override
+  String get keyScopeHelp =>
+      '空のリストはすべてを許可します。グループはそのグループ経由のアクセスを許可します。アカウント制限はフォールバックにも適用されます。';
+
+  @override
+  String get otelHelp =>
+      '所要時間、モデルとプロバイダーの ID、クライアントの種類、ステータス、トークン数、推定費用をコレクターに送信します。プロンプト、応答、セッション ID、アカウント名は送信しません。';
+
+  @override
+  String get otelEndpoint => 'コレクターのベース URL';
+
+  @override
+  String get otelInvalid =>
+      '認証情報、クエリ、フラグメントを含まない HTTP または HTTPS の URL を入力してください。';
+
+  @override
+  String get otelMetrics => '遅延とトークン数のヒストグラムをエクスポート';
+
+  @override
+  String get otelFailures => '未完了の OTLP エクスポート';
+
+  @override
+  String get cacheReadPrice => 'キャッシュ読み取り';
+
+  @override
+  String get cacheWritePrice => 'キャッシュ書き込み';
+
+  @override
+  String get cacheWriteHour => 'キャッシュ書き込み（1 時間）';
+
+  @override
+  String get contextRate => '長いコンテキストの料金';
+
+  @override
+  String get contextAbove => '入力トークン数のしきい値（超過時に適用）';
+
+  @override
+  String get invalidPriceThreshold => '他の段階で使用していない正の整数を入力してください。';
+
+  @override
+  String get priceStart => '開始時刻';
+
+  @override
+  String get priceEnd => '終了時刻';
+
+  @override
+  String get priceMultiplier => '料金倍率';
+
+  @override
+  String get priceWindow => '時間帯別料金（UTC）';
+
+  @override
+  String get priceWindowHelp =>
+      '最初に一致する時間帯の倍率をプロバイダー料金に掛けます。曜日やモデルが空欄の場合はすべてが対象です。日をまたぐ場合は開始日の曜日を使います。';
+
+  @override
+  String get tokenReasoning => '推論';
+
+  @override
+  String get estimatedCost => '推定費用';
+
+  @override
+  String get usageBreakdown => '使用量の内訳';
+
+  @override
+  String get bySession => 'セッション別';
+
+  @override
+  String get byAccount => 'プロバイダーとアカウント別';
+
+  @override
+  String get byModel => 'モデル別';
+
+  @override
+  String get contextUsed => 'コンテキスト使用率';
+
+  @override
+  String get affinityDefault => 'プロバイダーの設定を使用';
+
+  @override
+  String get affinityTurn => '1 ターンの間ルートを維持';
+
+  @override
+  String get affinityStrict => 'ルートを固定し、利用できない場合はエラーを返す';
+
+  @override
+  String get usageHistory => 'ローカル使用履歴';
+
+  @override
+  String get usageHistoryHelp =>
+      'リクエストのメタデータとトークン数を 30 日間保存します。セッション ID はハッシュ化されます。';
+
+  @override
+  String usageDays(int days) {
+    return '過去 $days 日間';
+  }
+
+  @override
+  String usageCounts(int requests, int retried, int failed, int cancelled) {
+    return 'リクエスト $requests 件 · 再試行で成功 $retried 件 · 失敗 $failed 件 · キャンセル $cancelled 件';
+  }
+
+  @override
+  String get usageIncomplete => '欠落または読み取れない記録';
+
+  @override
+  String get usageOther => 'その他の項目';
+
+  @override
+  String routeBodyError(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'cancelled': '応答をキャンセル',
+      'incomplete': '応答が不完全',
+      'other': '応答に失敗',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get byProviderKey => 'プロバイダーキー別';
+
+  @override
+  String get byDay => '日別';
+
+  @override
+  String get restoreRedactions => '応答とツールの引数でマスクした値を復元する';
+
+  @override
   String get memberWeight => 'メンバーの重み';
 
   @override
@@ -1305,6 +1804,49 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get newGroup => '新規グループ';
+
+  @override
+  String get routingTemplates => 'ルーティングテンプレート';
+
+  @override
+  String get templateHelp =>
+      'メンバー、戦略、ルール、分類器のいずれかを編集するまで、グループはカタログの変更に合わせて更新されます。';
+
+  @override
+  String get templateName => 'グループ名（任意）';
+
+  @override
+  String get templateClassifier => '分類器';
+
+  @override
+  String get templateSmart => 'タスクの難易度に応じて選択';
+
+  @override
+  String get templateThrifty => '低価格を優先し、高い推論強度が必要な場合に切り替え';
+
+  @override
+  String get templateSteady => '障害時に別のプロバイダーへ切り替え';
+
+  @override
+  String get templatePlan => 'サブスクリプションとトークンプランを優先';
+
+  @override
+  String get templateFast => '最速のプロバイダーを優先';
+
+  @override
+  String get templateEven => '同じモデルのプロバイダーを順番に使用';
+
+  @override
+  String get templateNeedsProviders => '2 社以上のプロバイダーからチャットモデルを追加してください。';
+
+  @override
+  String get templateNeedsCheap => 'より安価なチャットモデルを追加してください。';
+
+  @override
+  String get templateNeedsPlan => 'サブスクリプションまたはトークンプランを追加してください。';
+
+  @override
+  String get templateNeedsClassifier => '分類に対応したモデルを追加してください。';
 
   @override
   String get stopToEdit => '設定を編集するにはゲートウェイを停止してください。';

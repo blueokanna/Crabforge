@@ -19,6 +19,43 @@ fn group_cli(dir: &std::path::Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
+#[test]
+fn templates_follow_catalog_changes_until_an_explicit_member_edit() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path();
+    let settings = json!({"providers":[
+        {"id":"a","endpoints":{"chat":"https://example.org"},"models":["large","mini"]},
+        {"id":"b","endpoints":{"chat":"https://example.org"},"models":["other"]}
+    ]});
+    config::save(dir, &config::snapshot(dir)?, &settings.to_string())?;
+    let before = config::snapshot(dir)?;
+    let previews: Value = nextjson::from_str(&group_cli(dir, &["group", "templates"])?).unwrap();
+    assert_eq!(previews[0]["classifier"], json!("a/mini"));
+    assert_eq!(previews[3]["need"], json!("plan"));
+    assert_eq!(config::snapshot(dir)?, before);
+    assert!(group_cli(dir, &["group", "template", "plan"]).is_err());
+    assert_eq!(config::snapshot(dir)?, before);
+    let added = group_cli(dir, &["group", "template", "fast", "My", "routes"])?;
+    assert!(added.contains("My routes (group/fastest-first)"));
+    group_cli(dir, &["group", "rename", "fastest-first", "live"])?;
+    assert!(group_cli(dir, &["group", "show", "live"])?.contains("template\tfast"));
+    let previous = config::snapshot(dir)?;
+    let mut cfg = config::load(dir)?;
+    cfg.providers[0].models.push("gpt-6-astra".into());
+    config::save(dir, &previous, &cfg.to_json()?)?;
+    assert_eq!(config::load(dir)?.groups["live"][0], "a/gpt-6-astra");
+    group_cli(dir, &["group", "member", "live", "b/other", "off"])?;
+    let previous = config::snapshot(dir)?;
+    let mut cfg = config::load(dir)?;
+    cfg.providers[1].models.push("gpt-6-astra".into());
+    config::save(dir, &previous, &cfg.to_json()?)?;
+    let saved = config::load(dir)?;
+    assert!(saved.group_templates.is_empty());
+    assert_eq!(saved.groups["live"], ["a/gpt-6-astra", "b/other"]);
+    assert!(saved.group_off["live"].contains("b/other"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn provider_fallback_uses_the_selected_group_member_once_and_preserves_order() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -478,6 +515,71 @@ fn shares_remap_members_and_replace_only_the_requested_group() -> Result<()> {
             group.remove(field);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn quota_modes_survive_copy_rename_share_and_strategy_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("settings.json"),
+        json!({"providers":[
+            {"id":"a","models":["m","n"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}
+        ]})
+        .to_string(),
+    )?;
+    let run = |args: &[&str]| group_cli(dir.path(), args);
+    let file = dir.path().join("shared.json");
+    for mode in [
+        "smart",
+        "usage",
+        "pace",
+        "pace-drain",
+        "cheap",
+        "free",
+        "small",
+        "fast",
+    ] {
+        run(&[
+            "group", "set", "work", "a/m", "a/n", "--quota", mode, "--stays", "turn",
+        ])?;
+        run(&[
+            "group",
+            "set",
+            "work",
+            "--context",
+            "200k",
+            "--compact",
+            "150k",
+        ])?;
+        run(&["group", "copy", "work", "copy"])?;
+        run(&["group", "rename", "copy", "renamed"])?;
+        let share = run(&["group", "share", "renamed"])?;
+        let doc: Value = nextjson::from_str(&share).map_err(anyhow::Error::msg)?;
+        assert_eq!(doc["group"]["routing"], json!(mode));
+        assert_eq!(doc["group"]["stays"], json!("turn"));
+        assert_eq!(doc["group"]["context"], json!(200000));
+        assert_eq!(doc["group"]["compact"], json!(150000));
+        fs::write(&file, share)?;
+        run(&[
+            "group", "set", "renamed", "a/m", "a/n", "--rotate", "--stays", "strict",
+        ])?;
+        run(&["group", "import", file.to_str().unwrap(), "--replace"])?;
+        assert!(run(&["group", "show", "renamed"])?.contains(&format!("routing\t{mode}")));
+        assert!(run(&["group", "show", "renamed"])?.contains("stays\tturn"));
+        assert!(run(&["group", "show", "renamed"])?.contains("context\t200000"));
+        assert!(run(&["group", "show", "renamed"])?.contains("compact\t150000"));
+        assert!(run(&["group", "set", "work", "a/m", "--quota", mode, "--manual"]).is_err());
+        run(&["group", "remove", "renamed"])?;
+        assert_eq!(config::load(dir.path())?.group_quota.len(), 1);
+    }
+    run(&["group", "set", "work", "--context", "smallest"])?;
+    assert!(run(&["group", "show", "work"])?.contains("context\tsmallest"));
+    assert!(run(&["group", "set", "work", "--context", "0"]).is_err());
+    run(&["group", "set", "work", "--context", "largest"])?;
+    assert!(config::load(dir.path())?.group_context.is_empty());
+    run(&["group", "set", "work", "--compact", "default"])?;
+    assert!(config::load(dir.path())?.model_compact.is_empty());
     Ok(())
 }
 

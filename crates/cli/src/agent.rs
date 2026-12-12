@@ -2,11 +2,11 @@ use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use crabforge_core::agents::{DesktopClient, omp_catalog, omp_profiles, pi_model};
 use crabforge_core::client_setup::{
-    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_model, gateway_root,
-    opencode_provider,
+    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_entry, gateway_root,
+    opencode_catalog,
 };
 use crabforge_core::config;
-use crabforge_core::gateway::{NativeProtocols, native_protocols};
+use crabforge_core::gateway::{NativeProtocols, agent_protocols};
 use nextjson::{Map, Value, json};
 mod crush;
 mod kimi;
@@ -41,6 +41,7 @@ pub(crate) enum Agent {
     Prime,
     Pi,
     Goose,
+    Grok,
     #[value(alias = "agy")]
     Antigravity,
     Qwen,
@@ -74,7 +75,8 @@ impl Agent {
             Self::Omp => return omp_profiles::installed(),
             Self::Opencode => "@opencode/cli",
             Self::Goose | Self::Vibe | Self::Crush | Self::Nanobot | Self::Prime => "",
-            Self::Qwen => "@qwen-code/qwen-code",
+            Self::Grok => return DesktopClient::Grok.command(),
+            Self::Qwen => return DesktopClient::Qwen.command(),
         };
         crabforge_core::agents::installed_command(binary, package, "node")
     }
@@ -138,6 +140,7 @@ impl Agent {
             Self::Prime => "prime-agent",
             Self::Pi => "pi",
             Self::Goose => "goose",
+            Self::Grok => "grok",
             Self::Antigravity => "agy",
             Self::Qwen => "qwen",
             Self::Vibe => "vibe",
@@ -148,6 +151,7 @@ impl Agent {
             binary
         };
         let root = gateway_root(cfg.listen, agent_id);
+        let catalog = || agent_protocols(&cfg, &groups, agent_id);
         let mut command = self.command(binary)?;
         let mut args = args.into_iter();
         let mut session_guard = None;
@@ -165,7 +169,7 @@ impl Agent {
                         "OPENCODE_CONFIG",
                         json!({
                         "model":selected, "agents":{"title":{"model":selected}},
-                         "providers":{"crabforge":opencode_provider(&root, &ids)}
+                         "providers":{"crabforge":opencode_catalog(&root, &ids, &catalog()?)}
                         }),
                     )
                 } else {
@@ -203,7 +207,7 @@ impl Agent {
                     .env(GATEWAY_KEY_ENV, key);
             }
             Self::Crush => {
-                crush::configure(&mut command, dir, &root, model, ids)?;
+                crush::configure(&mut command, dir, &root, model, ids, &catalog()?)?;
                 command.env("CRABFORGE_GATEWAY_KEY", key);
                 if args
                     .as_slice()
@@ -232,14 +236,12 @@ impl Agent {
                     "-c",
                     &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
                 ]);
-                if !native_protocols(&cfg, &groups)?
-                    .get(model)
-                    .is_some_and(|protocols| protocols.responds_natively())
-                {
+                let info = catalog()?.get(model).copied().unwrap_or_default();
+                if !info.responds_natively() {
                     // Known model names can otherwise enable Responses Lite and
                     // hosted tools from Codex's bundled catalog.
                     codex_catalog = tempfile::NamedTempFile::new()?;
-                    let catalog = json!({"models":[codex_model(model, 1)]});
+                    let catalog = json!({"models":[codex_entry(model, 1,info.context_window(),info.compact_at())]});
                     codex_catalog
                         .write_all(&nextjson::to_vec(&catalog).map_err(anyhow::Error::msg)?)?;
                     let path = codex_catalog
@@ -258,6 +260,11 @@ impl Agent {
                         "-c",
                         "features.multi_agent=false",
                     ]);
+                } else if let Some(window) = info.context_window() {
+                    command.args(["-c", &format!("model_context_window={window}")]);
+                }
+                if let Some(limit) = info.compact_at() {
+                    command.args(["-c", &format!("model_auto_compact_token_limit={limit}")]);
                 }
             }
             Self::Copilot => {
@@ -279,10 +286,25 @@ impl Agent {
                     .env_remove("COPILOT_PROVIDER_HEADERS");
             }
             Self::Claude => {
-                if !native_protocols(&cfg, &groups)?
-                    .get(model)
-                    .is_some_and(|protocols| protocols.messages_natively())
-                {
+                let info = catalog()?.get(model).copied().unwrap_or_default();
+                for (name, value) in [
+                    ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", info.context_window()),
+                    (
+                        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                        info.compact_at().map(|n| n.clamp(100_000, 1_000_000)),
+                    ),
+                    (
+                        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                        cfg.agent_compact_pct.get("claude").copied().map(u32::from),
+                    ),
+                ] {
+                    if let Some(value) = value
+                        && std::env::var_os(name).is_none()
+                    {
+                        command.env(name, value.to_string());
+                    }
+                }
+                if !info.messages_natively() {
                     for (key, default) in CLAUDE_TRANSLATION_ENV {
                         if std::env::var_os(key).is_none() {
                             command.env(key, default);
@@ -291,7 +313,7 @@ impl Agent {
                 }
                 command
                     .env("ANTHROPIC_BASE_URL", root)
-                    .env("ANTHROPIC_AUTH_TOKEN", key)
+                    .env("ANTHROPIC_AUTH_TOKEN", &key)
                     .env("ANTHROPIC_DEFAULT_MODEL", model)
                     .env("ANTHROPIC_CUSTOM_MODEL_OPTION", model)
                     .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME")
@@ -300,6 +322,9 @@ impl Agent {
                     .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1")
                     .env_remove("ANTHROPIC_API_KEY")
                     .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+                if cfg.mcp_router {
+                    command.env(GATEWAY_KEY_ENV, key);
+                }
                 for flag in [
                     "CLAUDE_CODE_USE_BEDROCK",
                     "CLAUDE_CODE_USE_FOUNDRY",
@@ -338,13 +363,13 @@ impl Agent {
                 command
                     .env(
                         profile_var,
-                        pi_profile(dir, binary, ids, &root, &native_protocols(&cfg, &groups)?)?,
+                        pi_profile(dir, binary, ids, &root, &catalog()?)?,
                     )
                     .env("CRABFORGE_GATEWAY_KEY", key)
                     .args(["--provider", "crabforge"]);
             }
             Self::Omp => {
-                let protocols = native_protocols(&cfg, &groups)?;
+                let protocols = catalog()?;
                 let native = omp_profiles::native_profile(args.as_slice())?;
                 let home = omp_profiles::agent_directory(dir, &mut command, native.or(profile))?;
                 omp_catalog::profile(
@@ -380,16 +405,18 @@ impl Agent {
                     .env_remove("AGY_ADC_AUTH")
                     .args(["--settings", &settings, "--model", "crabforge"]);
             }
-            Self::Qwen => {
+            Self::Grok | Self::Qwen => {
+                use crabforge_core::client_setup::{Client, launch_profile};
+                let (client, variable) = if matches!(self, Self::Grok) {
+                    (Client::Grok, "GROK_HOME")
+                } else {
+                    (Client::Qwen, "QWEN_HOME")
+                };
+                let (home, selected) = launch_profile(dir, &cfg, client, &ids, model)?;
                 command
-                    .env("QWEN_HOME", std::path::absolute(dir.join("agents/qwen"))?)
-                    .env("OPENAI_API_KEY", key)
-                    .args([
-                        "--auth-type",
-                        "openai",
-                        "--openai-base-url",
-                        &format!("{root}/v1"),
-                    ]);
+                    .env(variable, home)
+                    .env(GATEWAY_KEY_ENV, key)
+                    .args(["--model", &selected]);
             }
             Self::Kimi => {
                 let home = std::path::absolute(dir.join("agents/kimi"))?;
@@ -421,6 +448,8 @@ impl Agent {
         if !matches!(
             self,
             Self::Goose
+                | Self::Grok
+                | Self::Qwen
                 | Self::Antigravity
                 | Self::Vibe
                 | Self::Crush

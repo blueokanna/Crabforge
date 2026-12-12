@@ -111,6 +111,10 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
 async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<()> {
     use crabforge_test_support::{Client, server::get};
     use http::StatusCode;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        time::{Duration, timeout},
+    };
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -217,6 +221,70 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     assert_eq!(content.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(content.headers()["content-range"], "bytes 1-3/4");
     assert_eq!(content.bytes().await?.as_ref(), &[0, 255, 3]);
+    use crabforge_core::gateway::keys::manage;
+    let issue = |label: &str| {
+        manage(
+            dir.path(),
+            "add",
+            "",
+            label,
+            vec!["group/films".into()],
+            vec![],
+        )
+    };
+    let owner = issue("Studio")?;
+    let other = issue("Second client")?;
+    let credential = owner["key"].as_str().unwrap();
+    let created = client
+        .post(&base)
+        .bearer_auth(credential)
+        .body(r#"{"model":"group/films","prompt":"A wave","seconds":"4"}"#)
+        .send()
+        .await?
+        .error_for_status()?;
+    let created: Value = nextjson::from_slice(&created.bytes().await?).unwrap();
+    let address = format!("{base}/{}", created["id"].as_str().unwrap());
+    let status = |auth: &str| client.get(&address).bearer_auth(auth).send();
+    assert_eq!(status(credential).await?.status(), 200);
+    assert_eq!(status(other["key"].as_str().unwrap()).await?.status(), 404);
+    assert_eq!(status(&key).await?.status(), 404);
+    let named_id = created["id"].as_str().unwrap();
+    service.stop().await;
+    config::rename_provider(
+        dir.path(),
+        &config::snapshot(dir.path())?,
+        "video",
+        "studio",
+    )?;
+    let cfg = config::load(dir.path())?.renamed_group("films", "features")?;
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_json()?)?;
+    let service = Service::start(dir.path()).await?;
+    let address = format!("http://{}/v1/videos/{named_id}", service.addr);
+    let status = |auth: &str| client.get(&address).bearer_auth(auth).send();
+    assert_eq!(status(credential).await?.status(), 200);
+    assert_eq!(status(other["key"].as_str().unwrap()).await?.status(), 404);
+    let mut slow = tokio::net::TcpStream::connect(service.addr).await?;
+    let head = format!(
+        "GET /v1/videos/{named_id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {credential}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nExpect: 100-continue\r\n\r\n",
+        service.addr
+    );
+    slow.write_all(head.as_bytes()).await?;
+    let mut interim = [0; 25];
+    timeout(Duration::from_secs(5), slow.read_exact(&mut interim)).await??;
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    manage(
+        dir.path(),
+        "models",
+        owner["id"].as_str().unwrap(),
+        "",
+        vec!["none".into()],
+        vec![],
+    )?;
+    slow.write_all(b"0\r\n\r\n").await?;
+    let mut response = String::new();
+    timeout(Duration::from_secs(5), slow.read_to_string(&mut response)).await??;
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    assert_eq!(status(credential).await?.status(), 403);
     service.stop().await;
     server.abort();
     Ok(())

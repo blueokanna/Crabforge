@@ -1,13 +1,11 @@
-mod dav;
-
 use super::{
     backup::{Memory, Source, timestamp},
     filename, lock_store, markdown_text, parse, source, split, tags,
 };
+use crate::backup_store::{Document, Store};
 use crate::config::{self, LEGACY_FORMAT_PREFIX, MAX_BACKUP};
 use crate::skills::tree::{is_link, windows_filename};
 use anyhow::{Context, Result, ensure};
-use dav::{Dav, Document};
 use nextjson::{Map, NsonSerialize, Value, json};
 use saphyr::{LoadableYamlNode, YamlOwned};
 use sha2::{Digest, Sha256};
@@ -60,15 +58,15 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
         !options.passphrase.is_empty(),
         "enter the encrypted backup passphrase"
     );
-    let dav = Dav::new(options.url, options.user, options.password)?;
+    let store = Store::new(options.url, options.user, options.password)?;
     let folder = dir.join("memory");
     let _lock = options.revision.map(|_| lock_store(dir)).transpose()?;
-    let document = dav.read()?;
+    let document = store.read()?;
     let (format, mut bundle) = match &document {
         Some(document) => config::decode_backup(&document.content, options.passphrase)
-            .context("could not open the WebDAV backup")?,
+            .context("could not open the remote backup")?,
         None => {
-            let format = if dav.url.path().ends_with(".magpie-backup") {
+            let format = if store.legacy() {
                 format!("{LEGACY_FORMAT_PREFIX}-backup")
             } else {
                 "crabforge-backup".into()
@@ -87,7 +85,7 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
     let mut section = match bundle.remove("memory") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(section)) => section,
-        _ => anyhow::bail!("invalid WebDAV memory section"),
+        _ => anyhow::bail!("invalid remote memory section"),
     };
     let removed: BTreeMap<String, String> = match section.get("removed") {
         None | Some(Value::Null) => BTreeMap::new(),
@@ -103,13 +101,18 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
         }
         ensure!(
             tombstones.insert(id.to_lowercase(), (id, time)).is_none(),
-            "case-conflicting WebDAV memory deletions"
+            "case-conflicting remote memory deletions"
         );
     }
-    let revision = revision(&dav, document.as_ref(), &locals, tombstones.keys());
+    let revision = revision(
+        &store.identity(options.user),
+        document.as_ref(),
+        &locals,
+        tombstones.keys(),
+    );
     ensure!(
         options.revision.is_none_or(|expected| expected == revision),
-        "the local or WebDAV memory changed; preview the sync again"
+        "local or remote memory changed, preview the sync again"
     );
     let mut report = Report {
         revision,
@@ -200,7 +203,7 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
             section.insert("memories".into(), Value::Array(merged));
             bundle.insert("memory".into(), Value::Object(section));
             let bytes = config::encode_backup(&bundle, options.passphrase, format)?;
-            dav.write(document.as_ref(), &bytes)?;
+            store.write(document.as_ref(), &bytes)?;
         }
         for write in writes {
             write.apply()?;
@@ -210,17 +213,17 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
 }
 
 fn revision<'a>(
-    dav: &Dav,
+    destination: &str,
     document: Option<&Document>,
     locals: &BTreeMap<String, Local>,
     tombstones: impl Iterator<Item = &'a String>,
 ) -> String {
     let mut digest = Sha256::new();
-    digest.update(dav.url.as_str());
+    digest.update(destination);
     digest.update([0]);
     if let Some(document) = document {
         digest.update(Sha256::digest(&document.content));
-        digest.update(document.etag.as_deref().unwrap_or_default());
+        digest.update(document.version.as_deref().unwrap_or_default());
     }
     digest.update([0]);
     for id in tombstones {
@@ -366,13 +369,13 @@ fn remote_memories(folder: &Path, value: Option<Value>) -> Result<BTreeMap<Strin
     let values = match value {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(values)) => values,
-        _ => anyhow::bail!("invalid WebDAV memory list"),
+        _ => anyhow::bail!("invalid remote memory list"),
     };
     let mut notes = BTreeMap::new();
     for value in values {
         let mut memory: Memory = nextjson::from_value(value.clone())
             .map_err(anyhow::Error::msg)
-            .context("invalid WebDAV memory entry")?;
+            .context("invalid remote memory entry")?;
         let Value::Object(fields) = value else {
             unreachable!("a memory entry is an object")
         };
@@ -382,7 +385,7 @@ fn remote_memories(folder: &Path, value: Option<Value>) -> Result<BTreeMap<Strin
             notes
                 .insert(memory.id.to_lowercase(), Remote { memory, fields })
                 .is_none(),
-            "duplicate or case-conflicting WebDAV memory ID"
+            "duplicate or case-conflicting remote memory ID"
         );
     }
     Ok(notes)

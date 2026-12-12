@@ -12,6 +12,8 @@ pub enum DesktopClient {
     Codex,
     Antigravity,
     Claude,
+    Grok,
+    Qwen,
 }
 
 impl DesktopClient {
@@ -20,6 +22,8 @@ impl DesktopClient {
             "codex" => Some(Self::Codex),
             "agy" => Some(Self::Antigravity),
             "claude" => Some(Self::Claude),
+            "grok" => Some(Self::Grok),
+            "qwen" => Some(Self::Qwen),
             _ => None,
         }
     }
@@ -29,6 +33,8 @@ impl DesktopClient {
             Self::Codex => "https://developers.openai.com/codex/cli",
             Self::Antigravity => "https://antigravity.google/docs/cli-install",
             Self::Claude => "https://code.claude.com/docs/en/setup",
+            Self::Grok => "https://docs.grok.com/build/overview",
+            Self::Qwen => "https://github.com/QwenLM/qwen-code#installation",
         };
         open::that_detached(url).context("open the official CLI installation guide")
     }
@@ -38,6 +44,8 @@ impl DesktopClient {
             Self::Codex => ("codex", "@openai/codex", "CRABFORGE_CODEX"),
             Self::Antigravity => ("agy", "", "CRABFORGE_AGY"),
             Self::Claude => ("claude", "@anthropic-ai/claude-code", "CRABFORGE_CLAUDE"),
+            Self::Grok => ("grok", "", "CRABFORGE_GROK"),
+            Self::Qwen => ("qwen", "@qwen-code/qwen-code", "CRABFORGE_QWEN"),
         };
         if let Some(value) = env::var_os(setting).filter(|value| !value.is_empty()) {
             let path = Path::new(&value);
@@ -54,8 +62,28 @@ impl DesktopClient {
         }
 
         let mut paths = search_path();
+        if matches!(self, Self::Qwen) {
+            for (variable, suffix) in [
+                ("QWEN_INSTALL_BIN_DIR", ""),
+                ("QWEN_INSTALL_LIB_DIR", "bin"),
+                ("QWEN_INSTALL_ROOT", "bin"),
+            ] {
+                if let Some(path) = env::var_os(variable)
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                {
+                    paths.push(path.join(suffix));
+                }
+            }
+        }
         if let Some(home) = env::home_dir() {
             paths.push(home.join(".local/bin"));
+            if matches!(self, Self::Grok) {
+                paths.push(home.join(".grok/bin"));
+            }
+            if matches!(self, Self::Qwen) {
+                paths.push(home.join(".qwen/bin"));
+            }
             if matches!(self, Self::Antigravity) {
                 paths.extend([
                     home.join(".antigravity/bin"),
@@ -65,6 +93,9 @@ impl DesktopClient {
         }
         #[cfg(windows)]
         if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            if matches!(self, Self::Qwen) {
+                paths.push(local.join("qwen-code/bin"));
+            }
             if matches!(self, Self::Antigravity) {
                 paths.push(local.join("agy/bin"));
             }
@@ -117,6 +148,33 @@ pub fn installed_command(binary: &str, package: &str, runtime: &str) -> Result<C
     })
 }
 
+// The standalone Windows installer writes a forwarding shim in <root>/bin
+// and a self-contained distribution in <root>/qwen-code. A path override
+// can also point directly at the distribution's own bin/qwen.cmd.
+#[cfg(windows)]
+fn standalone_qwen(dir: &Path) -> Option<Command> {
+    if !dir.ends_with("bin") {
+        return None;
+    }
+    let root = dir.parent()?;
+    for dist in [root.join("qwen-code"), root.to_owned()] {
+        let entry = dist.join("lib/cli-entry.js");
+        let launcher = dist.join("bin/qwen.cmd");
+        if !entry.is_file() || !launcher.is_file() {
+            continue;
+        }
+        for runtime in ["node/node.exe", "bun/bun.exe"] {
+            let exe = dist.join(runtime);
+            if exe.is_file() {
+                let mut command = Command::new(exe);
+                command.arg(entry).env("QWEN_CODE_LAUNCHER_PATH", launcher);
+                return Some(command);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn find_command(
     binary: &OsStr,
@@ -148,6 +206,14 @@ fn find_command(
         let package_dir = modules.join(package);
         let manifest = package_dir.join("package.json");
         if !manifest.is_file() {
+            if package == "@qwen-code/qwen-code"
+                && name
+                    .file_stem()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("qwen"))
+                && let Some(command) = standalone_qwen(dir)
+            {
+                return Ok(Some(command));
+            }
             continue;
         }
         let windows_target = match std::env::consts::ARCH {
@@ -203,6 +269,46 @@ fn find_command(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn standalone_qwen_uses_the_bundled_runtime_and_entry_without_a_shell() -> Result<()> {
+        let prefix = tempfile::tempdir()?;
+        let root = prefix.path().join("Qwen Code");
+        let dist = root.join("qwen-code");
+        for dir in [
+            root.join("bin"),
+            dist.join("bin"),
+            dist.join("lib"),
+            dist.join("node"),
+        ] {
+            fs::create_dir_all(dir)?;
+        }
+        let resolve = |bin| {
+            find_command(
+                OsStr::new("qwen.cmd"),
+                "@qwen-code/qwen-code",
+                "node",
+                &[bin],
+            )
+        };
+        fs::write(root.join("bin/qwen.cmd"), "")?;
+        fs::write(dist.join("bin/qwen.cmd"), "")?;
+        fs::write(dist.join("lib/cli-entry.js"), "")?;
+        assert!(resolve(root.join("bin"))?.is_none());
+        fs::write(dist.join("node/node.exe"), "")?;
+        for bin in [root.join("bin"), dist.join("bin")] {
+            let command = resolve(bin)?.context("missing Qwen standalone command")?;
+            assert_eq!(Path::new(command.get_program()), dist.join("node/node.exe"));
+            assert!(command.get_args().eq([dist.join("lib/cli-entry.js")]));
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == "QWEN_CODE_LAUNCHER_PATH"
+                        && value.map(Path::new) == Some(&dist.join("bin/qwen.cmd")))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolves_the_native_claude_entry_from_a_windows_npm_install() -> Result<()> {

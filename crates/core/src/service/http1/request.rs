@@ -64,6 +64,22 @@ impl Input {
         self.buffer.is_empty()
     }
 
+    // Only used after the final response and write shutdown. Do not parse
+    // chunks, allocate a request body or admit a pipelined request here.
+    pub(super) async fn discard_upload(&mut self, framing: Framing) {
+        const LIMIT: u64 = 64 * 1024;
+        let length = match framing {
+            Framing::Length(length) => length.min(LIMIT),
+            Framing::Chunked => LIMIT,
+        };
+        let mut remaining = (length as usize).saturating_sub(self.buffer.len());
+        while remaining > 0
+            && let Some(chunk) = self.chunks.recv().await
+        {
+            remaining = remaining.saturating_sub(chunk.len());
+        }
+    }
+
     async fn more(&mut self) -> Result<()> {
         let chunk = self.chunks.recv().await.context("client disconnected")?;
         self.buffer.extend_from_slice(&chunk);

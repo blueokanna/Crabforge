@@ -1,10 +1,9 @@
-use super::routing::Candidate;
+use super::{Destination, Gateway, lanes, routing::Candidate};
 use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
 use futures_util::{Stream, StreamExt, stream};
-use http::{HeaderMap, StatusCode, header};
+use http::StatusCode;
 use std::{collections::VecDeque, pin::Pin, time::Duration};
-use time::{OffsetDateTime, format_description::well_known::Rfc2822};
 use tokio::time::Instant;
 
 const MAX_ROUNDS: u32 = 12;
@@ -16,26 +15,6 @@ pub(super) fn retryable(status: StatusCode) -> bool {
         status.as_u16(),
         408 | 429 | 500 | 502 | 503 | 504 | 520..=524 | 529
     )
-}
-
-fn retry_after(headers: &HeaderMap) -> Duration {
-    let Some(value) = headers
-        .get(header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return Duration::ZERO;
-    };
-    let value = value.trim();
-    let delay = value.parse::<u64>().map_or_else(
-        |_| {
-            OffsetDateTime::parse(value, &Rfc2822)
-                .ok()
-                .and_then(|date| Duration::try_from(date - OffsetDateTime::now_utc()).ok())
-                .unwrap_or_default()
-        },
-        Duration::from_secs,
-    );
-    delay.min(Duration::from_secs(241))
 }
 
 // Keep the original response stream available if no retry fits the remaining budget.
@@ -85,7 +64,7 @@ struct Waiting<'a> {
 }
 
 pub(super) struct Attempts<'a, S: Stream<Item = Candidate<'a>>> {
-    initial: Pin<Box<S>>,
+    initial: Pin<Box<stream::Fuse<S>>>,
     next: Option<Candidate<'a>>,
     current: VecDeque<Candidate<'a>>,
     waiting: Vec<Waiting<'a>>,
@@ -96,7 +75,7 @@ pub(super) struct Attempts<'a, S: Stream<Item = Candidate<'a>>> {
 impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
     pub(super) fn new(candidates: S) -> Self {
         Self {
-            initial: Box::pin(candidates),
+            initial: Box::pin(candidates.fuse()),
             next: None,
             current: VecDeque::new(),
             waiting: Vec::new(),
@@ -119,6 +98,70 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         }
     }
 
+    // Only expand a group's remaining branches when its preferred credential
+    // is busy. A direct model's configured backups are never queue shortcuts.
+    pub(super) async fn acquire(
+        &mut self,
+        gw: &Gateway,
+        scope: lanes::Scope<'_>,
+        candidate: &mut Candidate<'a>,
+        group: bool,
+    ) -> Result<Option<std::sync::Arc<lanes::Lease>>, lanes::Refusal> {
+        if matches!(candidate.destination, Destination::SubscriptionPlugin(_)) {
+            return Ok(None);
+        }
+        let first = scope.lane(&gw.config.providers[candidate.target.provider])?;
+        if !group || scope.ready(&first) {
+            return scope.take(&[first]).await.map(|(_, lease)| Some(lease));
+        }
+        let mut choices = vec![first];
+        let mut positions = Vec::new();
+        let mut pending = VecDeque::new();
+        while let Some(other) = self.next().await {
+            let p = &gw.config.providers[other.target.provider];
+            if other
+                .api_limits(gw)
+                .is_some_and(|l| l.active(&p.models[other.target.model]).is_some())
+            {
+                pending.push_back(other);
+                continue;
+            }
+            if p.subscription_plugin.is_some() {
+                // The plugin resolves its permitted accounts during selection.
+                pending.push_front(std::mem::replace(candidate, other));
+                pending.append(&mut self.current);
+                self.current = pending;
+                return Ok(None);
+            }
+            let mut ready = false;
+            if let Ok(lane) = scope.lane(p)
+                && !choices.contains(&lane)
+            {
+                positions.push(pending.len());
+                ready = scope.ready(&lane);
+                choices.push(lane);
+            }
+            pending.push_back(other);
+            if ready {
+                break;
+            }
+        }
+        pending.append(&mut self.current);
+        self.current = pending;
+        let (index, lease) = scope.take(&choices).await?;
+        if index > 0 {
+            let next = self
+                .current
+                .remove(positions[index - 1])
+                .expect("queued route");
+            self.current.push_front(std::mem::replace(candidate, next));
+        }
+        if self.current.is_empty() {
+            candidate.clear_first_content_timeout();
+        }
+        Ok(Some(lease))
+    }
+
     pub(super) async fn advance(&mut self) -> bool {
         if self.has_more().await {
             return true;
@@ -138,8 +181,10 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         let Some(candidate) = candidate.filter(|_| self.rounds < MAX_ROUNDS) else {
             return response;
         };
-        let delay = retry_after(response.headers());
-        if response.status() == StatusCode::TOO_MANY_REQUESTS && delay.is_zero() {
+        let delay = super::rate_limit::retry_after(response.headers());
+        if delay > candidate.patience()
+            || (response.status() == StatusCode::TOO_MANY_REQUESTS && delay.is_zero())
+        {
             return response;
         }
         let ready = Instant::now() + delay;
@@ -158,7 +203,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         let started = *self.started.get_or_insert(now);
         let next = now + Duration::from_secs(2 << self.rounds).min(MAX_DELAY);
         self.waiting
-            .retain(|entry| next.max(entry.ready) <= started + entry.candidate.patience);
+            .retain(|entry| next.max(entry.ready) <= started + entry.candidate.patience());
         let ready = self.waiting.iter().map(|entry| entry.ready).min()?;
         let retry_at = next.max(ready);
         let mut deferred = Vec::new();

@@ -63,23 +63,15 @@ void main() {
       await tester.tap(finder.hitTestable());
     }
 
-    final clients = find.descendant(
-      of: find.byWidgetPredicate(
-        (widget) =>
-            widget is NavigationRail ||
-            widget is NavigationBar ||
-            widget is NavigationDrawer,
-      ),
-      matching: find.text(strings.clients),
-    );
-    await tap(clients);
+    await tap(find.byKey(const ValueKey('gateway-menu')));
+    await tap(find.widgetWithText(MenuItemButton, strings.clients));
     await tap(find.widgetWithText(TextButton, strings.agentSessions));
     final open = find.widgetWithText(TextButton, strings.memoryTidy);
     await tap(open);
     final toggle = find.byType(SwitchListTile);
     await waitFor(toggle);
     expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-    await tap(find.byType(DropdownButtonFormField<String>));
+    await tap(find.widgetWithText(OutlinedButton, strings.models));
     await tap(find.text('fixture/tidy').hitTestable());
     await tap(toggle);
     final save = find.widgetWithText(FilledButton, strings.save);

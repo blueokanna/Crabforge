@@ -1,5 +1,25 @@
 import 'package:flutter/widgets.dart';
 
+class ExpansionArrow extends StatelessWidget {
+  const ExpansionArrow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = ExpansibleController.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (_, child) => AnimatedRotation(
+        turns: controller.isExpanded ? 0.5 : 0,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        child: child,
+      ),
+      child: const Icon(CrabforgeSymbols.arrowDropDown),
+    );
+  }
+}
+
 /// Google Material Symbols Rounded, upstream revision 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7.
 /// Regenerate the subset described in assets/fonts/manifest.json when adding code points.
 abstract final class CrabforgeSymbols {

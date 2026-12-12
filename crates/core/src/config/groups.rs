@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 mod pattern;
 pub(crate) mod rules;
 mod share;
+mod templates;
 pub use pattern::MemberPattern;
 pub use share::ImportedGroup;
+pub use templates::{GroupTemplate, TemplateBinding};
 include!(concat!(env!("OUT_DIR"), "/catalog_names.rs"));
 
 pub(super) fn default_catalog(id: &str) -> &str {
@@ -90,6 +92,19 @@ fn merge_name(model: &str) -> String {
     crate::model_name::same_model(windowless(model.trim()))
 }
 
+// Keep dated response matching and usage aliases local to accounting.
+pub(super) fn accounting_name(id: &str) -> String {
+    let mut key = merge_name(id);
+    if let Some(split) = key.len().checked_sub(11).filter(|i| *i > 0)
+        && let Some(date) = key.get(split..).and_then(|tail| tail.strip_prefix('-'))
+        && date.starts_with("20")
+        && date.parse::<jiff::civil::Date>().is_ok()
+    {
+        key.truncate(split);
+    }
+    key
+}
+
 fn slug(key: &str) -> String {
     key.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -98,10 +113,71 @@ fn slug(key: &str) -> String {
 }
 
 impl Config {
+    pub fn remove_group(&mut self, id: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.resolved_groups().members.contains_key(id),
+            "unknown route group"
+        );
+        self.clear_group(id);
+        let route = format!("group/{id}");
+        self.agent_windows.retain(|_, windows| {
+            windows.remove(&route);
+            !windows.is_empty()
+        });
+        self.group_display_order.retain(|name| name != id);
+        if id.starts_with("auto-") {
+            self.hidden_auto_groups.insert(id.to_owned());
+        }
+        Ok(())
+    }
+
+    fn clear_group(&mut self, id: &str) {
+        self.groups.remove(id);
+        self.group_templates.remove(id);
+        self.group_match.remove(id);
+        self.group_placed.remove(id);
+        self.group_labels.remove(id);
+        self.group_notes.remove(id);
+        self.group_first_content.remove(id);
+        self.group_patience.remove(id);
+        self.group_affinity.remove(id);
+        self.group_context.remove(id);
+        self.model_compact.remove(&format!("group/{id}"));
+        self.group_rules.remove(id);
+        self.group_classifiers.remove(id);
+        self.group_off.remove(id);
+        self.group_unlists.remove(id);
+        self.disabled_groups.remove(id);
+        self.former_groups.retain(|_, target| target != id);
+        self.rotating_groups.remove(id);
+        self.group_weights.remove(id);
+        self.group_quota.remove(id);
+        self.group_last_weights.remove(id);
+        self.group_picks.remove(id);
+        self.group_last_picks.remove(id);
+    }
+
+    pub fn group_strategy(&self, name: &str) -> &'static str {
+        if let Some(mode) = self.group_quota.get(name) {
+            mode.name()
+        } else if self.group_picks.contains_key(name) {
+            "manual"
+        } else if self.group_weights.contains_key(name) {
+            "weight"
+        } else if self.rotating_groups.contains(name) {
+            "rotate"
+        } else {
+            "order"
+        }
+    }
+
     /// Catalog for agent profiles, including bare and provider-qualified model IDs.
     pub fn agent_model_ids(&self, groups: &ResolvedGroups) -> Vec<String> {
         let mut ids = BTreeSet::new();
         for p in &self.providers {
+            if self.disabled_providers.contains(&p.id) {
+                continue;
+            }
             for m in p.models.iter().filter(|m| !p.delisted(m)) {
                 ids.insert(m.clone());
                 ids.insert(format!("{}/{m}", p.id));
@@ -196,8 +272,13 @@ impl Config {
         if base.is_empty() {
             base.push_str("group");
         }
+        let id = self.free_group_id(resolved, &base);
+        (label, id)
+    }
+
+    fn free_group_id(&self, resolved: &ResolvedGroups, base: &str) -> String {
         // Leave room for a numeric suffix within the persisted ID limit.
-        let id = (1usize..)
+        (1usize..)
             .map(|n| {
                 let suffix = if n == 1 {
                     String::new()
@@ -213,8 +294,7 @@ impl Config {
                     && !self.hidden_auto_groups.contains(id)
                     && !self.former_groups.contains_key(id)
             })
-            .unwrap();
-        (label, id)
+            .unwrap()
     }
 
     /// Copy the configured members and strategy. A discovered group becomes an explicit snapshot.
@@ -283,6 +363,25 @@ impl Config {
         if self.rotating_groups.contains(&from) {
             cfg.rotating_groups.insert(id.clone());
         }
+        if let Some(&mode) = self.group_quota.get(&from) {
+            cfg.group_quota.insert(id.clone(), mode);
+        }
+        if let Some(&mode) = self.group_affinity.get(&from) {
+            cfg.group_affinity.insert(id.clone(), mode);
+        }
+        if let Some(&window) = self.group_context.get(&from) {
+            cfg.group_context.insert(id.clone(), window);
+        }
+        let old = format!("group/{from}");
+        for sizes in cfg
+            .agent_windows
+            .values_mut()
+            .chain(std::iter::once(&mut cfg.model_compact))
+        {
+            if let Some(&size) = sizes.get(&old) {
+                sizes.insert(format!("group/{id}"), size);
+            }
+        }
         if let Some(pick) = self.group_picks.get(&from) {
             cfg.group_picks.insert(id.clone(), pick.clone());
         }
@@ -343,6 +442,7 @@ impl Config {
         );
         let old = format!("group/{from}");
         let new = format!("group/{to}");
+        cfg.rename_client_limits(|id| (id == old).then(|| new.clone()))?;
         cfg.group_display_order.retain(|name| name != to);
         for name in &mut cfg.group_display_order {
             if name == &from {
@@ -393,6 +493,9 @@ impl Config {
         }
         let saved = cfg.groups.remove(&from).unwrap_or_else(|| members.clone());
         cfg.groups.insert(to.into(), saved);
+        if let Some(binding) = cfg.group_templates.remove(&from) {
+            cfg.group_templates.insert(to.into(), binding);
+        }
         if let Some(rules) = cfg.group_match.remove(&from) {
             cfg.group_match.insert(to.into(), rules);
         }
@@ -440,6 +543,15 @@ impl Config {
         }
         if cfg.rotating_groups.remove(&from) {
             cfg.rotating_groups.insert(to.into());
+        }
+        if let Some(mode) = cfg.group_quota.remove(&from) {
+            cfg.group_quota.insert(to.into(), mode);
+        }
+        if let Some(mode) = cfg.group_affinity.remove(&from) {
+            cfg.group_affinity.insert(to.into(), mode);
+        }
+        if let Some(window) = cfg.group_context.remove(&from) {
+            cfg.group_context.insert(to.into(), window);
         }
         for strategy in [&mut cfg.group_weights, &mut cfg.group_last_weights] {
             if let Some(weights) = strategy.remove(&from) {
@@ -541,6 +653,16 @@ impl Config {
         merge_name(self.equivalent_name(provider, model))
     }
 
+    pub(crate) fn same_response_model(
+        &self,
+        provider: &Provider,
+        asked: &str,
+        served: &str,
+    ) -> bool {
+        let key = |id: &str| accounting_name(self.equivalent_name(provider, id));
+        asked == served || key(asked) == key(served)
+    }
+
     fn group_spelling(&self, name: &str, members: &[String]) -> Option<String> {
         let suffix = name.strip_prefix("auto-")?;
         let mut own = None;
@@ -608,7 +730,10 @@ impl Config {
         let mut preferred = None;
         let mut normalized = None;
         for p in &self.providers {
-            for model in &p.models {
+            if self.disabled_providers.contains(&p.id) {
+                continue;
+            }
+            for model in p.models.iter().filter(|m| !p.delisted(m)) {
                 let key = self.merge_key(p, model);
                 if slug(&key) != suffix {
                     continue;

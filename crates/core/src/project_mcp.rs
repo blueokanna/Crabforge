@@ -53,8 +53,12 @@ fn target(agent: &str) -> Result<Target> {
             template: TYPED_STDIO,
             ..json_target(".mcp.json")
         },
-        "codex" => Target {
-            file: ".codex/config.toml",
+        "codex" | "grok" => Target {
+            file: if agent == "grok" {
+                ".grok/config.toml"
+            } else {
+                ".codex/config.toml"
+            },
             alternate: None,
             container: &["mcp_servers"],
             template: "command = \"path-to-server\"\nargs = []\n",
@@ -72,6 +76,7 @@ fn target(agent: &str) -> Result<Target> {
             ..json_target(".zcode/config.json")
         },
         "pi" => json_target(".pi/mcp.json"),
+        "qwen" => json_target(".qwen/settings.json"),
         "qoder" | "qoder-cn" => json_target(".qoder/settings.json"),
         "droid" => Target {
             template: TYPED_STDIO,

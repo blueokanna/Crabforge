@@ -20,7 +20,9 @@ pub fn rename_provider(dir: &Path, previous: &str, from: &str, to: &str) -> Resu
         .get(from)
         .is_none_or(|current| current != to)
     {
+        let previous = cfg.clone();
         cfg.rename_provider(from, to)?;
+        crate::gateway::keys::before_edit(dir, &previous, &cfg)?;
         write_settings(dir, &cfg)?;
     }
     crate::agents::omp_settings::rename_provider(dir, from, to)
@@ -41,7 +43,7 @@ impl Config {
             .then(|| format!("{current}/{model}"))
     }
 
-    fn rename_provider(&mut self, from: &str, to: &str) -> Result<()> {
+    pub(crate) fn rename_provider(&mut self, from: &str, to: &str) -> Result<()> {
         let index = self
             .providers
             .iter()
@@ -60,11 +62,15 @@ impl Config {
             provider.catalog = super::groups::default_catalog(from).to_owned();
         }
         provider.id = to.to_owned();
+        if self.disabled_providers.remove(from) {
+            self.disabled_providers.insert(to.to_owned());
+        }
         let prefix = format!("{from}/");
         let rename = |id: &str| {
             id.strip_prefix(&prefix)
                 .map(|model| format!("{to}/{model}"))
         };
+        self.rename_client_limits(rename)?;
         for members in self
             .groups
             .values_mut()
@@ -125,6 +131,26 @@ impl Config {
             .into_iter()
             .map(|(id, model)| (rename(&id).unwrap_or(id), model))
             .collect();
+        for (id, tiers) in std::mem::take(&mut self.model_price_tiers) {
+            let id = rename(&id).unwrap_or(id);
+            ensure!(
+                self.model_price_tiers
+                    .get(&id)
+                    .is_none_or(|saved| saved == &tiers),
+                "conflicting price tiers for {id:?}"
+            );
+            self.model_price_tiers.insert(id, tiers);
+        }
+        for (id, prices) in std::mem::take(&mut self.model_prices) {
+            let id = rename(&id).unwrap_or(id);
+            ensure!(
+                self.model_prices
+                    .get(&id)
+                    .is_none_or(|saved| saved == &prices),
+                "conflicting token prices for {id:?}"
+            );
+            self.model_prices.insert(id, prices);
+        }
         for (id, levels) in std::mem::take(&mut self.model_efforts) {
             let id = rename(&id).unwrap_or(id);
             ensure!(
@@ -143,6 +169,7 @@ impl Config {
             *current = to.to_owned();
         }
         self.former_providers.insert(from.to_owned(), to.to_owned());
+        self.remap_templates()?;
         self.validate()
     }
 }

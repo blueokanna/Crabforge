@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'backend_error.dart';
 import 'material_symbols.dart';
 import 'collection_view.dart';
 import 'language.dart';
@@ -18,10 +19,12 @@ const projectMcpAgents = {
   'codex',
   'cursor',
   'droid',
+  'grok',
   'opencode',
   'pi',
   'qoder',
   'qoder-cn',
+  'qwen',
   'trae-cn',
   'zcode',
 };
@@ -224,7 +227,9 @@ class _ProjectMcpState extends State<ProjectMcp> {
                 child: CustomScrollView(
                   slivers: [
                     if (_error != null)
-                      SliverToBoxAdapter(child: SelectableText('$_error')),
+                      SliverToBoxAdapter(
+                        child: SelectableText(backendError(_error!)),
+                      ),
                     if (loaded) ...[
                       SliverToBoxAdapter(
                         child: Padding(
@@ -297,12 +302,14 @@ class _ProjectMcpState extends State<ProjectMcp> {
 class _ServerEditor extends StatefulWidget {
   const _ServerEditor({
     this.name,
+    this.policy,
     required this.source,
     required this.syntax,
     required this.save,
   });
 
   final String? name;
+  final _ServerPolicy? policy;
   final String source, syntax;
   final Future<String> Function(String name, String source) save;
 
@@ -329,9 +336,9 @@ class _ServerEditorState extends State<_ServerEditor> {
       _error = null;
     });
     try {
-      final view = jsonDecode(
-        await widget.save(_name.text.trim(), _config.text),
-      ) as _View;
+      final source = widget.policy?.merge(_config.text) ?? _config.text;
+      final view =
+          jsonDecode(await widget.save(_name.text.trim(), source)) as _View;
       if (mounted) Navigator.pop(context, view);
     } catch (error) {
       if (mounted) {
@@ -378,7 +385,9 @@ class _ServerEditorState extends State<_ServerEditor> {
                   labelText: widget.syntax.toUpperCase(),
                 ),
               ),
-              if (_error != null) SelectableText('$_error'),
+              if (widget.policy case final policy?)
+                _PolicyFields(policy: policy, busy: _busy),
+              if (_error != null) SelectableText(backendError(_error!)),
               if (_busy) const LinearProgressIndicator(),
             ],
           ),

@@ -47,6 +47,9 @@ pub(super) fn show(config: &Config, id: &str) -> Result<()> {
     if !config.groups.contains_key(name) {
         println!("source\tautomatic");
     }
+    if let Some(binding) = config.group_templates.get(name) {
+        println!("template\t{}", binding.kind);
+    }
     if let Some(note) = config.group_notes.get(name) {
         println!("note\t{note}");
     }
@@ -75,16 +78,22 @@ pub(super) fn show(config: &Config, id: &str) -> Result<()> {
     }
     let weights = config.group_weights.get(name);
     let pick = config.group_picks.get(name);
-    let routing = if pick.is_some() {
-        "manual"
-    } else if weights.is_some() {
-        "weight"
-    } else if config.rotating_groups.contains(name) {
-        "rotate"
-    } else {
-        "order"
-    };
+    let routing = config.group_strategy(name);
     println!("routing\t{routing}");
+    if let Some(window) = config.group_context.get(name) {
+        println!("context\t{window}");
+    }
+    if let Some(limit) = config.model_compact.get(&format!("group/{name}")) {
+        println!("compact\t{limit}");
+    }
+    if let Some(policy) = config.group_affinity.get(name) {
+        println!(
+            "stays\t{}",
+            nextjson::to_string(policy)
+                .map_err(anyhow::Error::msg)?
+                .trim_matches('"')
+        );
+    }
     if let Some(rules) = config
         .group_rules
         .get(name)

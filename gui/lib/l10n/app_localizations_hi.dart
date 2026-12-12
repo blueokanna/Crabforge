@@ -174,7 +174,8 @@ class AppLocalizationsHi extends AppLocalizations {
       'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
 
   @override
-  String get requestRedaction => 'Redact outgoing requests';
+  String get requestRedaction =>
+      'भेजे जाने वाले अनुरोधों में संवेदनशील डेटा छिपाएँ';
 
   @override
   String get requestRedactionHelp =>
@@ -234,7 +235,44 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String get memorySync => 'WebDAV से स्मृतियाँ सिंक करें';
+  String get memorySync => 'स्मृतियाँ सिंक करें';
+
+  @override
+  String get backupBucket => 'S3 बकेट और फ़ोल्डर';
+
+  @override
+  String get backupAzureContainer => 'Azure खाता, कंटेनर और फ़ोल्डर';
+
+  @override
+  String get backupAzureEndpoint => 'Blob एंडपॉइंट URL (वैकल्पिक)';
+
+  @override
+  String get backupAzureCredential =>
+      'कंटेनर का SAS URL, SAS टोकन या खाते की कुंजी';
+
+  @override
+  String get backupEndpoint => 'एंडपॉइंट URL (AWS के लिए वैकल्पिक)';
+
+  @override
+  String get backupRegion => 'हस्ताक्षर क्षेत्र (वैकल्पिक)';
+
+  @override
+  String get backupPathStyle => 'URL पथ में बकेट का नाम शामिल करें';
+
+  @override
+  String get backupAccessKey => 'ऐक्सेस कुंजी आईडी';
+
+  @override
+  String get backupSecretKey => 'गुप्त ऐक्सेस कुंजी';
+
+  @override
+  String get backupRepository => 'निजी GitHub रिपॉज़िटरी और फ़ोल्डर';
+
+  @override
+  String get backupBranch => 'ब्रांच (वैकल्पिक)';
+
+  @override
+  String get backupToken => 'सामग्री पढ़ने और लिखने की अनुमति वाला टोकन';
 
   @override
   String get memorySyncUrl => 'WebDAV फ़ोल्डर या बैकअप का URL';
@@ -594,6 +632,22 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get mcpServerName => 'सर्वर का नाम';
+
+  @override
+  String get mcpShared => 'सक्रिय होने पर MCP राउटर इस्तेमाल करें';
+
+  @override
+  String get mcpOnDemand =>
+      '10 से अधिक टूल होने पर बिना टूल खोज वाले क्लाइंट में ज़रूरत के अनुसार लोड करें';
+
+  @override
+  String get mcpKeepAlive => 'निष्क्रिय रहने पर भी सर्वर चालू रखें';
+
+  @override
+  String get mcpIdle => 'निष्क्रियता की समय सीमा (सेकंड)';
+
+  @override
+  String get mcpDisabledTools => 'बंद किए गए टूल, कॉमा से अलग करें';
 
   @override
   String get addRule => 'नियम जोड़ें';
@@ -1186,6 +1240,461 @@ class AppLocalizationsHi extends AppLocalizations {
   String get weightedOrder => 'भारित राउंड रॉबिन';
 
   @override
+  String get quotaSoonest => 'सबसे पहले रीसेट होने वाला कोटा';
+
+  @override
+  String get quotaLeastUsed => 'सबसे कम उपयोग पहले';
+
+  @override
+  String get quotaPace => 'प्रति घंटे शेष साप्ताहिक कोटा';
+
+  @override
+  String get quotaPaceDrain =>
+      'समाप्त होने वाला कोटा एक-एक खाते में पूरा उपयोग करें';
+
+  @override
+  String get routeReceiving => 'जवाब मिल रहा है';
+
+  @override
+  String get routeFirstToken => 'पहला टोकन';
+
+  @override
+  String get routeCheap => 'सबसे कम निर्धारित कीमत';
+
+  @override
+  String get routeFree => 'पहले मुफ़्त, फिर सबसे कम कीमत';
+
+  @override
+  String get routeSmall => 'अनुरोध के लिए सबसे छोटा उपयुक्त संदर्भ';
+
+  @override
+  String get routeFast => 'हाल की सबसे तेज़ स्ट्रीम';
+
+  @override
+  String get accountFirst => 'खातों की सूची में सबसे ऊपर रखें';
+
+  @override
+  String get accountCap => 'कोटा उपयोग की अधिकतम सीमा';
+
+  @override
+  String get accountExcluded => 'बाहर रखी गई मॉडल आईडी, प्रति पंक्ति एक';
+
+  @override
+  String get accountPool => 'प्लगइन के सभी खातों की सेटिंग';
+
+  @override
+  String get accountAffinity => 'सत्र के लिए खाता चयन';
+
+  @override
+  String get accountPrefer => 'पिछले खाते को प्राथमिकता दें';
+
+  @override
+  String get accountSession => 'नए सत्रों को बाँटें';
+
+  @override
+  String get accountStrict => 'वही खाता इस्तेमाल करें या त्रुटि लौटाएँ';
+
+  @override
+  String get reportedTokens => 'रिपोर्ट किए गए टोकन';
+
+  @override
+  String get modelProfiles => 'क्लाइंट मॉडल प्रोफ़ाइल';
+
+  @override
+  String get modelProfileName => 'प्रोफ़ाइल का नाम';
+
+  @override
+  String get modelProfileHelp =>
+      'हर क्लाइंट के लिए सूची चुनें। जहाँ समर्थित है, पहला मॉडल डिफ़ॉल्ट होगा। प्रोफ़ाइल लागू करने पर चुने गए क्लाइंट की कॉन्फ़िगरेशन फ़ाइलें अपडेट होंगी।';
+
+  @override
+  String get applyModelProfile => 'प्रोफ़ाइल लागू करें';
+
+  @override
+  String get tokenInput => 'इनपुट';
+
+  @override
+  String get tokenOutput => 'आउटपुट';
+
+  @override
+  String get tokenCache => 'कैश पढ़ना / लिखना';
+
+  @override
+  String get tokenRates => 'प्रति दस लाख टोकन की कीमत (USD)';
+
+  @override
+  String get modelLimits => 'टोकन की सीमाएँ और उपयोग';
+
+  @override
+  String get contextWindow => 'संदर्भ विंडो';
+
+  @override
+  String get outputLimit => 'अधिकतम आउटपुट टोकन';
+
+  @override
+  String get limitHelp =>
+      'टोकन की संख्या 128k या 1m जैसे प्रारूप में दर्ज करें। डिफ़ॉल्ट के लिए फ़ील्ड खाली छोड़ें।';
+
+  @override
+  String get invalidLimit => '1 से 4,294,967,295 के बीच टोकन संख्या दर्ज करें।';
+
+  @override
+  String get usageAlias => 'उपयोग का उपनाम';
+
+  @override
+  String get usageAliasHelp =>
+      'हर प्रदाता के लिए इस मॉडल आईडी के अंतर्गत उपयोग जोड़ें। हर अनुरोध की अपनी दर बनी रहती है। उपनाम हटाने के लिए फ़ील्ड खाली करें।';
+
+  @override
+  String get largestWindow => 'सदस्यों की सबसे बड़ी विंडो';
+
+  @override
+  String get smallestWindow => 'सदस्यों की सबसे छोटी विंडो';
+
+  @override
+  String get fixedWindow => 'कस्टम विंडो';
+
+  @override
+  String get compactAt => 'संक्षिप्त करने की सीमा (टोकन)';
+
+  @override
+  String get longConversations => 'लंबी बातचीत';
+
+  @override
+  String get compactHelp =>
+      'मॉडल, प्रदाता और समूह की सीमाओं को प्राथमिकता मिलती है। साझा स्वचालित नीति में Grok Build अपनी डिफ़ॉल्ट सेटिंग का उपयोग करता है। फ़ाइलें अपडेट करने के लिए प्रोफ़ाइल फिर से लागू करें।';
+
+  @override
+  String get compactPolicy => 'संक्षिप्त करने की नीति';
+
+  @override
+  String get sharedPolicy => 'साझा नीति';
+
+  @override
+  String get compactPercent => 'संक्षिप्त करने से पहले विंडो का उपयोग (%)';
+
+  @override
+  String get percentRange => '1 से 100 तक कोई पूर्णांक डालें।';
+
+  @override
+  String get defaultWindow => 'कैटलॉग की डिफ़ॉल्ट विंडो';
+
+  @override
+  String get fullWindow => 'पूरी उपलब्ध विंडो';
+
+  @override
+  String get clientWindows => 'क्लाइंट की संदर्भ विंडो';
+
+  @override
+  String get clientWindowsHelp =>
+      'हर क्लाइंट में दिखने वाली विंडो सेट करें। डिफ़ॉल्ट के लिए फ़ील्ड खाली छोड़ें। फ़ाइलें अपडेट करने के लिए सहेजी गई प्रोफ़ाइल फिर से लागू करें।';
+
+  @override
+  String get catalogRates => 'कैटलॉग की दरें';
+
+  @override
+  String get otelExport => 'OTLP निर्यात';
+
+  @override
+  String get gatewayKeys => 'गेटवे कुंजियाँ';
+
+  @override
+  String get keyAdd => 'कुंजी जोड़ें';
+
+  @override
+  String get keyGroups => 'खाता समूह';
+
+  @override
+  String get keyGroupExport => 'एन्क्रिप्ट किया गया बैकअप निर्यात करें';
+
+  @override
+  String get keyGroupImport => 'एन्क्रिप्ट किया गया बैकअप आयात करें';
+
+  @override
+  String get keyGroupSync => 'खाता समूह सिंक करें';
+
+  @override
+  String get keyGroupLocal => 'इस डिवाइस पर बदलाव';
+
+  @override
+  String get keyGroupRemote => 'रिमोट स्टोरेज में बदलाव';
+
+  @override
+  String get keyGroupUnchanged => 'कोई बदलाव नहीं';
+
+  @override
+  String routeServedModel(String model) {
+    return 'रिपोर्ट किया गया मॉडल $model';
+  }
+
+  @override
+  String get keyAddGroup => 'खाता समूह जोड़ें';
+
+  @override
+  String get keyShareQuotas => 'स्थानीय कोटा जाँच की अनुमति दें';
+
+  @override
+  String get keyChatOnly => 'केवल चैट मॉडल दिखाएँ';
+
+  @override
+  String get shareLan => 'स्थानीय नेटवर्क पर साझा करें';
+
+  @override
+  String get keyAdmin => 'गेटवे प्रबंधन';
+
+  @override
+  String get keyAdminLocal => 'केवल यह कंप्यूटर';
+
+  @override
+  String get keyAdminAny => 'यह कंप्यूटर और साझा नेटवर्क';
+
+  @override
+  String get keyAdminHelp =>
+      'व्यवस्थापक कुंजियाँ जारी कर सकते हैं, बजट बदल सकते हैं और रूटिंग व खाता समूहों को संपादित कर सकते हैं।';
+
+  @override
+  String get keyReadOnly => 'केवल पढ़ने की अनुमति';
+
+  @override
+  String get keyReadOnlyHelp =>
+      'केवल उपयोग, सीमाएँ और अधिकृत कोटा व गतिविधियाँ देख सकते हैं। इसे चालू करने पर प्रबंधन और कुंजियाँ जारी करने के अधिकार हट जाते हैं।';
+
+  @override
+  String get keyFollow => 'गेटवे की सेटिंग इस्तेमाल करें';
+
+  @override
+  String get keyConcurrency => 'एक साथ चलने वाले अनुरोध';
+
+  @override
+  String get keyConcurrencyHelp =>
+      '1–1000 दर्ज करें या सीमा हटाने के लिए खाली छोड़ें। किसी जवाब के पूरा होने तक अतिरिक्त अनुरोध क्रम से प्रतीक्षा करते हैं।';
+
+  @override
+  String get keySessions => 'सक्रिय बातचीत';
+
+  @override
+  String get keySessionsHelp =>
+      '1–1000 दर्ज करें या सीमा हटाने के लिए खाली छोड़ें। सीमा पूरी होने पर भी मौजूदा बातचीत जारी रह सकती है। 30 मिनट की निष्क्रियता के बाद जगह खाली हो जाती है।';
+
+  @override
+  String get keyTemporary => 'अस्थायी कुंजी';
+
+  @override
+  String get keyMinutes => 'वैधता मिनटों में (1–43,200)';
+
+  @override
+  String get keyExpiry => 'समाप्ति';
+
+  @override
+  String get keyParent => 'जारी करने वाली कुंजी';
+
+  @override
+  String get keyIssuer => 'अस्थायी कुंजियाँ जारी करने की अनुमति दें';
+
+  @override
+  String get keyIssuerHelp =>
+      'अस्थायी कुंजियों को जारी करने वाली कुंजी की अनुमतियाँ मिलती हैं और वे उसी का बजट साझा करती हैं। अतिरिक्त सीमाएँ हर कुंजी पर अलग से लागू होती हैं।';
+
+  @override
+  String get shareLanHelp =>
+      'सभी इंटरफ़ेस पर HTTP अनुरोध स्वीकार करें। रिमोट क्लाइंट को नाम वाली गेटवे कुंजी चाहिए।';
+
+  @override
+  String get allowedIps =>
+      'अनुमत IP या CIDR रेंज, हर पंक्ति में एक (खाली होने पर सभी को अनुमति)';
+
+  @override
+  String get keyExclude => 'अगला चयन बाहर रखें';
+
+  @override
+  String get keyNoModels => 'सभी मॉडल ब्लॉक करें';
+
+  @override
+  String get keyNoMcp => 'सभी MCP सर्वर रोकें';
+
+  @override
+  String get mcpRouterHelp =>
+      'प्रमाणित क्लाइंट लाइब्रेरी के टूल और स्थानीय कमांड चला सकते हैं। हर कुंजी की पहुँच सीमित करें। सहेजने पर समर्थित प्रोजेक्ट की सेटिंग अपने आप अपडेट होती है। रूटिंग के लिए तय पोर्ट चाहिए।';
+
+  @override
+  String get keyLimits => 'उपयोग की सीमाएँ';
+
+  @override
+  String get keyResetLimit => 'उपयोग रीसेट करें';
+
+  @override
+  String get keyAddLimit => 'सीमा जोड़ें';
+
+  @override
+  String keyReserved(String amount) {
+    return 'आरक्षित $amount';
+  }
+
+  @override
+  String get keyAccountWindow => 'खाते की कोटा अवधि';
+
+  @override
+  String get keyCustom => 'मौजूदा क्लाइंट कुंजी (वैकल्पिक)';
+
+  @override
+  String get keyCustomHelp =>
+      'नई कुंजी के लिए खाली छोड़ें। 8 से 256 प्रिंट करने योग्य ASCII वर्ण डालें। स्पेस और sk-forge- उपसर्ग का उपयोग न करें।';
+
+  @override
+  String get keyCountCache => 'कैश से पढ़े टोकन गिनें';
+
+  @override
+  String get keyPeriodHelp =>
+      'अवधि चुनें या घंटे (5h) या दिन (10d) डालें। टोकन, लागत या दोनों की सीमा तय करें। सभी सक्रिय सीमाएँ लागू होंगी।';
+
+  @override
+  String get keyRename => 'नाम बदलें';
+
+  @override
+  String get rotateKey => 'कुंजी बदलें';
+
+  @override
+  String get rotateKeyHelp => 'पुरानी कुंजी नए अनुरोधों के लिए काम नहीं करेगी।';
+
+  @override
+  String get keyAccounts => 'अनुमत खाते';
+
+  @override
+  String get keyAll => 'कोई सीमा नहीं';
+
+  @override
+  String get keyOnce => 'कुंजी अभी कॉपी करें। यह केवल एक बार दिखेगी।';
+
+  @override
+  String get keyScopeHelp =>
+      'खाली सूची सभी को अनुमति देती है। समूह का उपयोग उसी समूह के ज़रिए किया जा सकता है। वैकल्पिक रूट पर भी खाते की पाबंदियाँ लागू होती हैं।';
+
+  @override
+  String get otelHelp =>
+      'कलेक्टर को अनुरोध का समय, मॉडल और प्रदाता के आईडी, क्लाइंट का प्रकार, स्थिति, टोकन की संख्या और अनुमानित लागत भेजें। प्रॉम्प्ट, जवाब, सत्र आईडी और खाते के नाम इसी डिवाइस पर रहते हैं।';
+
+  @override
+  String get otelEndpoint => 'कलेक्टर का मूल URL';
+
+  @override
+  String get otelInvalid =>
+      'बिना लॉगिन विवरण, क्वेरी या फ़्रैगमेंट वाला HTTP या HTTPS URL डालें।';
+
+  @override
+  String get otelMetrics => 'विलंब और टोकन के हिस्टोग्राम निर्यात करें';
+
+  @override
+  String get otelFailures => 'अधूरे OTLP निर्यात';
+
+  @override
+  String get cacheReadPrice => 'कैश पढ़ना';
+
+  @override
+  String get cacheWritePrice => 'कैश लिखना';
+
+  @override
+  String get cacheWriteHour => 'कैश में लिखना (1 घंटा)';
+
+  @override
+  String get contextRate => 'लंबे संदर्भ का मूल्य';
+
+  @override
+  String get contextAbove => 'इनपुट टोकन की संख्या इससे अधिक हो';
+
+  @override
+  String get invalidPriceThreshold =>
+      'ऐसा धनात्मक पूर्णांक दर्ज करें जो किसी दूसरे स्तर में इस्तेमाल न हुआ हो।';
+
+  @override
+  String get priceStart => 'शुरुआत';
+
+  @override
+  String get priceEnd => 'समाप्ति';
+
+  @override
+  String get priceMultiplier => 'मूल्य गुणक';
+
+  @override
+  String get priceWindow => 'दर की अवधि (UTC)';
+
+  @override
+  String get priceWindowHelp =>
+      'पहली लागू अवधि का गुणक प्रदाता की दर पर लगता है। सभी दिन या मॉडल शामिल करने के लिए खाली छोड़ें। आधी रात के बाद तक चलने वाली अवधि का दिन उसके आरंभ से तय होता है।';
+
+  @override
+  String get tokenReasoning => 'तर्क';
+
+  @override
+  String get estimatedCost => 'अनुमानित लागत';
+
+  @override
+  String get usageBreakdown => 'उपयोग का विवरण';
+
+  @override
+  String get bySession => 'सत्र के अनुसार';
+
+  @override
+  String get byAccount => 'प्रदाता और खाते के अनुसार';
+
+  @override
+  String get byModel => 'मॉडल के अनुसार';
+
+  @override
+  String get contextUsed => 'प्रयुक्त संदर्भ';
+
+  @override
+  String get affinityDefault => 'प्रदाता की सेटिंग का उपयोग करें';
+
+  @override
+  String get affinityTurn => 'एक चरण के लिए रूट बनाए रखें';
+
+  @override
+  String get affinityStrict => 'रूट बनाए रखें या त्रुटि लौटाएँ';
+
+  @override
+  String get usageHistory => 'स्थानीय उपयोग इतिहास';
+
+  @override
+  String get usageHistoryHelp =>
+      'अनुरोध मेटाडेटा और टोकन गणना 30 दिन तक सहेजें। सत्र आईडी का केवल हैश रखा जाता है।';
+
+  @override
+  String usageDays(int days) {
+    return 'पिछले $days दिन';
+  }
+
+  @override
+  String usageCounts(int requests, int retried, int failed, int cancelled) {
+    return '$requests अनुरोध · $retried पुनः प्रयास में सफल · $failed विफल · $cancelled रद्द';
+  }
+
+  @override
+  String get usageIncomplete => 'अनुपलब्ध या अपठनीय रिकॉर्ड';
+
+  @override
+  String get usageOther => 'अन्य प्रविष्टियाँ';
+
+  @override
+  String routeBodyError(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'cancelled': 'उत्तर रद्द किया गया',
+      'incomplete': 'अधूरा उत्तर',
+      'other': 'उत्तर विफल',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get byProviderKey => 'प्रदाता कुंजी के अनुसार';
+
+  @override
+  String get byDay => 'दिन के अनुसार';
+
+  @override
+  String get restoreRedactions =>
+      'जवाबों और टूल के आर्ग्युमेंट में छिपाए गए मान बहाल करें';
+
+  @override
   String get memberWeight => 'सदस्य का भार';
 
   @override
@@ -1322,6 +1831,52 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get newGroup => 'नया समूह';
+
+  @override
+  String get routingTemplates => 'रूटिंग टेम्प्लेट';
+
+  @override
+  String get templateHelp =>
+      'सदस्य, रणनीति, नियम या वर्गीकरण मॉडल बदलने तक समूह कैटलॉग के साथ अपडेट होता रहेगा।';
+
+  @override
+  String get templateName => 'समूह का नाम (वैकल्पिक)';
+
+  @override
+  String get templateClassifier => 'वर्गीकरण मॉडल';
+
+  @override
+  String get templateSmart => 'काम की जटिलता के अनुसार मॉडल चुनें';
+
+  @override
+  String get templateThrifty =>
+      'पहले किफ़ायती मॉडल आज़माएँ, अधिक तर्क की ज़रूरत पर मॉडल बदलें';
+
+  @override
+  String get templateSteady => 'विफल होने पर दूसरा प्रदाता आज़माएँ';
+
+  @override
+  String get templatePlan => 'पहले सदस्यता और टोकन प्लान इस्तेमाल करें';
+
+  @override
+  String get templateFast => 'पहले सबसे तेज़ प्रदाता आज़माएँ';
+
+  @override
+  String get templateEven => 'एक ही मॉडल के प्रदाता बारी-बारी से चुनें';
+
+  @override
+  String get templateNeedsProviders =>
+      'कम से कम दो प्रदाताओं के चैट मॉडल जोड़ें।';
+
+  @override
+  String get templateNeedsCheap => 'कम लागत वाला चैट मॉडल जोड़ें।';
+
+  @override
+  String get templateNeedsPlan => 'सदस्यता या टोकन प्लान जोड़ें।';
+
+  @override
+  String get templateNeedsClassifier =>
+      'वर्गीकरण का समर्थन करने वाला मॉडल जोड़ें।';
 
   @override
   String get stopToEdit => 'सेटिंग बदलने के लिए गेटवे रोकें।';

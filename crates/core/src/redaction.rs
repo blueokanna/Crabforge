@@ -1,7 +1,12 @@
 use bytes::Bytes;
 use nextjson::Value;
 use regex::Regex;
+use ring::hmac;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
+use zeroize::Zeroizing;
+
+mod restore;
 
 const MASK: &str = "[REDACTED]";
 
@@ -15,10 +20,12 @@ static SENSITIVE_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     .expect("request redaction regex")
 });
 
-fn mask(value: &mut Value) -> bool {
+fn mask(value: &mut Value, substitute: &mut impl FnMut(&str) -> String) -> bool {
     match value {
         Value::String(text) => {
-            let replacement = SENSITIVE_TEXT.replace_all(text, MASK);
+            let replacement = SENSITIVE_TEXT.replace_all(text, |captures: &regex::Captures<'_>| {
+                substitute(&captures[0])
+            });
             if let std::borrow::Cow::Owned(replacement) = replacement {
                 *text = replacement;
                 true
@@ -27,16 +34,16 @@ fn mask(value: &mut Value) -> bool {
             }
         }
         Value::Object(fields) => fields.iter_mut().fold(false, |changed, (key, value)| {
-            mask_field(key, value) | changed
+            mask_field(key, value, substitute) | changed
         }),
         Value::Array(items) => items
             .iter_mut()
-            .fold(false, |changed, item| mask(item) | changed),
+            .fold(false, |changed, item| mask(item, substitute) | changed),
         _ => false,
     }
 }
 
-fn mask_field(key: &str, value: &mut Value) -> bool {
+fn mask_field(key: &str, value: &mut Value, substitute: &mut impl FnMut(&str) -> String) -> bool {
     if matches!(
         key,
         "api_key"
@@ -46,14 +53,14 @@ fn mask_field(key: &str, value: &mut Value) -> bool {
             | "password"
             | "client_secret"
             | "private_key"
-    ) && value
+    ) && let Some(text) = value
         .as_str()
-        .is_some_and(|text| !text.is_empty() && text != MASK)
+        .filter(|text| !text.is_empty() && *text != MASK)
     {
-        *value = MASK.into();
+        *value = substitute(text).into();
         return true;
     }
-    mask(value)
+    mask(value, substitute)
 }
 
 pub fn contains_sensitive_text(text: &str) -> bool {
@@ -61,6 +68,56 @@ pub fn contains_sensitive_text(text: &str) -> bool {
 }
 
 pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
+    rewrite(body, |_| MASK.to_owned())
+}
+
+#[derive(Default)]
+pub(crate) struct Replacements(BTreeMap<String, Zeroizing<String>>);
+
+/// A stable, scoped tag supports prompt caching. Only this request's values are recoverable.
+pub(crate) fn reversible(
+    body: &[u8],
+    key: &[u8],
+    client: Option<&str>,
+    session: Option<&str>,
+) -> anyhow::Result<(Option<Bytes>, Replacements)> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let mut scope = hmac::Context::with_key(&key);
+    scope.update(b"crabforge/masking/v1\0");
+    for part in [client, session] {
+        scope.update(part.unwrap_or_default().as_bytes());
+        scope.update(&[0]);
+    }
+    let mut table = Replacements::default();
+    let mut overflow = false;
+    let masked = rewrite(body, |secret| {
+        let mut context = scope.clone();
+        context.update(secret.as_bytes());
+        let tag = format!("⟦cf_{}⟧", hex::encode(&context.sign().as_ref()[..16]));
+        if table.0.len() >= 4096 && !table.0.contains_key(&tag) {
+            overflow = true;
+            return MASK.to_owned();
+        }
+        table
+            .0
+            .entry(tag.clone())
+            .or_insert_with(|| Zeroizing::new(secret.to_owned()));
+        tag
+    })?;
+    anyhow::ensure!(
+        !overflow
+            && masked
+                .as_ref()
+                .is_none_or(|bytes| bytes.len() <= crate::gateway::BODY_LIMIT),
+        "masking limits exceeded"
+    );
+    Ok((masked, table))
+}
+
+fn rewrite(
+    body: &[u8],
+    mut substitute: impl FnMut(&str) -> String,
+) -> anyhow::Result<Option<Bytes>> {
     let mut value: Value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
     let fields = value
         .as_object_mut()
@@ -68,7 +125,7 @@ pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
     let mut changed = false;
     for (key, value) in fields.iter_mut() {
         if key != "model" {
-            changed |= mask_field(key, value);
+            changed |= mask_field(key, value, &mut substitute);
         }
     }
     if !changed {
@@ -82,7 +139,87 @@ pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum_core::{body::Body, response::Response};
+    use http_body_util::BodyExt;
     use nextjson::json;
+
+    #[tokio::test]
+    async fn reversible_values_are_scoped_and_escaped_inside_tool_arguments() -> anyhow::Result<()>
+    {
+        let secret = "line one\n\"line two\"\\";
+        let request = json!({"model":"m","password":secret,"messages":[{"content":"mail real@mydomain.net"}]}).to_string();
+        let redact = |session| {
+            reversible(request.as_bytes(), b"fixture", Some("agent"), Some(session)).unwrap()
+        };
+        let (wire, table) = redact("first");
+        assert_eq!(wire, redact("first").0);
+        assert_ne!(wire, redact("second").0);
+        let masked: Value = nextjson::from_slice(&wire.unwrap()).unwrap();
+        let tag = masked["password"].as_str().unwrap();
+        let arguments = json!({"value":tag}).to_string();
+        let reply = json!({"id":tag,"choices":[{"message":{"content":masked["messages"][0]["content"].clone(),"tool_calls":[{"function":{"arguments":arguments}}]}}]});
+        let restored = table
+            .restore(Response::new(Body::from(reply.to_string())))
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes();
+        let decoded: Value = nextjson::from_slice(&restored).unwrap();
+        assert_eq!(decoded["id"], json!(tag));
+        assert_eq!(
+            decoded["choices"][0]["message"]["content"],
+            json!("mail real@mydomain.net")
+        );
+        let args: Value = nextjson::from_str(
+            decoded
+                .pointer("/choices/0/message/tool_calls/0/function/arguments")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(args["value"], json!(secret));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_tags_do_not_cross_stream_choices_or_lose_the_terminal_event()
+    -> anyhow::Result<()> {
+        let (_, table) = reversible(br#"{"password":"sensitive"}"#, b"fixture", None, None)?;
+        let tag = table.0.keys().next().unwrap().clone();
+        let mut wire = String::from(": keepalive\r\n\r\n");
+        for (index, text) in [
+            (0, &tag[..11]),
+            (1, &tag[11..]),
+            (0, &tag[11..]),
+            (0, "literal ⟦cf"),
+        ] {
+            let value = json!({"choices":[{"index":index,"delta":{"content":text}}]});
+            wire.push_str(&format!("id: {index}\r\ndata: {value}\r\n\r\n"));
+        }
+        wire.push_str("data: [DONE]\r\n\r\n");
+        let chunks = wire
+            .as_bytes()
+            .chunks(2)
+            .map(|s| Ok::<_, std::io::Error>(Bytes::copy_from_slice(s)))
+            .collect::<Vec<_>>();
+        let response = Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(futures_util::stream::iter(chunks)))?;
+        let restored = table
+            .restore(response)
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes();
+        let output = std::str::from_utf8(&restored)?;
+        assert_eq!(output.matches("sensitive").count(), 1);
+        assert!(output.contains(&tag[11..]));
+        assert!(output.contains("literal ⟦cf"));
+        assert_eq!(output.matches("id: ").count(), 4);
+        assert!(output.ends_with("data: [DONE]\r\n\r\n"));
+        Ok(())
+    }
 
     #[test]
     fn redaction_preserves_model_and_unchanged_requests() -> anyhow::Result<()> {

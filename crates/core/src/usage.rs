@@ -1,17 +1,20 @@
-//! Read-only quota windows reported by configured providers and accounts.
+//! Provider allowances, normalized inference counts and optional local history.
 
 use crate::{config, opencode::Console, upstream::ForwardClient};
 use anyhow::{Context, Result, ensure};
 use http::{HeaderValue, Request, header};
 use http_body_util::{BodyExt, Limited};
-use nextjson::{NsonSerialize, Value};
+use nextjson::{NsonSerialize, Value, json};
 use std::{path::Path, time::Duration};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use zeroize::Zeroizing;
 
 mod codex;
+pub mod history;
 mod plans;
+pub(crate) mod tokens;
+pub use tokens::{BodyError, Prices, Tokens};
 
 const MAX_REPLY: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -125,6 +128,27 @@ fn source(p: &config::Provider) -> Option<(Plan, Url)> {
     })
 }
 
+pub(crate) fn deepseek_rate(p: &config::Provider, model: &str, day: u8, minute: u16) -> f64 {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    if !model.starts_with("deepseek-") {
+        return 1.;
+    }
+    match source(p).map(|(plan, _)| plan) {
+        Some(Plan::DeepSeek | Plan::OpenCodeGo | Plan::CommandCode)
+            if day <= 5 && matches!(minute, 60..240 | 360..600) =>
+        {
+            2.
+        }
+        Some(Plan::Ollama)
+            if matches!(model, "deepseek-v4.1-flash" | "deepseek-v4-pro")
+                && (day > 5 || !(720..1080).contains(&minute)) =>
+        {
+            0.5
+        }
+        _ => 1.,
+    }
+}
+
 pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
     let cfg = config::load(dir)?;
     let provider = cfg
@@ -132,9 +156,52 @@ pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
         .iter()
         .find(|p| p.id == id)
         .context("provider not found")?;
+    read_provider(dir, provider, &ForwardClient::new()).await
+}
+
+/// Query each registered pool once. A failing provider leaves the other reports usable.
+pub async fn overview(dir: &Path) -> Result<Value> {
+    use futures_util::{StreamExt, stream};
+    let cfg = config::load(dir)?;
+    let client = ForwardClient::new();
+    let mut pools = std::collections::BTreeSet::new();
+    let providers = cfg
+        .providers
+        .iter()
+        .filter(|provider| match &provider.subscription_plugin {
+            Some(id) => pools.insert(id.as_str()),
+            None => supported(provider),
+        });
+    let reports = stream::iter(providers)
+        .map(|p| {
+            let client = &client;
+            async move {
+                if let Some(plugin) = &p.subscription_plugin {
+                    return match crate::subscription_plugins::accounts(dir, plugin).await {
+                        Ok(accounts) => json!({"plugin":plugin, "accounts":accounts}),
+                        Err(error) => json!({"plugin":plugin, "error":error.to_string()}),
+                    };
+                }
+                match read_provider(dir, p, client).await {
+                    Ok(report) => json!(report),
+                    Err(error) => json!({"provider":p.id, "error":error.to_string()}),
+                }
+            }
+        })
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+    Ok(Value::Array(reports))
+}
+
+pub(crate) async fn read_provider(
+    dir: &Path,
+    provider: &config::Provider,
+    client: &ForwardClient,
+) -> Result<Report> {
     if codex::available(provider) {
         let response = crate::codex_subscription::rate_limits(dir).await?;
-        return codex::report(id, &response);
+        return codex::report(&provider.id, &response);
     }
     source(provider).context("provider has no supported subscription usage endpoint")?;
     ensure!(
@@ -144,7 +211,11 @@ pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
     let key = Zeroizing::new(
         config::provider_key(dir, &provider.key_env)?.context("provider API key is unavailable")?,
     );
-    report(provider, &ForwardClient::new(), &key).await
+    report(provider, client, &key).await
+}
+
+pub(crate) fn supported(provider: &config::Provider) -> bool {
+    codex::available(provider) || (!provider.key_env.is_empty() && source(provider).is_some())
 }
 
 pub(crate) async fn report(
@@ -203,10 +274,7 @@ pub(crate) async fn report(
 pub fn available(cfg: &config::Config) -> Vec<&str> {
     cfg.providers
         .iter()
-        .filter(|provider| {
-            codex::available(provider)
-                || (!provider.key_env.is_empty() && source(provider).is_some())
-        })
+        .filter(|provider| supported(provider))
         .map(|provider| provider.id.as_str())
         .collect()
 }

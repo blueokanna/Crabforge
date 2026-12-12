@@ -18,11 +18,13 @@ use tokio::{
 };
 
 mod request;
+use super::Connection;
 use request::Input;
 
 pub(super) async fn serve(
     io: impl AsyncRead + AsyncWrite + Unpin,
     app: &Arc<Gateway>,
+    source: Connection,
 ) -> Result<()> {
     let (mut read, mut write) = tokio::io::split(io);
     let (tx, chunks) = mpsc::channel(1);
@@ -38,7 +40,7 @@ pub(super) async fn serve(
     };
     tokio::select! {
         result = receive => result,
-        result = exchanges(&mut input, &mut write, app) => result,
+        result = exchanges(&mut input, &mut write, app,source) => result,
     }
 }
 
@@ -46,6 +48,7 @@ async fn exchanges(
     input: &mut Input,
     out: &mut (impl AsyncWrite + Unpin),
     app: &Arc<Gateway>,
+    source: Connection,
 ) -> Result<()> {
     loop {
         let head = timeout(Duration::from_secs(15), input.head()).await;
@@ -66,11 +69,30 @@ async fn exchanges(
         let version = head.request.version();
         let headers_only = head.request.method() == Method::HEAD;
         let mut body_complete = head.framing.is_empty();
-        let request = head.request.map(|()| async {
+        let mut request = head.request.map(|()| async {
             let body = input.body(head.framing, head.expect_continue, out).await?;
             body_complete = true;
             Ok(body)
         });
+        // A proxy can connect over loopback on behalf of a remote client.
+        // Forwarding headers can only remove local privileges, never add them.
+        let source = if source == Connection::Local
+            && request.headers().keys().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "forwarded"
+                        | "x-forwarded-for"
+                        | "x-real-ip"
+                        | "cf-connecting-ip"
+                        | "true-client-ip"
+                        | "tailscale-user-login"
+                )
+            }) {
+            Connection::Network
+        } else {
+            source
+        };
+        request.extensions_mut().insert(source);
         let response = gateway::dispatch(app, request).await;
         if !respond(
             out,
@@ -81,6 +103,18 @@ async fn exchanges(
         )
         .await?
         {
+            if !body_complete {
+                // An early rejection can cross the client's first body write.
+                // Closing the socket with unread TCP data can reset the stream
+                // before the peer gets the HTTP error, particularly on Windows.
+                out.shutdown().await?;
+                let _ = timeout(
+                    Duration::from_millis(250),
+                    input.discard_upload(head.framing),
+                )
+                .await;
+                return Ok(());
+            }
             break;
         }
     }
@@ -175,6 +209,106 @@ async fn respond(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn sharing_requires_a_named_key_and_never_grants_local_privileges() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = gateway::keys::manage(dir.path(), "add", "", "Laptop", vec![], vec![])?;
+        let secret = key["key"].as_str().unwrap();
+        let app = gateway::router(
+            crate::config::Config {
+                share_lan: true,
+                ..Default::default()
+            },
+            "owner".into(),
+            Default::default(),
+            dir.path(),
+        )?;
+        for (source, k, path, extra, status) in [
+            (Connection::Network, "owner", "models", "", 403),
+            (Connection::Network, "invalid", "models", "", 401),
+            (Connection::Network, secret, "models", "", 200),
+            (
+                Connection::Denied,
+                secret,
+                "models",
+                "X-Real-IP: 127.0.0.1\r\n",
+                403,
+            ),
+            (Connection::Peer, "owner", "crabforge/accounts", "", 403),
+            (
+                Connection::Local,
+                "owner",
+                "models",
+                "Forwarded: for=127.0.0.1\r\n",
+                403,
+            ),
+            (
+                Connection::Local,
+                secret,
+                "crabforge/limit",
+                "X-Forwarded-For: 127.0.0.1\r\n",
+                200,
+            ),
+            (
+                Connection::Network,
+                secret,
+                "models",
+                "X-Crabforge-Account: x/y\r\n",
+                403,
+            ),
+            (Connection::Local, "owner", "crabforge/accounts", "", 200),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let request = format!(
+                "GET /v1/{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {k}\r\n{extra}Connection: close\r\n\r\n"
+            );
+            let (served, reply) = tokio::join!(serve(server, &app, source), async {
+                client.write_all(request.as_bytes()).await?;
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).await?;
+                Ok::<_, std::io::Error>(reply)
+            });
+            served?;
+            let reply = reply?;
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{source:?} {path} {reply}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn early_rejection_flushes_before_discarding_a_late_upload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = gateway::router(
+            Default::default(),
+            "fixture".into(),
+            Default::default(),
+            dir.path(),
+        )?;
+        for framing in ["Content-Length: 4096", "Transfer-Encoding: chunked"] {
+            let (mut client, server) = tokio::io::duplex(512);
+            let request = format!(
+                "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer unknown\r\n{framing}\r\n\r\n"
+            );
+            let (served, received) = tokio::join!(serve(server, &app, Connection::Local), async {
+                client.write_all(request.as_bytes()).await?;
+                let mut response = String::new();
+                client.read_to_string(&mut response).await?;
+                assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
+                assert!(response.contains("connection: close"));
+                // The client can finish a write already in flight after the
+                // server half-closes. Never make it wait for a body reader.
+                client.write_all(&[b'x'; 4096]).await?;
+                Ok::<_, std::io::Error>(())
+            });
+            received?;
+            served?;
+        }
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn idle_connection_closes_and_partial_request_times_out() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -189,7 +323,7 @@ mod tests {
             let request = format!(
                 "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\n\r\n{next}"
             );
-            let (served, reply) = tokio::join!(serve(server, &app), async {
+            let (served, reply) = tokio::join!(serve(server, &app, Connection::Local), async {
                 client.write_all(request.as_bytes()).await?;
                 let mut reply = String::new();
                 client.read_to_string(&mut reply).await?;

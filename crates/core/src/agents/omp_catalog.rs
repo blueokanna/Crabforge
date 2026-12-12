@@ -107,7 +107,7 @@ fn configure(
         &home,
         &ids,
         &format!("http://{}/agent/omp", cfg.listen),
-        &crate::gateway::native_protocols(&cfg, &groups)?,
+        &crate::gateway::agent_protocols(&cfg, &groups, "omp")?,
         installed_version(&command).as_ref(),
         change,
     )?;
@@ -195,13 +195,13 @@ fn write_provider_with_protocol(
     let models: Vec<_> = ids
         .iter()
         .map(|id| {
-            super::pi_model(
-                id,
-                root,
-                api,
-                protocols.get(id).filter(|_| automatic),
-                "omp",
-            )
+            let info = protocols.get(id);
+            let mut model = super::pi_model(id, root, api, info.filter(|_| automatic), "omp");
+            if !automatic && let Some(info) = info {
+                model.context_window = info.context_window();
+                model.max_tokens = info.max_output_tokens();
+            }
+            model
         })
         .collect();
     let models = yaml::parse(&nextjson::to_string(&models).map_err(anyhow::Error::msg)?)?;

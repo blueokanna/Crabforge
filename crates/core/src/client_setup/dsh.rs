@@ -1,4 +1,4 @@
-use super::{GATEWAY_KEY_ENV, exists};
+use super::{Catalog, GATEWAY_KEY_ENV, ManagedLimits, exists};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     net::SocketAddr,
@@ -49,7 +49,57 @@ fn field(mapping: &Mapping, name: &str) -> Option<String> {
         .map(|value| value.as_string())
 }
 
-pub(super) fn edit(file: &Path, source: &str, root: &str, models: &[String]) -> Result<String> {
+struct Models<'a> {
+    ids: &'a [String],
+    catalog: &'a Catalog,
+    limits: &'a mut ManagedLimits,
+}
+
+impl Models<'_> {
+    fn update(&mut self, entry: &Mapping, id: &str) -> bool {
+        let info = self.catalog.get(id).copied().unwrap_or_default();
+        let mut changed = false;
+        for (name, value) in [
+            ("contextWindow", info.context_window()),
+            ("maxTokens", info.max_output_tokens()),
+        ] {
+            let n = field(entry, name).and_then(|s| s.parse::<u32>().ok());
+            if entry.get(name).is_some() && n.is_none() {
+                continue;
+            }
+            if self.limits.update(format!("{name}/{id}"), n, value) {
+                if let Some(value) = value {
+                    entry.set(name, i64::from(value));
+                } else {
+                    entry.remove(name);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn new_entry(&mut self, id: &str) -> Mapping {
+        let entry = Mapping::new();
+        entry.set("id", id);
+        self.update(&entry, id);
+        entry
+    }
+}
+
+pub(super) fn edit(
+    file: &Path,
+    source: &str,
+    root: &str,
+    ids: &[String],
+    catalog: &Catalog,
+    limits: &mut ManagedLimits,
+) -> Result<String> {
+    let models = &mut Models {
+        ids,
+        catalog,
+        limits,
+    };
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     let document: YamlFile = content
         .parse()
@@ -90,7 +140,7 @@ pub(super) fn edit(file: &Path, source: &str, root: &str, models: &[String]) -> 
     Ok(updated)
 }
 
-fn edit_patch(sequence: &Sequence, base: &str, models: &[String]) -> Result<bool> {
+fn edit_patch(sequence: &Sequence, base: &str, models: &mut Models<'_>) -> Result<bool> {
     let mut owned = None;
     for entry in sequence.values() {
         let Some(row) = entry.as_mapping() else {
@@ -164,7 +214,7 @@ fn edit_patch(sequence: &Sequence, base: &str, models: &[String]) -> Result<bool
     Ok(true)
 }
 
-fn edit_settings(settings: &Mapping, base: &str, models: &[String]) -> Result<bool> {
+fn edit_settings(settings: &Mapping, base: &str, models: &mut Models<'_>) -> Result<bool> {
     let llm = section(settings, "llm-pi-ai")?;
     let providers = section(&llm, "providers")?;
     if let Some(existing) = providers.get("crabforge") {
@@ -195,21 +245,26 @@ fn section(mapping: &Mapping, key: &str) -> Result<Mapping> {
         .with_context(|| format!("could not create the DeepSeek Harness {key} map"))
 }
 
-fn provider(base: &str, models: &[String], key: &str) -> Mapping {
+fn provider(base: &str, models: &mut Models<'_>, key: &str) -> Mapping {
     let config = Mapping::new();
     config.set("displayName", "Crabforge");
     config.set("apiKeyEnv", key);
     config.set("api", "openai-completions");
     config.set("baseURL", base);
     let entries = Sequence::new();
-    for id in models {
-        entries.push(model(id));
+    for id in models.ids {
+        entries.push(models.new_entry(id));
     }
     config.set("models", entries);
     config
 }
 
-fn update_provider(config: &Mapping, base: &str, models: &[String], key: &str) -> Result<bool> {
+fn update_provider(
+    config: &Mapping,
+    base: &str,
+    models: &mut Models<'_>,
+    key: &str,
+) -> Result<bool> {
     let old_base = field(config, "baseURL");
     ensure!(
         field(config, "apiKeyEnv").as_deref() == Some(key)
@@ -240,23 +295,25 @@ fn update_provider(config: &Mapping, base: &str, models: &[String], key: &str) -
             "duplicate DeepSeek Harness model ID"
         );
     }
-    if old_base.as_deref() == Some(base) && ids == models {
-        return Ok(false);
-    }
-    let entries = Sequence::new();
-    for id in models {
-        match previous.remove(id) {
-            Some(entry) => entries.push(entry),
-            None => entries.push(model(id)),
+    let mut changed = old_base.as_deref() != Some(base);
+    for id in models.ids {
+        if let Some(entry) = previous.get(id).and_then(|e| e.as_mapping()) {
+            changed |= models.update(entry, id);
         }
     }
-    config.set("baseURL", base);
+    if old_base.as_deref() != Some(base) {
+        config.set("baseURL", base);
+    }
+    if ids == models.ids {
+        return Ok(changed);
+    }
+    let entries = Sequence::new();
+    for id in models.ids {
+        match previous.remove(id) {
+            Some(entry) => entries.push(entry),
+            None => entries.push(models.new_entry(id)),
+        }
+    }
     config.set("models", entries);
     Ok(true)
-}
-
-fn model(id: &str) -> Mapping {
-    let entry = Mapping::new();
-    entry.set("id", id);
-    entry
 }

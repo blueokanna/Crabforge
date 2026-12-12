@@ -140,6 +140,7 @@ pub fn convert_request(
     to: Format,
     bytes: &[u8],
     model: &str,
+    default_output: Option<u32>,
     stream_in_path: bool,
     reasoning: impl FnOnce(&Value, &mut Map) -> Result<()>,
 ) -> Result<Converted> {
@@ -397,7 +398,7 @@ pub fn convert_request(
         }
     }
     if to == Format::Messages && options.get("max_tokens").is_none() {
-        options.insert("max_tokens".into(), 4096.into());
+        options.insert("max_tokens".into(), default_output.unwrap_or(16_384).into());
     }
     if to == Format::Gemini {
         if !options.is_empty() {

@@ -391,6 +391,62 @@ pub async fn rename_provider(previous: String, from: String, to: String) -> Resu
     result.and(reload)
 }
 
+pub fn catalog_price(configuration: String, id: String) -> Result<String> {
+    let cfg = config::Config::parse(&configuration)?;
+    let quote = id.split_once('/').and_then(|(name, model)| {
+        let p = cfg.providers.iter().find(|p| p.id == name)?;
+        cfg.catalog_price(p, model)
+    });
+    encode(&quote.map(|q| json!({"prices":q.prices,"tiers":q.tiers,"source":q.source})))
+}
+
+pub fn model_settings(configuration: String, id: String) -> Result<String> {
+    let mut cfg = config::Config::parse(&configuration)?;
+    let (provider, model) = id.split_once('/').context("expected provider/model")?;
+    let p = cfg
+        .providers
+        .iter_mut()
+        .find(|p| p.id == provider)
+        .context("unknown provider")?;
+    let context = p.contexts.remove(model);
+    let output = p.outputs.remove(model);
+    let (inherited_context, inherited_output) = p.token_limits(model);
+    let source = model.rsplit('/').next().unwrap_or(model);
+    encode(
+        &json!({"context":context,"output":output,"inherited_context":inherited_context,"inherited_output":inherited_output,
+                  "source":source,"alias":cfg.usage_alias(source)}),
+    )
+}
+
+pub fn changed_model_settings(
+    configuration: String,
+    id: String,
+    context: Option<u32>,
+    output: Option<u32>,
+    alias: Option<String>,
+) -> Result<String> {
+    let mut cfg = config::Config::parse(&configuration)?;
+    let (provider, model) = id.split_once('/').context("expected provider/model")?;
+    let p = cfg
+        .providers
+        .iter_mut()
+        .find(|p| p.id == provider)
+        .context("unknown provider")?;
+    for (values, value) in [(&mut p.contexts, context), (&mut p.outputs, output)] {
+        if let Some(n) = value {
+            values.insert(model.to_owned(), n);
+        } else {
+            values.remove(model);
+        }
+    }
+    if let Some(alias) = alias {
+        let source = model.rsplit('/').next().unwrap_or(model);
+        cfg.set_usage_alias(source, (!alias.is_empty()).then_some(alias.as_str()))?;
+    }
+    cfg.validate()?;
+    cfg.to_json()
+}
+
 pub fn route_groups(configuration: String) -> Result<String> {
     let cfg = config::Config::parse(&configuration)?;
     let groups = cfg.resolved_groups();
@@ -401,6 +457,16 @@ pub fn route_groups(configuration: String) -> Result<String> {
     encode(
         &json!({"members":groups.members,"expanded":groups.expanded,"public_refs":groups.public_refs,"order":groups.ordered_names(&cfg.group_display_order),"harness_groups":harness_groups}),
     )
+}
+
+pub fn routing_templates(configuration: String) -> Result<String> {
+    encode(&config::Config::parse(&configuration)?.routing_templates())
+}
+
+pub fn group_from_template(configuration: String, kind: String, name: String) -> Result<String> {
+    let mut cfg = config::Config::parse(&configuration)?;
+    cfg.add_template(&kind, &name)?;
+    cfg.to_json()
 }
 
 pub fn match_group_models(configuration: String, patterns: Vec<String>) -> Result<Vec<String>> {
@@ -1566,6 +1632,22 @@ pub async fn subscription_plugin_accounts(plugin: String) -> Result<String> {
     encode(&crabforge_core::subscription_plugins::accounts(&config::data_dir()?, &plugin).await?)
 }
 
+pub async fn update_subscription_account(
+    plugin: String,
+    account: String,
+    changes: String,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        crabforge_core::subscription_plugins::update_account(
+            &config::data_dir()?,
+            &plugin,
+            &account,
+            decode(&changes)?,
+        )
+    })
+    .await?
+}
+
 pub async fn authorize_subscription_plugin(
     plugin: String,
     account: String,
@@ -1612,8 +1694,211 @@ pub async fn provider_subscription_usage(id: String) -> Result<String> {
     encode(&crabforge_core::usage::provider(&config::data_dir()?, &id).await?)
 }
 
+pub async fn usage_history(days: u8, by: String) -> Result<String> {
+    if let Some(service) = SERVER.lock().await.as_ref() {
+        service.flush_usage().await;
+    }
+    tokio::task::spawn_blocking(move || {
+        encode(&crabforge_core::usage::history::report(
+            &config::data_dir()?,
+            days,
+            &by,
+        )?)
+    })
+    .await?
+}
+
 pub fn gateway_key() -> Result<String> {
     config::token(&config::data_dir()?)
+}
+
+pub async fn transfer_account_groups(
+    operation: String,
+    location: String,
+    passphrase: String,
+    user: Option<String>,
+    password: Option<String>,
+    revision: Option<String>,
+) -> Result<String> {
+    use crabforge_core::gateway::keys::account_groups;
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    let password = zeroize::Zeroizing::new(password.unwrap_or_default());
+    let root = config::data_dir()?;
+    tokio::task::spawn_blocking(move || {
+        let result = match operation.as_str() {
+            "sync" => account_groups::synchronize(
+                &root,
+                &location,
+                user.as_deref().unwrap_or_default(),
+                &password,
+                &passphrase,
+                revision.as_deref(),
+            )?,
+            "export" => {
+                account_groups::export(&root, std::path::Path::new(&location), &passphrase)?
+            }
+            "import" => account_groups::import_reviewed(
+                &root,
+                std::path::Path::new(&location),
+                &passphrase,
+                revision.as_deref(),
+            )?,
+            _ => anyhow::bail!("unknown account group transfer operation"),
+        };
+        encode(&result)
+    })
+    .await?
+}
+
+#[derive(Default)]
+pub struct GatewayLimitScope {
+    pub models: Vec<String>,
+    pub index: Option<u8>,
+    pub account: Option<String>,
+    pub window: Option<String>,
+    pub stop_at: Option<f64>,
+}
+
+pub async fn gateway_key_limit(
+    id: String,
+    period: String,
+    tokens: Option<String>,
+    cost: Option<f64>,
+    count_cache: bool,
+    scope: Option<GatewayLimitScope>,
+) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        use crabforge_core::gateway::keys::budget;
+        let scope = scope.unwrap_or_default();
+        encode(&budget::edit(
+            &config::data_dir()?,
+            &id,
+            &period,
+            budget::Options {
+                tokens: tokens.map(|s| s.parse()).transpose()?,
+                cost,
+                count_cache,
+                models: scope.models,
+                index: scope.index.map(usize::from),
+                account: scope.account,
+                window: scope.window,
+                stop_at: scope.stop_at,
+                add: scope.index.is_none()
+                    && !matches!(period.as_str(), "list" | "reset" | "remove" | "off"),
+            },
+        )?)
+    })
+    .await?
+}
+
+pub struct GatewayIssue {
+    pub name: String,
+    pub issuer: Option<String>,
+    pub ttl: String,
+    pub read_only: bool,
+    pub models: Vec<String>,
+    pub accounts: Vec<String>,
+    pub mcp: Vec<String>,
+    pub tokens: Option<String>,
+    pub cost: Option<f64>,
+}
+
+pub async fn issue_gateway_key(request: GatewayIssue) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        use crabforge_core::gateway::keys;
+        encode(&keys::issue(
+            &config::data_dir()?,
+            request.issuer.as_deref(),
+            keys::Issue {
+                name: request.name,
+                ttl: request.ttl,
+                read_only: request.read_only,
+                models: request.models,
+                accounts: request.accounts,
+                mcp: request.mcp,
+                tokens: request.tokens.map(|s| s.parse()).transpose()?,
+                cost: request.cost,
+            },
+        )?)
+    })
+    .await?
+}
+
+pub async fn manage_gateway_keys(
+    action: String,
+    id: String,
+    name: String,
+    models: Vec<String>,
+    accounts: Vec<String>,
+    mcp: Option<Vec<String>>,
+    credential: Option<String>,
+) -> Result<String> {
+    if action == "directory" {
+        return crabforge_core::gateway::local_directory(&config::data_dir()?, false, None, None)
+            .await;
+    }
+    tokio::task::spawn_blocking(move || {
+        use crabforge_core::gateway::keys;
+        if action == "provider-accounts" {
+            let root = config::data_dir()?;
+            let config = config::load(&root)?;
+            let provider = config.providers.iter().find(|p| p.id == id).ok_or_else(||anyhow::anyhow!("unknown provider"))?;
+            return encode(&crabforge_core::gateway::provider_accounts(&root,provider)?);
+        }
+        encode(&keys::manage_scoped(
+            &config::data_dir()?,
+            &action,
+            &id,
+            &name,
+            keys::Scope {
+                models,
+                accounts,
+                mcp: mcp.unwrap_or_default(),
+            },
+            credential.as_deref(),
+        )?)
+    })
+    .await?
+}
+
+pub async fn client_profiles() -> Result<String> {
+    tokio::task::spawn_blocking(|| {
+        crabforge_core::client_setup::profiles::snapshot(&config::data_dir()?)
+    })
+    .await?
+}
+
+pub async fn save_client_profile(
+    previous: String,
+    name: String,
+    selections: Option<String>,
+) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let profile = selections
+            .as_deref()
+            .map(nextjson::from_str)
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        crabforge_core::client_setup::profiles::save(
+            &config::data_dir()?,
+            &previous,
+            &name,
+            profile,
+        )
+    })
+    .await?
+}
+
+pub async fn apply_client_profile(previous: String, name: String) -> Result<Vec<String>> {
+    tokio::task::spawn_blocking(move || {
+        Ok(
+            crabforge_core::client_setup::profiles::apply(&config::data_dir()?, &previous, &name)?
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        )
+    })
+    .await?
 }
 
 pub async fn configure_gateway_client(
@@ -1649,9 +1934,13 @@ pub fn node_id() -> Result<String> {
 pub async fn save_configuration(previous: String, text: String) -> Result<()> {
     let guard = SERVER.lock().await;
     validate_live_save(guard.as_ref(), &previous, &text)?;
-    config::save(&config::data_dir()?, &previous, &text)?;
+    let dir = config::data_dir()?;
     if let Some(service) = guard.as_ref().filter(|s| s.running()) {
+        config::save(&dir, &previous, &text)?;
         service.reload_model_catalog()?;
+    } else {
+        tokio::task::spawn_blocking(move || config::save_and_sync_projects(&dir, &previous, &text))
+            .await??;
     }
     Ok(())
 }
@@ -1709,6 +1998,8 @@ pub async fn status() -> Result<String> {
     let guard = SERVER.lock().await;
     let server = guard.as_ref();
     let (pending, attempts) = server.map(Service::attempts).unwrap_or_default();
+    let usage_failures = server.map_or(0, Service::usage_failures);
+    let otel_failures = server.map_or(0, Service::otel_failures);
     let running = server.is_some_and(Service::running);
     let address = server.map(|s| s.addr);
     let peer = server
@@ -1721,6 +2012,6 @@ pub async fn status() -> Result<String> {
         .filter(|t| !t.task.is_finished())
         .map(|t| t.address);
     encode(
-        &json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"version":crabforge_core::VERSION,"tunnel":tunnel}),
+        &json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"usage_failures":usage_failures,"otel_failures":otel_failures,"version":crabforge_core::VERSION,"tunnel":tunnel}),
     )
 }

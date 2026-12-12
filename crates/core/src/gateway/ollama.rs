@@ -88,7 +88,7 @@ impl Endpoint {
                         Ok(tools) => tools,
                         Err(e) => return error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
                     };
-                    let models: Vec<_> = gw.listed_ids().map(|id| json!({"name":id, "model":id, "size":0,
+                    let models: Vec<_> = gw.listed_ids().filter(|id|caller.access.lists(gw,gw.routes[*id])).map(|id| json!({"name":id, "model":id, "size":0,
                         "modified_at":"1970-01-01T00:00:00Z", "digest":hex::encode(Sha256::digest(id.as_bytes())),
                         "details":details(), "capabilities":capabilities(gw, id, &tools)})).collect();
                     json_response(StatusCode::OK, &json!({"models":models}))
@@ -115,13 +115,19 @@ impl Endpoint {
             return error(StatusCode::BAD_REQUEST, "model is required");
         }
         let Some((id, route)) = gw
-            .resolve(id)
-            .or_else(|| gw.resolve(id.strip_suffix(":latest")?))
+            .resolve_for(id, &caller.access)
+            .or_else(|| gw.resolve_for(id.strip_suffix(":latest")?, &caller.access))
         else {
             return error(StatusCode::NOT_FOUND, &format!("model '{id}' not found"));
         };
         if matches!(route, Route::Disabled) {
             return error(StatusCode::NOT_FOUND, "route group is switched off");
+        }
+        if !caller.access.allows(gw, *route) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "gateway key does not allow this model",
+            );
         }
         if self == Self::Show {
             let tools = match group_tools(gw).await {
@@ -158,6 +164,7 @@ impl Endpoint {
             bytes: Bytes::from(chat),
             ollama: Some(output),
             classifier: false,
+            parent_budget: None,
             web_only: false,
         };
         let response = forward(gw, caller, input, permit).await;

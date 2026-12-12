@@ -129,18 +129,17 @@ void main() {
       );
     }
 
-    await waitFor(find.byType(NavigationBar));
+    final menu = find.byKey(const ValueKey('gateway-menu'));
+    await waitFor(menu);
     final strings = lookupAppLocalizations(const Locale('en'));
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text(strings.clients),
-      ),
-    );
-    final sessions = find.text('Local sessions');
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, strings.clients));
+    final sessions = find.widgetWithText(TextButton, strings.agentSessions);
     await waitFor(sessions);
-    await tester.ensureVisible(sessions);
-    await tester.tap(sessions);
+    await Scrollable.ensureVisible(tester.element(sessions), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(sessions.hitTestable());
     final claudeTitle = find.text('Claude session fixture');
     final codexTitle = find.text('Codex session fixture');
     final piTitle = find.text('Pi session fixture');
@@ -196,10 +195,7 @@ void main() {
     expect(find.text(strings.sessionProfileFolder), findsOneWidget);
     expect(find.text(Platform.environment['CODEX_HOME']!), findsOneWidget);
     await tester.tap(find.text(strings.distillTitle));
-    final model = find.widgetWithText(
-      DropdownButtonFormField<String>,
-      strings.models,
-    );
+    final model = find.widgetWithText(OutlinedButton, strings.models);
     await waitFor(model);
     final send = find.widgetWithText(FilledButton, strings.distillSend);
     expect(tester.widget<FilledButton>(send).onPressed, isNull);
@@ -265,7 +261,7 @@ void main() {
         .widget<DropdownMenu<String>>(find.byType(DropdownMenu<String>))
         .onSelected!('codex');
     final userInstructions = find.widgetWithText(
-      TextButton,
+      OutlinedButton,
       strings.agentInstructions,
     );
     await waitFor(userInstructions);

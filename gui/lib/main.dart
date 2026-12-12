@@ -26,6 +26,13 @@ import 'integration_icon.dart';
 import 'language.dart';
 import 'local_agent.dart';
 import 'local_clients.dart';
+import 'model_picker.dart';
+import 'client_compaction.dart';
+import 'model_limits.dart';
+import 'model_prices.dart';
+import 'otel_settings.dart';
+import 'gateway_keys.dart';
+import 'group_templates.dart';
 import 'omp_settings.dart';
 import 'project_instructions.dart';
 import 'project_mcp.dart';
@@ -37,6 +44,7 @@ import 'native_plugin_registry.dart';
 import 'src/rust/api.dart' as api;
 import 'src/rust/frb_generated.dart';
 import 'subscription_usage.dart';
+import 'usage_history.dart';
 import 'workspace.dart';
 import 'workspace_motion.dart';
 
@@ -268,8 +276,10 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   List<MapEntry<String, dynamic>> groupRows = const [];
   JsonMap expandedGroups = {};
   List<String> harnessGroups = [];
-  List<dynamic> displayMembers(String id) =>
-      expandedGroups[id] ?? savedGroups[id] ?? groups[id] ?? [];
+  List<String> displayMembers(String id) =>
+      ((expandedGroups[id] ?? savedGroups[id] ?? groups[id] ?? const [])
+              as List)
+          .cast<String>();
   Map<String, String> publicGroupRefs = {};
   JsonMap get savedGroups => settings['groups'];
   Set<String> get hiddenGroups =>
@@ -280,6 +290,20 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       Set<String>.from(settings['rotating_groups'] ?? []);
   Map<String, dynamic> get groupWeights => settings['group_weights'] ?? {};
   Map<String, dynamic> get groupPicks => settings['group_picks'] ?? {};
+
+  GroupStrategy groupStrategy(String? id) {
+    if (id == null) return GroupStrategy.order;
+    if (settings['group_quota']?[id] case final String mode) {
+      return GroupStrategy.values.firstWhere((s) => s.wire == mode);
+    }
+    if (groupPicks.containsKey(id)) return GroupStrategy.manual;
+    if (groupWeights.containsKey(id)) return GroupStrategy.weight;
+    if (settings['rotating_groups']?.contains(id) == true) {
+      return GroupStrategy.rotate;
+    }
+    return GroupStrategy.order;
+  }
+
   ColorScheme get colors => Theme.of(context).colorScheme;
   final webSignInCard = GlobalKey();
 
@@ -625,6 +649,16 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         for (final row in (status.remove(key) as List? ?? []).cast<JsonMap>())
           if (previous[row['id']] case final attempt?
               when attempt.status == row['status'] &&
+                  attempt.finished == (row['finished'] ?? true) &&
+                  attempt.firstToken == row['first_token_ms'] &&
+                  attempt.tokensPerSecond == row['tokens_per_second'] &&
+                  attempt.served == row['served_model'] &&
+                  attempt.swapped == (row['swapped'] == true) &&
+                  attempt.bodyError == row['body_error'] &&
+                  attempt.account == row['account'] &&
+                  attempt.gatewayKeyId == row['gateway_key_id'] &&
+                  attempt.gatewayKey == row['gateway_key'] &&
+                  attempt.usage == routeUsage(row['tokens']) &&
                   attempt.elapsed == (row['elapsed_ms'] ?? 0) &&
                   attempt.reason == (row['reason'] ?? ''))
             attempt
@@ -746,17 +780,35 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         models: {
           ...catalogGroupRefs.values,
           for (final p in providers)
-            for (final model in availableModels(p)) '${p['id']}/$model',
+            if (!(settings['disabled_providers'] as List? ?? []).contains(
+              p['id'],
+            ))
+              for (final model in availableModels(p)) '${p['id']}/$model',
         }.toList(),
         root: clientOrigin?.toString(),
         canAdd: !busy,
         running: running,
         fixedPort: Uri.parse('http://${settings['listen']}').port != 0,
+        mcpRouter: settings['mcp_router'] == true,
       ),
     );
     if (!mounted || selection == null) return;
     final preset = presets.where((item) => item['id'] == selection).firstOrNull;
     if (preset != null) await provider(null, preset);
+  }
+
+  Future<void> longConversations() async {
+    final previous = snapshot!;
+    final updated = await showDialog<JsonMap>(
+      context: context,
+      builder: (_) => ClientCompaction(
+        config: jsonDecode(previous) as JsonMap,
+        agents: agents,
+      ),
+    );
+    if (mounted && updated != null) {
+      await act(() => persist(previous, jsonEncode(updated)));
+    }
   }
 
   Future<void> showUsage(String id) => showDialog<void>(
@@ -988,13 +1040,33 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> createFromTemplate() => act(() async {
+    final previous = snapshot!;
+    final templates =
+        jsonDecode(await api.routingTemplates(configuration: previous)) as List;
+    if (!mounted) return;
+    final choice = await showDialog<TemplateChoice>(
+      context: context,
+      builder: (_) => GroupTemplates(templates: templates.cast<JsonMap>()),
+    );
+    if (!mounted || choice == null) return;
+    final updated = await api.groupFromTemplate(
+      configuration: previous,
+      kind: choice.kind,
+      name: choice.name,
+    );
+    await persist(previous, updated);
+  });
+
   Future<void> group([String? id]) async {
     final value = await showDialog<GroupSelection>(
       context: context,
       builder: (_) => GroupEditor(
+        agents: agents,
         configuration: snapshot!,
         patterns: List<String>.from(settings['group_match']?[id] ?? []),
         placed: List<String>.from(settings['group_placed']?[id] ?? []),
+        followsTemplate: settings['group_templates']?[id] != null,
         name: id,
         note: settings['group_notes']?[id],
         firstContent: settings['group_first_content']?[id] ?? 0,
@@ -1006,13 +1078,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         listMembers: settings['group_unlists']?.contains(id) != true,
         off: List<String>.from(settings['group_off']?[id] ?? []),
         pick: groupPicks[id] ?? settings['group_last_picks']?[id],
-        strategy: groupPicks.containsKey(id)
-            ? GroupStrategy.manual
-            : groupWeights.containsKey(id)
-            ? GroupStrategy.weight
-            : rotatingGroups.contains(id)
-            ? GroupStrategy.rotate
-            : GroupStrategy.order,
+        strategy: groupStrategy(id),
+        affinity: settings['group_affinity']?[id] ?? '',
+        window: settings['group_context']?[id],
         weights: Map<String, int>.from(
           groupWeights[id] ?? settings['group_last_weights']?[id] ?? {},
         ),
@@ -1048,6 +1116,22 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     await save({
       ...base,
       'groups': {...base['groups'] as JsonMap, name: value.members},
+      ...clientLimitSettings(base, 'group/$name', value.clients),
+      'group_quota': {
+        for (final e in (base['group_quota'] as JsonMap? ?? {}).entries)
+          if (e.key != name) e.key: e.value,
+        if (value.strategy.usesQuota) name: value.strategy.wire,
+      },
+      'group_affinity': {
+        for (final e in (base['group_affinity'] as JsonMap? ?? {}).entries)
+          if (e.key != name) e.key: e.value,
+        if (value.affinity.isNotEmpty) name: value.affinity,
+      },
+      'group_context': {
+        for (final e in (base['group_context'] as JsonMap? ?? {}).entries)
+          if (e.key != name) e.key: e.value,
+        if (value.window != null) name: value.window,
+      },
       'group_match': {
         ...?base['group_match'] as JsonMap?,
         name: value.patterns,
@@ -1122,12 +1206,103 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> limitModel(String id) => act(() async {
+    final previous = snapshot!;
+    final base = jsonDecode(previous) as JsonMap;
+    final values = jsonDecode(
+      await api.modelSettings(configuration: previous, id: id),
+    ) as JsonMap;
+    if (!mounted) return;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => ModelLimits(
+        agents: agents,
+        model: id,
+        settings: values,
+        configuration: base,
+        apply: (edit) => api.changedModelSettings(
+          configuration: jsonEncode({
+            ...base,
+            ...clientLimitSettings(base, id, edit.clients),
+          }),
+          id: id,
+          context: edit.window,
+          output: edit.output,
+          alias: edit.alias,
+        ),
+      ),
+    );
+    if (mounted && result != null) await persist(previous, result);
+  });
+
+  Future<void> priceModel(String id) => act(() async {
+    final previous = snapshot!;
+    final prices = Map<String, dynamic>.from(
+      settings['model_prices'] ?? const {},
+    );
+    final split = id.indexOf('/');
+    final tiers = Map<String, dynamic>.from(
+      settings['model_price_tiers'] ?? const {},
+    );
+    final fallback = '${id.substring(0, split)}/*';
+    final inherited = id != fallback ? prices[fallback] : null;
+    final catalog = id == fallback
+        ? null
+        : jsonDecode(await api.catalogPrice(configuration: previous, id: id))
+              as JsonMap?;
+    if (!mounted) return;
+    final source = prices.containsKey(id) ? id : fallback;
+    final changed = await showDialog<PriceEdit>(
+      context: context,
+      builder: (_) => ModelPrices(
+        model: id,
+        prices: prices[id],
+        catalog: catalog?['prices'],
+        inherited: inherited,
+        tiers: List<JsonMap>.from(
+          (prices.containsKey(source) ? tiers[source] : catalog?['tiers']) ??
+              const [],
+        ),
+      ),
+    );
+    if (!mounted || changed == null) return;
+    if (changed.prices.isEmpty) {
+      prices.remove(id);
+    } else {
+      prices[id] = changed.prices;
+    }
+    if (changed.tiers.isEmpty) {
+      tiers.remove(id);
+    } else {
+      tiers[id] = changed.tiers;
+    }
+    await persist(
+      previous,
+      jsonEncode({
+        ...settings,
+        'model_prices': prices,
+        'model_price_tiers': tiers,
+      }),
+    );
+  });
+
   Future<void> network() async {
     final data = await showDialog<JsonMap>(
       context: context,
       builder: (_) => NetworkEditor(config: settings),
     );
-    if (data != null && mounted) await save({...settings, ...data});
+    if (data == null || !mounted) return;
+    await act(() async {
+      try {
+        await api.saveConfiguration(
+          previous: snapshot!,
+          text: jsonEncode({...settings, ...data}),
+        );
+      } finally {
+        // Settings are committed before the gateway updates project files.
+        await reloadConfiguration();
+      }
+    });
   }
 
   Future<void> toggleGateway() => act(() async {
@@ -1190,6 +1365,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             groupRefs: catalogGroupRefs,
             canEdit: !busy,
             onEdit: provider,
+            onPrice: busy || running ? null : priceModel,
+            onLimit: busy || running ? null : limitModel,
             onGroup: group,
           )
         : ready
@@ -1567,7 +1744,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       itemBuilder: (context, index) {
         final p = providers[index];
         final webSite = p['web_site'] as String?;
-        final models = availableModels(p).join(' · ');
+        final models = availableModels(p).take(12).join(' · ');
         return CollectionTile(
           grid: grid,
           title: collectionTitle(p['id']),
@@ -1824,13 +2001,20 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   List<Widget> groupsPage() => [
     SliverList.list(
       children: [
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton.icon(
-            onPressed: busy || running ? null : importGroup,
-            icon: const Icon(CrabforgeSymbols.fileDownload),
-            label: Text(context.strings.importGroup),
-          ),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton.icon(
+              onPressed: busy || running ? null : createFromTemplate,
+              icon: const Icon(CrabforgeSymbols.rule),
+              label: Text(context.strings.routingTemplates),
+            ),
+            TextButton.icon(
+              onPressed: busy || running ? null : importGroup,
+              icon: const Icon(CrabforgeSymbols.fileDownload),
+              label: Text(context.strings.importGroup),
+            ),
+          ],
         ),
         SwitchListTile(
           title: Text(context.strings.autoGroups),
@@ -1877,6 +2061,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       itemCount: groupRows.length,
       itemBuilder: (context, index) {
         final e = groupRows[index];
+        final strategy = groupStrategy(e.key);
+        final members = displayMembers(e.key);
         return CollectionTile(
           grid: grid,
           title: collectionTitle(
@@ -1891,42 +2077,40 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             children: [
               if (settings['group_notes']?[e.key] case final String note)
                 Text(note),
-              if (groupPicks.containsKey(e.key))
-                DropdownButton<String>(
-                  borderRadius: MaterialShape.large,
-                  icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                  isExpanded: true,
-                  hint: Text(context.strings.selectMember),
-                  value: displayMembers(e.key).contains(groupPicks[e.key])
+              if (strategy == GroupStrategy.manual)
+                ModelPickerField(
+                  label: context.strings.selectMember,
+                  models: members,
+                  value: members.contains(groupPicks[e.key])
                       ? groupPicks[e.key]
-                      : displayMembers(e.key).firstOrNull,
-                  items: [
-                    for (final member in displayMembers(e.key))
-                      DropdownMenuItem<String>(
-                        value: member,
-                        child: Text(member, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: busy
+                      : members.firstOrNull,
+                  onSelected: busy
                       ? null
-                      : (value) {
-                          if (value != null) {
-                            save({
-                              ...settings,
-                              'group_picks': {...groupPicks, e.key: value},
-                            });
-                          }
-                        },
+                      : (value) => save({
+                          ...settings,
+                          'group_picks': {...groupPicks, e.key: value},
+                        }),
                 )
-              else
+              else ...[
+                if (strategy != GroupStrategy.order)
+                  Text(
+                    strategy.label(context),
+                    style: Theme.of(context).textTheme.labelLarge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 Text(
-                  displayMembers(e.key)
+                  members
                       .where(
                         (m) =>
                             settings['group_off']?[e.key]?.contains(m) != true,
                       )
+                      .take(grid ? 5 : 10)
                       .join(' → '),
+                  maxLines: grid ? 2 : 4,
+                  overflow: TextOverflow.ellipsis,
                 ),
+              ],
             ],
           ),
           leading: savedGroups.containsKey(e.key)
@@ -2040,6 +2224,19 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                             if (e.key.startsWith('auto-')) e.key,
                           }.toList(),
                           'group_weights': {...groupWeights}..remove(e.key),
+                          'group_quota': {
+                            ...?settings['group_quota'] as JsonMap?,
+                          }..remove(e.key),
+                          'group_affinity': {
+                            ...?settings['group_affinity'] as JsonMap?,
+                          }..remove(e.key),
+                          'group_context': {
+                            ...?settings['group_context'] as JsonMap?,
+                          }..remove(e.key),
+                          ...clientLimitSettings(settings, 'group/${e.key}', (
+                            compact: null,
+                            windows: const {},
+                          )),
                           'group_last_weights': {
                             ...?settings['group_last_weights'] as JsonMap?,
                           }..remove(e.key),
@@ -2124,16 +2321,40 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         .where((attempt) => attempt.id == selectedAttempt)
         .firstOrNull;
     final paths = <(String?, String), RouteAttempt>{};
-    for (final attempt in [?selected, ...visible]) {
+    final related = selected == null
+        ? visible
+        : all.where((attempt) => attempt.requestId == selected.requestId);
+    if (selected != null) paths[(selected.agent, selected.provider)] = selected;
+    for (final attempt in related) {
       final path = (attempt.agent, attempt.provider);
       paths.putIfAbsent(path, () => attempt);
       if (paths.length == 4) break;
     }
     void select(int id) =>
         setState(() => selectedAttempt = selectedAttempt == id ? null : id);
+    final failedWrites = status['usage_failures'] as int? ?? 0;
     return [
       SliverList.list(
         children: [
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              icon: Icon(
+                failedWrites == 0
+                    ? CrabforgeSymbols.history
+                    : CrabforgeSymbols.error,
+              ),
+              label: Text(
+                failedWrites == 0
+                    ? strings.usageHistory
+                    : '${strings.usageIncomplete} ($failedWrites)',
+              ),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => UsageHistory(failedWrites: failedWrites),
+              ),
+            ),
+          ),
           if (all.isEmpty)
             note(
               running ? strings.waiting : strings.historyHelp,
@@ -2175,6 +2396,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 selected: selected?.id,
                 onSelected: select,
               ),
+              RouteUsageSummary(attempts: related),
               heading(strings.recentAttempts(visible.length)),
             ],
           ],
@@ -2195,15 +2417,23 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 attempt.model,
                 ...attempt.groups,
                 '${attempt.provider}/${attempt.upstream}',
+                if (attempt.swapped && attempt.served != null) attempt.served!,
               ].join(' → '),
             ),
             detail: Text(
               [
+                '#${attempt.requestId}',
+                if (attempt.served != null &&
+                    attempt.served != attempt.upstream)
+                  strings.routeServedModel(attempt.served!),
                 attempt.agent ?? strings.routeUnknownClient,
+                ?attempt.gatewayKey,
+                ?attempt.account,
                 if (attempt.session case final String id)
                   strings.routeSession(id),
                 attempt.outcome(context),
                 strings.routeElapsed(attempt.elapsed),
+                ...attempt.performance(context),
               ].join(' · '),
             ),
             actions: [
@@ -2318,6 +2548,33 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                         style: TextButton.styleFrom(
                           foregroundColor: foreground,
                         ),
+                        icon: const Icon(CrabforgeSymbols.key),
+                        label: Text(context.strings.gatewayKeys),
+                        onPressed: busy
+                            ? null
+                            : () => showDialog<void>(
+                                context: context,
+                                builder: (_) => GatewayKeys(
+                                  portal: clientOrigin?.replace(path: '/me'),
+                                  models: [
+                                    if (savedGroups.isNotEmpty) 'group/*',
+                                    for (final group in savedGroups.keys)
+                                      'group/$group',
+                                    for (final provider in providers) ...[
+                                      '${provider['id']}/*',
+                                      for (final model in availableModels(
+                                        provider,
+                                      ))
+                                        '${provider['id']}/$model',
+                                    ],
+                                  ],
+                                ),
+                              ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: foreground,
+                        ),
                         onPressed: busy || running ? null : network,
                         icon: const Icon(CrabforgeSymbols.tune),
                         label: Text(context.strings.networkSettings),
@@ -2366,6 +2623,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             title: collectionTitle(context.strings.trustedPeers),
             detail: Text('${(settings['allowed_peers'] as List).length}'),
           ),
+        ],
+      ),
+      _GatewayOptions(
+        grid: grid,
+        children: [
           Card.filled(
             child: ListTile(
               leading: const Icon(CrabforgeSymbols.devices),
@@ -2374,6 +2636,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               onTap: () => navigate(5),
             ),
           ),
+          gatewayTunnel(),
           Card.filled(
             child: SwitchListTile(
               secondary: const Icon(CrabforgeSymbols.lock),
@@ -2386,11 +2649,62 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               value: settings['redact_requests'] == true,
               onChanged: running || busy
                   ? null
-                  : (enabled) =>
-                        save({...settings, 'redact_requests': enabled}),
+                  : (enabled) => save({
+                      ...settings,
+                      'redact_requests': enabled,
+                      if (!enabled) 'restore_redactions': false,
+                    }),
             ),
           ),
-          gatewayTunnel(),
+          if (settings['redact_requests'] == true)
+            Card.filled(
+              child: SwitchListTile(
+                title: Text(context.strings.restoreRedactions),
+                value: settings['restore_redactions'] == true,
+                onChanged: running || busy
+                    ? null
+                    : (enabled) =>
+                          save({...settings, 'restore_redactions': enabled}),
+              ),
+            ),
+          Card.filled(
+            child: SwitchListTile(
+              secondary: const Icon(CrabforgeSymbols.history),
+              title: Text(context.strings.usageHistory),
+              subtitle: Text(context.strings.usageHistoryHelp),
+              value: settings['usage_history'] == true,
+              onChanged: running || busy
+                  ? null
+                  : (enabled) => save({...settings, 'usage_history': enabled}),
+            ),
+          ),
+          Card.filled(
+            child: ListTile(
+              leading: const Icon(CrabforgeSymbols.timeline),
+              title: Text(context.strings.otelExport),
+              subtitle: Text(
+                (status['otel_failures'] ?? 0) > 0
+                    ? '${context.strings.otelFailures} (${status['otel_failures']})'
+                    : settings['otel_enabled'] == true
+                    ? settings['otel_endpoint']
+                    : context.strings.disabled,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(CrabforgeSymbols.chevronRight),
+              onTap: running || busy
+                  ? null
+                  : () async {
+                      final changes = await showDialog<JsonMap>(
+                        context: context,
+                        builder: (_) => OtelSettings(settings: settings),
+                      );
+                      if (mounted && changes != null) {
+                        await save({...settings, ...changes});
+                      }
+                    },
+            ),
+          ),
         ],
       ),
       SliverToBoxAdapter(
@@ -2479,6 +2793,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 onPressed: quickClientSetup,
                 icon: const Icon(CrabforgeSymbols.devices),
                 label: Text(strings.quickClientSetup),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : longConversations,
+                icon: const Icon(CrabforgeSymbols.tune),
+                label: Text(strings.longConversations),
               ),
               OutlinedButton.icon(
                 onPressed: () => showDialog<void>(
@@ -2815,6 +3134,50 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   );
 }
 
+// Descriptions can wrap to several lines in the desktop grid. Use the
+// taller tile to size each pair without measuring the entire settings page.
+class _GatewayOptions extends StatelessWidget {
+  const _GatewayOptions({required this.grid, required this.children});
+  final bool grid;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SliverLayoutBuilder(
+    builder: (context, constraints) {
+      final gap = grid ? 12.0 : 6.0;
+      final paired =
+          grid &&
+          constraints.crossAxisExtent >=
+              2 * (200 + MediaQuery.textScalerOf(context).scale(150)) + gap;
+      return SliverPadding(
+        padding: EdgeInsets.only(top: gap),
+        sliver: SliverList.separated(
+          itemCount: paired ? (children.length + 1) ~/ 2 : children.length,
+          separatorBuilder: (_, _) => SizedBox(height: gap),
+          itemBuilder: (_, row) {
+            final index = paired ? row * 2 : row;
+            if (!paired || index + 1 == children.length) return children[index];
+            return Table(
+              defaultVerticalAlignment:
+                  TableCellVerticalAlignment.intrinsicHeight,
+              columnWidths: {1: FixedColumnWidth(gap)},
+              children: [
+                TableRow(
+                  children: [
+                    children[index],
+                    const SizedBox.shrink(),
+                    children[index + 1],
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    },
+  );
+}
+
 class ModelCatalog extends StatefulWidget {
   const ModelCatalog({
     super.key,
@@ -2822,6 +3185,8 @@ class ModelCatalog extends StatefulWidget {
     required this.groupRefs,
     required this.canEdit,
     required this.onEdit,
+    this.onPrice,
+    this.onLimit,
     required this.onGroup,
     required this.grid,
     required this.onToggle,
@@ -2832,6 +3197,8 @@ class ModelCatalog extends StatefulWidget {
   final bool grid;
   final VoidCallback? onToggle;
   final ValueChanged<JsonMap> onEdit;
+  final ValueChanged<String>? onPrice;
+  final ValueChanged<String>? onLimit;
   final ValueChanged<String> onGroup;
   @override
   State<ModelCatalog> createState() => _ModelCatalogState();
@@ -2953,6 +3320,40 @@ class _ModelCatalogState extends State<ModelCatalog> {
                           model: row.model,
                         );
                   final actions = [
+                    if (group == null &&
+                        provider?['web_site'] == null &&
+                        (widget.onPrice != null || widget.onLimit != null))
+                      PopupMenuButton<(String, ValueChanged<String>)>(
+                        tooltip: strings.modelLimits,
+                        onSelected: (action) => action.$2(action.$1),
+                        itemBuilder: (_) => [
+                          for (final target in {
+                            row.id,
+                            '${row.id.split('/').first}/*',
+                          }) ...[
+                            if (target != row.id) const PopupMenuDivider(),
+                            PopupMenuItem(
+                              enabled: false,
+                              child: Text(
+                                target,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (widget.onLimit case final edit?)
+                              PopupMenuItem(
+                                value: (target, edit),
+                                child: Text(strings.modelLimits),
+                              ),
+                            if (widget.onPrice case final edit?)
+                              PopupMenuItem(
+                                value: (target, edit),
+                                child: Text(strings.tokenRates),
+                              ),
+                          ],
+                        ],
+                        icon: const Icon(CrabforgeSymbols.tune),
+                      ),
                     if (group != null ||
                         (provider != null && provider['web_site'] == null))
                       IconButton(

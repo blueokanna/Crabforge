@@ -42,6 +42,7 @@ pub fn register_provider(root: &Path, site: Site) -> Result<()> {
         );
         return Ok(());
     }
+    let previous = config.clone();
     config.providers.push(
         nextjson::from_value(json!({
             "id": id, "web_site": site, "models": [id]
@@ -49,6 +50,7 @@ pub fn register_provider(root: &Path, site: Site) -> Result<()> {
         .map_err(anyhow::Error::msg)?,
     );
     config.validate()?;
+    crate::gateway::keys::before_edit(root, &previous, &config)?;
     crate::config::write_settings(root, &config)
 }
 

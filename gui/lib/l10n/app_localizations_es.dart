@@ -174,7 +174,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
 
   @override
-  String get requestRedaction => 'Redact outgoing requests';
+  String get requestRedaction => 'Ocultar datos en solicitudes salientes';
 
   @override
   String get requestRedactionHelp =>
@@ -234,7 +234,47 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get memorySync => 'Sincronizar la memoria por WebDAV';
+  String get memorySync => 'Sincronizar la memoria';
+
+  @override
+  String get backupBucket => 'Bucket de S3 y carpeta';
+
+  @override
+  String get backupAzureContainer => 'Cuenta, contenedor y carpeta de Azure';
+
+  @override
+  String get backupAzureEndpoint =>
+      'URL del punto de conexión de Blob (opcional)';
+
+  @override
+  String get backupAzureCredential =>
+      'URL de SAS del contenedor, token de SAS o clave de cuenta';
+
+  @override
+  String get backupEndpoint => 'URL del servicio (opcional para AWS)';
+
+  @override
+  String get backupRegion => 'Región de firma (opcional)';
+
+  @override
+  String get backupPathStyle =>
+      'Incluir el nombre del bucket en la ruta de la URL';
+
+  @override
+  String get backupAccessKey => 'ID de clave de acceso';
+
+  @override
+  String get backupSecretKey => 'Clave de acceso secreta';
+
+  @override
+  String get backupRepository => 'Repositorio privado de GitHub y carpeta';
+
+  @override
+  String get backupBranch => 'Rama (opcional)';
+
+  @override
+  String get backupToken =>
+      'Token con permisos de lectura y escritura de contenido';
 
   @override
   String get memorySyncUrl => 'URL de la carpeta o copia de seguridad WebDAV';
@@ -595,6 +635,23 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get mcpServerName => 'Nombre del servidor';
+
+  @override
+  String get mcpShared => 'Usar el enrutador MCP cuando esté activo';
+
+  @override
+  String get mcpOnDemand =>
+      'Si hay más de 10 herramientas, cargarlas bajo demanda en clientes sin búsqueda';
+
+  @override
+  String get mcpKeepAlive => 'Mantener el servidor activo aunque no se use';
+
+  @override
+  String get mcpIdle => 'Tiempo de inactividad en segundos';
+
+  @override
+  String get mcpDisabledTools =>
+      'Herramientas desactivadas, separadas por comas';
 
   @override
   String get addRule => 'Añadir regla';
@@ -1195,6 +1252,462 @@ class AppLocalizationsEs extends AppLocalizations {
   String get weightedOrder => 'Rotación ponderada';
 
   @override
+  String get quotaSoonest => 'Próximo reinicio de cuota';
+
+  @override
+  String get quotaLeastUsed => 'Menor uso primero';
+
+  @override
+  String get quotaPace => 'Cuota semanal restante por hora';
+
+  @override
+  String get quotaPaceDrain =>
+      'Agotar la cuota próxima a vencer cuenta por cuenta';
+
+  @override
+  String get routeReceiving => 'Recibiendo respuesta';
+
+  @override
+  String get routeFirstToken => 'Primer token';
+
+  @override
+  String get routeCheap => 'Precio configurado más bajo';
+
+  @override
+  String get routeFree => 'Gratis y luego menor precio';
+
+  @override
+  String get routeSmall => 'Menor contexto suficiente';
+
+  @override
+  String get routeFast => 'Transmisiones recientes más rápidas';
+
+  @override
+  String get accountFirst => 'Mover al principio de la lista de cuentas';
+
+  @override
+  String get accountCap => 'Uso máximo de cuota';
+
+  @override
+  String get accountExcluded => 'ID de modelos excluidos, uno por línea';
+
+  @override
+  String get accountPool => 'Ajustes para todas las cuentas del complemento';
+
+  @override
+  String get accountAffinity => 'Afinidad de sesión';
+
+  @override
+  String get accountPrefer => 'Preferir la última cuenta';
+
+  @override
+  String get accountSession => 'Distribuir sesiones nuevas';
+
+  @override
+  String get accountStrict => 'Usar la misma cuenta o devolver un error';
+
+  @override
+  String get reportedTokens => 'Tokens registrados';
+
+  @override
+  String get modelProfiles => 'Perfiles de modelos de clientes';
+
+  @override
+  String get modelProfileName => 'Nombre del perfil';
+
+  @override
+  String get modelProfileHelp =>
+      'Elija una lista por cliente. El primer modelo será el predeterminado si se admite. Al aplicar el perfil se actualizarán los archivos de configuración de los clientes elegidos.';
+
+  @override
+  String get applyModelProfile => 'Aplicar perfil';
+
+  @override
+  String get tokenInput => 'Entrada';
+
+  @override
+  String get tokenOutput => 'Salida';
+
+  @override
+  String get tokenCache => 'Lectura / escritura en caché';
+
+  @override
+  String get tokenRates => 'USD por millón de tokens';
+
+  @override
+  String get modelLimits => 'Límites de tokens y uso';
+
+  @override
+  String get contextWindow => 'Ventana de contexto';
+
+  @override
+  String get outputLimit => 'Máximo de tokens de salida';
+
+  @override
+  String get limitHelp =>
+      'Introduce una cantidad como 128k o 1m. Deja el campo vacío para heredar el valor predeterminado.';
+
+  @override
+  String get invalidLimit => 'Introduce entre 1 y 4.294.967.295 tokens.';
+
+  @override
+  String get usageAlias => 'Alias de uso';
+
+  @override
+  String get usageAliasHelp =>
+      'Agrupa el uso bajo este ID de modelo en cada proveedor. Cada solicitud conserva su tarifa. Vacía el campo para quitar el alias.';
+
+  @override
+  String get largestWindow => 'Mayor ventana de los miembros';
+
+  @override
+  String get smallestWindow => 'Menor ventana de los miembros';
+
+  @override
+  String get fixedWindow => 'Ventana personalizada';
+
+  @override
+  String get compactAt => 'Compactar al llegar a (tokens)';
+
+  @override
+  String get longConversations => 'Conversaciones largas';
+
+  @override
+  String get compactHelp =>
+      'Los umbrales de modelos, proveedores y grupos tienen prioridad. Con la política automática compartida, Grok Build usa su propio valor predeterminado. Vuelve a aplicar los perfiles para actualizar los archivos.';
+
+  @override
+  String get compactPolicy => 'Política de compactación';
+
+  @override
+  String get sharedPolicy => 'Política común';
+
+  @override
+  String get compactPercent => 'Ventana usada antes de compactar (%)';
+
+  @override
+  String get percentRange => 'Introduce un entero del 1 al 100.';
+
+  @override
+  String get defaultWindow => 'Ventana predeterminada del catálogo';
+
+  @override
+  String get fullWindow => 'Ventana máxima disponible';
+
+  @override
+  String get clientWindows => 'Ventanas de contexto por cliente';
+
+  @override
+  String get clientWindowsHelp =>
+      'Configura la ventana que ve cada cliente. Deja el campo vacío para heredar el valor predeterminado. Vuelve a aplicar los perfiles para actualizar los archivos.';
+
+  @override
+  String get catalogRates => 'Precios del catálogo';
+
+  @override
+  String get otelExport => 'Exportación OTLP';
+
+  @override
+  String get gatewayKeys => 'Claves de la puerta de enlace';
+
+  @override
+  String get keyAdd => 'Añadir clave';
+
+  @override
+  String get keyGroups => 'Grupos de cuentas';
+
+  @override
+  String get keyGroupExport => 'Exportar copia cifrada';
+
+  @override
+  String get keyGroupImport => 'Importar copia cifrada';
+
+  @override
+  String get keyGroupSync => 'Sincronizar grupos de cuentas';
+
+  @override
+  String get keyGroupLocal => 'Cambios en este dispositivo';
+
+  @override
+  String get keyGroupRemote => 'Cambios en el almacenamiento remoto';
+
+  @override
+  String get keyGroupUnchanged => 'Sin cambios';
+
+  @override
+  String routeServedModel(String model) {
+    return 'Modelo indicado $model';
+  }
+
+  @override
+  String get keyAddGroup => 'Añadir grupo de cuentas';
+
+  @override
+  String get keyShareQuotas => 'Permitir consultas locales de cuota';
+
+  @override
+  String get keyChatOnly => 'Mostrar solo modelos de chat';
+
+  @override
+  String get shareLan => 'Compartir en la red local';
+
+  @override
+  String get keyAdmin => 'Administración de la puerta de enlace';
+
+  @override
+  String get keyAdminLocal => 'Solo este equipo';
+
+  @override
+  String get keyAdminAny => 'Este equipo y la red compartida';
+
+  @override
+  String get keyAdminHelp =>
+      'Los administradores pueden emitir claves, cambiar presupuestos y editar grupos de enrutamiento y cuentas.';
+
+  @override
+  String get keyReadOnly => 'Solo lectura';
+
+  @override
+  String get keyReadOnlyHelp =>
+      'Solo permite consultar el uso, los límites, las cuotas y la actividad autorizada. Al activarlo se retiran los permisos de administración y emisión de claves.';
+
+  @override
+  String get keyFollow => 'Usar los ajustes de la puerta de enlace';
+
+  @override
+  String get keyConcurrency => 'Solicitudes simultáneas';
+
+  @override
+  String get keyConcurrencyHelp =>
+      'Introduce de 1 a 1000 o deja el campo vacío para no limitarlo. Las solicitudes adicionales esperan en orden hasta que termine una respuesta.';
+
+  @override
+  String get keySessions => 'Conversaciones activas';
+
+  @override
+  String get keySessionsHelp =>
+      'Introduce de 1 a 1000 o deja el campo vacío para no limitarlo. Al alcanzar el límite, las conversaciones existentes pueden continuar. Tras 30 minutos de inactividad se libera la plaza.';
+
+  @override
+  String get keyTemporary => 'Clave temporal';
+
+  @override
+  String get keyMinutes => 'Duración en minutos (1–43 200)';
+
+  @override
+  String get keyExpiry => 'Caduca';
+
+  @override
+  String get keyParent => 'Clave emisora';
+
+  @override
+  String get keyIssuer => 'Permitir la emisión de claves temporales';
+
+  @override
+  String get keyIssuerHelp =>
+      'Las claves temporales heredan los permisos y comparten el presupuesto de la clave emisora. Los límites adicionales se aplican a cada clave por separado.';
+
+  @override
+  String get shareLanHelp =>
+      'Escuchar por HTTP en todas las interfaces. Los clientes remotos necesitan una clave de puerta de enlace con nombre.';
+
+  @override
+  String get allowedIps =>
+      'IP o rangos CIDR permitidos, uno por línea (vacío permite todos)';
+
+  @override
+  String get keyExclude => 'Excluir la siguiente selección';
+
+  @override
+  String get keyNoModels => 'Bloquear todos los modelos';
+
+  @override
+  String get keyNoMcp => 'Bloquear todos los servidores MCP';
+
+  @override
+  String get mcpRouterHelp =>
+      'Los clientes autenticados pueden usar herramientas y ejecutar comandos locales. Limita el acceso por clave. Al guardar se actualizan los proyectos compatibles. El enrutamiento requiere un puerto fijo.';
+
+  @override
+  String get keyLimits => 'Límites de uso';
+
+  @override
+  String get keyResetLimit => 'Restablecer uso';
+
+  @override
+  String get keyAddLimit => 'Añadir límite';
+
+  @override
+  String keyReserved(String amount) {
+    return 'Reserva de $amount';
+  }
+
+  @override
+  String get keyAccountWindow => 'Periodo de cuota de la cuenta';
+
+  @override
+  String get keyCustom => 'Clave existente del cliente (opcional)';
+
+  @override
+  String get keyCustomHelp =>
+      'Deja el campo vacío para generar una clave. Usa entre 8 y 256 caracteres ASCII imprimibles sin espacios ni el prefijo sk-forge-.';
+
+  @override
+  String get keyCountCache => 'Contar lecturas de caché';
+
+  @override
+  String get keyPeriodHelp =>
+      'Elige un periodo o indica horas (5h) o días (10d). Limita los tokens, el coste o ambos. Se aplican todos los límites activos.';
+
+  @override
+  String get keyRename => 'Cambiar nombre';
+
+  @override
+  String get rotateKey => 'Rotar clave';
+
+  @override
+  String get rotateKeyHelp =>
+      'La clave actual dejará de servir para nuevas solicitudes.';
+
+  @override
+  String get keyAccounts => 'Cuentas permitidas';
+
+  @override
+  String get keyAll => 'Sin restricciones';
+
+  @override
+  String get keyOnce => 'Copia la clave ahora. Solo se muestra una vez.';
+
+  @override
+  String get keyScopeHelp =>
+      'Una lista vacía permite todo. Un grupo autoriza el acceso a través del grupo. Los límites de cuenta también se aplican a rutas alternativas.';
+
+  @override
+  String get otelHelp =>
+      'Envía al colector la duración, los ID de modelo y proveedor, el tipo de cliente, el estado, los tokens y el coste estimado. Los mensajes, las respuestas, los ID de sesión y los nombres de cuenta se quedan en el equipo.';
+
+  @override
+  String get otelEndpoint => 'URL base del colector';
+
+  @override
+  String get otelInvalid =>
+      'Usa una URL HTTP o HTTPS sin credenciales, consulta ni fragmento.';
+
+  @override
+  String get otelMetrics => 'Exportar histogramas de latencia y tokens';
+
+  @override
+  String get otelFailures => 'Exportaciones OTLP incompletas';
+
+  @override
+  String get cacheReadPrice => 'Lectura de caché';
+
+  @override
+  String get cacheWritePrice => 'Escritura en caché';
+
+  @override
+  String get cacheWriteHour => 'Escritura en caché (1 hora)';
+
+  @override
+  String get contextRate => 'Precio de contexto largo';
+
+  @override
+  String get contextAbove => 'Más tokens de entrada que';
+
+  @override
+  String get invalidPriceThreshold =>
+      'Introduce un entero positivo que no se use en otro nivel.';
+
+  @override
+  String get priceStart => 'Inicio';
+
+  @override
+  String get priceEnd => 'Fin';
+
+  @override
+  String get priceMultiplier => 'Multiplicador de precio';
+
+  @override
+  String get priceWindow => 'Franja tarifaria (UTC)';
+
+  @override
+  String get priceWindowHelp =>
+      'La primera franja aplicable multiplica la tarifa del proveedor. Si se omiten días o modelos, se incluyen todos. Las franjas nocturnas se asignan al día de inicio.';
+
+  @override
+  String get tokenReasoning => 'Razonamiento';
+
+  @override
+  String get estimatedCost => 'Coste estimado';
+
+  @override
+  String get usageBreakdown => 'Desglose del uso';
+
+  @override
+  String get bySession => 'Por sesión';
+
+  @override
+  String get byAccount => 'Por proveedor y cuenta';
+
+  @override
+  String get byModel => 'Por modelo';
+
+  @override
+  String get contextUsed => 'Contexto utilizado';
+
+  @override
+  String get affinityDefault => 'Usar los ajustes del proveedor';
+
+  @override
+  String get affinityTurn => 'Mantener la ruta durante un turno';
+
+  @override
+  String get affinityStrict => 'Mantener la ruta o devolver un error';
+
+  @override
+  String get usageHistory => 'Historial de uso local';
+
+  @override
+  String get usageHistoryHelp =>
+      'Guarda metadatos y recuentos de tokens durante 30 días. Solo se guarda el hash del ID de sesión.';
+
+  @override
+  String usageDays(int days) {
+    return 'Últimos $days días';
+  }
+
+  @override
+  String usageCounts(int requests, int retried, int failed, int cancelled) {
+    return '$requests solicitudes · $retried recuperadas tras reintentar · $failed fallidas · $cancelled canceladas';
+  }
+
+  @override
+  String get usageIncomplete => 'Registros ausentes o ilegibles';
+
+  @override
+  String get usageOther => 'Otras entradas';
+
+  @override
+  String routeBodyError(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'cancelled': 'Respuesta cancelada',
+      'incomplete': 'Respuesta incompleta',
+      'other': 'Error en la respuesta',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get byProviderKey => 'Por clave del proveedor';
+
+  @override
+  String get byDay => 'Por día';
+
+  @override
+  String get restoreRedactions =>
+      'Restaurar valores ocultos en respuestas y argumentos de herramientas';
+
+  @override
   String get memberWeight => 'Peso del miembro';
 
   @override
@@ -1331,6 +1844,52 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get newGroup => 'Nuevo grupo';
+
+  @override
+  String get routingTemplates => 'Plantillas de enrutamiento';
+
+  @override
+  String get templateHelp =>
+      'El grupo sigue los cambios del catálogo hasta que edites los miembros, la estrategia, las reglas o el clasificador.';
+
+  @override
+  String get templateName => 'Nombre del grupo (opcional)';
+
+  @override
+  String get templateClassifier => 'Clasificador';
+
+  @override
+  String get templateSmart => 'Elegir según la complejidad de la tarea';
+
+  @override
+  String get templateThrifty =>
+      'Priorizar el bajo coste y cambiar si se requiere más razonamiento';
+
+  @override
+  String get templateSteady => 'Cambiar de proveedor si falla el actual';
+
+  @override
+  String get templatePlan => 'Priorizar suscripciones y planes de tokens';
+
+  @override
+  String get templateFast => 'Probar primero el proveedor más rápido';
+
+  @override
+  String get templateEven => 'Alternar proveedores del mismo modelo';
+
+  @override
+  String get templateNeedsProviders =>
+      'Añade modelos de chat de al menos dos proveedores.';
+
+  @override
+  String get templateNeedsCheap => 'Añade un modelo de chat más económico.';
+
+  @override
+  String get templateNeedsPlan => 'Añade una suscripción o un plan de tokens.';
+
+  @override
+  String get templateNeedsClassifier =>
+      'Añade un modelo que admita la clasificación.';
 
   @override
   String get stopToEdit =>

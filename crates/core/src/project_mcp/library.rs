@@ -13,24 +13,86 @@ use toml_edit::{Array, DocumentMut, InlineTable, value};
 use url::Url;
 
 mod backup;
+mod variables;
 pub use backup::import_backup;
+pub(crate) use variables::expand;
 
 const MAX_LIBRARY: usize = 4 * 1024 * 1024;
 
 #[derive(PartialEq, Eq, NsonDeserialize, NsonSerialize)]
-struct Config {
-    transport: String,
-    command: Option<String>,
-    args: Option<Vec<String>>,
-    env: Option<BTreeMap<String, String>>,
-    url: Option<String>,
-    headers: Option<BTreeMap<String, String>>,
+#[njson(deny_unknown_fields)]
+pub(crate) struct Config {
+    pub(crate) transport: String,
+    pub(crate) command: Option<String>,
+    pub(crate) args: Option<Vec<String>>,
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    pub(crate) url: Option<String>,
+    pub(crate) headers: Option<BTreeMap<String, String>>,
     #[njson(skip_serializing_if = "Option::is_none")]
     opencode_protocol: Option<String>,
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
+    #[njson(default, skip_serializing_if = "String::is_empty")]
+    hub: String,
+    #[njson(
+        default,
+        alias = "disabledTools",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub(crate) disabled_tools: BTreeSet<String>,
+    #[njson(
+        default,
+        alias = "idleTimeout",
+        skip_serializing_if = "Option::is_none"
+    )]
+    idle_timeout: Option<u32>,
+    #[njson(
+        default,
+        alias = "keepAlive",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    keep_alive: bool,
+}
+
+pub(crate) fn valid_tool(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 impl Config {
+    pub(crate) fn fingerprint(&self) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(encode(self)?).into())
+    }
+
+    fn shared(&self) -> bool {
+        !self.hidden && self.hub != "direct"
+    }
+
+    pub(crate) fn idle(&self) -> Option<std::time::Duration> {
+        (!self.keep_alive).then(|| {
+            std::time::Duration::from_secs(u64::from(
+                self.idle_timeout
+                    .filter(|&seconds| seconds > 0)
+                    .unwrap_or(600),
+            ))
+        })
+    }
+
     fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(self.hub.as_str(), "" | "shared" | "direct"),
+            "MCP hub must be shared or direct"
+        );
+        ensure!(
+            self.disabled_tools.len() <= 8192 && self.disabled_tools.iter().all(|s| valid_tool(s)),
+            "invalid disabled MCP tool name or too many tools"
+        );
+        ensure!(
+            !self.keep_alive || self.idle_timeout.unwrap_or_default() == 0,
+            "choose either an idle timeout or keep-alive for MCP"
+        );
         ensure!(
             self.opencode_protocol.as_deref().is_none_or(|protocol| {
                 self.transport == "stdio" && matches!(protocol, "auto" | "legacy" | "2026-07-28")
@@ -65,26 +127,53 @@ impl Config {
     }
 
     fn native(&self, agent: &str) -> Result<String> {
+        self.check_direct()?;
+        ensure!(
+            self.disabled_tools.is_empty() || agent == "codex",
+            "{agent} requires the MCP router to enforce disabled tools"
+        );
         let stdio = self.transport == "stdio";
         let command = self.command.as_deref().unwrap_or_default();
         let args = self.args.as_deref().unwrap_or_default();
         let url = self.url.as_deref().unwrap_or_default();
         let sse = self.transport == "sse";
         ensure!(
-            !sse || !matches!(agent, "agy" | "antigravity" | "codex" | "pi" | "trae-cn"),
+            !sse || !matches!(
+                agent,
+                "agy" | "antigravity" | "codex" | "grok" | "pi" | "trae-cn"
+            ),
             "{agent} project MCP requires stdio or streamable HTTP"
         );
-        if agent == "codex" {
+        if matches!(agent, "codex" | "grok") {
             let mut document = DocumentMut::new();
+            if !self.disabled_tools.is_empty() {
+                document["disabled_tools"] = value(
+                    self.disabled_tools
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Array>(),
+                );
+            }
             let (key, fields) = if stdio {
                 document["command"] = value(command);
                 document["args"] = value(args.iter().map(String::as_str).collect::<Array>());
                 ("env", &self.env)
             } else {
                 document["url"] = value(url);
-                ("http_headers", &self.headers)
+                (
+                    if agent == "codex" {
+                        "http_headers"
+                    } else {
+                        "headers"
+                    },
+                    &self.headers,
+                )
             };
             if let Some(fields) = fields {
+                if agent == "codex" {
+                    self.codex_fields(&mut document, key, fields)?;
+                    return Ok(document.to_string());
+                }
                 let mut table = InlineTable::new();
                 for (key, val) in fields {
                     table.insert(key, val.as_str().into());
@@ -101,7 +190,7 @@ impl Config {
             let mut entry =
                 nextjson::Map::from_iter([("type", json!("local")), ("command", json!(command))]);
             if let Some(env) = &self.env {
-                entry.insert("environment".into(), json!(env));
+                entry.insert("environment".into(), json!(Self::opencode_fields(env)?));
             }
             if let Some(protocol) = &self.opencode_protocol {
                 entry.insert("protocol".into(), json!(protocol));
@@ -120,6 +209,7 @@ impl Config {
         } else {
             let key = match agent {
                 "agy" | "antigravity" => "serverUrl",
+                "qwen" if !sse => "httpUrl",
                 _ => "url",
             };
             let mut entry = nextjson::Map::from_iter([(key, json!(url))]);
@@ -129,7 +219,12 @@ impl Config {
                 entry.insert("type".into(), json!(self.transport));
             }
             if let Some(headers) = &self.headers {
-                entry.insert("headers".into(), json!(headers));
+                let headers = if agent == "opencode" {
+                    json!(Self::opencode_fields(headers)?)
+                } else {
+                    json!(headers)
+                };
+                entry.insert("headers".into(), headers);
             }
             entry
         };
@@ -169,6 +264,61 @@ struct Assignment {
     agent: String,
 }
 
+const HUB: &str = "crabforge";
+
+impl Assignment {
+    fn routed(&self) -> bool {
+        matches!(
+            self.agent.as_str(),
+            "claude" | "codex" | "grok" | "opencode" | "qwen"
+        )
+    }
+
+    fn matches_scope(&self, scope: &str) -> bool {
+        match scope.split_once('/') {
+            None => self.agent == scope,
+            Some((agent, project)) => self.agent == agent && hash(&self.project) == project,
+        }
+    }
+
+    fn hub(&self, listen: std::net::SocketAddr) -> Result<String> {
+        use crate::client_setup::{GATEWAY_KEY_ENV, local_address};
+        ensure!(
+            listen.port() != 0,
+            "a fixed gateway port is required to sync the MCP router"
+        );
+        let url = format!(
+            "http://{}/mcp/crabforge/hub/{}/{}",
+            local_address(listen),
+            self.agent,
+            hash(&self.project)
+        );
+        let bearer = format!("Bearer ${{{GATEWAY_KEY_ENV}}}");
+        match self.agent.as_str() {
+            "codex" | "grok" => {
+                let mut doc = DocumentMut::new();
+                doc["url"] = value(url);
+                if self.agent == "codex" {
+                    doc["bearer_token_env_var"] = value(GATEWAY_KEY_ENV);
+                } else {
+                    let mut headers = InlineTable::new();
+                    headers.insert("Authorization", bearer.into());
+                    doc["headers"] = value(headers);
+                }
+                Ok(doc.to_string())
+            }
+            "claude" => {
+                encode(&json!({"type":"http","url":url,"headers":{"Authorization":bearer}}))
+            }
+            "qwen" => encode(&json!({"httpUrl":url,"headers":{"Authorization":bearer}})),
+            "opencode" => encode(
+                &json!({"type":"remote","url":url,"headers":{"Authorization":format!("Bearer {{env:{GATEWAY_KEY_ENV}}}")}}),
+            ),
+            _ => anyhow::bail!("unsupported MCP router client"),
+        }
+    }
+}
+
 #[derive(NsonDeserialize, NsonSerialize)]
 struct Server {
     config: Config,
@@ -206,7 +356,7 @@ struct Entry<'a> {
     server: &'a Server,
 }
 
-#[derive(NsonSerialize)]
+#[derive(Clone, NsonSerialize)]
 struct Status {
     name: String,
     project: String,
@@ -443,6 +593,75 @@ impl Store {
     }
 }
 
+/// A single read covers the entire pool, including project-specific sessions.
+pub(crate) struct LiveServers(BTreeMap<String, ([u8; 32], BTreeSet<String>)>);
+
+impl LiveServers {
+    pub(crate) fn visible<'a>(
+        &'a self,
+        scope: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a str, &'a [u8; 32])> {
+        self.0
+            .iter()
+            .filter_map(move |(name, (fingerprint, assignments))| {
+                scope
+                    .is_none_or(|s| assignments.contains(s))
+                    .then_some((name.as_str(), fingerprint))
+            })
+    }
+
+    pub(crate) fn read(dir: &Path) -> Result<Self> {
+        let store = Store::load(&dir.join("project-mcp/library.json"))?;
+        let mut current = BTreeMap::new();
+        for (name, server) in store.servers {
+            if server.config.shared() && server.config.validate().is_ok() {
+                // Do the path hashing once on the blocking reader. An event
+                // stream only needs to test membership in its own scope.
+                let mut scopes = BTreeSet::new();
+                for assignment in server.assignments {
+                    scopes.insert(format!(
+                        "{}/{}",
+                        assignment.agent,
+                        hash(&assignment.project)
+                    ));
+                    scopes.insert(assignment.agent);
+                }
+                current.insert(name, (server.config.fingerprint()?, scopes));
+            }
+        }
+        Ok(Self(current))
+    }
+
+    pub(crate) fn permits(&self, name: &str, scope: Option<&str>, fingerprint: &[u8; 32]) -> bool {
+        self.0.get(name).is_some_and(|(version, assignments)| {
+            fingerprint == version && scope.is_none_or(|scope| assignments.contains(scope))
+        })
+    }
+}
+
+/// Read one atomically published snapshot without applying project edits.
+pub(crate) fn gateway_servers(dir: &Path, agent: Option<&str>) -> Result<BTreeMap<String, Config>> {
+    let store = Store::load(&dir.join("project-mcp/library.json"))?;
+    let mut entries = BTreeMap::new();
+    for (id, server) in store.servers {
+        if !server.config.shared() {
+            continue;
+        }
+        if agent.is_some_and(|a| {
+            !server
+                .assignments
+                .iter()
+                .any(|entry| entry.matches_scope(a))
+        }) {
+            continue;
+        }
+        name(&id)?;
+        server.config.validate()?;
+        entries.insert(id, server.config);
+    }
+    Ok(entries)
+}
+
 fn lock_library(library: &Path) -> Result<File> {
     fs::create_dir_all(library)?;
     let lock = File::options()
@@ -456,10 +675,55 @@ fn lock_library(library: &Path) -> Result<File> {
 }
 
 pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
+    let (store, placements) = reconcile(dir, edit, false)?;
+    let servers = store
+        .servers
+        .iter()
+        .map(|(name, server)| {
+            Ok(Entry {
+                name,
+                revision: revision(server)?,
+                server,
+            })
+        })
+        .collect::<Result<_>>()?;
+    encode(&Report {
+        servers,
+        placements,
+    })
+}
+
+/// Reconcile supported project files after a router or address change. Never
+/// return the library data (which can contain upstream credentials) here.
+pub fn sync_router(dir: &Path) -> Result<()> {
+    if !dir.join("project-mcp/library.json").try_exists()? {
+        return Ok(());
+    }
+    let (_, placements) = reconcile(dir, Edit::Sync, true)?;
+    let mut issues = placements
+        .iter()
+        .filter(|s| !matches!(s.status, "applied" | "removed"));
+    if let Some(first) = issues.next() {
+        anyhow::bail!(
+            "{} project MCP entries need attention. {} ({}, {}) — {}",
+            1 + issues.count(),
+            first.name,
+            first.agent,
+            first.project,
+            first.detail.as_deref().unwrap_or(first.status)
+        );
+    }
+    Ok(())
+}
+
+fn reconcile(dir: &Path, edit: Edit, router_only: bool) -> Result<(Store, Vec<Status>)> {
     let library = dir.join("project-mcp");
     let _lock = lock_library(&library)?;
     let path = library.join("library.json");
     let mut store = Store::load(&path)?;
+    let settings = crate::config::load(dir)?;
+    let routed =
+        |a: &Assignment, config: &Config| settings.mcp_router && a.routed() && config.shared();
     let sync = !matches!(edit, Edit::Read);
     if sync {
         store.recover(dir, &path)?;
@@ -487,7 +751,10 @@ pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
                 );
                 BTreeSet::new()
             };
-            for assignment in &assignments {
+            for assignment in assignments
+                .iter()
+                .filter(|a| !config.hidden && !routed(a, &config))
+            {
                 config.native(&assignment.agent)?;
             }
             store.servers.insert(
@@ -520,7 +787,9 @@ pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
             };
             let mut assignments = server.assignments.clone();
             if enabled {
-                server.config.native(&assignment.agent)?;
+                if !server.config.hidden && !routed(&assignment, &server.config) {
+                    server.config.native(&assignment.agent)?;
+                }
                 assignments.insert(assignment);
             } else {
                 assignments.remove(&assignment);
@@ -545,28 +814,84 @@ pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
         path: &path,
         sync,
     };
-    let mut desired = BTreeSet::new();
+    let mut desired = BTreeMap::<(String, Assignment), Vec<String>>::new();
     for (name, server) in &store.servers {
         for assignment in &server.assignments {
-            desired.insert((name.clone(), assignment.clone()));
+            if server.config.hidden || (router_only && !assignment.routed()) {
+                continue;
+            }
+            let target = if routed(assignment, &server.config) {
+                HUB
+            } else {
+                name
+            };
+            desired
+                .entry((target.to_owned(), assignment.clone()))
+                .or_default()
+                .push(name.clone());
         }
     }
     let mut kept = BTreeSet::new();
-    for (name, assignment) in desired {
+    let mut blocked = BTreeSet::new();
+    for ((name, assignment), members) in desired {
         let result = placement_view(dir, &assignment);
         let mut status = Status::new(&name, &assignment);
         let applied = (|| {
             let view = result?;
             status.path = Some(view.path.clone());
-            kept.insert((name.clone(), view.path.clone()));
-            let source = store.servers[&name].config.native(&assignment.agent)?;
-            store.publish(&workspace, &name, &assignment, view, Some(source))
+            let through_hub = routed(&assignment, &store.servers[&members[0]].config);
+            ensure!(members.iter().all(|member| routed(&assignment, &store.servers[member].config) == through_hub), "a direct server named crabforge conflicts with the MCP hub");
+            let source = if through_hub {
+                assignment.hub(settings.listen)?
+            } else {
+                store.servers[&name].config.native(&assignment.agent)?
+            };
+            let location = (name.clone(), view.path.clone());
+            let outcome = store.publish(&workspace, &name, &assignment, view, Some(source));
+            if matches!(outcome, Ok("applied" | "pending")) {
+                kept.insert(location);
+            }
+            outcome
         })();
+        // Keep the last working placement until the replacement is published.
+        if !matches!(applied, Ok("applied")) {
+            blocked.insert(assignment.clone());
+        }
         status.record(applied);
-        placements.push(status);
+        placements.extend(members.into_iter().map(|name| Status {
+            name,
+            ..status.clone()
+        }));
     }
     for old in store.applied.clone() {
-        if kept.contains(&(old.name.clone(), old.path.clone())) {
+        // A failed transition must not keep a revoked direct assignment alive.
+        // Retain only the hub or a server that is still assigned here.
+        let replacing = store
+            .servers
+            .get(&old.name)
+            .map_or(old.name == HUB, |server| {
+                !server.config.hidden
+                    && server.assignments.contains(&old.assignment)
+                    && server.config.disabled_tools.is_empty()
+                    && server.config.check_direct().is_ok()
+            });
+        // Claude and CodeBuddy can both own the same .mcp.json entry. A
+        // router-only pass skips CodeBuddy, but it still needs its direct row.
+        let shared_direct = router_only
+            && old.assignment.agent == "claude"
+            && store.servers.get(&old.name).is_some_and(|server| {
+                !server.config.hidden
+                    && server.assignments.iter().any(|other| {
+                        other.agent == "codebuddy"
+                            && other.project == old.assignment.project
+                            && placement_view(dir, other).is_ok_and(|view| view.path == old.path)
+                    })
+            });
+        if shared_direct
+            || (router_only && !old.assignment.routed())
+            || (replacing && blocked.contains(&old.assignment))
+            || kept.contains(&(old.name.clone(), old.path.clone()))
+        {
             continue;
         }
         let mut status = Status::new(&old.name, &old.assignment);
@@ -579,26 +904,22 @@ pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
             );
             store.publish(&workspace, &old.name, &old.assignment, view, None)
         })());
-        placements.push(status);
+        if let Some(existing) = placements.iter_mut().find(|s| {
+            s.name == status.name && s.project == status.project && s.agent == status.agent
+        }) {
+            // A retained direct entry and its replacement hub share a row.
+            // Show the cleanup conflict so an applied hub cannot hide it.
+            if status.status != "removed" && existing.status == "applied" {
+                *existing = status;
+            }
+        } else {
+            placements.push(status);
+        }
     }
     placements.sort_by(|a, b| {
         (&a.name, &a.project, &a.agent, &a.path).cmp(&(&b.name, &b.project, &b.agent, &b.path))
     });
-    let servers = store
-        .servers
-        .iter()
-        .map(|(name, server)| {
-            Ok(Entry {
-                name,
-                revision: revision(server)?,
-                server,
-            })
-        })
-        .collect::<Result<_>>()?;
-    encode(&Report {
-        servers,
-        placements,
-    })
+    Ok((store, placements))
 }
 
 impl Status {
@@ -639,6 +960,332 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn shared_credentials_stay_out_of_projects_and_a_failed_hub_cannot_bypass_exclusions()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("data");
+        let file = root.path().join(".mcp.json");
+        let toggle = |port: u16, on: bool| {
+            crate::config::save_and_sync_projects(
+                &dir,
+                &crate::config::snapshot(&dir)?,
+                &json!({"listen":format!("127.0.0.1:{port}"),"mcp_router":on}).to_string(),
+            )
+        };
+        let save = |source: String, expected| {
+            report(
+                &dir,
+                Edit::Save {
+                    name: "private".into(),
+                    source,
+                    expected,
+                },
+            )
+        };
+        let first = save(SERVER.into(), None)?;
+        let assigned = report(
+            &dir,
+            Edit::Assign {
+                name: "private".into(),
+                project: root.path().into(),
+                agent: "claude".into(),
+                enabled: true,
+                expected: server_revision(&first),
+            },
+        )?;
+        assert!(toggle(0, true).is_err());
+        assert!(fs::read_to_string(&file)?.contains("diagnostics"));
+        let restricted = save(
+            r#"{"transport":"stdio","command":"diagnostics","disabled_tools":["write"]}"#.into(),
+            Some(server_revision(&assigned)),
+        )?;
+        assert!(!fs::read_to_string(&file)?.contains("diagnostics"));
+        toggle(4001, true)?;
+        let private = save(r#"{"transport":"http","url":"https://example.org/rpc","headers":{"Authorization":"Bearer fixture-private"}}"#.into(),Some(server_revision(&restricted)))?;
+        let error = toggle(4001, false).unwrap_err();
+        assert!(!format!("{error:#}").contains("fixture-private"));
+        report(&dir, Edit::Sync)?;
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("/mcp/crabforge/hub/") && !text.contains("fixture-private"));
+        save(r#"{"transport":"http","url":"https://example.org/rpc","headers":{"Authorization":"Bearer ${MCP_CREDENTIAL}"}}"#.into(),Some(server_revision(&private)))?;
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("${MCP_CREDENTIAL}") && !text.contains("/mcp/crabforge/hub/"));
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_router_sync_respects_shared_files_and_per_server_policy() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("data");
+        let project = root.path();
+        let file = project.join(".mcp.json");
+        let set = |port: u16, on: bool| {
+            crate::config::save_and_sync_projects(
+                &dir,
+                &crate::config::snapshot(&dir)?,
+                &json!({"listen":format!("127.0.0.1:{port}"),"mcp_router":on}).to_string(),
+            )
+        };
+        let save = |extra: Value, expected| {
+            let mut config = json!({"transport":"stdio","command":"diagnostics"});
+            config
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            report(
+                &dir,
+                Edit::Save {
+                    name: "check".into(),
+                    source: config.to_string(),
+                    expected,
+                },
+            )
+        };
+        let assign = |agent: &str, enabled: bool, current: &Value| {
+            report(
+                &dir,
+                Edit::Assign {
+                    name: "check".into(),
+                    project: project.into(),
+                    agent: agent.into(),
+                    enabled,
+                    expected: server_revision(current),
+                },
+            )
+        };
+        let saved = save(json!({}), None)?;
+        let first = assign("claude", true, &saved)?;
+        let both = assign("codebuddy", true, &first)?;
+        set(3133, true)?;
+        let text = fs::read_to_string(&file)?;
+        assert!(
+            text.contains("diagnostics") && text.contains("3133/mcp/"),
+            "{text}"
+        );
+        let just_claude = assign("codebuddy", false, &both)?;
+        assert!(!fs::read_to_string(&file)?.contains("diagnostics"));
+        set(3135, true)?;
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("3135/mcp/"));
+        assert!(set(0, true).is_err());
+        assert_eq!(text, fs::read_to_string(&file)?);
+        set(3133, true)?;
+        let direct = save(json!({"hub":"direct"}), Some(server_revision(&just_claude)))?;
+        assert!(gateway_servers(&dir, None)?.is_empty());
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("diagnostics") && !text.contains("/mcp/"));
+        let hidden = save(json!({"hidden":true}), Some(server_revision(&direct)))?;
+        assert!(!fs::read_to_string(&file)?.contains("diagnostics"));
+        assert!(gateway_servers(&dir, None)?.is_empty());
+        let enabled = save(json!({"keep_alive":true}), Some(server_revision(&hidden)))?;
+        assert_eq!(gateway_servers(&dir, None)?["check"].idle(), None);
+        assert!(fs::read_to_string(&file)?.contains("3133/mcp/"));
+        set(3133, false)?;
+        assert!(fs::read_to_string(&file)?.contains("diagnostics"));
+        assert!(
+            save(
+                json!({"disabled_tools":["write"]}),
+                Some(server_revision(&enabled))
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_router_transition_cleans_revoked_entries_and_reports_manual_edits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("data");
+        let file = root.path().join(".mcp.json");
+        let revision = |name: &str| -> Result<String> {
+            let rows = report(&dir, Edit::Read)?;
+            let row = rows["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"].as_str() == Some(name))
+                .unwrap();
+            Ok(row["revision"].as_str().unwrap().into())
+        };
+        for name in ["alpha", "beta"] {
+            report(
+                &dir,
+                Edit::Save {
+                    name: name.into(),
+                    source: SERVER.into(),
+                    expected: None,
+                },
+            )?;
+            report(
+                &dir,
+                Edit::Assign {
+                    name: name.into(),
+                    project: root.path().into(),
+                    agent: "claude".into(),
+                    enabled: true,
+                    expected: revision(name)?,
+                },
+            )?;
+        }
+        let manual = fs::read_to_string(&file)?.replacen("diagnostics", "mine", 1);
+        fs::write(&file, &manual)?;
+        let save = |listen: &str| {
+            crate::config::save_and_sync_projects(
+                &dir,
+                &crate::config::snapshot(&dir)?,
+                &json!({"listen":listen,"mcp_router":true}).to_string(),
+            )
+        };
+        assert!(save("127.0.0.1:0").is_err());
+        let doc = json_document(&manual)?;
+        let modified = if doc["mcpServers"]["alpha"]["command"] == json!("mine") {
+            "alpha"
+        } else {
+            "beta"
+        };
+        let remove = if modified == "alpha" { "beta" } else { "alpha" };
+        report(
+            &dir,
+            Edit::Remove {
+                name: remove.into(),
+                expected: revision(remove)?,
+            },
+        )?;
+        assert!(!fs::read_to_string(&file)?.contains("diagnostics"));
+        let error = save("127.0.0.1:4223").unwrap_err();
+        assert!(format!("{error:#}").contains("conflict"));
+        let text = fs::read_to_string(&file)?;
+        assert!(text.contains("mine") && text.contains("4223/mcp/"));
+        assert_eq!(
+            report(&dir, Edit::Read)?["placements"][0]["status"],
+            json!("conflict")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn routed_assignments_share_one_endpoint_per_project_and_switch_back_safely() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("data");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir(&first)?;
+        fs::create_dir(&second)?;
+        let toggle = |on: bool| {
+            crate::config::save(
+                &dir,
+                &crate::config::snapshot(&dir)?,
+                &json!({"listen":"127.0.0.1:3133","mcp_router":on}).to_string(),
+            )
+        };
+        let assign = |name: &str, project: &Path, agent: &str| -> Result<Value> {
+            let view = report(&dir, Edit::Read)?;
+            let server = view["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == json!(name))
+                .unwrap();
+            report(
+                &dir,
+                Edit::Assign {
+                    name: name.into(),
+                    agent: agent.into(),
+                    project: project.into(),
+                    enabled: true,
+                    expected: server["revision"].as_str().unwrap().into(),
+                },
+            )
+        };
+        for name in ["alpha", "beta"] {
+            report(
+                &dir,
+                Edit::Save {
+                    name: name.into(),
+                    expected: None,
+                    source: SERVER.into(),
+                },
+            )?;
+        }
+        assign("alpha", &first, "codex")?;
+        let file = first.join(".codex/config.toml");
+        let direct = fs::read_to_string(&file)?;
+        assert!(direct.contains("[mcp_servers.alpha]"));
+        fs::write(
+            &file,
+            format!("{direct}\n[mcp_servers.crabforge]\ncommand = 'custom'\n"),
+        )?;
+        toggle(true)?;
+        assert_eq!(
+            report(&dir, Edit::Sync)?["placements"][0]["status"],
+            json!("conflict")
+        );
+        assert!(fs::read_to_string(&file)?.contains("[mcp_servers.alpha]"));
+        fs::write(&file, &direct)?;
+        assign("beta", &first, "codex")?;
+        assign("beta", &second, "codex")?;
+        let hub = |file: &Path| -> Result<String> {
+            let text = fs::read_to_string(file)?;
+            let doc: DocumentMut = text.parse()?;
+            assert_eq!(doc["mcp_servers"].as_table().unwrap().len(), 1);
+            assert!(!text.contains("diagnostics"));
+            let entry = &doc["mcp_servers"]["crabforge"];
+            assert_eq!(
+                entry["bearer_token_env_var"].as_str(),
+                Some("CRABFORGE_GATEWAY_KEY")
+            );
+            Ok(entry["url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("http://127.0.0.1:3133/mcp/crabforge/hub/")
+                .unwrap()
+                .into())
+        };
+        let one = hub(&file)?;
+        let two = hub(&second.join(".codex/config.toml"))?;
+        assert_ne!(one, two);
+        assert_eq!(gateway_servers(&dir, Some(&one))?.len(), 2);
+        assert_eq!(
+            gateway_servers(&dir, Some(&two))?
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["beta"]
+        );
+        for (agent, path) in [
+            ("claude", ".mcp.json"),
+            ("grok", ".grok/config.toml"),
+            ("qwen", ".qwen/settings.json"),
+            ("opencode", "opencode.json"),
+        ] {
+            let report = assign("alpha", &first, agent)?;
+            assert!(
+                report["placements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["status"] == json!("applied")),
+                "{report}"
+            );
+            let text = fs::read_to_string(first.join(path))?;
+            assert!(
+                text.contains(&format!("/hub/{agent}/"))
+                    && text.contains("CRABFORGE_GATEWAY_KEY")
+                    && !text.contains("diagnostics"),
+                "{text}"
+            );
+        }
+        toggle(false)?;
+        report(&dir, Edit::Sync)?;
+        let restored = fs::read_to_string(file)?;
+        assert!(
+            restored.contains("[mcp_servers.alpha]")
+                && restored.contains("[mcp_servers.beta]")
+                && !restored.contains("crabforge")
+        );
+        Ok(())
     }
 
     #[test]

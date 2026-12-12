@@ -235,7 +235,13 @@ pub(super) fn apply_catalog(
         })
         .cloned()
         .collect();
-    provider.free_models.retain(|id| !before.contains(id));
+    provider.catalog_specs = fetched.catalog_specs;
+    provider
+        .catalog_specs
+        .retain(|id, _| available.contains(id));
+    provider
+        .free_models
+        .retain(|id| !before.contains(id) && !available.contains(id));
     provider.free_models.extend(
         fetched
             .free_models
@@ -285,10 +291,11 @@ pub(crate) fn on_save(previous: &Config, updated: &mut Config) -> Result<()> {
         let Some(old) = previous.providers.iter().find(|p| p.id == provider.id) else {
             continue;
         };
-        if (old.model_directory.is_some() || provider.model_directory.is_some())
-            && !same_source(old, provider)
-        {
+        if !same_source(old, provider) {
             provider.model_directory = None;
+            if provider.catalog_specs == old.catalog_specs {
+                provider.catalog_specs.clear();
+            }
             continue;
         }
         if provider.auto_include != old.auto_include
@@ -336,6 +343,7 @@ pub(crate) fn sync_perplexity_models(root: &Path, models: Vec<String>) -> Result
         }
     }
     if changed {
+        config.refresh_templates()?;
         config.validate()?;
         config::write_settings(root, &config)?;
     }
@@ -347,12 +355,21 @@ pub fn sync_subscription_models(
     account: AccountSubscription,
     fetched: ModelCatalog,
 ) -> Result<RefreshedModels> {
+    let _lock = config::settings_lock(root)?;
+    sync_subscription_models_locked(root, account, fetched)
+}
+
+pub(crate) fn sync_subscription_models_locked(
+    root: &Path,
+    account: AccountSubscription,
+    fetched: ModelCatalog,
+) -> Result<RefreshedModels> {
     let id = match account {
         AccountSubscription::Codex => "chatgpt-subscription",
         AccountSubscription::Antigravity => "antigravity-subscription",
     };
-    let _lock = config::settings_lock(root)?;
-    let mut settings = config::load(root)?;
+    let current = config::load(root)?;
+    let mut settings = current.clone();
     if !settings
         .providers
         .iter()
@@ -379,7 +396,9 @@ pub fn sync_subscription_models(
     {
         report = Some(apply_account_catalog(p, fetched.clone())?);
     }
+    settings.refresh_templates()?;
     settings.validate()?;
+    crate::gateway::keys::before_edit(root, &current, &settings)?;
     config::write_settings(root, &settings)?;
     report.context("subscription provider missing")
 }
@@ -409,11 +428,21 @@ fn apply_web_catalog(provider: &mut Provider, models: Vec<String>) -> Result<Ref
 }
 
 async fn refresh(root: &Path, provider: &Provider, browsers: &Browsers) -> Result<RefreshedModels> {
+    let fetched = read_directory(root, provider, browsers).await?;
+    let _lock = config::settings_lock(root)?;
+    write_directory_locked(root, provider, fetched)
+}
+
+pub(crate) async fn read_directory(
+    root: &Path,
+    provider: &Provider,
+    browsers: &Browsers,
+) -> Result<ModelCatalog> {
     ensure!(
         owns_directory(provider),
         "this provider does not manage a model directory"
     );
-    let fetched = tokio::time::timeout(FETCH_TIMEOUT, async {
+    tokio::time::timeout(FETCH_TIMEOUT, async {
         if let Some(plugin) = &provider.subscription_plugin {
             return crate::subscription_plugins::models(root, plugin).await;
         }
@@ -436,8 +465,14 @@ async fn refresh(root: &Path, provider: &Provider, browsers: &Browsers) -> Resul
         .await
     })
     .await
-    .context("upstream model directory timed out")??;
-    let _lock = config::settings_lock(root)?;
+    .context("upstream model directory timed out")?
+}
+
+pub(crate) fn write_directory_locked(
+    root: &Path,
+    provider: &Provider,
+    fetched: ModelCatalog,
+) -> Result<RefreshedModels> {
     let mut config = config::load(root)?;
     let p = config
         .providers
@@ -465,6 +500,7 @@ async fn refresh(root: &Path, provider: &Provider, browsers: &Browsers) -> Resul
     } else {
         apply_catalog(p, fetched)?
     };
+    config.refresh_templates()?;
     config.validate()?;
     config::write_settings(root, &config)?;
     Ok(report)
@@ -476,7 +512,8 @@ async fn refresh_due(root: &Path, active: &Config, attempted: &mut BTreeMap<Stri
     };
     attempted.retain(|id, _| cfg.providers.iter().any(|p| &p.id == id));
     for p in &cfg.providers {
-        if p.web_site.is_some()
+        if cfg.disabled_providers.contains(&p.id)
+            || p.web_site.is_some()
             || !active
                 .providers
                 .iter()
@@ -509,10 +546,17 @@ pub(crate) fn publish_catalog(root: &Path, app: &Gateway) -> Result<()> {
     app.update_catalog(|active| {
         let mut updated = config::load(root)?;
         updated.listen = active.listen;
+        updated.share_lan = active.share_lan;
+        updated.allowed_ips.clone_from(&active.allowed_ips);
         updated.peer_listen.clone_from(&active.peer_listen);
         updated.allowed_peers.clone_from(&active.allowed_peers);
         updated.cors_origins.clone_from(&active.cors_origins);
         updated.redact_requests = active.redact_requests;
+        updated.restore_redactions = active.restore_redactions;
+        updated.usage_history = active.usage_history;
+        updated.otel_enabled = active.otel_enabled;
+        updated.otel_metrics = active.otel_metrics;
+        updated.otel_endpoint.clone_from(&active.otel_endpoint);
         Ok((updated.to_json()? != active.to_json()?).then_some(updated))
     })
 }
@@ -827,7 +871,7 @@ mod tests {
                     assert_eq!(headers["x-magpie-videomakers"], "1");
                     let payload = match call {
                         0 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-old"},{"id":"chat-muted"}]}),
-                        1 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-muted"},{"id":"CHAT-new","free":true,"native_endpoints":["/v1/chat/completions"],"reasoning_levels":["low","high"]},{"id":"embed-new"}]}),
+                        1 => json!({"data":[{"id":"keep","pricing":{"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"},"context_length":8192,"max_context_window":32768,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},{"id":"steady"},{"id":"chat-muted"},{"id":"CHAT-new","free":true,"native_endpoints":["/v1/chat/completions"],"reasoning_levels":["low","high"]},{"id":"embed-new"}]}),
                         3 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-old"},{"id":"chat-muted"},{"id":"CHAT-new"},{"id":"embed-new"}]}),
                         _ => return (StatusCode::SERVICE_UNAVAILABLE, String::new()),
                     };
@@ -896,6 +940,20 @@ mod tests {
             .bytes()
             .await?;
         let catalog: Value = nextjson::from_slice(&catalog).map_err(anyhow::Error::msg)?;
+        let keep = catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!("relay/keep"))
+            .unwrap();
+        assert_eq!(
+            keep["pricing"],
+            json!({"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"})
+        );
+        assert_eq!(keep["context_window"], json!(8192));
+        assert_eq!(keep["max_context_window"], json!(32768));
+        assert_eq!(keep["max_output_tokens"], json!(4096));
+        assert_eq!(keep["modalities"]["input"], json!(["text", "image"]));
         let ids: BTreeSet<_> = catalog["data"]
             .as_array()
             .unwrap()
@@ -927,6 +985,13 @@ mod tests {
         let mut reopened = config::load(dir)?;
         assert!(reopened.providers[0].free_models.contains("CHAT-new"));
         assert_eq!(
+            reopened
+                .prices(&reopened.providers[0], "keep")
+                .unwrap()
+                .input,
+            0.29
+        );
+        assert_eq!(
             reopened.providers[0].model_reasoning_levels["CHAT-new"],
             ["low", "high"]
         );
@@ -938,6 +1003,7 @@ mod tests {
         assert!(provider.models.iter().any(|model| model == "embed-new"));
         assert!(!provider.models.iter().any(|model| model == "chat-muted"));
         assert!(refresh_provider(dir, "relay").await?.added.is_empty());
+        assert!(config::load(dir)?.providers[0].catalog_specs.is_empty());
         publish_catalog(dir, &gateway)?;
         let restored = client
             .get(format!("{base}/v1/models/relay/chat-old"))

@@ -1,12 +1,19 @@
 use super::{Api, Config, Format, Provider, ark, decision, minimax};
 use crate::catalog::RelayEndpoint;
-use crate::config::ResolvedGroups;
+use crate::config::{Compact, GroupContext, ResolvedGroups};
 use crate::media::video;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 /// The wire protocols the upstream accepts directly, and the one to put in an agent's catalog.
 #[derive(Clone, Copy, Default)]
 pub struct NativeProtocols {
+    context: Option<NonZeroU32>,
+    full_context: Option<NonZeroU32>,
+    output: Option<NonZeroU32>,
+    compact: Option<NonZeroU32>,
+    explicit_context: bool,
+    claude: bool,
     chat: bool,
     responses: bool,
     messages: bool,
@@ -18,7 +25,96 @@ pub struct NativeProtocols {
 }
 
 impl NativeProtocols {
+    pub fn context_window(self) -> Option<u32> {
+        self.context.map(NonZeroU32::get)
+    }
+
+    pub(super) fn extended_window(self) -> Option<u32> {
+        self.full_context
+            .filter(|n| Some(*n) > self.context)
+            .map(NonZeroU32::get)
+    }
+
+    pub fn max_output_tokens(self) -> Option<u32> {
+        self.output.map(NonZeroU32::get)
+    }
+
+    pub fn compact_at(self) -> Option<u32> {
+        self.compact.map(NonZeroU32::get)
+    }
+
+    // Apply client presentation only after folding the whole route tree. An
+    // agent override for one leaf never changes the capacity of another route.
+    pub(crate) fn for_agent(mut self, cfg: &Config, agent: &str, id: &str) -> Self {
+        if let Some(window) = cfg.agent_window(agent, id).and_then(NonZeroU32::new) {
+            self.explicit_context = true;
+            self.context = Some(window);
+            self.full_context = Some(window);
+            self.output = self.output.map(|n| n.min(window));
+        }
+        if !Compact::supports_policy(agent) {
+            return self;
+        }
+        let policy = cfg.compact_policy(agent);
+        if policy == Compact::Off {
+            self.context = self.full_context.or(self.context);
+        }
+        let window = self.context_window();
+        let default = match policy {
+            Compact::At(n) => Some(n.get()),
+            Compact::On
+                if !(self.explicit_context
+                    || agent == "grok" && !cfg.agent_compact.contains_key(agent)
+                    || agent == "claude" && self.claude) =>
+            {
+                window.map(|_| 272_000)
+            }
+            _ => None,
+        };
+        let mut limit = self.compact_at().or(default);
+        if agent == "codex"
+            && let Some(&pct) = cfg.agent_compact_pct.get(agent)
+        {
+            let base = limit.into_iter().chain(window).min();
+            limit = base.map(|n| ((u64::from(n) * u64::from(pct) / 100) as u32).max(1));
+        }
+        self.compact = limit
+            .filter(|n| window.is_none_or(|w| *n < w))
+            .and_then(NonZeroU32::new);
+        self
+    }
+
+    pub(super) fn with_compact(mut self, compact: Option<NonZeroU32>) -> Self {
+        self.compact = compact.or(self.compact);
+        self
+    }
+
     pub(super) fn model(p: &Provider, model: &str) -> Self {
+        let (context, output) = p.token_limits(model);
+        let explicit_context = p.contexts.contains_key(model) || p.contexts.contains_key("*");
+        let extended = p
+            .catalog_specs
+            .get(model)
+            .and_then(|spec| spec.max_context_window);
+        let full = if explicit_context {
+            context
+        } else {
+            context.max(extended)
+        };
+        Self {
+            context: context.and_then(NonZeroU32::new),
+            full_context: full.and_then(NonZeroU32::new),
+            output: output.and_then(NonZeroU32::new),
+            explicit_context,
+            claude: model.rsplit('/').next().is_some_and(|leaf| {
+                let id = leaf.to_ascii_lowercase();
+                id.starts_with("claude-") || id.contains("anthropic.claude-")
+            }),
+            ..Self::endpoints_for(p, model)
+        }
+    }
+
+    pub(crate) fn endpoints_for(p: &Provider, model: &str) -> Self {
         if p.offline_gguf.is_some()
             || p.web_site.is_some()
             || p.subscription().is_some()
@@ -122,15 +218,31 @@ impl NativeProtocols {
                         "decision-model-preview" | "doubao-seed-2-1-lite-260915"
                     ),
             preferred,
+            ..Self::default()
         }
     }
 
-    pub(super) fn group(mut members: impl Iterator<Item = Self>) -> Self {
-        let Some(mut common) = members.next() else {
-            return Self::default();
-        };
+    pub(super) fn group(window: GroupContext, mut members: impl Iterator<Item = Self>) -> Self {
+        let mut common = members.next().unwrap_or_default();
         let mut prefers_responses = common.preferred == Some(Format::Responses);
         for member in members {
+            let choose = |a: Option<NonZeroU32>, b| {
+                if window == GroupContext::Smallest {
+                    a.into_iter().chain(b).min()
+                } else {
+                    a.max(b)
+                }
+            };
+            let selected = choose(common.context, member.context);
+            common.full_context = choose(common.full_context, member.full_context);
+            // Only the member that determines the advertised size can exempt
+            // the group from the default working window. Preserve ties.
+            common.explicit_context = (selected == common.context && common.explicit_context)
+                || (selected == member.context && member.explicit_context);
+            common.context = selected;
+            common.claude &= member.claude;
+            common.output = common.output.into_iter().chain(member.output).min();
+            common.compact = common.compact.into_iter().chain(member.compact).min();
             common.chat &= member.chat;
             common.responses &= member.responses;
             common.messages &= member.messages;
@@ -139,6 +251,14 @@ impl NativeProtocols {
             common.videos |= member.videos;
             common.decision_classifier |= member.decision_classifier;
             prefers_responses |= member.preferred == Some(Format::Responses);
+        }
+        if let GroupContext::Fixed(n) = window {
+            common.explicit_context = true;
+            common.context = Some(n);
+            common.full_context = Some(n);
+        }
+        if let (Some(context), Some(output)) = (common.context, common.output) {
+            common.output = Some(output.min(context));
         }
         common.preferred = (common.responses && prefers_responses).then_some(Format::Responses);
         common
@@ -165,8 +285,39 @@ impl NativeProtocols {
         self.messages
     }
 
-    pub(super) fn decision_classifier(self) -> bool {
+    pub(crate) fn decision_classifier(self) -> bool {
         self.decision_classifier
+    }
+
+    // This controls catalog presentation only. A shared OpenAI base URL may
+    // serve several kinds without advertising per-model endpoint metadata.
+    pub(crate) fn conversational(self, provider: &Provider, model: &str) -> bool {
+        if self.preferred.is_none() {
+            return false;
+        }
+        if let Some(m) = provider
+            .catalog_specs
+            .get(model)
+            .and_then(|spec| spec.modalities.as_ref())
+            .filter(|m| !m.output.is_empty())
+        {
+            return m.output.iter().any(|kind| kind == "text");
+        }
+        let leaf = model.rsplit('/').next().unwrap_or(model);
+        !leaf.split(['-', '_', '.']).any(|part| {
+            [
+                "embed",
+                "embedding",
+                "embeddings",
+                "rerank",
+                "reranker",
+                "tts",
+                "whisper",
+            ]
+            .iter()
+            .any(|kind| part.eq_ignore_ascii_case(kind))
+        }) && !leaf.starts_with("gpt-image-")
+            && !leaf.starts_with("dall-e-")
     }
 
     pub(super) fn endpoints(self) -> Vec<&'static str> {
@@ -193,18 +344,34 @@ impl NativeProtocols {
     }
 }
 
+pub fn agent_protocols(
+    config: &Config,
+    groups: &ResolvedGroups,
+    agent: &str,
+) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
+    let mut catalog = native_protocols(config, groups)?;
+    for (id, info) in &mut catalog {
+        *info = info.for_agent(config, agent, id);
+    }
+    Ok(catalog)
+}
+
 pub fn native_protocols(
     config: &Config,
     groups: &ResolvedGroups,
 ) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
     let mut catalog = BTreeMap::new();
     for provider in &config.providers {
+        if config.disabled_providers.contains(&provider.id) {
+            continue;
+        }
         let mut p = provider.clone();
         crate::opencode::Console::fill_missing(&mut p.endpoints);
-        for model in &p.models {
+        for model in p.models.iter().filter(|m| !p.delisted(m)) {
             catalog.insert(
                 format!("{}/{model}", p.id),
-                NativeProtocols::model(&p, model),
+                NativeProtocols::model(&p, model)
+                    .with_compact(config.provider_compact(&p.id, model)),
             );
         }
     }
@@ -219,13 +386,17 @@ pub fn native_protocols(
         let members = &groups.members[name];
         let saved = groups.display_members(config, name);
         let common = NativeProtocols::group(
+            config.group_context.get(name).copied().unwrap_or_default(),
             saved
                 .iter()
                 .zip(members)
                 .filter(|(id, _)| !off.is_some_and(|off| off.contains(*id)))
                 .filter_map(|(_, m)| catalog.get(m).copied()),
         );
-        catalog.insert(format!("group/{name}"), common);
+        catalog.insert(
+            format!("group/{name}"),
+            common.with_compact(config.provider_compact("group", name)),
+        );
     }
     for (id, target) in &groups.aliases {
         if let Some(&info) = catalog.get(target) {
@@ -234,9 +405,53 @@ pub fn native_protocols(
     }
     for p in &config.providers {
         for model in &p.models {
-            let info = catalog[&format!("{}/{model}", p.id)];
-            catalog.entry(model.clone()).or_insert(info);
+            if let Some(&info) = catalog.get(&format!("{}/{model}", p.id)) {
+                catalog.entry(model.clone()).or_insert(info);
+            }
         }
     }
     Ok(catalog)
+}
+
+#[test]
+fn compaction_follows_the_member_that_sets_the_window() -> anyhow::Result<()> {
+    let mut cfg = Config::parse(
+        r#"{
+        "providers":[{"id":"p","models":["manual","listed","claude-a","claude-b"],
+          "endpoints":{"chat":"https://example.org/v1"}, "contexts":{"manual":500000},
+          "catalog_specs":{"listed":{"context_window":800000,"max_context_window":1000000},"claude-a":{"context_window":600000},"claude-b":{"context_window":600000}}}],
+        "groups":{"wide":["p/manual","p/listed"],"narrow":["p/listed","p/manual"],
+          "claudes":["p/claude-a","p/claude-b"],"nested":["group/claudes"],"mixed":["group/claudes","p/listed"]},
+        "group_context":{"narrow":"smallest"}
+    }"#,
+    )?;
+    let groups = cfg.resolved_groups();
+    let codex = agent_protocols(&cfg, &groups, "codex")?;
+    assert_eq!(codex["group/wide"].compact_at(), Some(272000));
+    assert_eq!(codex["group/narrow"].compact_at(), None);
+    assert_eq!(codex["group/claudes"].compact_at(), Some(272000));
+    let claude = agent_protocols(&cfg, &groups, "claude")?;
+    assert_eq!(claude["group/nested"].compact_at(), None);
+    assert_eq!(claude["group/mixed"].compact_at(), Some(272000));
+    cfg.compact = Some(Compact::Off);
+    cfg.agent_compact.insert("claude".into(), Compact::Window);
+    let full = agent_protocols(&cfg, &groups, "codex")?;
+    assert_eq!(full["group/wide"].context_window(), Some(1000000));
+    assert_eq!(full["group/narrow"].context_window(), Some(500000));
+    assert_eq!(
+        agent_protocols(&cfg, &groups, "claude")?["group/wide"].context_window(),
+        Some(800000)
+    );
+    assert_eq!(
+        agent_protocols(&cfg, &groups, "opencode")?["group/wide"].context_window(),
+        Some(800000)
+    );
+    cfg.model_compact.insert("p/claude-a".into(), 220000);
+    cfg.agent_compact_pct.insert("codex".into(), 100);
+    for agent in ["claude", "codex"] {
+        let catalog = agent_protocols(&cfg, &groups, agent)?;
+        assert_eq!(catalog["group/nested"].compact_at(), Some(220000));
+        assert_eq!(catalog["p/manual"].compact_at(), None);
+    }
+    Ok(())
 }

@@ -2,130 +2,254 @@
 
 <h1 align="center">Crabforge</h1>
 
-<p align="center">本地模型网关、订阅控制台与 GGUF 智能体。</p>
+<p align="center">统一接入模型 API、订阅账号与 GGUF 推理的本地网关</p>
 
 <p align="center">
   <a href="https://github.com/blueokanna/Crabforge/releases/latest">下载</a> ·
-  <a href="docs/windows-release.md">验证 Windows 下载</a> ·
+  <a href="docs/windows-release.md">验证 Windows 软件包</a> ·
   <a href="README.md">English</a>
 </p>
 
-Crabforge 为 AI 客户端提供统一的本地网关地址。在「供应商」接入 API 和订阅账号，在「路由组」发布固定的模型 ID，在「路由」查看每次上游请求的结果。桌面端和 CLI 也能用导入的 GGUF 或已配置的 API 模型运行智能体，调用选定的技能和只读工作区工具。两者共用 Rust 核心及配置。
+Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户端通过 `供应商/模型` 指定上游，也可以通过固定的 `group/组名` 使用一组路由策略。Flutter 桌面端与命令行工具共用 Rust 网关、模型目录和配置目录。
 
-如需在 **v0.1.1** 中配置供应商，请参阅该版本的 README。[v0.1.1 README](https://github.com/blueokanna/Crabforge/blob/v0.1.1/README.zh-CN.md)
+网关支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini Developer API，优先转发原生协议请求，并为支持的生成请求提供协议转换。工具调用、推理控制、媒体生成和用量统计的可用性取决于上游模型与接口。
 
-![Windows 路由页，展示 Antigravity CLI、Crabforge 网关及两次上游请求](docs/screenshots/windows-0.1.5/routes-zh.png)
+![Windows 路由页显示来自 Antigravity CLI 的请求及两次上游尝试](docs/screenshots/windows-0.1.5/routes-zh.png)
 
-*Windows x64 桌面测试。OpenAI API 夹具返回 `503` 后，DeepSeek API 夹具返回 `200`。*
+*Windows 集成测试使用本地模拟上游。第一个上游返回 HTTP 503，第二个上游返回 HTTP 200。*
 
-## 快速开始
+## 安装
 
-1. 从同一发行版下载适合当前平台的软件包及对应的 `.sha256` 文件。Windows x64 可使用便携 EXE、MSI 或安装 EXE。Linux x64 解压后运行 `crabforge/crabforge`。macOS arm64 打开解压后 `crabforge` 目录中的 `Crabforge.app`。Android 7.0 或更高版本支持 `arm64-v8a` 和 `x86_64`。[发行版](https://github.com/blueokanna/Crabforge/releases) · [Windows 验证指南](docs/windows-release.md)
-2. 打开「供应商 → 添加供应商」，选择预设或填写自定义地址。如果供应商需要密钥，可将密钥粘贴到「API 密钥（可选）」，或在「高级设置」中填写「API 密钥环境变量」。供应商支持时可用「读取模型目录」，也可手动填写上游模型 ID。
-3. 在「网关」中点击「启动网关」，再点击「复制客户端密钥」。从右上角网关菜单进入「模型」并复制完整 ID。在兼容 OpenAI 的客户端中填入该 ID、网关 API 基址（默认 `http://127.0.0.1:3330/v1`）和 `sk-forge-` 开头的密钥。已有配置继续使用保存的端口，已配置的客户端也可以继续使用原来的十六进制密钥。
+从[同一发行版](https://github.com/blueokanna/Crabforge/releases)下载软件包及其 `.sha256` 校验文件。本文档对应当前源码。使用历史版本时，请查阅对应 Git 标签下的说明。
 
-Windows 软件包包含 `crabforge-cli.exe` 及其旧名称 `carbforge-cli.exe`。在安装或解压目录运行 `./crabforge-cli.exe serve`，再在相同目录另开一个 PowerShell 窗口，用已保存的端口查询网关模型列表。
+| 平台 | 软件包或启动入口 |
+| --- | --- |
+| Windows x64 | 便携 EXE、MSI 或安装 EXE。软件包包含 `crabforge-cli.exe` 及旧名称 `carbforge-cli.exe`。 |
+| Linux x64 | 解压后运行 `crabforge/crabforge`。 |
+| macOS arm64 | 解压后打开 `crabforge/Crabforge.app`。 |
+| Android 7.0 及以上 | 支持 `arm64-v8a` 和 `x86_64` 的 APK。桌面可执行程序及本地浏览器会话需在桌面主机上运行。 |
+
+## 连接客户端
+
+1. 打开「供应商 → 添加供应商」，选择预设或填写兼容的 API 基址。可直接填写上游 API 密钥，或在「高级设置」中指定密钥环境变量。
+2. 点击「读取模型目录」，也可手动填写供应商公布的模型 ID，然后保存。
+3. 在「网关」页点击「启动网关」和「复制客户端密钥」。从网关菜单打开「模型」，复制完整模型 ID。
+4. 在客户端填写网关地址、客户端密钥和模型 ID。兼容 OpenAI 的接口默认使用 `http://127.0.0.1:3330/v1`，已有配置沿用保存的端口。
+
+桌面网关启动后，可在软件包目录用 PowerShell 查询客户端可用的模型。仅使用命令行时，先在另一终端运行 `./crabforge-cli.exe serve`。
 
 ```powershell
-$gatewayKey = (./crabforge-cli.exe key).Trim()
-Invoke-RestMethod -Uri 'http://127.0.0.1:3330/v1/models' `
-  -Headers @{ Authorization = "Bearer $gatewayKey" } |
+$key = (./crabforge-cli.exe key).Trim()
+Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
+  -Headers @{ Authorization = "Bearer $key" } |
   Select-Object -ExpandProperty data |
   Select-Object -ExpandProperty id
 ```
 
-网关的 HTTP 服务监听回环地址。浏览器客户端跨源连接时，需将其来源加入允许列表。Windows 上的配置和网关密钥默认存放在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端和 CLI 都可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 也可使用 `--data-dir`。Android 将配置保存在应用私有目录。
+HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将来源加入允许列表。Windows 默认将配置和网关密钥保存在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端与 CLI 均可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 还支持 `--data-dir`。Android 使用应用私有目录。
 
-![Windows 网关页，右上角的网关状态菜单包含模型入口](docs/screenshots/windows-0.1.5/zh-gateway-menu.png)
+## 路由与故障转移
 
-## 供应商、模型与路由
+路由组可以包含模型和其他路由组，通过模型 ID、目录匹配模式和请求规则选择成员。网关在转发前检查协议兼容性、成员启用状态及限流窗口。默认按列表顺序尝试。
 
-| 使用场景 | 操作方式 |
+### 路由模板
+
+在「路由组 → 路由模板」中或运行 `crabforge-cli group templates`，可预览成员、分类器和缺少的条件。运行 `crabforge-cli group template smart "日常工作"` 创建路由组，显示名称可省略。客户端使用命令返回的组 ID。
+
+| 模板 | 路由方式 |
 | --- | --- |
-| 连接上游 | 桌面网关运行中可添加和编辑供应商。保存后的地址、凭据和模型选择适用于新请求。在「模型」页复制带供应商前缀的模型 ID。 |
-| 用一个模型 ID 调度多个上游 | 创建路由组，选择顺序回退、轮询、加权或手动选择。路由组可设置请求匹配规则、首段内容超时和重试时限。 |
-| 跟踪请求 | 在「路由」查看进行中和近期尝试的客户端、网关与上游模型。结果显示 HTTP 状态，或响应前取消。 |
-| 在不同安装之间迁移配置 | 使用 `import-backup` 从支持的加密备份中选择要导入的条目，或用 `group share` 和 `group import` 导出和导入路由组。 |
+| `smart` | 按任务复杂度分流。日常任务和对话压缩优先使用低价模型，复杂任务优先使用综合排名最高的模型。 |
+| `thrifty` | 先尝试来自不同供应商的低价模型，最多两个，再回退到排名最高的模型。高推理强度请求优先使用排名最高的模型。 |
+| `steady` | 按模型排名依次尝试，最多选择三家供应商。 |
+| `plan` | 优先使用订阅和令牌套餐，最多选择三家供应商。 |
+| `fast` | 根据实测流式响应速度排序，最多选择三家供应商。 |
+| `even` | 对最后一个 `/` 后模型 ID 相同的供应商进行轮询，最多选择四家。 |
 
-网关提供 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini Developer API 接口，可转发原生请求，也可转换受支持的生成请求。模型目录刷新、订阅用量和语音、图像、视频及决策接口取决于上游支持情况。[操作手册](CRABFORGE.md)
+目录更新时，模板会重新选择成员。重命名或修改备注会保留自动更新。手动修改成员、策略、规则或分类器后，该组停止跟随模板。复制或分享得到的组独立保留当时的选择。详见[模板排序与刷新规则](docs/gateway-behavior.md#routing-templates)。
 
-使用 OpenAI API 密钥时，选择「OpenAI」预设并点击「读取模型目录」。网关会携带密钥请求 `https://api.openai.com/v1/models`。「高级设置」可覆盖目录地址、指定密钥环境变量，并配置定时刷新和模型纳入规则。网络或 HTTP 错误会显示在编辑器内。
+### 手动配置
 
-Windows 上的 API 目录和推理优先使用代理环境变量，其次使用当前用户配置的手动系统代理。环回地址始终直连，适用的系统绕过规则和 `NO_PROXY` 也会生效。
+| 策略 | `group set` 选项 | 选择规则 |
+| --- | --- | --- |
+| 顺序回退 | 省略策略参数 | 按列表顺序依次尝试。 |
+| 轮询 | `--rotate` | 每轮更换首选成员。 |
+| 加权轮询 | `--weight provider/model=3` | 按相对权重分配首次尝试，未指定的权重为 1。 |
+| 手动选择 | `--pick provider/model` | 仅使用选定成员。原选择消失后默认使用首个成员。 |
+| 最早重置优先 | `--quota smart` | 优先选择额度充足且较早重置的成员。上游提供周窗口时，先比较周额度重置时间。 |
+| 用量最低优先 | `--quota usage` | 按适用窗口中的最高使用率升序排列，用量相同时比较近期流量。未知额度按未使用处理。 |
+| 额度使用速率优先 | `--quota pace` | 比较距重置或到期前每小时可用的剩余额度。适用的短窗口可限制周额度使用速率。 |
+| 持续使用当前额度 | `--quota pace-drain` | 先按 `pace` 选择路由和账号，持续使用至请求失败、额度耗尽或不再满足条件。 |
+| 最低价格优先 | `--quota cheap` | 先比较输入与输出单价之和，再比较缓存读取单价。价格未知的模型排在已知价格的模型之后。 |
+| 免费优先 | `--quota free` | 先选择零单价模型，再按价格升序选择，同价时比较额度。已耗尽的成员排在最后。允许回退到付费模型。 |
+| 最小上下文优先 | `--quota small` | 根据请求大小估算值，优先选择能够容纳请求的最小已知上下文窗口。 |
+| 响应速度优先 | `--quota fast` | 比较近期流式请求的首段延迟和生成速率，定期尝试尚无测量数据的成员。 |
 
-### 订阅与网页会话
-
-![Windows 供应商页，展示 Antigravity、ChatGPT 和原生订阅插件入口](docs/screenshots/windows-0.1.5/zh-providers.png)
-
-| 接入方式 | 配置 |
-| --- | --- |
-| ChatGPT 订阅 | 安装官方 Codex CLI 或设置 `CRABFORGE_CODEX`，在「连接 ChatGPT」选择 OpenAI 网页或设备授权。 |
-| OpenAI API | 选择「OpenAI」预设，填入 OpenAI Platform 签发的 API 密钥。 |
-| Claude | 用 Claude Console 密钥连接 Anthropic Messages。Claude Code 支持自身的订阅登录，第三方 Claude.ai 登录需 Anthropic 许可。 |
-| GitHub Copilot | 选择「连接 GitHub Copilot」，选取 Rust 适配器和官方运行时，再在浏览器授权。 |
-| Antigravity | 安装 `agy` 1.5.18 或更新版本，在「供应商」中选择「Antigravity 插件」。Windows x64 包内置 Zig 适配器。 |
-| Gemini | API 密钥使用「Gemini」预设。Gemini CLI 当前发布包依赖 Node.js，Crabforge 暂未提供其原生订阅适配器。 |
-| Kimi Code 与 GLM Coding Plan | 选择与套餐密钥的服务及地区匹配的预设。 |
-| 自定义订阅 | 点击「注册订阅插件」，导入 C、Zig、Rust 或汇编可执行文件的清单。 |
-
-订阅插件可提供实时模型目录和可选的账号级或模型级额度。Crabforge 根据额度选择可用账号，登录和退出后会更新目录，正在运行的网关无需重启。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端) · [原生插件](docs/subscription-plugins.md#订阅插件)
-
-![Crabforge 0.1.4 Windows 实机显示两个测试账号的剩余额度及一个额度未知的账号](docs/screenshots/windows-0.1.4/subscription-accounts-zh.png)
-
-*Windows Release 构建，使用 Rust 原生订阅插件提供的三个测试账号。*
-
-「供应商 → 网页反代」支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。登录后，供应商卡片提供「退出登录」和「切换账号」。豆包在后台复用已验证的标签页。Perplexity 在验证登录或手动刷新目录时读取账号的模型选择器。ChatGPT、豆包、千问和元宝使用各自网页中选中的模型。
-
-使用网页模型时，请从「模型」复制完整 ID。路由组和 API 回退会跳过网页通道。每个站点一次处理一轮。检测到账号限制、验证页或限流时，该站点的自动请求会暂停，重启后仍然有效。在 Crabforge 的网页登录窗口检查站点状态后，点击「验证登录」可恢复。
-
-安装 OpenCode V2 并启动网关后，可运行 `crabforge-cli agent opencode '<模型ID>'`。手动配置时使用 `http://127.0.0.1:3330/agent/opencode/v1`。网关按客户端会话 ID 续接对话和工具结果，新会话独立运行。网关重启、后台对话被回收或历史被编辑后，网关根据客户端提供的历史重建上下文。网页、Codex 和 Antigravity 账号路由支持文本与客户端函数工具。网页和 Antigravity 路由的工具调用取决于模型能否返回约定格式。
-
-### 本地智能体
-
-[本地 Harness 的工具权限与备用路由](docs/harness.md)
-
-使用 GGUF 时，将 `llama-server` 加入 `PATH`，或设置 `CRABFORGE_LLAMA_SERVER`，停止网关后在「供应商 → 导入 GGUF 模型」登记权重文件。在「本地智能体」选择 GGUF 或已配置的 API 模型，再选择技能或允许读取的文件夹并点击「开始会话」。智能体可读取选定技能、列出工作区目录并打开 UTF-8 文本文件。对话历史和工具结果会发给主模型。「停止回复」可取消当前轮次。此功能可在网关停止时使用。[llama.cpp](https://github.com/ggml-org/llama.cpp)
-
-如需咨询已登录的网页模型，可在会话设置中选择「网页模型」，或给 `local-agent` 加上 `--web-model <供应商/模型>`。发送 `/web 你的问题` 时，只有该问题会发给所选网站，网页回复会作为参考资料交给主模型。网页咨询默认关闭。
-
-启动网关后，同一 GGUF 也可作为 API 模型使用，Android 客户端可通过点对点隧道连接桌面网关。CLI 的 `model import-hf` 支持通过已安装的 llama.cpp 转换器导入兼容的 Safetensors 检查点。[点对点隧道配置](CRABFORGE.md#p2p)
+以下命令将两个模型发布为 `group/review`。成员 ID 需与本机模型目录一致。
 
 ```sh
-crabforge-cli model import offline qwen3-4b "./Qwen3-4B-Q4_K_M.gguf"
-crabforge-cli skills import ./my-review-skill
-crabforge-cli local-agent offline/qwen3-4b --workspace . --skill my-review-skill
+crabforge-cli group set review openai/gpt-4.1 deepseek/deepseek-chat --quota usage --stays auto --first-content 8 --patience 20
+crabforge-cli group show review
+crabforge-cli group share review
 ```
 
-Windows 上的 Qwen3 4B 实测调用了 `read_file` 和 `read_skill`，并在后续轮次复述了工具返回的值。工具调用取决于模型及其对话模板。
+存在兼容的后备成员时，`--first-content` 限制等待首段有效流式内容的时间。心跳不会结束等待，显式结束事件和上游错误会保留。`--patience` 单独限制临时故障的重试时长。普通 API 返回 HTTP 429 和有效的 `Retry-After` 时，后续请求会避开该供应商下处于冷却期的模型。订阅插件独立维护账号级与模型级冷却状态。
 
-![Crabforge 0.1.4 Windows 本地智能体显示 Qwen3 4B 调用 read_skill 并返回审核代码](docs/screenshots/windows-0.1.4/local-agent-zh.png)
+客户端发送会话 ID 时，`--stays` 可设置[路由组的会话策略](docs/gateway-behavior.md#group-affinity)。`turn` 让同一轮的工具调用沿用原路由，`auto` 还会优先复用近期缓存，`session` 优先选择上次成功响应的模型和插件账号，`strict` 拒绝切换。`off` 关闭组级绑定。新建路由组时省略该参数，沿用供应商的默认行为。
 
-*网关停止时，导入的 Qwen3 4B GGUF 通过 `read_skill` 读取所选技能。*
+持有网关主密钥的本机客户端可以查询账号、额度和会话路由。将 `/v1/crabforge/accounts` 返回的 `pin` 作为 `X-Crabforge-Account` 请求头的值，即可指定订阅账号或供应商 API 密钥。排除规则、授权检查和用量上限仍然生效。[本机查询接口](docs/gateway-behavior.md#local-gateway-queries)
 
-## 桌面界面与客户端
+### 上下文与输出上限
 
-![Windows 浅色客户端连接页，展示快速连接客户端入口、本地资源和客户端列表](docs/screenshots/windows-b19ead1d/clients-zh.png)
+在「模型 → Token 上限与用量统计」中，可为单个模型或整个供应商设置上下文窗口和最大回复长度。清空字段可恢复继承。网关依次查找模型设置、供应商的 `*` 设置、供应商目录和内置的 models.dev 数据。`k` 和 `m` 分别表示一千和一百万个 token。
 
-*基于 `b19ead1d` 的 Windows 开发构建。界面选中了 Claude Code，网关处于停止状态。*
+```sh
+crabforge-cli model context "openai/*" 200k
+crabforge-cli model output openai/gpt-4.1 32k
+crabforge-cli group set review --context smallest --compact 150k
+crabforge-cli model window opencode group/review=128k
+```
 
-桌面端采用 Material 3 Expressive 配色与 Material Symbols Rounded 图标，跟随 Windows 强调色及系统的浅色、深色和高对比度设置。客户端和供应商预设在有对应素材时显示品牌图标。选择 Google Sans 时，汉字由 HarmonyOS Sans SC 渲染。选择 HarmonyOS Sans SC 时，英文和中文均使用该字体。[字体来源与许可证](assets/fonts/manifest.json)
+路由组默认向客户端公布成员中最大的已知上下文窗口和最小的已知输出上限。组编辑器支持选择最小窗口、最大窗口或固定值。估算输入达到上游窗口的 95% 时，网关优先选择能够容纳请求的更大模型。客户端专属窗口和压缩阈值独立生效，实际路由仍按上游容量判断。[客户端目录与自动压缩](docs/gateway-behavior.md#client-catalogs-and-compaction)
 
-- **Antigravity CLI。** 安装 `agy` 并将其加入 `PATH`。启动网关后，在项目目录运行 `crabforge-cli agent antigravity '<model-id>'`，填入从「模型」页复制的 ID。请将 `crabforge-cli` 加入 `PATH`，或用完整路径调用。启动器通过 Antigravity 的 Gemini API 密钥模式，为当前会话传入网关密钥和地址。[Antigravity 指南](docs/antigravity.md#简体中文)
-- **快速连接客户端。** 打开「客户端连接 → 快速连接客户端」，先选择模型，再复制 Codex 或 Claude Code 的启动命令、DeepSeek Harness 的供应商设置，或 WorkBuddy 的自定义协议地址。套餐 API 和已登录的网页模型都可使用这套设置。[订阅与客户端配置](docs/subscriptions.md#订阅与客户端)
-- **账号与余额。** 在「供应商 → 账号与余额」查询已配置密钥的 DeepSeek API 余额。点击「Antigravity CLI → 打开 Antigravity CLI」。在已登录的终端输入 `/usage` 查看模型额度和重置时间，或输入 `/credits` 查看 AI 积分余额。[模型额度](https://antigravity.google/docs/cli/commands/usage/) · [AI 积分](https://antigravity.google/docs/cli/commands/credits/)
-- **钩子与插件。** 打开「客户端连接 → 钩子」可添加命令钩子，或使用内置的 Rust 隐私钩子。将 `crabforge-cli` 加入客户端的 `PATH`，保存钩子并分配给支持的客户端。使用 Codex 时，在客户端通过 `/hooks` 审核并信任已分配的钩子。自定义 Rust 钩子可编译为可执行文件，从标准输入读取客户端的 JSON 事件，再将其路径填入钩子命令。「共享插件库」可导入包含该可执行文件的客户端原生插件包。
-- **原生 MCP 工具。** 在客户端的「项目 MCP → MCP 库」中选择「添加原生可执行文件」，再将工具分配给项目。Rust、C 或汇编程序需匹配客户端操作系统和架构，并通过标准输入和输出实现 MCP。对 OpenCode V2，此入口会写入 `mcp.servers`，并使用经典 MCP 握手。工具支持 `2026-07-28` 协议时，可在库条目中修改 `opencode_protocol`。[OpenCode MCP](https://opencode.ai/docs/mcp-servers)
-- **请求脱敏。** 停止网关后，在「网关」页开启「发往上游前脱敏」。网关在转发前遮盖 JSON 中已识别的密钥和邮箱地址。开启后，multipart 上传会收到 HTTP 415。
-- **本地会话与记忆。** 在「客户端连接」中管理项目指令、MCP 与记忆。可选任务包括提炼记忆、夜间整理、发布到客户端指令和 WebDAV 同步。命令行帮助见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
+## 客户端权限与预算
 
-## 从源码构建
+「网关 → 网关密钥」可为每个客户端单独签发凭据。自动生成的完整密钥仅显示一次。轮换密钥时保留 ID、权限和计数，变更从下一次请求起生效。为 `add` 或 `rotate` 指定 `--key -` 可从标准输入导入已有凭据。
 
-CI 固定使用 Rust `1.99.1` 与 Flutter `3.47.9`。在 Windows 上安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK，再从仓库根目录执行以下命令。[Windows CI](.github/workflows/windows-build.yml)
+```sh
+crabforge-cli accounts --models
+crabforge-cli gateway-key add Review --model group/review
+crabforge-cli gateway-key list
+crabforge-cli gateway-key limit <id> week --tokens 2m --cost 20
+crabforge-cli gateway-key limit <id> add 5h --tokens 200k
+crabforge-cli gateway-key limit <id> list
+crabforge-cli gateway-key concurrency <id> 3
+crabforge-cli gateway-key sessions <id> 8
+crabforge-cli gateway-key redact <id> on
+crabforge-cli gateway-key issuer <id> on
+crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
+```
+
+临时密钥的有效期为 1 分钟至 720 小时。子密钥继承签发方的当前权限，共享其预算。停用签发方后，其子密钥也无法使用。`--read-only` 仅允许查询自身用量、上限、请求状态和已授权的额度。已有密钥可通过 `gateway-key access <id> read-only` 切换为只读。[临时密钥](docs/gateway-behavior.md#temporary-credentials)
+
+`concurrency` 限制并发请求数，到达上限后，新请求排队等待。`sessions` 限制活跃会话数，已有会话仍可继续。子密钥和签发方的上限同时生效。`GET /v1/crabforge/concurrency` 可查询执行中和排队中的请求。[并发与会话上限](docs/gateway-behavior.md#request-and-conversation-limits)
+
+实时看板可使用未限制授权范围、未设置用量预算的长期只读密钥。先请求 `GET /v1/crabforge/route-events/snapshot`，再通过 `/v1/crabforge/route-events?after=<cursor>` 订阅事件。事件包含路由尝试、回退、首段内容到达时间和请求结束状态，不含提示词、回复正文和会话标识。[实时路由事件](docs/gateway-behavior.md#live-route-events)
+
+可按模型、路由组、供应商账号或账号组授权。每个密钥最多同时启用五项上限。`GET /v1/crabforge/limit` 返回当前密钥的用量、预留量和剩余预算。计数依赖上游上报的用量，费用估算还需要可用的单价。并发请求可能导致最终用量超过上限。详见[权限与结算规则](docs/gateway-behavior.md#gateway-keys)。
+
+账号组支持加密文件导入和导出，也可通过 WebDAV、S3、Azure Blob 或 GitHub 私有仓库双向同步。应用前可预览成员变更。导入和同步要求供应商凭据或订阅授权版本匹配。[账号组迁移](docs/gateway-behavior.md#account-group-transfer)
+
+打开 `http://127.0.0.1:3330/me`，可查看当前密钥的模型列表、预算和已记录的用量，复制兼容 OpenAI 的客户端、Claude Code 和 Codex 配置。`gateway-key kinds <id> chat` 仅过滤模型列表。使用 `gateway-key models <id> none` 可禁止模型访问。Codex 可通过 `/v1/codex/models` 读取模型目录。
+
+## 网络共享与 MCP
+
+执行 `crabforge-cli sharing on --allow 192.168.1.0/24` 并重启网关后，HTTP 服务将在配置地址族的所有网络接口上监听。远程客户端需要单独签发的网关密钥。HTTP 以明文传输凭据，应将来源限制在可信网络内。执行 `sharing off` 并重启后恢复回环监听。
+
+管理接口要求具名网关密钥具有管理权限，支持配置 HTTP 供应商、插件账号策略、路由组、密钥和账号组，也可发起 Codex 设备授权。[管理接口](docs/gateway-behavior.md#management-api)
+
+执行 `crabforge-cli mcp-router on` 后，已认证的客户端可以调用 MCP 库中的工具，包括在网关主机上执行命令。启用前请配置 [MCP 权限](docs/gateway-behavior.md#mcp-router)。`gateway-key mcp <id> none` 禁止访问所有 MCP 服务，`files/read_file` 这类授权仅允许调用指定工具。MCP 路由和局域网共享默认关闭。
+
+运行中的网关会读取已保存的路由开关。使用固定端口时，切换路由或修改监听地址后，保存设置即可自动更新支持的项目配置。Codex、Claude Code、OpenCode、Grok Build 和 Qwen Code 按项目和客户端分别使用一个聚合入口，从客户端环境变量 `CRABFORGE_GATEWAY_KEY` 读取密钥。关闭路由后，支持直连的服务会恢复为独立配置，包含原生传输参数。手动修改过的条目会保留。解决冲突后可执行 `crabforge-cli project-mcp library sync` 重试。
+
+在项目 MCP 的服务库中，可逐个设置直连、停用服务、禁用工具或调整空闲超时。凭据可在 `headers` 和 `env` 中通过 `${NAME}` 引用环境变量。共享配置含有明文请求头或检测到的内联凭据时，自动恢复直连会跳过该条目并报告原因。
+
+对于没有内置工具搜索功能的客户端，当项目入口可用工具超过 10 个时，默认通过 `find_tools` 和 `call_tool` 按需加载。其他应用可通过 `/mcp/crabforge/hub?tools=on-demand` 启用该模式。执行 `crabforge-cli mcp-router --tools all` 可始终返回所有已授权工具的完整定义，使用 `--tools on-demand` 可恢复默认策略。客户端可订阅服务库和上游工具目录的变更通知。
+
+网关每次最多并行读取 4 个服务的工具目录。部分服务无响应时，搜索只返回已完整读取的目录，`call_tool` 须使用 `服务名__工具名`。搜索索引按密钥、权限、项目、客户端和服务配置隔离，最多复用 30 秒。收到上游变更通知后，下一次搜索会重新读取目录。
+
+## 用量与费用
+
+「路由」按请求 ID 关联各次尝试，显示接收进度和最终状态，并在数据可用时显示首个 token 的延迟、生成速率和上游返回的模型 ID。选择一条记录可查看回退路径，也可输入 `#` 加请求 ID 精确检索。网关在内存中保留最近 128 条已结束的尝试。「用量明细」可按会话、供应商与账号或模型汇总上报用量。`quota` 可集中查询受支持的供应商余额和订阅账号额度。
+
+```sh
+crabforge-cli model price openai/gpt-4.1
+crabforge-cli model prices
+crabforge-cli model aliases
+crabforge-cli quota --json
+crabforge-cli provider usage deepseek
+crabforge-cli usage on
+crabforge-cli usage 7d --by account
+crabforge-cli usage 7d --by gateway-key
+crabforge-cli usage 30d --csv > usage.csv
+```
+
+「网关 → 本地用量历史」默认关闭，修改后在下次启动网关时生效。「路由 → 本地用量历史」可查看按本地日期统计的最近 30 天用量。记录包含模型与插件账号 ID、会话和上游密钥的带密钥哈希指纹、请求结果及上报用量，不保存提示词和回复正文。`usage off` 从下次启动起停止记录，保留已有文件。详见[保留期限与导出规则](docs/gateway-behavior.md#local-usage-history)。
+
+停止网关后，可在「模型 → 每百万 token 单价（美元）」中设置模型或供应商的单价、一小时缓存写入价格和长上下文分档。供应商设置支持价格倍率和按顺序匹配的 UTC 时段。`model price <id>` 显示当前单价和来源，`--reset` 移除手动设置。历史报表和 CSV 使用当前价目表，按原请求时间重新估算费用。已结算的预算保留原金额。用量别名在各次请求分别计价后合并统计。费用估算不含订阅费。详见[价格与统计规则](docs/gateway-behavior.md#usage-and-prices)。
+
+[OTLP/HTTP 导出](docs/gateway-behavior.md#opentelemetry)默认关闭，可独立于本地用量历史启用。网关向指定收集器发送请求及各次转发的追踪记录，也可导出延迟和 token 用量直方图。
+
+## 账号与运行环境
+
+| 接入方式 | 依赖与配置 |
+| --- | --- |
+| ChatGPT 订阅 | 将官方 Codex CLI 加入 `PATH` 或设置 `CRABFORGE_CODEX`，通过「连接 ChatGPT」完成网页或设备授权。 |
+| GitHub Copilot | 选择「连接 GitHub Copilot」，指定 Rust 适配器和官方运行时，再完成浏览器授权。 |
+| Antigravity | 需要 `agy` 1.5.18 或更新版本及 Zig 适配器。Windows x64 软件包内置适配器。 |
+| OpenAI、Anthropic 与 Gemini API | 使用对应平台签发的 API 密钥。客户端的订阅登录不会签发 API 密钥。 |
+| Kimi Code 与 GLM Coding Plan | 使用套餐密钥及与服务、地区匹配的预设。 |
+| 原生订阅插件 | 注册本地可执行程序及账号清单。详见[插件协议](docs/subscription-plugins.md#订阅插件)。 |
+
+插件可以上报模型目录、账号额度和模型专属额度。账号窗口和 `subscription-plugin configure` 支持分别设置各账号的用量上限、排除模型和同分顺序，也可调整整个账号池的路由与会话策略。插件可在提交请求前明确允许故障转移。提交后发生错误时，网关结束本次请求。[账号策略](docs/subscription-plugins.md#账号策略) · [订阅配置](docs/subscriptions.md#订阅与客户端) · [Antigravity 指南](docs/antigravity.md#简体中文)
+
+「供应商 → 网页反代」使用 Chrome 和匹配版本的 ChromeDriver。将驱动加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。网页模型须通过完整 ID 调用，每个站点同时处理一轮请求，自动回退会跳过网页通道。检测到站点限制或验证要求后，自动请求暂停，重新验证登录后方可恢复。
+
+## 客户端配置
+
+「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的模型列表。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
+
+「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。Grok 和 Qwen 启动器通过进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥，独立配置保存在网关数据目录下。
+
+```sh
+crabforge-cli profile save work --client codex=group/review --client claude=group/review
+crabforge-cli profile use work
+crabforge-cli agent opencode group/review
+```
+
+客户端资源库统一管理项目指令、技能、钩子、MCP 服务、子智能体及插件包。记忆功能支持提炼、定时整理和发布到客户端指令。命令行选项见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
+
+### 加密同步
+
+`memory sync` 和 `gateway-key groups sync` 可以共用一份加密备份。两条命令各自预览并更新相应的数据，保留备份中的其他部分。存储凭据从指定环境变量读取，备份加密口令单独输入。核对预览后，在原命令末尾加上 `--apply <revision>`，将 `<revision>` 替换为本次预览返回的版本号。
+
+```sh
+crabforge-cli memory sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli memory sync s3://team-vault/desktop --region us-east-1 --access-key-id ID --secret-key-env S3_SECRET
+crabforge-cli memory sync azure://teamstore/vault/desktop --sas-env AZURE_CONTAINER_SAS
+crabforge-cli gateway-key groups sync github://owner/private-repo/desktop --branch main --token-env GITHUB_TOKEN
+```
+
+兼容 S3 的服务可通过 `--endpoint` 指定服务地址，按需加上 `--path-style`。更新 WebDAV、S3 和 Azure Blob 对象需要强 ETag 和条件写入支持。Azure 支持容器 SAS URL、SAS 令牌和存储账户密钥。GitHub 同步会校验仓库的私有状态，未指定分支时使用默认分支。[存储要求](docs/gateway-behavior.md#encrypted-sync)
+
+## 隐私与存储
+
+停止网关后，可在「网关」页启用「发往上游前脱敏」。该功能匹配 JSON 中常见的 API 密钥、Bearer 令牌、私钥、邮箱地址及指定的凭据字段，启用后禁用 multipart 上传。规则无法覆盖所有敏感信息。
+
+网关运行期间，可通过 `gateway-key redact <id> follow|on|off` 为指定密钥设置跟随网关、强制开启或关闭脱敏。签发方强制开启脱敏时，其临时密钥也会执行脱敏。
+
+「在回复和工具参数中还原脱敏值」为独立选项。网关在内存中保留当前请求的映射，在受支持的生成文本和工具输入中还原匹配的占位符。客户端工具会收到还原后的值。详见[适用范围与限制](docs/gateway-behavior.md#request-masking)。
+
+Windows 下的 API 请求优先采用代理环境变量，其次使用当前用户的手动代理设置。回环地址始终直连。浏览器会话、原生客户端进程及插件各自使用独立的运行环境。
+
+## 本地推理与工具
+
+将 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server` 加入 `PATH`，或设置 `CRABFORGE_LLAMA_SERVER`。停止网关后，在「供应商」中导入 GGUF。「本地智能体」可在网关停止时运行。网关启动后，同一模型可通过 API 调用。
+
+```sh
+crabforge-cli model import offline qwen3-4b ./Qwen3-4B-Q4_K_M.gguf
+crabforge-cli local-agent offline/qwen3-4b --workspace .
+```
+
+主模型会收到对话历史和工具结果。启用网页咨询后，`/web` 会将指定问题发送给所选网页模型，并把回复加入对话。[工具权限与回退](docs/harness.md) · [点对点隧道](CRABFORGE.md#p2p)
+
+## 构建与测试
+
+CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和用于 Antigravity 适配器的 Zig `0.17.1`。Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo test --locked --workspace --no-fail-fast
 cargo build --locked --release --package crabforge-cli
 Set-Location gui
 flutter pub get --enforce-lockfile
@@ -134,8 +258,10 @@ flutter test --no-pub
 flutter build windows --release --no-pub
 ```
 
-在相应构建主机的 `gui` 目录先运行 `flutter pub get --enforce-lockfile`，再运行 `flutter build linux --release`、`flutter build macos --release` 或 `flutter build apk --release --target-platform=android-arm64,android-x64`。Android 使用 JDK 17、NDK `28.2.13676358`、`cargo-ndk` `4.1.2`，以及 `aarch64-linux-android` 和 `x86_64-linux-android` 两个 Rust 目标。[平台 CI](.github/workflows/platform-build.yml)
+[Windows 构建](.github/workflows/windows-build.yml) · [Linux、macOS 和 Android 构建](.github/workflows/platform-build.yml) · [发行打包](.github/workflows/windows-release.yml)
 
-发行前须通过四个平台的原生检查。软件包均附带 SHA-256 校验文件和 GitHub 构建来源证明。Windows 包内含 `SHA256SUMS` 清单，发行时也会单独提供该清单。Android APK 带有配置的发布者签名。Windows 是否包含 Authenticode 签名取决于发布签名配置。[发布工作流](.github/workflows/windows-release.yml)
+Windows 路由动画测量记录帧耗时、空闲帧数和进程常驻内存。测量说明包含测试负载、构建命令和与 `c659b44` 的对照结果。[桌面端测量](docs/gateway-behavior.md#desktop-measurements)
 
-Crabforge 源码采用 PolyForm Perimeter License 1.0.0。第三方组件与资源适用各自的许可条款。[项目许可证](LICENSE) · [第三方许可证](licenses/)
+## 许可
+
+Crabforge 采用 [PolyForm Perimeter License 1.0.0](LICENSE)。[第三方组件](licenses/)与[字体](assets/fonts/manifest.json)分别遵循各自的许可条款。

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crabforge · Client access</title>
+  <link rel="stylesheet" href="/me/style.css">
+  <script defer src="/me/app.js"></script>
+</head>
+<body>
+  <header><strong>Crabforge</strong><span id="address"></span></header>
+  <main>
+    <h1 data-label="Client access">Client access</h1>
+    <form id="login" autocomplete="off">
+      <label for="secret" data-label="Gateway key">Gateway key</label>
+      <div class="row">
+        <input id="secret" type="password" autocomplete="off" required maxlength="256" spellcheck="false">
+        <button id="submit" data-label="View access">View access</button>
+      </div>
+      <p class="note" data-label="Enter your key to load current limits, usage and models.">Enter your key to load current limits, usage and models.</p>
+    </form>
+    <p id="notice" role="status"></p>
+    <div id="details" hidden>
+      <div class="row controls">
+        <button id="refresh" data-label="Refresh">Refresh</button>
+        <button class="secondary" id="clear" data-label="Sign out">Sign out</button>
+      </div>
+      <section>
+        <h2 data-label="Usage limits">Usage limits</h2>
+        <div class="cards" id="limits"></div>
+      </section>
+      <section>
+        <h2 data-label="Recorded usage">Recorded usage</h2>
+        <div class="cards" id="usage"></div>
+      </section>
+      <section>
+        <h2 data-label="Client setup">Client setup</h2>
+        <p class="note" id="count"></p>
+        <div id="setup">
+          <div class="row">
+            <label><span data-label="Model">Model</span><select id="models"></select></label>
+            <label><span data-label="Client">Client</span><select id="client">
+              <option>OpenAI</option><option>Claude Code</option><option>Codex</option>
+            </select></label>
+          </div>
+          <p id="instructions" class="note"></p>
+          <pre id="config" tabindex="0"></pre>
+          <button id="copy" class="secondary" data-label="Copy setup">Copy setup</button>
+          <span id="copied" role="status"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

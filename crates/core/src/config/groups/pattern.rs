@@ -94,9 +94,7 @@ impl super::Config {
             .map(|p| {
                 p.models
                     .iter()
-                    .filter(|m| {
-                        rule.matches(&format!("{}/{}", p.id, m), p.free_models.contains(*m))
-                    })
+                    .filter(|m| rule.matches(&format!("{}/{}", p.id, m), self.free_model(p, m)))
                     .count()
             })
             .sum()
@@ -171,11 +169,8 @@ impl super::Config {
         for p in &self.providers {
             for model in &p.models {
                 let id = format!("{}/{model}", p.id);
-                if !named.contains(&id)
-                    && rules
-                        .iter()
-                        .any(|r| r.matches(&id, p.free_models.contains(model)))
-                {
+                let free = self.free_model(p, model);
+                if !named.contains(&id) && rules.iter().any(|r| r.matches(&id, free)) {
                     members.push(id);
                 }
             }

@@ -32,6 +32,10 @@ impl Client {
         self.request(Method::POST, url.as_ref())
     }
 
+    pub fn delete(self, url: impl AsRef<str>) -> TestRequest {
+        self.request(Method::DELETE, url.as_ref())
+    }
+
     fn request(self, method: Method, url: &str) -> TestRequest {
         TestRequest {
             builder: Request::builder().method(method).uri(url),

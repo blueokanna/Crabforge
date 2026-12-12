@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'backend_error.dart';
 import 'language.dart';
+import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 Future<(String, String)?> copilotExecutables(BuildContext context) {
@@ -169,6 +170,35 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
     }
   }
 
+  Future<void> configure(Map<String, dynamic> row) async {
+    final changes = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) =>
+          _AccountSettings(row: row, first: identical(row, accounts.first)),
+    );
+    if (!mounted || changes == null || changes.isEmpty) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await api.updateSubscriptionAccount(
+        plugin: widget.plugin,
+        account: row['id'] as String,
+        changes: jsonEncode(changes),
+      );
+      if (changes.containsKey('enabled') ||
+          changes.containsKey('excluded_models')) {
+        await api.refreshProviderCatalog(id: widget.provider);
+        await widget.onChanged();
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = backendError(e));
+    } finally {
+      if (mounted) await load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = context.strings;
@@ -207,8 +237,16 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                                 ? strings.subscriptionQuotaUnknown
                                 : '${remaining.toStringAsFixed(1)}%';
                             final reset = quota['reset_at'] as int?;
-                            final label = '${quota['id']}  $left';
-                            if (reset == null) return label;
+                            final label = [
+                              quota['model'],
+                              quota['id'],
+                              left,
+                            ].whereType<String>().join('  ');
+                            if (reset == null ||
+                                reset < 0 ||
+                                reset > 253402300799) {
+                              return label;
+                            }
                             final time = DateTime.fromMillisecondsSinceEpoch(
                               reset * 1000,
                               isUtc: true,
@@ -224,6 +262,11 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                           .join('\n');
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
+                        leading: IconButton(
+                          tooltip: strings.providerAdvanced,
+                          icon: const Icon(CrabforgeSymbols.edit),
+                          onPressed: busy ? null : () => configure(row),
+                        ),
                         title: Text(row['id'] as String),
                         subtitle: Text(
                           disabled
@@ -254,6 +297,18 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
           ),
         ),
         actions: [
+          TextButton(
+            onPressed: busy
+                ? null
+                : () {
+                    setState(() {
+                      busy = true;
+                      error = null;
+                    });
+                    load();
+                  },
+            child: Text(strings.reload),
+          ),
           if (signingIn)
             TextButton(
               onPressed: api.cancelSubscriptionPluginLogin,
@@ -265,6 +320,211 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AccountSettings extends StatefulWidget {
+  const _AccountSettings({required this.row, required this.first});
+  final Map<String, dynamic> row;
+  final bool first;
+
+  @override
+  State<_AccountSettings> createState() => _AccountSettingsState();
+}
+
+class _AccountSettingsState extends State<_AccountSettings> {
+  late bool enabled = widget.row['disabled'] != true;
+  bool first = false;
+  late String policy = widget.row['session_policy'] as String;
+  late String routing = widget.row['routing'] as String? ?? 'default';
+  late final cap = TextEditingController(
+    text: widget.row['max_used_percent'].toString(),
+  );
+  late final originalCaps = Map<String, int>.from(
+    widget.row['window_caps'] ?? {},
+  );
+  late final windows = <String, TextEditingController>{
+    for (final id in <String>{
+      ...originalCaps.keys,
+      for (final q in widget.row['status']?['quotas'] as List? ?? const [])
+        if (q['id'] case final String id
+            when id.isNotEmpty &&
+                id.trim() == id &&
+                utf8.encode(id).length <= 256)
+          id,
+    })
+      id: TextEditingController(text: originalCaps[id]?.toString()),
+  };
+  late final excluded = TextEditingController(
+    text: (widget.row['excluded_models'] as List).join('\n'),
+  );
+
+  @override
+  void dispose() {
+    cap.dispose();
+    for (final controller in windows.values) {
+      controller.dispose();
+    }
+    excluded.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final n = int.tryParse(cap.text.trim());
+    final valid = n != null && n >= 1 && n <= 100;
+    bool allowed(String value) {
+      if (value.trim().isEmpty) return true;
+      final amount = int.tryParse(value.trim());
+      return amount != null && amount >= 1 && amount <= 100;
+    }
+
+    return AlertDialog(
+      scrollable: true,
+      title: Text(widget.row['id'] as String),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(strings.pluginEnabled),
+              value: enabled,
+              onChanged: (v) => setState(() => enabled = v),
+            ),
+            if (!widget.first)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(strings.accountFirst),
+                value: first,
+                onChanged: (v) => setState(() => first = v ?? false),
+              ),
+            TextField(
+              controller: cap,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: strings.accountCap,
+                suffixText: '%',
+                errorText: valid ? null : '1–100',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            for (final entry in windows.entries)
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: TextField(
+                  controller: entry.value,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: '${strings.accountCap} · ${entry.key}',
+                    hintText: '${n ?? 100}',
+                    suffixText: '%',
+                    errorText: allowed(entry.value.text) ? null : '1–100',
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: excluded,
+              minLines: 2,
+              maxLines: 5,
+              decoration: InputDecoration(labelText: strings.accountExcluded),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              strings.accountPool,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              icon: const Icon(CrabforgeSymbols.arrowDropDown),
+              isExpanded: true,
+              initialValue: routing,
+              decoration: InputDecoration(labelText: strings.routingStrategy),
+              items: [
+                for (final entry in {
+                  'default': strings.inheritSetting,
+                  'smart': strings.quotaSoonest,
+                  'usage': strings.quotaLeastUsed,
+                  'pace': strings.quotaPace,
+                  'pace-drain': strings.quotaPaceDrain,
+                  'fast': strings.routeFast,
+                }.entries)
+                  DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (v) => setState(() => routing = v!),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              icon: const Icon(CrabforgeSymbols.arrowDropDown),
+              isExpanded: true,
+              initialValue: policy,
+              decoration: InputDecoration(labelText: strings.accountAffinity),
+              items: [
+                for (final entry in {
+                  'off': strings.localAgentWebOff,
+                  'prefer': strings.accountPrefer,
+                  'auto': strings.thinkingAuto,
+                  'session': strings.accountSession,
+                  'strict': strings.accountStrict,
+                }.entries)
+                  DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (v) => setState(() => policy = v!),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(strings.cancel),
+        ),
+        FilledButton(
+          onPressed: !valid || windows.values.any((c) => !allowed(c.text))
+              ? null
+              : () {
+                  final models = const LineSplitter()
+                      .convert(excluded.text)
+                      .map((m) => m.trim())
+                      .where((m) => m.isNotEmpty)
+                      .toSet()
+                      .toList();
+                  final edits = <String, int?>{};
+                  for (final entry in windows.entries) {
+                    final value = int.tryParse(entry.value.text.trim());
+                    if (value != originalCaps[entry.key]) {
+                      edits[entry.key] = value;
+                    }
+                  }
+                  Navigator.pop(context, <String, dynamic>{
+                    if (edits.isNotEmpty) 'window_caps': edits,
+                    if (enabled == widget.row['disabled']) 'enabled': enabled,
+                    if (first) 'first': true,
+                    if (n != widget.row['max_used_percent'])
+                      'max_used_percent': n,
+                    if (models.join('\n') !=
+                        (widget.row['excluded_models'] as List).join('\n'))
+                      'excluded_models': models,
+                    if (routing != (widget.row['routing'] ?? 'default'))
+                      'routing': routing,
+                    if (policy != widget.row['session_policy'])
+                      'session_policy': policy,
+                  });
+                },
+          child: Text(strings.save),
+        ),
+      ],
     );
   }
 }

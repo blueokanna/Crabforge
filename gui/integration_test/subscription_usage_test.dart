@@ -54,15 +54,31 @@ void main() {
 
     final usage = find.byTooltip('Subscription usage');
     final missing = find.textContaining('provider API key is unavailable');
-    Future<void> waitFor(Finder target) async {
-      final until = DateTime.now().add(const Duration(seconds: 15));
-      while (target.evaluate().isEmpty && DateTime.now().isBefore(until)) {
+    Future<void> waitFor(Finder target, {bool startup = false}) async {
+      final loadError = find.byType(SelectableText);
+      final until = DateTime.now().add(Duration(seconds: startup ? 60 : 15));
+      while (target.evaluate().isEmpty &&
+          (!startup || loadError.evaluate().isEmpty) &&
+          DateTime.now().isBefore(until)) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(target, findsOneWidget);
+      expect(
+        target,
+        findsOneWidget,
+        reason: tester
+            .widgetList<SelectableText>(loadError)
+            .map((widget) => widget.data)
+            .join('\n'),
+      );
     }
 
-    await waitFor(usage);
+    await waitFor(find.byKey(const PageStorageKey<int>(0)), startup: true);
+    final providers = find
+        .descendant(
+          of: find.byKey(const PageStorageKey<int>(0)),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     for (final width in [1200.0, 560.0]) {
       tester.view.physicalSize = Size(width, 800);
       await tester.pumpAndSettle();
@@ -73,6 +89,10 @@ void main() {
         ('Grid view', 'List view'),
         ('List view', 'Grid view'),
       ]) {
+        // The narrow layout can move the provider past the sliver's cache.
+        if (usage.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(usage, 220, scrollable: providers);
+        }
         await Scrollable.ensureVisible(tester.element(usage), alignment: 0.5);
         await tester.pumpAndSettle();
         await tester.tap(usage.hitTestable());

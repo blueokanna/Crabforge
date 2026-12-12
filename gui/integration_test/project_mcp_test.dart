@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crabforge/collection_view.dart';
 import 'package:crabforge/main.dart';
 import 'package:crabforge/project_mcp.dart';
+import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -52,12 +53,28 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Client connections'),
-      ),
-    );
+    Future<void> saveEditor() async {
+      await tap(find.widgetWithText(FilledButton, 'Save'));
+      final error = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(SelectableText),
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (find.byType(AlertDialog).evaluate().isNotEmpty &&
+          error.evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      if (error.evaluate().isNotEmpty) {
+        fail(
+          'MCP editor rejected the update. ${tester.widget<SelectableText>(error).data}',
+        );
+      }
+      expect(find.byType(AlertDialog), findsNothing);
+    }
+
+    await tap(find.byKey(const ValueKey('gateway-menu')));
+    await tap(find.widgetWithText(MenuItemButton, 'Client connections'));
     await tap(find.text('Project MCP'));
     final page = find.byType(ProjectMcp);
     await waitFor(page);
@@ -121,12 +138,74 @@ void main() {
     );
     await tester.enterText(
       find.widgetWithText(TextField, 'JSON'),
-      '{"transport":"stdio","command":"shared-fixture"}',
+      r'{"transport":"stdio","command":"shared-fixture","args":["--format","json"],"env":{"TOKEN":"${DIAGNOSTICS_TOKEN}"}}',
     );
+    final idle = find.byKey(const ValueKey('mcp-idle'));
+    await tester.ensureVisible(idle);
+    await tester.enterText(idle, '75');
     await tap(find.widgetWithText(FilledButton, 'Save'));
     await tap(find.byTooltip('Assign to this project'));
     await waitFor(find.byTooltip('Unassign from this project'));
     expect(servers()['shared-diagnostics']['command'], 'shared-fixture');
+    expect(
+      servers()['shared-diagnostics']['env']['TOKEN'],
+      r'${DIAGNOSTICS_TOKEN}',
+    );
+    Future<Map> policy() async =>
+        jsonDecode(
+              await native.projectMcpLibrary(),
+            )['servers'].single['server']['config']
+            as Map;
+    expect((await policy())['idle_timeout'], 75);
+    expect(
+      servers()['shared-diagnostics'].containsKey('idle_timeout'),
+      isFalse,
+    );
+    tester.view.physicalSize = const Size(560, 800);
+    await tester.pumpAndSettle();
+    await tap(inLibrary(find.byTooltip('Edit MCP server')));
+    await tap(find.text('Keep the server running when idle'));
+    expect(idle, findsNothing);
+    await tap(find.text('Enabled'));
+    final disabled = find.byKey(const ValueKey('mcp-disabled-tools'));
+    await tester.ensureVisible(disabled);
+    await tester.enterText(disabled, 'invalid/tool');
+    await tap(find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(find.textContaining('invalid disabled MCP tool name'));
+    expect(find.textContaining('Stack backtrace'), findsNothing);
+    expect((await policy())['idle_timeout'], 75);
+    const tools = 'write_file, delete_file，write_file';
+    // Saving temporarily disables the input. Tap to reopen the native text
+    // connection even when the test binding remembers the same field.
+    await tap(disabled);
+    await tester.enterText(disabled, tools);
+    expect(tester.state<FormFieldState<String>>(disabled).value, tools);
+    await saveEditor();
+    await waitFor(inLibrary(find.text('Disabled')));
+    expect(servers().keys, ['existing']);
+    final saved = await policy();
+    expect(saved['hidden'], isTrue);
+    expect(saved['keep_alive'], isTrue);
+    expect(saved['disabled_tools'], ['delete_file', 'write_file']);
+    expect(saved.containsKey('idle_timeout'), isFalse);
+    await tap(inLibrary(find.byTooltip('Edit MCP server')));
+    await tap(find.text('Enabled'));
+    await tap(find.text('Use the MCP router when enabled'));
+    await tap(find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(find.textContaining('requires the MCP router'));
+    expect(servers().keys, ['existing']);
+    await tap(disabled);
+    await tester.enterText(disabled, '');
+    expect(tester.state<FormFieldState<String>>(disabled).value, isEmpty);
+    await saveEditor();
+    await waitFor(inLibrary(find.byTooltip('Unassign from this project')));
+    expect((await policy())['hub'], 'direct');
+    expect(servers()['shared-diagnostics']['command'], 'shared-fixture');
+    expect(servers()['shared-diagnostics']['args'], ['--format', 'json']);
+    expect(
+      servers()['shared-diagnostics']['env']['TOKEN'],
+      r'${DIAGNOSTICS_TOKEN}',
+    );
     await tap(inLibrary(find.byTooltip('Grid view')));
     expect(inLibrary(find.byType(SliverGrid)), findsOneWidget);
     tester.view.physicalSize = const Size(560, 800);

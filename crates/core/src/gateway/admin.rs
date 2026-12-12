@@ -1,0 +1,477 @@
+//! Provisioning API. Never accept browser requests or expose the local
+//! credential store. Role changes are available only through local tools.
+use super::{Connection, Gateway, credential, failure, json_response, keys};
+use crate::{catalog, config};
+use anyhow::{Context, Result, ensure};
+use axum_core::response::Response;
+use bytes::Bytes;
+use http::{Method, StatusCode, header, request::Parts, uri::Authority};
+use nextjson::{Value, json};
+use std::{net::IpAddr, path::Path, sync::Arc};
+use tokio::sync::Semaphore;
+
+mod providers;
+mod routing;
+mod signin;
+pub(super) use signin::Signins;
+
+fn forbidden() -> Response {
+    json_response(
+        StatusCode::FORBIDDEN,
+        &json!({"error":{"code":"gateway_key_not_admin","message":"administrative access denied"}}),
+    )
+}
+
+fn local_host(authority: &Authority) -> bool {
+    let host = authority.host();
+    let Some(rest) = authority.as_str().strip_prefix(host) else {
+        return false;
+    };
+    if !rest.is_empty()
+        && !rest.strip_prefix(':').is_some_and(|port| {
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+        })
+    {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+#[cfg(test)]
+#[test]
+fn only_direct_loopback_authorities_are_local() {
+    for host in [
+        "127.0.0.1:3330",
+        "[::1]",
+        "[::ffff:127.0.0.1]:80",
+        "LOCALHOST",
+    ] {
+        assert!(local_host(&host.parse().unwrap()), "{host}");
+    }
+    for host in [
+        "127.0.0.1:",
+        "localhost:invalid",
+        "[::1]:99999",
+        "foreign@localhost:80",
+        "localhost@example.org",
+        "127.0.0.1.example.org",
+        "0.0.0.0",
+    ] {
+        assert!(!host.parse().is_ok_and(|a| local_host(&a)), "{host}");
+    }
+}
+
+pub(super) fn source(parts: &Parts) -> Option<Connection> {
+    if parts.headers.contains_key(header::ORIGIN)
+        || parts
+            .headers
+            .keys()
+            .any(|k| k.as_str().starts_with("sec-fetch-"))
+    {
+        return None;
+    }
+    let source = *parts.extensions.get::<Connection>()?;
+    match source {
+        Connection::Local => {
+            if parts.headers.get_all(header::HOST).iter().count() != 1 {
+                return None;
+            }
+            let host = parts
+                .headers
+                .get(header::HOST)?
+                .to_str()
+                .ok()?
+                .parse::<Authority>()
+                .ok()?;
+            if !local_host(&host) || !parts.uri.authority().is_none_or(local_host) {
+                return None;
+            }
+        }
+        Connection::Network => (),
+        _ => return None,
+    }
+    Some(source)
+}
+
+pub(super) async fn serve(
+    gw: &Arc<Gateway>,
+    route: &str,
+    parts: &Parts,
+    body: impl Future<Output = Result<Bytes>>,
+) -> Response {
+    static SLOTS: Semaphore = Semaphore::const_new(4);
+    let Some(source) = source(parts) else {
+        return forbidden();
+    };
+    let Some(secret) = credential(&parts.headers) else {
+        return failure(StatusCode::UNAUTHORIZED, "gateway key required");
+    };
+    let Some(access) = keys::authenticate(gw, secret).await else {
+        return failure(StatusCode::UNAUTHORIZED, "gateway key required");
+    };
+    if access.admin == keys::Admin::Off
+        || source == Connection::Network
+            && (access.admin != keys::Admin::Any || !gw.config.share_lan)
+    {
+        return forbidden();
+    }
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return failure(StatusCode::TOO_MANY_REQUESTS, "management API busy");
+    };
+    if parts.method == Method::GET
+        && matches!(
+            route,
+            "gateway-keys/account-windows" | "login/usage" | "accounts"
+        )
+    {
+        let app = gw
+            .refreshed
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let response = app
+            .as_ref()
+            .unwrap_or(gw)
+            .directory(
+                route != "accounts",
+                parts.uri.query().unwrap_or_default(),
+                None,
+            )
+            .await;
+        return if response.status().is_success() && !access.can_publish(gw).await {
+            forbidden()
+        } else {
+            response
+        };
+    }
+    let body = match parts.method {
+        Method::GET => None,
+        Method::POST => {
+            let (bytes, _permit) = match gw.read_body(body).await {
+                Ok(body) => body,
+                Err((code, msg)) => return failure(code, msg),
+            };
+            if bytes.len() > config::MAX_CONFIG {
+                return failure(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "management input exceeds 1 MiB",
+                );
+            }
+            let Ok(mut value) = nextjson::from_slice::<Value>(&bytes) else {
+                return failure(StatusCode::BAD_REQUEST, "expected JSON object");
+            };
+            let Some(fields) = value.as_object_mut() else {
+                return failure(StatusCode::BAD_REQUEST, "expected JSON object");
+            };
+            // Normalize Magpie's key ID before checking the protected target.
+            if route.starts_with("gateway-keys/")
+                && route != "gateway-keys/add-key"
+                && let Some(id) = fields.remove("key")
+            {
+                if fields.contains_key("id") {
+                    return failure(StatusCode::BAD_REQUEST, "ambiguous gateway key ID");
+                }
+                fields.insert("id".into(), id);
+            }
+            Some(value)
+        }
+        _ => return failure(StatusCode::METHOD_NOT_ALLOWED, "expected GET or POST"),
+    };
+    if route == "signin" || route.starts_with("signin/") {
+        return signin::serve(gw, access, route, body).await;
+    }
+    if route == "provider/refresh"
+        && let Some(body) = body.as_ref()
+    {
+        return providers::refresh(gw, access, body).await;
+    }
+    let gw = gw.clone();
+    let route = route.to_owned();
+    let result = tokio::task::spawn_blocking(move || -> Result<Response> {
+        let _slot = slot;
+        let root = &gw.root;
+        let lock = config::settings_lock(root)?;
+        let target = body
+            .as_ref()
+            .filter(|_| route.starts_with("gateway-keys/"))
+            .and_then(|b| b.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !access.check_admin_locked(root, target)? {
+            return Ok(forbidden());
+        }
+        let mut reload = false;
+        let response = match body {
+            None => read(root, &route),
+            Some(data)
+                if route.starts_with("routing-groups/")
+                    || route.starts_with("provider/")
+                    || route.starts_with("keys/")
+                    || route.starts_with("login/") =>
+            {
+                let response = if let Some(action) = route.strip_prefix("routing-groups/") {
+                    routing::edit(root, action, data)
+                } else {
+                    providers::edit(root, &route, data)
+                };
+                reload = response.as_ref().is_ok_and(|res| res.status().is_success());
+                response
+            }
+            Some(data) => change(root, &route, data),
+        };
+        drop(lock);
+        if reload {
+            catalog::publish_catalog(root, &gw)?;
+        }
+        match response {
+            Ok(response) => Ok(response),
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some() => Err(e),
+            Err(_) => Ok(failure(
+                StatusCode::BAD_REQUEST,
+                "invalid management action, parameters or configuration",
+            )),
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => response,
+        _ => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gateway management storage unavailable",
+        ),
+    }
+}
+
+fn ok(value: Value) -> Response {
+    json_response(StatusCode::OK, &value)
+}
+fn unknown() -> Response {
+    failure(StatusCode::NOT_FOUND, "unknown management route")
+}
+
+fn read(root: &Path, route: &str) -> Result<Response> {
+    let cfg = config::load(root)?;
+    Ok(match route {
+        "gateway-keys" | "account-groups" => {
+            let action = if route == "gateway-keys" {
+                "list"
+            } else {
+                "groups"
+            };
+            ok(keys::manage_locked(
+                root,
+                action,
+                "",
+                "",
+                Default::default(),
+                None,
+            )?)
+        }
+        "gateway-keys/mcp" => ok(keys::manage_locked(
+            root,
+            "mcp-servers",
+            "",
+            "",
+            Default::default(),
+            None,
+        )?),
+        "providers" => providers::list(&cfg),
+        "gateway-keys/models" => {
+            let mut models = cfg
+                .groups
+                .keys()
+                .map(|name| format!("group/{name}"))
+                .collect::<Vec<_>>();
+            for p in &cfg.providers {
+                models.extend(
+                    p.models
+                        .iter()
+                        .filter(|m| !p.delisted(m))
+                        .map(|m| format!("{}/{m}", p.id)),
+                );
+            }
+            ok(json!(models))
+        }
+        "routing-groups" => routing::list(&cfg),
+        "routing-templates" => ok(json!(cfg.routing_templates())),
+        _ if route.starts_with("routing-groups/") => {
+            let id = percent_encoding::percent_decode_str(&route["routing-groups/".len()..])
+                .decode_utf8()?;
+            let id = cfg.group_name(&id);
+            if !cfg.resolved_groups().members.contains_key(&id) {
+                return Ok(unknown());
+            }
+            ok(cfg.group_definition(&id)?)
+        }
+        _ => unknown(),
+    })
+}
+
+fn text<'a>(data: &'a Value, field: &str) -> Result<&'a str> {
+    data.get(field)
+        .and_then(Value::as_str)
+        .context("expected string")
+}
+fn strings(data: &Value, field: &str) -> Result<Vec<String>> {
+    data.get(field)
+        .cloned()
+        .map(nextjson::from_value)
+        .transpose()
+        .map_err(anyhow::Error::msg)
+        .map(Option::unwrap_or_default)
+}
+
+fn change(root: &Path, route: &str, mut data: Value) -> Result<Response> {
+    let read_only = || {
+        data.get("readOnly")
+            .and_then(Value::as_bool)
+            .context("expected readOnly flag")
+    };
+    let action = match route {
+        "gateway-keys/add-key" => {
+            if data.get("readOnly").is_some() && read_only()? {
+                "add-read-only"
+            } else {
+                "add"
+            }
+        }
+        "gateway-keys/access-key" => "access",
+        "gateway-keys/redact-key" => "redact",
+        "gateway-keys/concurrency-key" => "concurrency",
+        "gateway-keys/sessions-key" => "sessions",
+        "gateway-keys/move-key" => "move",
+        "gateway-keys/reset-limit-key" => "reset",
+        "gateway-keys/rename-key" => "rename",
+        "gateway-keys/rotate-key" => "rotate",
+        "gateway-keys/models-key" => "models",
+        "gateway-keys/mcp-key" => "mcp",
+        "gateway-keys/accounts-key" => "accounts",
+        "gateway-keys/on-key" => "on",
+        "gateway-keys/off-key" => "off",
+        "gateway-keys/remove-key" => "remove",
+        "gateway-keys/kinds-key" => match text(&data, "kinds")? {
+            "chat" => "kinds-chat",
+            "all" => "kinds-all",
+            _ => anyhow::bail!("invalid model kind"),
+        },
+        "gateway-keys/quotas-key" => {
+            if data
+                .get("quotas")
+                .and_then(Value::as_bool)
+                .context("expected quota flag")?
+            {
+                "quotas-on"
+            } else {
+                "quotas-off"
+            }
+        }
+        "gateway-keys/limit-key" => {
+            let id = text(&data, "id")?.to_owned();
+            let period = text(&data, "period")?.to_owned();
+            let fields = data.as_object_mut().unwrap();
+            fields.remove("id");
+            fields.remove("period");
+            let options = nextjson::from_value(data).map_err(anyhow::Error::msg)?;
+            return Ok(ok(keys::budget::edit_locked(root, &id, &period, options)?));
+        }
+        "account-groups/add" => "group-add",
+        "account-groups/set" => "group-set",
+        "account-groups/remove" => "group-remove",
+        _ => return Ok(unknown()),
+    };
+    // Only generated credentials can be issued through HTTP. An unrecognized
+    // grant field must not silently create a key with unrestricted access.
+    let fields: &[&str] = match action {
+        "add" | "add-read-only" => &["name", "models", "accounts", "mcp", "readOnly"],
+        "access" => &["id", "readOnly"],
+        "redact" => &["id", "redact"],
+        "concurrency" => &["id", "maxConcurrency"],
+        "sessions" => &["id", "maxSessions"],
+        "move" | "reset" => &["id", "index"],
+        "mcp" => &["id", "mcp"],
+        "rename" => &["id", "name"],
+        "group-add" | "group-set" => &["name", "accounts"],
+        "group-remove" => &["name"],
+        "models" => &["id", "models"],
+        "accounts" => &["id", "accounts"],
+        "quotas-on" | "quotas-off" => &["id", "quotas"],
+        "kinds-chat" | "kinds-all" => &["id", "kinds"],
+        _ => &["id"],
+    };
+    ensure!(
+        data.as_object()
+            .unwrap()
+            .keys()
+            .all(|k| fields.contains(&k)),
+        "unexpected field"
+    );
+    let id = if fields.contains(&"id") {
+        text(&data, "id")?
+    } else {
+        ""
+    };
+    // Magpie's move and reset actions use zero-based indices. The shared
+    // registry and CLI number keys and limits starting at one.
+    let index = || {
+        data.get("index")
+            .map(|n| {
+                crate::json::unsigned(n)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| i.checked_add(1))
+                    .context("invalid index")
+            })
+            .transpose()
+    };
+    let position;
+    let name = match action {
+        "access" => {
+            if read_only()? {
+                "read-only"
+            } else {
+                "full"
+            }
+        }
+        "redact" => text(&data, "redact")?,
+        "concurrency" | "sessions" => {
+            position = data
+                .get(fields[1])
+                .and_then(crate::json::unsigned)
+                .context("expected a whole number")?
+                .to_string();
+            &position
+        }
+        "move" => {
+            position = index()?.context("expected a position")?.to_string();
+            &position
+        }
+        "reset" => {
+            return Ok(ok(keys::budget::edit_locked(
+                root,
+                id,
+                "reset",
+                keys::budget::Options {
+                    index: index()?,
+                    ..Default::default()
+                },
+            )?));
+        }
+        _ if fields.contains(&"name") => text(&data, "name")?,
+        _ => "",
+    };
+    Ok(ok(keys::manage_locked(
+        root,
+        action,
+        id,
+        name,
+        keys::Scope {
+            models: strings(&data, "models")?,
+            accounts: strings(&data, "accounts")?,
+            mcp: strings(&data, "mcp")?,
+        },
+        None,
+    )?))
+}

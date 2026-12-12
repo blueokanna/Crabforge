@@ -5,6 +5,7 @@ const Environment = std.process.Environ.Map;
 const eql = std.mem.eql;
 
 pub const frame_limit = 4 * 1024 * 1024;
+const pipe_buffer_size = 16 * 1024;
 const app_dir = "antigravity-cli";
 const log_sink = if (@import("builtin").os.tag == .windows) "NUL" else "/dev/null";
 const settings =
@@ -190,7 +191,7 @@ pub const Runtime = struct {
     pub fn open(self: Runtime) !Client {
         var child = self.spawn(&.{ self.executable, "acp", "--gemini-dir", self.profile, "--app-data-dir", app_dir, "--agent", "crabforge", "--sandbox", "--disable-telemetry", "--include-default-customizations=false", "--log-file", log_sink }, .pipe) catch return error.AgyUnavailable;
         errdefer child.kill(self.io);
-        const buffer = try self.allocator.alloc(u8, frame_limit);
+        const buffer = try self.allocator.alloc(u8, pipe_buffer_size);
         return .{
             .runtime = self,
             .child = child,
@@ -270,13 +271,13 @@ pub const Client = struct {
     pub fn exchange(self: *Client, method: []const u8, params: anytype, session_id: []const u8, sink: ?Sink) !Value {
         self.next_id += 1;
         try self.send(.{ .jsonrpc = "2.0", .id = self.next_id, .method = method, .params = params });
-        while (self.output.interface.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => return error.InvalidAcpFrame,
-            else => return err,
-        }) |line| {
-            var frame_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-            defer frame_memory.deinit();
-            const frame = parse(frame_memory.allocator(), line) catch return error.InvalidAcpFrame;
+        var frame_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer frame_memory.deinit();
+        while (try readFrame(&self.output.interface, frame_memory.allocator(), frame_limit)) |line| {
+            defer _ = frame_memory.reset(.{ .retain_with_limit = 64 * 1024 });
+            // Notifications are consumed before the next pipe read. Only the result
+            // returned to the caller needs strings owned by the operation's arena.
+            const frame = std.json.parseFromSliceLeaky(Value, frame_memory.allocator(), line, .{}) catch return error.InvalidAcpFrame;
             if (!is(field(frame, "jsonrpc"), "2.0")) return error.InvalidAcpFrame;
             const id = field(frame, "id");
             const request = text(field(frame, "method"));
@@ -314,10 +315,42 @@ pub const Client = struct {
     }
 };
 
+fn readFrame(reader: *Io.Reader, arena: std.mem.Allocator, limit: usize) !?[]const u8 {
+    const line = reader.takeDelimiter('\n') catch |err| switch (err) {
+        error.ReadFailed => return err,
+        error.StreamTooLong => {
+            var bytes = Io.Writer.Allocating.init(arena);
+            _ = reader.streamDelimiterLimit(&bytes.writer, '\n', .limited(limit)) catch |cause| switch (cause) {
+                error.StreamTooLong => return error.InvalidAcpFrame,
+                else => return cause,
+            };
+            if (reader.bufferedLen() != 0) reader.toss(1);
+            return bytes.written();
+        },
+    } orelse return null;
+    if (line.len >= limit) return error.InvalidAcpFrame;
+    return line;
+}
+
 pub const Sink = struct {
     context: *anyopaque,
     write: *const fn (*anyopaque, []const u8) anyerror!void,
 };
+
+test "ACP reads short and fragmented frames with a bounded spill buffer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var source = Io.Reader.fixed("ok\n123456789\r\nabcdefghijk\n");
+    var buffer: [4]u8 = undefined;
+    var input = source.limited(.unlimited, &buffer);
+    try std.testing.expectEqualStrings("ok", (try readFrame(&input.interface, arena.allocator(), 11)).?);
+    try std.testing.expectEqualStrings("123456789\r", (try readFrame(&input.interface, arena.allocator(), 11)).?);
+    try std.testing.expectError(error.InvalidAcpFrame, readFrame(&input.interface, arena.allocator(), 11));
+    var tail = Io.Reader.fixed("unterminated");
+    input = tail.limited(.unlimited, &buffer);
+    try std.testing.expectEqualStrings("unterminated", (try readFrame(&input.interface, arena.allocator(), 16)).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), try readFrame(&input.interface, arena.allocator(), 16));
+}
 
 fn supportedVersion(version: []const u8) bool {
     const parsed = std.SemanticVersion.parse(version) catch return false;

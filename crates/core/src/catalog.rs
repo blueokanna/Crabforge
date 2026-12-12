@@ -13,12 +13,16 @@ use url::Url;
 mod builtin;
 pub use builtin::fixed_models;
 mod refresh;
+mod specs;
 pub use refresh::sync_subscription_models;
 pub use refresh::{ModelDirectory, RefreshedModels, refresh_provider};
 pub(crate) use refresh::{
-    maintain, on_save, publish_catalog, refresh_provider_using, sync_perplexity_models,
-    validate_refresh,
+    maintain, on_save, publish_catalog, read_directory, refresh_provider_using,
+    sync_perplexity_models, sync_subscription_models_locked, validate_refresh,
+    write_directory_locked,
 };
+pub(crate) use specs::TokenRates;
+pub use specs::{Modalities, ModelSpec};
 
 /// Include the local lists in the catalog shown by both the CLI and Flutter.
 pub fn presets() -> Result<String> {
@@ -366,6 +370,8 @@ pub async fn discover(bases: &Endpoints, key_env: &str) -> Result<Vec<String>> {
 #[derive(Clone, Default, nextjson::NsonSerialize)]
 pub struct ModelCatalog {
     pub models: Vec<String>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub catalog_specs: BTreeMap<String, ModelSpec>,
     pub free_models: std::collections::BTreeSet<String>,
     pub model_protocols: BTreeMap<String, RelayProtocols>,
     pub model_reasoning_levels: BTreeMap<String, Vec<String>>,
@@ -492,6 +498,9 @@ pub async fn discover_with_key(
                     .models
                     .extend(page.models.into_iter().filter(|m| seen.insert(m.clone())));
                 catalog.free_models.extend(page.free_models);
+                for (id, spec) in page.catalog_specs {
+                    catalog.catalog_specs.entry(id).or_default().merge(spec);
+                }
                 for (id, protocols) in page.model_protocols {
                     catalog.model_protocols.entry(id).or_insert(protocols);
                 }
@@ -746,6 +755,14 @@ async fn fetch(source: &Source, auth: &mut CatalogAuth<'_>) -> Result<ModelCatal
                     id
                 };
                 if !id.is_empty() {
+                    let spec = entry.spec();
+                    if spec != ModelSpec::default() && crate::config::valid_model_id(id) {
+                        catalog
+                            .catalog_specs
+                            .entry(id.to_owned())
+                            .or_default()
+                            .merge(spec);
+                    }
                     if entry.free.as_ref().and_then(nextjson::Value::as_bool) == Some(true) {
                         catalog.free_models.insert(id.to_owned());
                     }

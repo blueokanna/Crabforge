@@ -21,6 +21,8 @@ const MAX_VIDEO: usize = 512 * 1024 * 1024;
 
 #[derive(NsonSerialize, NsonDeserialize)]
 struct Job {
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     provider: String,
     model: String,
     upstream: String,
@@ -32,6 +34,7 @@ pub(super) async fn signer(
     provider: &Provider,
     base: &Url,
     key: Option<&str>,
+    client: &str,
 ) -> Result<hmac::Key> {
     let master = gateway
         .video_key
@@ -56,6 +59,10 @@ pub(super) async fn signer(
         .await?;
     let mut context = hmac::Context::with_key(master);
     context.update(b"crabforge video job v1\0");
+    if !client.is_empty() {
+        context.update(client.as_bytes());
+        context.update(b"\0");
+    }
     context.update(if provider.remote_gateway {
         b"relay\0"
     } else {
@@ -112,6 +119,7 @@ pub(super) async fn created(
     provider: &Provider,
     model: &str,
     kind: Kind,
+    group: Option<&str>,
 ) -> Response {
     let status = response.status();
     let result = async {
@@ -127,6 +135,7 @@ pub(super) async fn created(
             .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
         let payload = URL_SAFE_NO_PAD.encode(
             nextjson::to_vec(&Job {
+                group: group.map(str::to_owned),
                 provider: provider.id.clone(),
                 model: model.into(),
                 upstream: upstream.clone(),
@@ -155,10 +164,11 @@ pub(super) async fn created(
 }
 
 pub(super) async fn retrieve(
-    gateway: &Gateway,
+    gateway: &Arc<Gateway>,
     path: &str,
     parts: &Parts,
     request_body: impl Future<Output = Result<Bytes>>,
+    access: &super::keys::Access,
 ) -> Response {
     let (id, content) = path
         .strip_suffix("/content")
@@ -179,6 +189,9 @@ pub(super) async fn retrieve(
     else {
         return failure(StatusCode::NOT_FOUND, "unknown video ID");
     };
+    if gateway.config.disabled_providers.contains(&provider.id) {
+        return super::keys::forbidden();
+    }
     let key = if provider.key_env.is_empty() {
         None
     } else {
@@ -191,7 +204,26 @@ pub(super) async fn retrieve(
         Some(Zeroizing::new(key))
     };
     let key = key.as_ref().map(|key| key.as_str());
-    let Ok(signer) = signer(gateway, provider, &url, key).await else {
+    if access.named() {
+        let Some((_, super::Route::Model(target))) =
+            gateway.resolve(&format!("{}/{}", provider.id, job.model))
+        else {
+            return super::keys::forbidden();
+        };
+        let granted = access.allows(gateway, super::Route::Model(*target))
+            || job
+                .group
+                .as_deref()
+                .is_some_and(|group| access.group_contains(gateway, group, *target));
+        if !granted
+            || access.accounts(target.provider).is_some_and(|ids| {
+                key.is_none_or(|k| !ids.contains_key(&super::accounts::key_id(gateway, k)))
+            })
+        {
+            return super::keys::forbidden();
+        }
+    }
+    let Ok(signer) = signer(gateway, provider, &url, key, &access.id).await else {
         return failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             "could not load the video job signing key",
@@ -228,6 +260,16 @@ pub(super) async fn retrieve(
             StatusCode::BAD_REQUEST,
             "video retrieval expects an empty body",
         );
+    }
+    if access.named()
+        && super::keys::authenticate(
+            gateway,
+            super::credential(&parts.headers).unwrap_or_default(),
+        )
+        .await
+        .is_none_or(|current| current.id != access.id || current.policy_id() != access.policy_id())
+    {
+        return super::keys::forbidden();
     }
     let mut request = Request::get(url.as_str());
     if content && kind == Kind::OpenAi {

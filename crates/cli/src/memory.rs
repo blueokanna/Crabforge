@@ -126,18 +126,8 @@ pub(super) enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// Preview or apply a two-way encrypted memory sync with a WebDAV collection or backup URL.
-    Sync {
-        url: String,
-        #[arg(long, default_value = "")]
-        user: String,
-        /// Read the WebDAV password from this environment variable.
-        #[arg(long, requires = "user")]
-        password_env: Option<String>,
-        /// Apply the sync after checking this revision returned by a preview.
-        #[arg(long, value_name = "REVISION")]
-        apply: Option<String>,
-    },
+    /// Preview or apply encrypted memory sync with WebDAV, S3, Azure Blob or a private GitHub repository.
+    Sync(super::backup_sync::Sync),
     /// Create a memory from UTF-8 Markdown.
     Add {
         from: PathBuf,
@@ -233,18 +223,8 @@ pub(super) async fn run(dir: &Path, command: Command) -> Result<()> {
             let passphrase = super::backup_passphrase()?;
             print(&memory::import_backup(dir, &file, &passphrase, apply)?)
         }
-        Command::Sync {
-            url,
-            user,
-            password_env,
-            apply,
-        } => {
-            let password = password_env
-                .as_deref()
-                .map(std::env::var)
-                .transpose()
-                .context("could not read the WebDAV password environment variable")?;
-            let password = zeroize::Zeroizing::new(password.unwrap_or_default());
+        Command::Sync(sync) => {
+            let (url, password) = sync.destination()?;
             let passphrase = super::backup_passphrase()?;
             let dir = dir.to_owned();
             print(
@@ -253,10 +233,10 @@ pub(super) async fn run(dir: &Path, command: Command) -> Result<()> {
                         &dir,
                         memory::sync::Options {
                             url: &url,
-                            user: &user,
+                            user: sync.user(),
                             password: &password,
                             passphrase: &passphrase,
-                            revision: apply.as_deref(),
+                            revision: sync.apply.as_deref(),
                         },
                     )
                 })

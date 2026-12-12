@@ -5,15 +5,19 @@ use crabforge_core::{config, peer, service::Service};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 mod agent;
 mod agent_files;
+mod backup_sync;
 mod claude_plugins;
 mod environment;
+mod gateway_keys;
 mod groups;
 mod hooks;
 mod memory;
 #[cfg(not(target_os = "android"))]
 mod offline_agent;
 mod plugin_bundles;
+mod prices;
 mod project_mcp;
+mod provider_limits;
 mod rules;
 mod skills;
 mod subscription_plugins;
@@ -238,7 +242,7 @@ enum Command {
     },
     /// Add or refresh Crabforge in a client's native configuration.
     ClientSetup {
-        #[arg(value_parser = ["opencode", "codex", "claude", "dsh"])]
+        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen"])]
         client: String,
         /// Native settings file to update. Omit to use the client's user configuration.
         #[arg(long)]
@@ -246,6 +250,11 @@ enum Command {
         /// Default model, using its exact ID from the Crabforge catalog.
         #[arg(long)]
         model: Option<String>,
+    },
+    /// Manage named model lists and defaults for multiple clients.
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
     },
     /// Run the Crabforge agent with a configured model or route group.
     #[cfg(not(target_os = "android"))]
@@ -278,10 +287,56 @@ enum Command {
     },
     /// Show the active settings, or validate and import a JSON file.
     Config { file: Option<PathBuf> },
+    /// Show or change LAN sharing. Changes take effect at gateway restart.
+    Sharing {
+        #[arg(default_value="status", value_parser=["on","off","status"])]
+        state: String,
+        /// Replace the IP/CIDR allowlist. Use --allow all to clear it.
+        #[arg(long = "allow", value_delimiter = ',')]
+        allowed: Vec<String>,
+    },
+    /// Change MCP routing for authenticated clients and sync project assignments.
+    McpRouter {
+        #[arg(default_value="status",value_parser=["on","off","status"])]
+        state: String,
+        /// Select the tool catalog policy for clients without native search.
+        #[arg(long, value_parser=["on-demand", "all"])]
+        tools: Option<String>,
+    },
     /// Print the gateway API key for configuring an agent.
     Key,
+    /// Issue and manage named client credentials and their access restrictions.
+    GatewayKey {
+        #[command(subcommand)]
+        command: gateway_keys::Command,
+    },
     /// Print this installation's stable, public libp2p identity.
     PeerId,
+    /// Query supported providers and registered subscription pools for current quotas.
+    Quota {
+        /// Use the gateway's per-account JSON format.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, requires = "json")]
+        provider: Option<String>,
+    },
+    /// List local subscription account IDs and key fingerprints for request pinning.
+    Accounts {
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long,num_args=0..=1,default_missing_value="1",value_parser=["1","full"])]
+        models: Option<String>,
+    },
+    /// Read the local gateway usage history or enable recording for the next start.
+    Usage {
+        #[arg(default_value="today", value_parser=["today","7d","30d","all","on","off"])]
+        period: String,
+        #[arg(long,value_parser=["model","account","key","gateway-key","client","session","route","day"],conflicts_with="csv")]
+        by: Option<String>,
+        /// Export one row per upstream attempt.
+        #[arg(long)]
+        csv: bool,
+    },
     /// Serve the configured HTTP and P2P endpoints until interrupted.
     Serve,
     /// Bind a local HTTP endpoint to a trusted remote peer over QUIC.
@@ -316,7 +371,88 @@ enum SessionAgent {
 }
 
 #[derive(clap::Subcommand)]
+enum ProfileCommand {
+    /// Print the saved profiles as JSON.
+    List,
+    /// Repeat --client client=provider/model to add models. The first is the default.
+    Save {
+        name: String,
+        #[arg(long = "client", required = true)]
+        clients: Vec<String>,
+    },
+    /// Apply all client selections to their native files.
+    Use { name: String },
+    /// Delete a saved profile. Native files retain their current settings.
+    Remove { name: String },
+}
+
+#[derive(clap::Args)]
+struct ModelLimit {
+    /// Provider/model or a quoted provider/* default.
+    id: String,
+    /// Token count. Suffixes k and m use decimal units.
+    #[arg(conflicts_with="reset",value_parser=config::parse_limit)]
+    tokens: Option<u32>,
+    #[arg(long)]
+    reset: bool,
+}
+
+#[derive(clap::Subcommand)]
 enum ModelCommand {
+    /// Group usage under a common model name, without changing routing or prices.
+    Alias {
+        model: String,
+        #[arg(conflicts_with = "reset")]
+        target: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// List the configured usage aliases.
+    Aliases,
+    /// Show, set or reset the model's context window.
+    Context(ModelLimit),
+    /// Show, set or reset the model's maximum reply length.
+    Output(ModelLimit),
+    /// Replace a client's advertised windows with [MODEL=]TOKENS entries, or clear with off.
+    Window { agent: String, values: Vec<String> },
+    /// Set a compaction threshold on a model, provider/* or group/name.
+    CompactAt(ModelLimit),
+    /// Show or set the shared or client-specific policy. Use every to restore inheritance.
+    Compact {
+        #[arg(value_name = "CLIENT_OR_POLICY")]
+        target: Option<String>,
+        #[arg(value_name = "on|off|window|TOKENS|every")]
+        policy: Option<String>,
+    },
+    /// Set the percentage of the compaction window (1–100, or default).
+    CompactPct {
+        agent: String,
+        percent: Option<String>,
+    },
+    /// Show, set or clear USD rates per million tokens for an upstream provider/model.
+    Price {
+        id: String,
+        /// Input, output, cache read, cache write and optional one-hour write rates.
+        #[arg(conflicts_with_all = ["input", "clear"], value_name = "IN,OUT,READ,WRITE[,WRITE_1H]")]
+        rates: Option<String>,
+        /// Replace long-context rates above each threshold, e.g. --tier 272k 20,75,2,25.
+        #[arg(long, num_args = 2, value_names = ["ABOVE", "RATES"], action = clap::ArgAction::Append, conflicts_with = "clear")]
+        tier: Vec<String>,
+        #[arg(long, requires = "output", conflicts_with = "clear")]
+        input: Option<f64>,
+        #[arg(long, requires = "input")]
+        output: Option<f64>,
+        #[arg(long, requires = "input")]
+        cache_read: Option<f64>,
+        #[arg(long, requires = "input")]
+        cache_write: Option<f64>,
+        #[arg(long, requires = "input")]
+        cache_write_1h: Option<f64>,
+        #[arg(long, visible_alias = "reset")]
+        clear: bool,
+    },
+    /// List manual token price overrides in USD per million tokens.
+    Prices,
     /// Register a downloaded GGUF and start its local inference server on demand.
     Import {
         provider: String,
@@ -360,6 +496,18 @@ impl From<SessionAgent> for crabforge_core::agents::NativeAgent {
 
 #[derive(Subcommand)]
 enum ProviderCommand {
+    #[command(flatten)]
+    Limits(provider_limits::Command),
+    /// Show or update the provider multiplier and ordered UTC rate windows (JSON array).
+    Rates {
+        id: String,
+        #[arg(long, conflicts_with = "reset")]
+        rate: Option<f64>,
+        #[arg(long, conflicts_with = "reset", value_name = "FILE")]
+        windows: Option<PathBuf>,
+        #[arg(long)]
+        reset: bool,
+    },
     /// Preview provider settings from a sealed encrypted backup, or add them with --apply.
     ImportBackup {
         file: PathBuf,
@@ -385,7 +533,7 @@ enum ProviderCommand {
     AutoInclude { id: String, patterns: Vec<String> },
     /// Show or replace the ordered fallback models and groups. Use none to clear.
     Fallback { id: String, targets: Vec<String> },
-    /// Set fallback-for-others=yes|no or patience=SECONDS.
+    /// Set fallback-for-others=yes|no, patience=SECONDS or concurrency=N.
     Set {
         id: String,
         #[arg(value_parser = parse_provider_setting)]
@@ -397,6 +545,7 @@ enum ProviderCommand {
 enum ProviderSetting {
     FallbackForOthers(bool),
     Patience(i32),
+    Concurrency(u16),
 }
 
 fn parse_key_env(input: &str) -> Result<(String, String), String> {
@@ -445,6 +594,7 @@ fn backup_passphrase() -> Result<zeroize::Zeroizing<String>> {
 
 fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
     match input.split_once('=') {
+        Some(("concurrency" | "max-concurrency", value)) => provider_limits::number(value).map(ProviderSetting::Concurrency),
         Some(("fallback-for-others", value)) => match value.to_ascii_lowercase().as_str() {
             "yes" | "on" => Ok(ProviderSetting::FallbackForOthers(true)),
             "no" | "off" => Ok(ProviderSetting::FallbackForOthers(false)),
@@ -456,13 +606,21 @@ fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
             .filter(|seconds| (-1..=240).contains(seconds))
             .map(ProviderSetting::Patience)
             .ok_or_else(|| "patience must be between -1 and 240 seconds".into()),
-        _ => Err("expected fallback-for-others=yes|no or patience=SECONDS".into()),
+        _ => Err("expected fallback-for-others=yes|no, patience=SECONDS or concurrency=N".into()),
     }
 }
 
 #[derive(Subcommand)]
 enum GroupCommand {
     List,
+    /// Preview routing templates using the current catalog, including unavailable choices.
+    Templates,
+    /// Create a group that follows a routing template until its routing is edited.
+    Template {
+        #[arg(value_parser=["smart","thrifty","steady","plan","fast","even"])]
+        kind: String,
+        name: Vec<String>,
+    },
     /// Print this group's portable backup routing-group JSON.
     Share {
         id: String,
@@ -555,8 +713,14 @@ enum GroupCommand {
     /// Create or update a group with explicit IDs, glob patterns, re: expressions or free: rules.
     Set {
         id: String,
-        #[arg(required = true)]
+        #[arg(required_unless_present_any = ["context","compact"])]
         members: Vec<String>,
+        /// Advertised window for clients. Omit members to change the window alone.
+        #[arg(long, value_name = "largest|smallest|TOKENS")]
+        context: Option<config::GroupContext>,
+        /// Compaction threshold for Codex and Claude Code. Use default to inherit.
+        #[arg(long, value_name = "TOKENS|default",value_parser=prices::threshold)]
+        compact: Option<u32>,
         /// Set the group's one-line note (up to 200 characters). Use --note= to clear it.
         #[arg(long)]
         note: Option<String>,
@@ -571,6 +735,12 @@ enum GroupCommand {
         listed: Option<String>,
         #[arg(long)]
         rotate: bool,
+        /// Rank compatible members by quota, price, context size or recent streaming speed.
+        #[arg(long, visible_alias="rank", value_name="smart|usage|pace|pace-drain|cheap|free|small|fast", value_parser=config::QuotaStrategy::parse, conflicts_with_all=["rotate", "manual", "pick", "weighted", "weight"])]
+        quota: Option<config::QuotaStrategy>,
+        /// Bind the conversation to the model and account that answered it.
+        #[arg(long, visible_alias="affinity", value_name="off|turn|auto|session|strict", value_parser=config::GroupAffinity::parse)]
+        stays: Option<config::GroupAffinity>,
         /// Resume weighted routing with the saved weights, defaulting to one per member.
         #[arg(long, conflicts_with_all=["rotate", "manual", "pick"])]
         weighted: bool,
@@ -656,6 +826,7 @@ async fn dispatch(args: Args) -> Result<()> {
                 nextjson::to_string_pretty(&report).map_err(anyhow::Error::msg)?
             );
         }
+        Command::Provider { command: ProviderCommand::Limits(command) } => provider_limits::run(&dir,command)?,
         Command::Provider {
             command:
                 ProviderCommand::ImportBackup {
@@ -693,6 +864,66 @@ async fn dispatch(args: Args) -> Result<()> {
                 "{}",
                 nextjson::to_string_pretty(&result).map_err(anyhow::Error::msg)?
             );
+        }
+        Command::Accounts { provider, models } => {
+            println!(
+                "{}",
+                crabforge_core::gateway::local_directory(
+                    &dir,
+                    false,
+                    provider,
+                    models.map(|v| v == "full")
+                )
+                .await?
+            );
+        }
+        Command::Quota {
+            json: true,
+            provider,
+        } => {
+            println!(
+                "{}",
+                crabforge_core::gateway::local_directory(&dir, true, provider, None).await?
+            );
+        }
+        Command::Quota { json: false, .. } => {
+            let reports = crabforge_core::usage::overview(&dir).await?;
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&reports).map_err(anyhow::Error::msg)?
+            );
+        }
+        Command::Usage { period, by, csv } => {
+            use crabforge_core::usage::history;
+            let days = match period.as_str() {
+                "on" | "off" => {
+                    ensure!(
+                        by.is_none() && !csv,
+                        "usage on/off does not take report options"
+                    );
+                    let before = config::snapshot(&dir)?;
+                    let mut cfg = config::Config::parse(&before)?;
+                    cfg.usage_history = period == "on";
+                    config::save(&dir, &before, &cfg.to_json()?)?;
+                    println!("Usage history {period} on the next gateway start");
+                    return Ok(());
+                }
+                "today" => 1,
+                "7d" => 7,
+                _ => 30,
+            };
+            if csv {
+                let skipped = history::csv(&dir, days, std::io::stdout().lock())?;
+                if skipped > 0 {
+                    eprintln!("Skipped {skipped} incomplete usage records");
+                }
+            } else {
+                let report = history::report(&dir, days, by.as_deref().unwrap_or("model"))?;
+                println!(
+                    "{}",
+                    nextjson::to_string_pretty(&report).map_err(anyhow::Error::msg)?
+                );
+            }
         }
         Command::Provider {
             command: ProviderCommand::Usage { id },
@@ -765,6 +996,15 @@ async fn dispatch(args: Args) -> Result<()> {
             );
         }
         Command::Provider {
+            command:
+                ProviderCommand::Rates {
+                    id,
+                    rate,
+                    windows,
+                    reset,
+                },
+        } => prices::provider(&dir, &id, rate, windows, reset)?,
+        Command::Provider {
             command: ProviderCommand::Set { id, setting },
         } => {
             let previous = config::snapshot(&dir)?;
@@ -784,6 +1024,18 @@ async fn dispatch(args: Args) -> Result<()> {
             let previous = config::snapshot(&dir)?;
             let mut cfg = config::Config::parse(&previous)?;
             match command.unwrap_or(GroupCommand::List) {
+                GroupCommand::Templates => {
+                    println!(
+                        "{}",
+                        nextjson::to_string_pretty(&cfg.routing_templates())
+                            .map_err(anyhow::Error::msg)?
+                    );
+                }
+                GroupCommand::Template { kind, name } => {
+                    let id = cfg.add_template(&kind, &name.join(" "))?;
+                    config::save(&dir, &previous, &cfg.to_json()?)?;
+                    println!("{} (group/{id})", cfg.group_labels[&id]);
+                }
                 GroupCommand::ImportBackup {
                     file,
                     groups,
@@ -932,7 +1184,7 @@ async fn dispatch(args: Args) -> Result<()> {
                                 )
                             })
                             .unwrap_or_default();
-                        let strategy = if let Some(pick) = cfg.group_picks.get(name) {
+                        if let Some(pick) = cfg.group_picks.get(name) {
                             let selected = members
                                 .iter()
                                 .find(|m| *m == pick)
@@ -950,11 +1202,8 @@ async fn dispatch(args: Args) -> Result<()> {
                                 .collect::<Vec<_>>();
                             println!("{id}\tweight\t{}{off}{state}", weights.join(" "));
                             continue;
-                        } else if cfg.rotating_groups.contains(name) {
-                            "rotate"
-                        } else {
-                            "order"
-                        };
+                        }
+                        let strategy = cfg.group_strategy(name);
                         println!("{id}\t{strategy}\t{}{off}{state}", members.join(" "));
                     }
                 }
@@ -1018,17 +1267,55 @@ async fn dispatch(args: Args) -> Result<()> {
                 GroupCommand::Set {
                     id,
                     members,
+                    context,
+                    compact,
                     note,
                     first_content,
                     patience,
                     listed,
                     rotate,
+                    quota,
+                    stays,
                     weighted,
                     manual,
                     pick,
                     weight,
                 } => {
                     let id = cfg.group_name(&id);
+                    if let Some(n) = compact {
+                        let route = format!("group/{id}");
+                        if n == 0 {
+                            cfg.model_compact.remove(&route);
+                        } else {
+                            cfg.model_compact.insert(route, n);
+                        }
+                    }
+                    if let Some(window) = context {
+                        if window == config::GroupContext::Largest {
+                            cfg.group_context.remove(&id);
+                        } else {
+                            cfg.group_context.insert(id.clone(), window);
+                        }
+                    }
+                    if members.is_empty() {
+                        ensure!(cfg.groups.contains_key(&id), "unknown route group {id}");
+                        ensure!(
+                            note.is_none()
+                                && first_content.is_none()
+                                && patience.is_none()
+                                && listed.is_none()
+                                && !rotate
+                                && quota.is_none()
+                                && stays.is_none()
+                                && !weighted
+                                && !manual
+                                && pick.is_none()
+                                && weight.is_empty(),
+                            "include group members when changing other group settings"
+                        );
+                        config::save(&dir, &previous, &cfg.to_json()?)?;
+                        return Ok(());
+                    }
                     let (rules, named): (Vec<_>, Vec<_>) = members
                         .into_iter()
                         .partition(|m| config::MemberPattern::is_pattern(m));
@@ -1074,6 +1361,13 @@ async fn dispatch(args: Args) -> Result<()> {
                     } else if !previous_weights.is_empty() {
                         cfg.group_last_weights.insert(id.clone(), previous_weights);
                     }
+                    cfg.group_quota.remove(&id);
+                    if let Some(mode) = stays {
+                        cfg.group_affinity.insert(id.clone(), mode);
+                    }
+                    if let Some(mode) = quota {
+                        cfg.group_quota.insert(id.clone(), mode);
+                    }
                     if rotate {
                         cfg.rotating_groups.insert(id.clone());
                     } else {
@@ -1105,32 +1399,7 @@ async fn dispatch(args: Args) -> Result<()> {
                 }
                 GroupCommand::Remove { id } => {
                     let id = cfg.group_name(&id);
-                    ensure!(
-                        cfg.resolved_groups().members.contains_key(&id),
-                        "unknown route group"
-                    );
-                    cfg.groups.remove(&id);
-                    cfg.group_match.remove(&id);
-                    cfg.group_placed.remove(&id);
-                    cfg.group_labels.remove(&id);
-                    cfg.group_notes.remove(&id);
-                    cfg.group_first_content.remove(&id);
-                    cfg.group_patience.remove(&id);
-                    cfg.group_rules.remove(&id);
-                    cfg.group_classifiers.remove(&id);
-                    cfg.group_off.remove(&id);
-                    cfg.group_unlists.remove(&id);
-                    cfg.group_display_order.retain(|name| name != &id);
-                    cfg.disabled_groups.remove(&id);
-                    cfg.former_groups.retain(|_, target| target != &id);
-                    if id.starts_with("auto-") {
-                        cfg.hidden_auto_groups.insert(id.clone());
-                    }
-                    cfg.rotating_groups.remove(&id);
-                    cfg.group_weights.remove(&id);
-                    cfg.group_last_weights.remove(&id);
-                    cfg.group_picks.remove(&id);
-                    cfg.group_last_picks.remove(&id);
+                    cfg.remove_group(&id)?;
                     config::save(&dir, &previous, &cfg.to_json()?)?;
                 }
             }
@@ -1206,6 +1475,7 @@ async fn dispatch(args: Args) -> Result<()> {
                     p.models.clone_from(&catalog.models);
                     p.model_directory = None;
                     p.free_models = catalog.free_models;
+                    p.catalog_specs = catalog.catalog_specs;
                     p.model_protocols = catalog.model_protocols;
                     p.model_reasoning_levels = catalog.model_reasoning_levels;
                     if let Some(mode) = catalog.learned_auth {
@@ -1257,6 +1527,83 @@ async fn dispatch(args: Args) -> Result<()> {
             println!("{provider}/{model}");
         }
         Command::Model {
+            command:
+                ModelCommand::Alias {
+                    model,
+                    target,
+                    reset,
+                },
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            if reset || target.is_some() {
+                cfg.set_usage_alias(&model, target.as_deref())?;
+                config::save(&dir, &previous, &cfg.to_json()?)?;
+            }
+            println!("{}", cfg.usage_label(&model)?);
+        }
+        Command::Model {
+            command: ModelCommand::Aliases,
+        } => {
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&config::load(&dir)?.usage_aliases)
+                    .map_err(anyhow::Error::msg)?
+            );
+        }
+        Command::Model {
+            command: ModelCommand::Context(limit),
+        } => prices::limit(&dir, limit, false)?,
+        Command::Model {
+            command: ModelCommand::Output(limit),
+        } => prices::limit(&dir, limit, true)?,
+        Command::Model {
+            command: ModelCommand::Window { agent, values },
+        } => prices::windows(&dir, agent, values)?,
+        Command::Model {
+            command: ModelCommand::CompactAt(limit),
+        } => prices::compact_at(&dir, limit)?,
+        Command::Model {
+            command: ModelCommand::Compact { target, policy },
+        } => prices::compact(&dir, target, policy)?,
+        Command::Model {
+            command: ModelCommand::CompactPct { agent, percent },
+        } => prices::compact_pct(&dir, agent, percent)?,
+        Command::Model {
+            command: ModelCommand::Prices,
+        } => {
+            prices::list(&config::load(&dir)?)?;
+        }
+        Command::Model {
+            command:
+                ModelCommand::Price {
+                    id,
+                    rates,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    cache_write_1h,
+                    tier,
+                    clear,
+                },
+        } => {
+            let price = if let Some(raw) = rates {
+                Some(prices::parse(&raw)?)
+            } else {
+                input
+                    .zip(output)
+                    .map(|(input, output)| crabforge_core::usage::Prices {
+                        input,
+                        output,
+                        cache_read,
+                        cache_write,
+                        cache_write_1h,
+                    })
+            };
+            prices::model(&dir, &id, price, &tier, clear)?;
+        }
+        Command::Model {
             command: ModelCommand::Spec { id, reasoning },
         } => {
             let previous = config::snapshot(&dir)?;
@@ -1279,6 +1626,31 @@ async fn dispatch(args: Args) -> Result<()> {
                     .get(&id)
                     .map_or_else(|| "auto".into(), |levels| levels.join(","))
             );
+        }
+        Command::Profile { command } => {
+            use crabforge_core::client_setup::profiles;
+            let previous = profiles::snapshot(&dir)?;
+            match command {
+                ProfileCommand::List => println!("{previous}"),
+                ProfileCommand::Save { name, clients } => {
+                    let mut profile = profiles::Profile::new();
+                    for entry in clients {
+                        let (id, model) = entry
+                            .split_once('=')
+                            .context("expected client=provider/model")?;
+                        profile.entry(id.into()).or_default().push(model.into());
+                    }
+                    profiles::save(&dir, &previous, &name, Some(profile))?;
+                }
+                ProfileCommand::Use { name } => {
+                    for file in profiles::apply(&dir, &previous, &name)? {
+                        println!("{}", file.display());
+                    }
+                }
+                ProfileCommand::Remove { name } => {
+                    profiles::save(&dir, &previous, &name, None)?;
+                }
+            }
         }
         Command::Agents => {
             let base = config::load(&dir)?.listen;
@@ -1439,6 +1811,48 @@ async fn dispatch(args: Args) -> Result<()> {
         ),
         Command::Mcp { command } => memory::serve(&dir, command)?,
         Command::Config { file: None } => println!("{}", config::snapshot(&dir)?),
+        Command::McpRouter { state, tools } => {
+            let before = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&before)?;
+            if let Some(tools) = &tools {
+                cfg.mcp_all_tools = tools == "all";
+            }
+            if state != "status" {
+                cfg.mcp_router = state == "on";
+            }
+            if state != "status" || tools.is_some() {
+                config::save(&dir, &before, &cfg.to_json()?)?;
+            }
+            if state != "status" {
+                crabforge_core::project_mcp::library::sync_router(&dir)
+                    .context("MCP router setting saved, project sync incomplete")?;
+            }
+            println!(
+                "{}",
+                nextjson::json!({"mcp_router":cfg.mcp_router,"mcp_all_tools":cfg.mcp_all_tools})
+            );
+        }
+        Command::Sharing { state, allowed } => {
+            let before = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&before)?;
+            if state == "status" {
+                ensure!(allowed.is_empty(), "--allow requires on or off");
+            } else {
+                cfg.share_lan = state == "on";
+                if !allowed.is_empty() {
+                    cfg.allowed_ips = if allowed == ["all"] {
+                        Default::default()
+                    } else {
+                        allowed.into_iter().collect()
+                    };
+                }
+                config::save(&dir, &before, &cfg.to_json()?)?;
+            }
+            println!(
+                "{}",
+                nextjson::json!({"share_lan":cfg.share_lan,"allowed_ips":cfg.allowed_ips,"listen":cfg.listen.to_string()})
+            );
+        }
         Command::Config { file: Some(path) } => {
             use std::io::Read;
             let previous = config::snapshot(&dir)?;
@@ -1450,9 +1864,10 @@ async fn dispatch(args: Args) -> Result<()> {
                 text.len() <= config::MAX_CONFIG,
                 "configuration exceeds 1 MiB"
             );
-            config::save(&dir, &previous, &text)?;
+            config::save_and_sync_projects(&dir, &previous, &text)?;
         }
         Command::Key => println!("{}", config::token(&dir)?),
+        Command::GatewayKey { command } => gateway_keys::run(&dir, command)?,
         Command::PeerId => println!("{}", peer::identity(&dir)?.public().to_peer_id()),
         Command::Serve => {
             let mut service = Box::pin(Service::start(&dir)).await?;
@@ -1460,7 +1875,7 @@ async fn dispatch(args: Args) -> Result<()> {
             if let Some(peer) = &service.peer {
                 eprintln!("P2P {}", peer.address);
             }
-            tokio::select! { r=service.wait()=>r?, r=tokio::signal::ctrl_c()=>r? }
+            tokio::select! { r=service.wait()=>r?, r=tokio::signal::ctrl_c()=>{r?;service.stop().await;} }
         }
         Command::Tunnel {
             remote,

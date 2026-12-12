@@ -29,6 +29,7 @@ void main() {
     }
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final release = Completer<void>();
+    final finish = Completer<void>();
     final abortUpstream = Completer<void>();
     upstream.listen((request) async {
       await request.drain<void>();
@@ -38,15 +39,25 @@ void main() {
         await abortUpstream.future;
       } else {
         await release.future;
-        request.response.headers.contentType = ContentType.json;
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.bufferOutput = false;
         request.response.write(
-          '{"choices":[{"message":{"role":"assistant","content":"Ready"}}]}',
+          'data: {"choices":[{"delta":{"content":"Ready"}}]}\n\n',
+        );
+        await request.response.flush();
+        await finish.future;
+        request.response.write(
+          'data: {"usage":{"prompt_tokens":20,"completion_tokens":4}}\n\ndata: [DONE]\n\n',
         );
       }
       await request.response.close();
     });
     addTearDown(() async {
       if (!release.isCompleted) release.complete();
+      if (!finish.isCompleted) finish.complete();
       if (!abortUpstream.isCompleted) abortUpstream.complete();
       await native.setRunning(on_: false);
       await upstream.close(force: true);
@@ -55,6 +66,10 @@ void main() {
     await File('${home.path}/settings.json').writeAsString(
       jsonEncode({
         'listen': '127.0.0.1:0',
+        'usage_history': true,
+        'model_prices': {
+          'deepseek/review-model': {'input': 2, 'output': 5},
+        },
         'providers': [
           for (final (id, path) in [
             ('openai', 'busy'),
@@ -84,6 +99,25 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 880);
     final capture = GlobalKey();
+    final captureDir = Platform.environment['CRABFORGE_LAYOUT_CAPTURES'];
+    Future<void> screenshot(String name) async {
+      if (captureDir == null) return;
+      final image =
+          await (capture.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary)
+              .toImage();
+      try {
+        final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        final file = File('$captureDir/$name.png');
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(
+          bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+        );
+      } finally {
+        image.dispose();
+      }
+    }
+
     await tester.pumpWidget(
       RepaintBoundary(key: capture, child: const CrabforgeApp()),
     );
@@ -112,6 +146,153 @@ void main() {
     );
     await tester.pumpAndSettle();
     await waitFor(find.text(strings.running));
+    await tester.tap(find.text(strings.gatewayKeys));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.keyAdd));
+    final clientName = find.byKey(const ValueKey('gateway-client-name'));
+    await waitFor(clientName);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.enterText(clientName, 'Test client');
+    await tester.pump();
+    await tester.tap(find.text(strings.save));
+    await waitFor(find.text(strings.keyOnce));
+    await tester.pump(const Duration(milliseconds: 350));
+    final close = MaterialLocalizations.of(
+      tester.element(find.text(strings.keyOnce)),
+    ).closeButtonLabel;
+    await tester.tap(find.text(close).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test client'));
+    await tester.pumpAndSettle();
+    final access = find.widgetWithText(SwitchListTile, strings.keyReadOnly);
+    await tester.ensureVisible(access);
+    await tester.pumpAndSettle();
+    await tester.tap(access);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(access).value, isTrue);
+    expect(find.text(strings.keyIssuer), findsNothing);
+    await tester.tap(access);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(access).value, isFalse);
+    final follow = find.text(strings.keyFollow);
+    await tester.ensureVisible(follow);
+    await tester.pumpAndSettle();
+    await tester.tap(follow);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.pluginEnabled).last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(access);
+    await tester.pumpAndSettle();
+    await screenshot('key-access');
+    for (final (label, value) in [
+      (strings.keyConcurrency, '3'),
+      (strings.keySessions, '12'),
+    ]) {
+      final option = find.widgetWithText(ListTile, label);
+      await tester.ensureVisible(option);
+      await tester.pumpAndSettle();
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('gateway-traffic-limit'));
+      final save = find.widgetWithText(FilledButton, strings.save);
+      await tester.enterText(field, '1001');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(field, value);
+      await tester.pumpAndSettle();
+      if (label == strings.keySessions) await screenshot('key-sessions');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+    }
+    final saved = jsonDecode(
+      await native.manageGatewayKeys(
+        action: 'list',
+        id: '',
+        name: '',
+        models: const [],
+        accounts: const [],
+      ),
+    );
+    expect(saved.single['redact'], 'on');
+    expect(saved.single['readOnly'], isFalse);
+    expect(saved.single['maxConcurrency'], 3);
+    expect(saved.single['maxSessions'], 12);
+    await tester.ensureVisible(find.text(strings.keyLimits));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.keyLimits));
+    final limitTokens = find.byKey(const ValueKey('gateway-limit-tokens'));
+    await waitFor(limitTokens);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('5h'));
+    await tester.pump();
+    await tester.enterText(limitTokens, '500');
+    await tester.pump();
+    await tester.tap(find.text(strings.save));
+    await tester.pumpAndSettle();
+    expect(find.text('5h'), findsOneWidget);
+    Future<void> clientAction(String label) async {
+      final button = find.widgetWithText(TextButton, label).last;
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await clientAction(strings.rotateKey);
+    await tester.tap(find.widgetWithText(FilledButton, strings.rotateKey));
+    await waitFor(find.text(strings.keyOnce));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text(close).last);
+    await tester.pumpAndSettle();
+    expect(find.text('5h'), findsOneWidget);
+    await clientAction(strings.remove);
+    await tester.tap(find.widgetWithText(FilledButton, strings.remove));
+    await tester.pumpAndSettle();
+    expect(find.text('Test client'), findsNothing);
+    await tester.tap(find.text(strings.keyAdd));
+    await waitFor(clientName);
+    await tester.pumpAndSettle();
+    await tester.enterText(clientName, 'Temporary client');
+    await tester.tap(find.text(strings.keyTemporary));
+    await tester.pumpAndSettle();
+    final lifetime = find.byKey(const ValueKey('gateway-key-lifetime'));
+    await tester.enterText(lifetime, '43201');
+    await tester.pump();
+    final save = find.widgetWithText(FilledButton, strings.save);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await tester.enterText(lifetime, '30');
+    await tester.enterText(
+      find.byKey(const ValueKey('gateway-issue-tokens')),
+      '500',
+    );
+    await tester.pumpAndSettle();
+    await screenshot('temporary-key');
+    await tester.tap(save);
+    await waitFor(find.text(strings.keyOnce));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(close).last);
+    await tester.pumpAndSettle();
+    final issued = find.widgetWithText(ExpansionTile, 'Temporary client');
+    await waitFor(issued);
+    expect(issued, findsOneWidget);
+    expect(
+      find.descendant(
+        of: issued,
+        matching: find.textContaining(strings.keyExpiry),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.descendant(of: issued, matching: find.text('Temporary client')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('total'), findsOneWidget);
+    expect(find.text(strings.keyIssuer), findsNothing);
+    await clientAction(strings.remove);
+    await tester.tap(find.widgetWithText(FilledButton, strings.remove));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(close));
+    await tester.pumpAndSettle();
     final status = jsonDecode(await native.status()) as Map<String, dynamic>;
     final token = await native.gatewayKey();
     expect(token, matches(RegExp(r'^sk-forge-[0-9a-f]{64}$')));
@@ -142,6 +323,7 @@ void main() {
       request.write(
         jsonEncode({
           'model': model,
+          'stream': true,
           'messages': [
             {'role': 'user', 'content': 'Review the latest changes.'},
           ],
@@ -160,8 +342,8 @@ void main() {
     final graph = find.byType(RouteActivity);
     Finder inGraph(String text) =>
         find.descendant(of: graph, matching: find.text(text));
+    await waitFor(inGraph('503 Service Unavailable'));
     await waitFor(inGraph(strings.routeAwaiting));
-    expect(inGraph('503 Service Unavailable'), findsOneWidget);
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('openai'), findsOneWidget);
     expect(inGraph('Antigravity CLI'), findsOneWidget);
@@ -189,34 +371,38 @@ void main() {
     expect(inGraph('openai'), findsNothing);
     expect(tester.takeException(), isNull);
 
-    final captureDir = Platform.environment['CRABFORGE_LAYOUT_CAPTURES'];
-    Future<void> screenshot(String name) async {
-      if (captureDir == null) return;
-      final image =
-          await (capture.currentContext!.findRenderObject()!
-                  as RenderRepaintBoundary)
-              .toImage();
-      try {
-        final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-        final file = File('$captureDir/$name.png');
-        await file.parent.create(recursive: true);
-        await file.writeAsBytes(
-          bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
-        );
-      } finally {
-        image.dispose();
-      }
-    }
-
+    await screenshot('routes-narrow');
     tester.view.physicalSize = const Size(1280, 880);
     await tester.pumpAndSettle();
     release.complete();
     final response = await routed.timeout(const Duration(seconds: 15));
     expect(response.statusCode, HttpStatus.ok);
+    await waitFor(inGraph(strings.routeReceiving));
+    expect(inGraph('200 OK'), findsNothing);
+    await screenshot('routes-receiving');
+    finish.complete();
     await response.drain<void>().timeout(const Duration(seconds: 15));
     await waitFor(inGraph('200 OK'));
+    await waitFor(find.textContaining(strings.routeFirstToken));
+    expect(find.textContaining('tok/s'), findsWidgets);
+    await waitFor(find.text('${strings.tokenInput} 20'));
+    expect(find.text('${strings.tokenOutput} 4'), findsOneWidget);
+    expect(find.textContaining('USD 0.000060'), findsOneWidget);
     expect(antigravityIcons, findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, strings.usageHistory));
+    await waitFor(find.text(strings.usageCounts(1, 1, 0, 0)));
+    expect(find.text('deepseek/review-model'), findsOneWidget);
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.textContaining('USD 0.000060'),
+      ),
+      findsNWidgets(2),
+    );
+    await tester.tap(find.descendant(of: dialog, matching: find.text('Close')));
+    await tester.pumpAndSettle();
 
     dispatcher.localesTestValue = [const Locale('zh')];
     await tester.pumpAndSettle();
@@ -242,6 +428,13 @@ void main() {
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('google'), findsOneWidget);
     expect(antigravityIcons, findsOneWidget);
+    await tester.tap(inGraph('deepseek'));
+    await tester.pumpAndSettle();
+    expect(inGraph('openai'), findsOneWidget);
+    expect(inGraph('google'), findsNothing);
+    await tester.tap(inGraph('deepseek'));
+    await tester.pumpAndSettle();
+    expect(inGraph('google'), findsOneWidget);
     await gatewayAction(strings.stop);
     await waitFor(find.text(strings.stopped));
     expect(tester.takeException(), isNull);

@@ -15,9 +15,16 @@ use url::Url;
 pub(crate) mod effort;
 pub(crate) mod groups;
 pub use groups::rules::{Classifiers, RoutingRule, RuleSet};
+pub use groups::{GroupTemplate, TemplateBinding};
 mod backup;
+mod limits;
 mod origins;
+pub use limits::{Compact, GroupContext, parse_limit, parse_tokens};
+mod pricing;
+pub use pricing::{BillingTime, PriceTier, Quote, RateWindow};
 mod rename;
+mod usage_aliases;
+pub(crate) use usage_aliases::UsageAliases;
 // Version 1 backup and relay readers still accept identifiers emitted by older versions.
 pub(crate) const LEGACY_FORMAT_PREFIX: &str = concat!("mag", "pie");
 pub use crate::anthropic_auth::AuthHeader;
@@ -35,6 +42,70 @@ pub use rename::rename_provider;
 pub const MAX_CONFIG: usize = 1024 * 1024;
 pub const MAX_MEMBER_WEIGHT: u32 = 1000;
 pub const PRESETS: &str = include_str!("presets.json");
+
+string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GroupAffinity {
+        Off => "off",
+        Turn => "turn",
+        Auto => "auto",
+        Session => "session",
+        Strict => "strict",
+    }
+}
+
+impl GroupAffinity {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::from_wire(value).ok_or_else(|| "expected off, turn, auto, session or strict".into())
+    }
+}
+
+string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QuotaStrategy {
+        Smart => "smart",
+        Usage => "usage",
+        Pace => "pace",
+        PaceDrain => "pace-drain",
+        Cheap => "cheap",
+        Free => "free",
+        Small => "small",
+        Fast => "fast" | "fastest" | "speed",
+    }
+}
+
+impl QuotaStrategy {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::from_wire(value).ok_or_else(|| {
+            "expected smart, usage, pace, pace-drain, cheap, free, small or fast".to_owned()
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Smart => "smart",
+            Self::Usage => "usage",
+            Self::Pace => "pace",
+            Self::PaceDrain => "pace-drain",
+            Self::Cheap => "cheap",
+            Self::Free => "free",
+            Self::Small => "small",
+            Self::Fast => "fast",
+        }
+    }
+
+    pub(crate) fn accounts(self) -> Option<Self> {
+        match self {
+            Self::Cheap => None,
+            Self::Free | Self::Small => Some(Self::Smart),
+            other => Some(other),
+        }
+    }
+
+    pub(crate) fn by_pace(self) -> bool {
+        matches!(self, Self::Pace | Self::PaceDrain)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, NsonSerialize, NsonDeserialize)]
 #[njson(default, deny_unknown_fields)]
@@ -95,6 +166,20 @@ pub struct Provider {
     /// Seconds to retry busy upstreams on direct requests. Zero selects sixty seconds.
     #[njson(default = "disabled_patience", skip_serializing_if = "patience_is_off")]
     pub patience: i32,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub max_concurrency: u16,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_concurrency: BTreeMap<String, u16>,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub max_accounts: u16,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub max_sessions: u16,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub max_rpm: u16,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub queue_limit: u16,
+    #[njson(default, skip_serializing_if = "no_cap")]
+    pub queue_wait: u16,
     #[njson(
         default,
         alias = "noStandIn",
@@ -109,9 +194,17 @@ pub struct Provider {
     pub model_protocols: BTreeMap<String, crate::catalog::RelayProtocols>,
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_reasoning_levels: BTreeMap<String, Vec<String>>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub catalog_specs: BTreeMap<String, crate::catalog::ModelSpec>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub price_rate: Option<f64>,
+    #[njson(default, skip_serializing_if = "Vec::is_empty")]
+    pub rate_windows: Vec<RateWindow>,
     /// Known input context sizes in tokens, with an optional provider-wide `*` default.
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contexts: BTreeMap<String, u32>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +214,21 @@ pub enum AccountSubscription {
 }
 
 impl Provider {
+    pub fn token_limits(&self, model: &str) -> (Option<u32>, Option<u32>) {
+        let manual =
+            |values: &BTreeMap<String, u32>| values.get(model).or_else(|| values.get("*")).copied();
+        let spec = self.catalog_specs.get(model);
+        let mut context = manual(&self.contexts)
+            .or_else(|| spec.and_then(|s| s.context_window.or(s.max_context_window)));
+        let mut output = manual(&self.outputs).or_else(|| spec?.max_output_tokens);
+        if context.is_none() || output.is_none() {
+            let (window, reply) = self.catalog_limits(model);
+            context = context.or(window);
+            output = output.or(reply);
+        }
+        (context, output.map(|n| n.min(context.unwrap_or(u32::MAX))))
+    }
+
     pub fn subscription(&self) -> Option<AccountSubscription> {
         if self.codex_subscription {
             Some(AccountSubscription::Codex)
@@ -142,15 +250,37 @@ impl Provider {
 #[njson(default = "Config::default", deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub share_lan: bool,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_router: bool,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_all_tools: bool,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    pub allowed_ips: BTreeSet<String>,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub cors_origins: BTreeSet<String>,
     #[njson(skip_serializing_if = "std::ops::Not::not")]
     pub redact_requests: bool,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub restore_redactions: bool,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_history: bool,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub otel_enabled: bool,
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub otel_endpoint: String,
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub otel_metrics: bool,
     pub providers: Vec<Provider>,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_providers: BTreeSet<String>,
     /// Previous provider IDs accepted by saved client conversations.
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub former_providers: BTreeMap<String, String>,
     pub groups: BTreeMap<String, Vec<String>>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_templates: BTreeMap<String, TemplateBinding>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub group_match: BTreeMap<String, Vec<MemberPattern>>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
@@ -196,10 +326,33 @@ pub struct Config {
     pub auto_group_skip: BTreeSet<String>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_same_as: BTreeMap<String, String>,
+    #[njson(alias = "usageAliases", skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_aliases: BTreeMap<String, String>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_efforts: BTreeMap<String, Vec<String>>,
+    /// Rates in USD per million tokens, keyed by the upstream provider/model.
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_prices: BTreeMap<String, crate::usage::Prices>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_price_tiers: BTreeMap<String, Vec<PriceTier>>,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub rotating_groups: BTreeSet<String>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_quota: BTreeMap<String, QuotaStrategy>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_affinity: BTreeMap<String, GroupAffinity>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_context: BTreeMap<String, GroupContext>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_windows: BTreeMap<String, BTreeMap<String, u32>>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_compact: BTreeMap<String, u32>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<Compact>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_compact: BTreeMap<String, Compact>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_compact_pct: BTreeMap<String, u8>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub group_weights: BTreeMap<String, BTreeMap<String, u32>>,
     /// Member weights retained while a group uses another strategy.
@@ -219,11 +372,22 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: ([127, 0, 0, 1], 3330).into(),
+            share_lan: false,
+            mcp_router: false,
+            mcp_all_tools: false,
+            allowed_ips: Default::default(),
             cors_origins: BTreeSet::new(),
             redact_requests: false,
+            restore_redactions: false,
+            usage_history: false,
+            otel_enabled: false,
+            otel_endpoint: String::new(),
+            otel_metrics: false,
             providers: vec![],
+            disabled_providers: Default::default(),
             former_providers: BTreeMap::new(),
             groups: BTreeMap::new(),
+            group_templates: BTreeMap::new(),
             group_match: BTreeMap::new(),
             group_placed: BTreeMap::new(),
             group_labels: BTreeMap::new(),
@@ -244,8 +408,19 @@ impl Default for Config {
             hidden_auto_groups: BTreeSet::new(),
             auto_group_skip: BTreeSet::new(),
             model_same_as: BTreeMap::new(),
+            usage_aliases: BTreeMap::new(),
             model_efforts: BTreeMap::new(),
+            model_prices: BTreeMap::new(),
+            model_price_tiers: BTreeMap::new(),
             rotating_groups: BTreeSet::new(),
+            group_quota: BTreeMap::new(),
+            group_affinity: BTreeMap::new(),
+            group_context: BTreeMap::new(),
+            agent_windows: BTreeMap::new(),
+            model_compact: BTreeMap::new(),
+            compact: None,
+            agent_compact: BTreeMap::new(),
+            agent_compact_pct: BTreeMap::new(),
             group_weights: BTreeMap::new(),
             group_last_weights: BTreeMap::new(),
             group_picks: BTreeMap::new(),
@@ -257,6 +432,10 @@ impl Default for Config {
 }
 
 fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
+fn no_cap(value: &u16) -> bool {
     *value == 0
 }
 
@@ -490,7 +669,38 @@ impl Config {
         Ok(order)
     }
 
+    pub(crate) fn networks(&self) -> Result<Vec<ipnet::IpNet>> {
+        ensure!(
+            self.allowed_ips.len() <= 256,
+            "maximum 256 allowed addresses or networks"
+        );
+        self.allowed_ips
+            .iter()
+            .map(|entry| {
+                if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+                    return Ok(ip.to_canonical().into());
+                }
+                let net = entry
+                    .parse::<ipnet::IpNet>()
+                    .with_context(|| format!("invalid address or CIDR range {entry}"))?;
+                ensure!(
+                    net == net.trunc() && net.addr() == net.addr().to_canonical(),
+                    "expected network address with CIDR prefix for {entry}"
+                );
+                Ok(net)
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<()> {
+        self.networks()?;
+        if self.otel_enabled || !self.otel_endpoint.is_empty() {
+            crate::gateway::otel::endpoint(&self.otel_endpoint)?;
+        }
+        ensure!(
+            !self.restore_redactions || self.redact_requests,
+            "reply restoration requires request redaction"
+        );
         ensure!(
             origins::clean(&self.cors_origins)? == self.cors_origins,
             "browser origins must be canonical"
@@ -499,6 +709,7 @@ impl Config {
             self.listen.ip().is_loopback(),
             "gateway must listen on loopback"
         );
+        self.validate_prices()?;
         for (id, levels) in &self.model_efforts {
             ensure!(valid_model_ref(id), "invalid model reference {id:?}");
             effort::validate_levels(levels, false).with_context(|| format!("model {id}"))?;
@@ -509,6 +720,32 @@ impl Config {
             ensure!(
                 valid_id(&p.id) && p.id != "group" && ids.insert(&p.id),
                 "invalid or duplicate provider id: {}",
+                p.id
+            );
+            ensure!(
+                p.max_concurrency <= 1000 && p.max_sessions <= 1000 && p.max_accounts <= 1000,
+                "{}: concurrency, account and session limits must be 0 to 1000",
+                p.id
+            );
+            ensure!(
+                p.max_rpm <= 10000 && p.queue_limit <= 10000 && p.queue_wait <= 3600,
+                "{}: RPM and queue length must be 0 to 10000, queue wait must be 0 to 3600 seconds",
+                p.id
+            );
+            ensure!(
+                p.account_concurrency
+                    .iter()
+                    .all(|(id, limit)| *limit <= 1000
+                        && if p.subscription_plugin.is_some() {
+                            crate::subscription_plugins::valid_id(id)
+                        } else {
+                            !p.key_env.is_empty()
+                                && id.len() == 32
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        }),
+                "{}: expected a subscription account ID or key fingerprint and a limit of 0 to 1000",
                 p.id
             );
             ensure!(
@@ -633,14 +870,21 @@ impl Config {
                 effort::validate_levels(levels, true)
                     .with_context(|| format!("model {}/{model}", p.id))?;
             }
-            for (model, &tokens) in &p.contexts {
+            for (model, spec) in &p.catalog_specs {
+                ensure!(
+                    valid_model_id(model) && spec.valid(),
+                    "invalid catalog metadata for {}/{model}",
+                    p.id
+                );
+            }
+            for (model, &tokens) in p.contexts.iter().chain(&p.outputs) {
                 ensure!(
                     model == "*" || valid_model_id(model),
                     "invalid model ID {model:?}"
                 );
                 ensure!(
                     tokens > 0,
-                    "context size for {}/{model} must be positive",
+                    "token limit for {}/{model} must be positive",
                     p.id
                 );
             }
@@ -651,6 +895,31 @@ impl Config {
                 .all(|id| self.groups.contains_key(id)),
             "rotation references an unknown group"
         );
+        self.validate_client_limits()?;
+        for group in self.group_context.keys() {
+            ensure!(
+                self.groups.contains_key(group),
+                "context window references unknown group {group}"
+            );
+        }
+        for group in self.group_affinity.keys() {
+            ensure!(
+                self.groups.contains_key(group),
+                "session affinity references unknown group {group}"
+            );
+        }
+        for group in self.group_quota.keys() {
+            ensure!(
+                self.groups.contains_key(group),
+                "quota routing references unknown group {group}"
+            );
+            ensure!(
+                !self.rotating_groups.contains(group)
+                    && !self.group_weights.contains_key(group)
+                    && !self.group_picks.contains_key(group),
+                "conflicting routing strategies for {group}"
+            );
+        }
         ensure!(
             self.default_group_first_content >= -1
                 && self.group_first_content.values().all(|&wait| wait >= -1),
@@ -852,6 +1121,7 @@ impl Config {
                 .all(|m| !m.trim().is_empty() && m.len() <= 256),
             "invalid equivalent model name"
         );
+        UsageAliases::compile(self)?;
         Self::group_order(&resolved.members)?;
         for group in self.group_last_picks.keys() {
             ensure!(
@@ -921,6 +1191,9 @@ impl Config {
                 .collect();
         }
         let active: HashSet<_> = config.providers.iter().map(|p| p.id.as_str()).collect();
+        config
+            .disabled_providers
+            .retain(|id| active.contains(id.as_str()));
         config.former_providers.retain(|old, current| {
             valid_id(old)
                 && old != "group"
@@ -960,6 +1233,7 @@ impl Config {
                 .to_owned();
             !note.is_empty()
         });
+        config.refresh_templates()?;
         config.validate()?;
         Ok(config)
     }
@@ -1063,7 +1337,17 @@ pub(crate) fn settings_lock(dir: &Path) -> Result<File> {
 }
 
 pub fn save(dir: &Path, previous: &str, text: &str) -> Result<()> {
-    save_configuration(dir, previous, text, None)
+    save_configuration(dir, previous, text, None).map(|_| ())
+}
+
+/// Apply a local settings edit and reconcile project files only after releasing
+/// the settings lock. A project conflict does not undo a saved router change.
+pub fn save_and_sync_projects(dir: &Path, previous: &str, text: &str) -> Result<()> {
+    if save_configuration(dir, previous, text, None)? {
+        crate::project_mcp::library::sync_router(dir)
+            .context("settings saved, project MCP sync incomplete")?;
+    }
+    Ok(())
 }
 
 pub fn save_with_provider_key(
@@ -1073,9 +1357,7 @@ pub fn save_with_provider_key(
     provider: &str,
     key: &str,
 ) -> Result<()> {
-    ensure!(!key.is_empty(), "provider API key is empty");
-    validate_provider_key(key)?;
-    save_configuration(dir, previous, text, Some((provider, key)))
+    save_configuration(dir, previous, text, Some((provider, key))).map(|_| ())
 }
 
 fn save_configuration(
@@ -1083,11 +1365,27 @@ fn save_configuration(
     previous: &str,
     text: &str,
     credential: Option<(&str, &str)>,
-) -> Result<()> {
-    let mut cfg = Config::parse(text)?;
+) -> Result<bool> {
+    let cfg = Config::parse(text)?;
     let _lock = settings_lock(dir)?;
     let current = load(dir)?;
     current.check_snapshot(previous)?;
+    let sync =
+        current.mcp_router != cfg.mcp_router || (cfg.mcp_router && current.listen != cfg.listen);
+    save_locked(dir, &current, cfg, credential)?;
+    Ok(sync)
+}
+
+pub(crate) fn save_locked(
+    dir: &Path,
+    current: &Config,
+    mut cfg: Config,
+    credential: Option<(&str, &str)>,
+) -> Result<()> {
+    if let Some((_, key)) = credential {
+        ensure!(!key.is_empty(), "provider API key is empty");
+        validate_provider_key(key)?;
+    }
     ensure!(
         !cfg.providers.iter().any(|p| p.id == "auto")
             || current.providers.iter().any(|p| p.id == "auto"),
@@ -1108,8 +1406,10 @@ fn save_configuration(
     } else {
         None
     };
-    crate::catalog::on_save(&current, &mut cfg)?;
+    crate::catalog::on_save(current, &mut cfg)?;
+    cfg.refresh_templates()?;
     cfg.validate()?;
+    crate::gateway::keys::before_edit(dir, current, &cfg)?;
     if let (Some((_, key)), Some(path)) = (credential, &key_file) {
         replace_contents(path, key.as_bytes(), None)?;
     }

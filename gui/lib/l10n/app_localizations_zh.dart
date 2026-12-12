@@ -220,7 +220,43 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get memorySync => 'WebDAV 记忆同步';
+  String get memorySync => '同步记忆';
+
+  @override
+  String get backupBucket => 'S3 存储桶和目录';
+
+  @override
+  String get backupAzureContainer => 'Azure 存储账户、容器和目录';
+
+  @override
+  String get backupAzureEndpoint => 'Blob 服务端点 URL（可选）';
+
+  @override
+  String get backupAzureCredential => '容器 SAS URL、SAS 令牌或存储账户密钥';
+
+  @override
+  String get backupEndpoint => '服务端点 URL（AWS 可留空）';
+
+  @override
+  String get backupRegion => '签名区域（可选）';
+
+  @override
+  String get backupPathStyle => '将存储桶名称放在 URL 路径中';
+
+  @override
+  String get backupAccessKey => '访问密钥 ID';
+
+  @override
+  String get backupSecretKey => '访问密钥 Secret';
+
+  @override
+  String get backupRepository => 'GitHub 私有仓库和目录';
+
+  @override
+  String get backupBranch => '分支（可选）';
+
+  @override
+  String get backupToken => '具有 Contents 读写权限的仓库令牌';
 
   @override
   String get memorySyncUrl => 'WebDAV 目录或备份地址';
@@ -573,6 +609,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mcpServerName => '服务器名称';
+
+  @override
+  String get mcpShared => '启用 MCP 路由时通过网关连接';
+
+  @override
+  String get mcpOnDemand => '工具超过 10 个时，为不支持工具搜索的客户端按需加载';
+
+  @override
+  String get mcpKeepAlive => '空闲时保持服务运行';
+
+  @override
+  String get mcpIdle => '空闲超时时间（秒）';
+
+  @override
+  String get mcpDisabledTools => '禁用的工具（用逗号分隔）';
 
   @override
   String get addRule => '添加规则';
@@ -1146,6 +1197,446 @@ class AppLocalizationsZh extends AppLocalizations {
   String get weightedOrder => '加权轮询';
 
   @override
+  String get quotaSoonest => '额度最早重置优先';
+
+  @override
+  String get quotaLeastUsed => '用量最低优先';
+
+  @override
+  String get quotaPace => '每小时可用周额度最高优先';
+
+  @override
+  String get quotaPaceDrain => '按到期速率逐个用完账号额度';
+
+  @override
+  String get routeReceiving => '正在接收响应';
+
+  @override
+  String get routeFirstToken => '首个词元';
+
+  @override
+  String get routeCheap => '已配置单价最低优先';
+
+  @override
+  String get routeFree => '免费优先，其次按价格排序';
+
+  @override
+  String get routeSmall => '优先选择能容纳请求的最小上下文';
+
+  @override
+  String get routeFast => '近期流式响应最快优先';
+
+  @override
+  String get accountFirst => '移至账号列表首位';
+
+  @override
+  String get accountCap => '额度使用上限';
+
+  @override
+  String get accountExcluded => '排除的模型 ID，每行一个';
+
+  @override
+  String get accountPool => '以下设置对插件的全部账号生效';
+
+  @override
+  String get accountAffinity => '会话与账号绑定';
+
+  @override
+  String get accountPrefer => '优先沿用上次的账号';
+
+  @override
+  String get accountSession => '分散新会话并沿用账号';
+
+  @override
+  String get accountStrict => '固定账号，不可用时返回错误';
+
+  @override
+  String get reportedTokens => '已上报用量（词元）';
+
+  @override
+  String get modelProfiles => '客户端模型方案';
+
+  @override
+  String get modelProfileName => '方案名称';
+
+  @override
+  String get modelProfileHelp =>
+      '分别选择各客户端的模型列表。支持默认模型的客户端会使用列表首项。应用方案会更新所选客户端的配置文件。';
+
+  @override
+  String get applyModelProfile => '应用方案';
+
+  @override
+  String get tokenInput => '输入';
+
+  @override
+  String get tokenOutput => '输出';
+
+  @override
+  String get tokenCache => '缓存读取 / 写入';
+
+  @override
+  String get tokenRates => '每百万 token 单价（美元）';
+
+  @override
+  String get modelLimits => 'Token 上限与用量统计';
+
+  @override
+  String get contextWindow => '上下文窗口';
+
+  @override
+  String get outputLimit => '最大输出 token 数';
+
+  @override
+  String get limitHelp => '可输入 128k、1m 等 token 数量。清空字段即可继承默认值。';
+
+  @override
+  String get invalidLimit => '请输入 1 至 4,294,967,295 之间的 token 数量。';
+
+  @override
+  String get usageAlias => '用量统计别名';
+
+  @override
+  String get usageAliasHelp => '各供应商均按此模型 ID 归并用量，每次请求仍按原模型计价。清空即可移除别名。';
+
+  @override
+  String get largestWindow => '成员中的最大窗口';
+
+  @override
+  String get smallestWindow => '成员中的最小窗口';
+
+  @override
+  String get fixedWindow => '自定义窗口';
+
+  @override
+  String get compactAt => '自动压缩阈值（token）';
+
+  @override
+  String get longConversations => '长对话设置';
+
+  @override
+  String get compactHelp =>
+      '模型、供应商和路由组的压缩阈值优先生效。通用策略设为自动时，Grok Build 默认使用自身的压缩规则。重新应用已保存的方案可更新客户端文件。';
+
+  @override
+  String get compactPolicy => '自动压缩策略';
+
+  @override
+  String get sharedPolicy => '通用策略';
+
+  @override
+  String get compactPercent => '触发压缩时的窗口占用比例（%）';
+
+  @override
+  String get percentRange => '请输入 1 至 100 的整数。';
+
+  @override
+  String get defaultWindow => '目录默认窗口';
+
+  @override
+  String get fullWindow => '最大可用窗口';
+
+  @override
+  String get clientWindows => '客户端上下文窗口';
+
+  @override
+  String get clientWindowsHelp =>
+      '单独设置各客户端看到的窗口。清空字段可恢复默认值。重新应用已保存的配置方案可更新客户端文件。';
+
+  @override
+  String get catalogRates => '目录单价';
+
+  @override
+  String get otelExport => 'OTLP 导出';
+
+  @override
+  String get gatewayKeys => '网关密钥';
+
+  @override
+  String get keyAdd => '添加密钥';
+
+  @override
+  String get keyGroups => '账号组';
+
+  @override
+  String get keyGroupExport => '导出加密备份';
+
+  @override
+  String get keyGroupImport => '导入加密备份';
+
+  @override
+  String get keyGroupSync => '同步账号组';
+
+  @override
+  String get keyGroupLocal => '本机变更';
+
+  @override
+  String get keyGroupRemote => '远端存储变更';
+
+  @override
+  String get keyGroupUnchanged => '无变更';
+
+  @override
+  String routeServedModel(String model) {
+    return '上游返回的模型 $model';
+  }
+
+  @override
+  String get keyAddGroup => '添加账号组';
+
+  @override
+  String get keyShareQuotas => '允许在本机查询授权范围内的额度';
+
+  @override
+  String get keyChatOnly => '模型列表仅显示对话模型';
+
+  @override
+  String get shareLan => '在局域网共享';
+
+  @override
+  String get keyAdmin => '网关管理权限';
+
+  @override
+  String get keyAdminLocal => '仅限本机';
+
+  @override
+  String get keyAdminAny => '本机和共享网络';
+
+  @override
+  String get keyAdminHelp => '管理员可以创建密钥、修改预算、编辑路由组和账号组。';
+
+  @override
+  String get keyReadOnly => '只读访问';
+
+  @override
+  String get keyReadOnlyHelp => '仅允许查询用量、上限及已授权的额度和请求动态。开启后会移除管理和签发权限。';
+
+  @override
+  String get keyFollow => '跟随网关设置';
+
+  @override
+  String get keyConcurrency => '并发请求数';
+
+  @override
+  String get keyConcurrencyHelp => '填写 1–1000，留空表示不限。达到上限后，新请求按顺序排队，直到有响应结束。';
+
+  @override
+  String get keySessions => '活跃会话数';
+
+  @override
+  String get keySessionsHelp =>
+      '填写 1–1000，留空表示不限。达到上限后，已有会话仍可继续。会话空闲 30 分钟后释放名额。';
+
+  @override
+  String get keyTemporary => '临时密钥';
+
+  @override
+  String get keyMinutes => '有效期（1–43200 分钟）';
+
+  @override
+  String get keyExpiry => '到期时间';
+
+  @override
+  String get keyParent => '签发密钥';
+
+  @override
+  String get keyIssuer => '允许签发临时密钥';
+
+  @override
+  String get keyIssuerHelp => '临时密钥继承签发方的权限并共用其预算。为临时密钥单独设置的限制也会生效。';
+
+  @override
+  String get shareLanHelp => '在所有网络接口上监听 HTTP 请求。远程客户端必须使用单独签发的网关密钥。';
+
+  @override
+  String get allowedIps => '允许的 IP 或 CIDR 网段，每行一项，留空允许全部地址';
+
+  @override
+  String get keyExclude => '排除下方选取的账号或账号组';
+
+  @override
+  String get keyNoModels => '禁止访问所有模型';
+
+  @override
+  String get keyNoMcp => '禁止访问所有 MCP 服务器';
+
+  @override
+  String get mcpRouterHelp =>
+      '通过身份验证的客户端可以调用库中的工具，包括本机命令。可按网关密钥限制权限。保存时自动更新支持的项目配置。项目通过网关调用工具时需要固定端口。';
+
+  @override
+  String get keyLimits => '用量上限';
+
+  @override
+  String get keyResetLimit => '重置用量';
+
+  @override
+  String get keyAddLimit => '添加上限';
+
+  @override
+  String keyReserved(String amount) {
+    return '已预留 $amount';
+  }
+
+  @override
+  String get keyAccountWindow => '账号配额窗口';
+
+  @override
+  String get keyCustom => '现有客户端密钥（可选）';
+
+  @override
+  String get keyCustomHelp =>
+      '留空可自动生成。自定义密钥须为 8 至 256 个可打印 ASCII 字符，不含空格，且不能以 sk-forge- 开头。';
+
+  @override
+  String get keyCountCache => '计入缓存读取量';
+
+  @override
+  String get keyPeriodHelp =>
+      '选择日、周、月或累计窗口，也可输入小时数（5h）或天数（10d）。可分别设置 token 和费用上限，所有窗口同时生效。';
+
+  @override
+  String get keyRename => '重命名';
+
+  @override
+  String get rotateKey => '轮换密钥';
+
+  @override
+  String get rotateKeyHelp => '轮换后，旧密钥将无法用于新请求。';
+
+  @override
+  String get keyAccounts => '允许使用的账号';
+
+  @override
+  String get keyAll => '不限制';
+
+  @override
+  String get keyOnce => '完整密钥仅显示一次，请立即复制。';
+
+  @override
+  String get keyScopeHelp => '列表留空表示不限制。选择路由组仅授权通过该组访问。账号限制同样适用于回退请求。';
+
+  @override
+  String get otelHelp =>
+      '向收集器发送请求耗时、模型与供应商 ID、客户端类型、状态、token 用量和估算费用。提示词、回复、会话 ID 和账号名称仅保留在本机。';
+
+  @override
+  String get otelEndpoint => '收集器基础地址';
+
+  @override
+  String get otelInvalid => '请使用不含凭据、查询参数或片段的 HTTP 或 HTTPS 地址。';
+
+  @override
+  String get otelMetrics => '导出延迟和 token 用量直方图';
+
+  @override
+  String get otelFailures => '未完整导出的 OTLP 记录';
+
+  @override
+  String get cacheReadPrice => '缓存读取';
+
+  @override
+  String get cacheWritePrice => '缓存写入';
+
+  @override
+  String get cacheWriteHour => '缓存写入（1 小时）';
+
+  @override
+  String get contextRate => '长上下文价格';
+
+  @override
+  String get contextAbove => '输入词元数超过';
+
+  @override
+  String get invalidPriceThreshold => '请输入正整数，且不能与其他档位的阈值重复。';
+
+  @override
+  String get priceStart => '开始时间';
+
+  @override
+  String get priceEnd => '结束时间';
+
+  @override
+  String get priceMultiplier => '价格倍率';
+
+  @override
+  String get priceWindow => '分时计价（UTC）';
+
+  @override
+  String get priceWindowHelp => '首个匹配时段的倍率与提供商倍率相乘。星期或模型留空表示全部适用。跨午夜的时段按开始日计算。';
+
+  @override
+  String get tokenReasoning => '推理';
+
+  @override
+  String get estimatedCost => '预估费用';
+
+  @override
+  String get usageBreakdown => '用量明细';
+
+  @override
+  String get bySession => '按会话';
+
+  @override
+  String get byAccount => '按供应商和账号';
+
+  @override
+  String get byModel => '按模型';
+
+  @override
+  String get contextUsed => '上下文占用';
+
+  @override
+  String get affinityDefault => '沿用供应商设置';
+
+  @override
+  String get affinityTurn => '同一轮内沿用路由';
+
+  @override
+  String get affinityStrict => '固定路由，不可用时返回错误';
+
+  @override
+  String get usageHistory => '本地用量历史';
+
+  @override
+  String get usageHistoryHelp => '保存 30 天的请求元数据和 token 用量。会话 ID 仅保留哈希值。';
+
+  @override
+  String usageDays(int days) {
+    return '最近 $days 天';
+  }
+
+  @override
+  String usageCounts(int requests, int retried, int failed, int cancelled) {
+    return '请求 $requests 次 · 重试成功 $retried 次 · 失败 $failed 次 · 取消 $cancelled 次';
+  }
+
+  @override
+  String get usageIncomplete => '记录丢失或无法读取';
+
+  @override
+  String get usageOther => '其他条目';
+
+  @override
+  String routeBodyError(String kind) {
+    String _temp0 = intl.Intl.selectLogic(kind, {
+      'cancelled': '响应已取消',
+      'incomplete': '响应不完整',
+      'other': '响应失败',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get byProviderKey => '按上游密钥';
+
+  @override
+  String get byDay => '按日期';
+
+  @override
+  String get restoreRedactions => '在回复和工具参数中还原脱敏值';
+
+  @override
   String get memberWeight => '成员权重';
 
   @override
@@ -1277,6 +1768,48 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get newGroup => '新建组';
+
+  @override
+  String get routingTemplates => '路由模板';
+
+  @override
+  String get templateHelp => '组成员随模型目录自动更新。手动修改成员、策略、规则或分类器后，组将停止跟随模板。';
+
+  @override
+  String get templateName => '组名称（可选）';
+
+  @override
+  String get templateClassifier => '分类器';
+
+  @override
+  String get templateSmart => '按任务难度分配模型';
+
+  @override
+  String get templateThrifty => '低价优先，高推理强度时切换模型';
+
+  @override
+  String get templateSteady => '跨供应商故障转移';
+
+  @override
+  String get templatePlan => '优先使用订阅和用量套餐';
+
+  @override
+  String get templateFast => '优先使用响应最快的供应商';
+
+  @override
+  String get templateEven => '在同一模型的供应商之间轮换';
+
+  @override
+  String get templateNeedsProviders => '请添加至少两家供应商的对话模型。';
+
+  @override
+  String get templateNeedsCheap => '请添加价格更低的对话模型。';
+
+  @override
+  String get templateNeedsPlan => '请添加订阅或用量套餐。';
+
+  @override
+  String get templateNeedsClassifier => '请添加支持分类的模型。';
 
   @override
   String get stopToEdit => '网关运行中，停止后可修改配置。';

@@ -395,7 +395,7 @@ pub fn save_role(
             home,
             &ids,
             &format!("http://{}/agent/omp", cfg.listen),
-            &crate::gateway::native_protocols(cfg, &cfg.resolved_groups())?,
+            &crate::gateway::agent_protocols(cfg, &cfg.resolved_groups(), "omp")?,
             version.as_ref(),
         )?;
     }

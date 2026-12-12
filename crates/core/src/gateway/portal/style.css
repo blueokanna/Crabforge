@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f7f8fa, #13171c);
+  --sheet: light-dark(white, #1c222a);
+  --ink: light-dark(#192636, #edf2f7);
+  --dim: light-dark(#536477, #a4b4c6);
+  --rule: light-dark(#d5dce6, #394653);
+  --accent: light-dark(#176044, #9adbbd);
+  --on-accent: light-dark(white, #103622);
+  font: 16px/1.5 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main, header { width: min(94%, 960px); margin: auto; }
+header { display: flex; gap: 1rem; justify-content: space-between; padding: 1.25rem 0; border-bottom: 1px solid var(--rule); }
+header strong { color: var(--accent); }
+header span, .note, article p { color: var(--dim); font-size: .92rem; overflow-wrap: anywhere; }
+main { padding: 1rem 0 4rem; }
+h1 { font-size: clamp(1.8rem, 5vw, 2.4rem); letter-spacing: -.03em; margin: .65rem 0 1rem; }
+h2 { font-size: 1.18rem; margin: 1.8rem 0 .75rem; }
+form, article, #setup { border: 1px solid var(--rule); background: var(--sheet); border-radius: 14px; padding: 1.25rem; }
+form { max-width: 670px; }
+label { font-weight: 600; }
+input, button, select { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--sheet); border-radius: 9px; padding: .65rem .9rem; }
+input, select, .row label { min-width: 0; flex: 1 1 190px; }
+select { display: block; width: 100%; margin-top: .4rem; }
+button { cursor: pointer; font-weight: 600; background: var(--accent); color: var(--on-accent); border-color: transparent; }
+button.secondary { color: var(--accent); border-color: var(--rule); background: var(--sheet); }
+button:disabled { opacity: .6; cursor: wait; }
+button:hover { filter: brightness(.94); }
+.row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+form .row { margin-top: .45rem; }
+form p, article p { margin: .5rem 0 0; }
+.controls { justify-content: flex-end; }
+.cards { display: grid; gap: .85rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); }
+article { font-variant-numeric: tabular-nums; }
+article strong { display: block; font-size: 1.06rem; }
+article b { font-size: 1.4rem; display: block; overflow-wrap: anywhere; margin: .45rem 0; }
+progress { display: block; width: 100%; accent-color: var(--accent); }
+.spent, #notice { color: light-dark(#a23520, #ffb1a1); }
+pre { background: var(--bg); padding: 1rem; border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+#copied { padding-inline-start: .75rem; }

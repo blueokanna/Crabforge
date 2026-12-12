@@ -124,8 +124,17 @@ struct BackupProvider {
     auto_include: Vec<String>,
     catalog: String,
     contexts: BTreeMap<String, u32>,
+    #[njson(default)]
+    outputs: BTreeMap<String, u32>,
     fallback: Vec<String>,
     patience: Option<i32>,
+    max_concurrency: u16,
+    max_accounts: u16,
+    max_sessions: u16,
+    #[njson(rename="maxRPM")]
+    max_rpm: u16,
+    queue_limit: u16,
+    queue_wait: u16,
     no_stand_in: bool,
     count_free: bool,
     #[njson(flatten)]
@@ -287,7 +296,18 @@ impl BackupProvider {
             free_models,
             model_protocols: BTreeMap::new(),
             model_reasoning_levels: BTreeMap::new(),
+            catalog_specs: BTreeMap::new(),
+            price_rate: None,
+            rate_windows: Vec::new(),
+            max_concurrency: self.max_concurrency,
+            account_concurrency: BTreeMap::new(),
+            max_accounts: self.max_accounts,
+            max_sessions: self.max_sessions,
+            max_rpm: self.max_rpm,
+            queue_limit: self.queue_limit,
+            queue_wait: self.queue_wait,
             contexts: self.contexts,
+            outputs: self.outputs,
         })
     }
 }

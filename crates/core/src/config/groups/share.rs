@@ -1,5 +1,5 @@
 use super::{Config, merge_name};
-use crate::config::{Classifiers, valid_group_name, valid_id};
+use crate::config::{Classifiers, QuotaStrategy, valid_group_name, valid_id};
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,6 +17,12 @@ struct SharedGroup {
     #[njson(skip_serializing)]
     matched: Vec<String>,
     routing: String,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    stays: Option<crate::config::GroupAffinity>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    context: Option<crate::config::GroupContext>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    compact: Option<u32>,
     #[njson(rename = "firstToken", skip_serializing_if = "crate::config::is_zero")]
     first_content: i32,
     #[njson(skip_serializing_if = "crate::config::is_zero")]
@@ -130,7 +136,7 @@ impl SharedGroup {
             matches!(
                 self.routing.as_str(),
                 "" | "order" | "manual" | "rotate" | "weight"
-            ),
+            ) || QuotaStrategy::from_wire(&self.routing).is_some(),
             "unsupported shared routing strategy: {}",
             self.routing
         );
@@ -139,7 +145,7 @@ impl SharedGroup {
 }
 
 impl Config {
-    fn restore_group_routing(
+    pub(super) fn restore_group_routing(
         &mut self,
         id: &str,
         routing: &str,
@@ -151,6 +157,10 @@ impl Config {
         self.group_weights.remove(id);
         self.group_last_weights.remove(id);
         self.rotating_groups.remove(id);
+        self.group_quota.remove(id);
+        if let Some(mode) = QuotaStrategy::from_wire(routing) {
+            self.group_quota.insert(id.to_owned(), mode);
+        }
         if routing == "manual" {
             self.group_picks
                 .insert(id.to_owned(), pick.unwrap_or_default());
@@ -303,6 +313,16 @@ impl Config {
         self.group_notes.insert(id.to_owned(), group.note);
         self.set_group_first_content(id, group.first_content);
         self.set_group_patience(id, group.patience);
+        if let Some(window) = group.context {
+            self.group_context.insert(id.to_owned(), window);
+        }
+        if let Some(n) = group.compact {
+            self.model_compact.insert(format!("group/{id}"), n);
+        }
+        self.group_affinity.remove(id);
+        if let Some(mode) = group.stays {
+            self.group_affinity.insert(id.to_owned(), mode);
+        }
         if !group.rules.is_empty() {
             self.group_rules.insert(id.into(), group.rules);
         }
@@ -326,9 +346,64 @@ impl Config {
         Ok(())
     }
 
+    pub(crate) fn group_definition(&self, reference: &str) -> Result<Value> {
+        let groups = self.resolved_groups();
+        let id = self.group_name(reference);
+        let mut group = self.group_fields(&id, &groups)?;
+        group
+            .as_object_mut()
+            .unwrap()
+            .insert("disabled".into(), json!(self.disabled_groups.contains(&id)));
+        Ok(group)
+    }
+
+    pub(crate) fn edit_group(&mut self, id: &str, fields: Value, create: bool) -> Result<()> {
+        ensure!(
+            valid_group_name(id) && self.groups.contains_key(id) != create,
+            "invalid group ID or edit mode"
+        );
+        let mut value = if create {
+            json!({"id":id})
+        } else {
+            self.group_definition(id)?
+        };
+        let target = value.as_object_mut().unwrap();
+        for (key, value) in fields.as_object().context("expected group fields")?.iter() {
+            ensure!(
+                !matches!(key, "former" | "routedAt" | "matched"),
+                "read-only group field"
+            );
+            if !matches!(key, "id" | "from") {
+                target.insert(key.to_owned(), value.clone());
+            }
+        }
+        let group = nextjson::from_value(value).map_err(anyhow::Error::msg)?;
+        let template = self.group_templates.remove(id);
+        self.clear_group(id);
+        let mut occupied = self
+            .groups
+            .keys()
+            .chain(self.former_groups.keys())
+            .cloned()
+            .collect();
+        self.restore_backup_group(id, group, &mut occupied)?;
+        if let Some(binding) = template {
+            self.group_templates.insert(id.to_owned(), binding);
+            self.refresh_templates()?;
+        }
+        self.validate()
+    }
+
     pub fn share_group(&self, reference: &str) -> Result<String> {
         let groups = self.resolved_groups();
         let id = self.group_name(reference);
+        let group = self.group_fields(&id, &groups)?;
+        nextjson::to_string(&json!({"format":"routing-group","version":1,"group":group}))
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn group_fields(&self, id: &str, groups: &super::ResolvedGroups) -> Result<Value> {
+        let id = id.to_owned();
         let members = self
             .groups
             .get(&id)
@@ -339,15 +414,7 @@ impl Config {
             .get(&id)
             .or_else(|| self.group_last_picks.get(&id))
             .filter(|p| groups.display_members(self, &id).contains(p));
-        let routing = if self.group_picks.contains_key(&id) {
-            "manual"
-        } else if self.group_weights.contains_key(&id) {
-            "weight"
-        } else if self.rotating_groups.contains(&id) {
-            "rotate"
-        } else {
-            "order"
-        };
+        let routing = self.group_strategy(&id);
         let classifiers = self.group_classifiers.get(&id).cloned().unwrap_or_default();
         let mut group = SharedGroup {
             name: self.group_labels.get(&id).unwrap_or(&id).clone(),
@@ -376,6 +443,9 @@ impl Config {
                 .unwrap_or_default(),
             pick: pick.cloned().unwrap_or_default(),
             routing: routing.into(),
+            stays: self.group_affinity.get(&id).copied(),
+            context: self.group_context.get(&id).copied(),
+            compact: self.model_compact.get(&format!("group/{id}")).copied(),
             first_content: self
                 .group_first_content
                 .get(&id)
@@ -421,8 +491,7 @@ impl Config {
                 .all(|m| without_account(m) == m),
             "a member's literal # suffix cannot be represented in a portable share"
         );
-        nextjson::to_string(&json!({"format":"routing-group","version":1,"group":group}))
-            .map_err(anyhow::Error::msg)
+        Ok(json!(group))
     }
 
     pub fn import_group(&self, text: &str, replace: bool) -> Result<(Self, ImportedGroup)> {
@@ -546,6 +615,18 @@ impl Config {
         cfg.group_notes.insert(id.clone(), group.note);
         cfg.set_group_first_content(&id, group.first_content);
         cfg.set_group_patience(&id, group.patience);
+        cfg.group_context.remove(&id);
+        cfg.model_compact.remove(&format!("group/{id}"));
+        if let Some(n) = group.compact {
+            cfg.model_compact.insert(format!("group/{id}"), n);
+        }
+        if let Some(window) = group.context {
+            cfg.group_context.insert(id.clone(), window);
+        }
+        cfg.group_affinity.remove(&id);
+        if let Some(mode) = group.stays {
+            cfg.group_affinity.insert(id.clone(), mode);
+        }
         cfg.group_classifiers.remove(&id);
         if !classifiers.is_empty() {
             for target in classifiers.targets() {

@@ -11,100 +11,224 @@ import 'desktop_widgets.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testDesktopWidgets('WebDAV memory sync previews and applies across layouts', (
-    tester,
-  ) async {
-    final home = Directory(Platform.environment['CRABFORGE_HOME'] ?? '');
-    if (!home.uri.pathSegments.any(
-      (s) => s.startsWith('crabforge-gui-test-'),
-    )) {
-      throw StateError('Use an isolated crabforge-gui-test-* data directory');
-    }
-    final note = File('${home.path}/memory/fixture.md');
-    note.parent.createSync(recursive: true);
-    const original = '# Fixture sync note\n';
-    note.writeAsStringSync(original);
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    List<int>? encrypted;
-    var writes = 0;
-    server.listen((request) async {
-      expectSync(request.uri.path, '/dav/crabforge.crabforge-backup');
-      expectSync(request.headers.value('authorization'), 'Basic dXNlcjpwYXNz');
-      if (request.method == 'PUT') {
-        writes++;
-        expectSync(request.headers.value('if-none-match'), '*');
-        encrypted = await request.expand((chunk) => chunk).toList();
-        request.response.statusCode = HttpStatus.created;
-      } else if (encrypted case final List<int> stored) {
-        request.response.headers.set('etag', '"fixture"');
-        request.response.contentLength = stored.length;
-        request.response.add(stored);
-      } else {
-        request.response.statusCode = HttpStatus.notFound;
+  testDesktopWidgets(
+    'Encrypted memory sync checks credentials and previews across layouts',
+    (tester) async {
+      final home = Directory(Platform.environment['CRABFORGE_HOME'] ?? '');
+      if (!home.uri.pathSegments.any(
+        (s) => s.startsWith('crabforge-gui-test-'),
+      )) {
+        throw StateError('Use an isolated crabforge-gui-test-* data directory');
       }
-      await request.response.close();
-    });
-    final dispatcher = tester.binding.platformDispatcher;
-    addTearDown(dispatcher.clearLocalesTestValue);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    const locale = Locale('en');
-    dispatcher.localesTestValue = [locale];
-    final strings = lookupAppLocalizations(locale);
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1200, 800);
-    await tester.pumpWidget(const CrabforgeApp());
+      final note = File('${home.path}/memory/fixture.md');
+      note.parent.createSync(recursive: true);
+      const original = '# Fixture sync note\n';
+      note.writeAsStringSync(original);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      List<int>? encrypted;
+      List<int>? object;
+      List<int>? blob;
+      var writes = 0;
+      server.listen((request) async {
+        final s3 = request.uri.path.startsWith('/vault/');
+        final azure = request.uri.path.startsWith('/fixturestore/');
+        if (azure) {
+          expectSync(
+            request.uri.path,
+            '/fixturestore/backup/crabforge.crabforge-backup',
+          );
+          expectSync(request.uri.queryParameters['sig'], 'fixture+sig=');
+          expectSync(request.headers.value('authorization'), isNull);
+          if (request.method == 'PUT') {
+            expectSync(request.headers.value('x-ms-blob-type'), 'BlockBlob');
+          }
+        } else if (s3) {
+          expectSync(
+            request.uri.path,
+            '/vault/memory/crabforge.crabforge-backup',
+          );
+          final auth = request.headers.value('authorization')!;
+          expectSync(auth, startsWith('AWS4-HMAC-SHA256 Credential=client/'));
+          expectSync(auth, contains('/auto/s3/aws4_request'));
+          expectSync(auth, isNot(contains('s3-secret')));
+        } else {
+          expectSync(request.uri.path, '/dav/crabforge.crabforge-backup');
+          expectSync(
+            request.headers.value('authorization'),
+            'Basic dXNlcjpwYXNz',
+          );
+        }
+        if (request.method == 'PUT') {
+          writes++;
+          expectSync(request.headers.value('if-none-match'), '*');
+          final content = await request.expand((chunk) => chunk).toList();
+          if (azure) {
+            blob = content;
+          } else if (s3) {
+            object = content;
+          } else {
+            encrypted = content;
+          }
+          request.response.statusCode = HttpStatus.created;
+        } else if ((azure
+                ? blob
+                : s3
+                ? object
+                : encrypted)
+            case final List<int> stored) {
+          request.response.headers.set('etag', '"fixture"');
+          request.response.contentLength = stored.length;
+          request.response.add(stored);
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+      final dispatcher = tester.binding.platformDispatcher;
+      addTearDown(dispatcher.clearLocalesTestValue);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const locale = Locale('en');
+      dispatcher.localesTestValue = [locale];
+      final strings = lookupAppLocalizations(locale);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 800);
+      await tester.pumpWidget(const CrabforgeApp());
 
-    Future<void> waitFor(Finder finder) async {
-      final deadline = DateTime.now().add(const Duration(seconds: 15));
-      do {
-        await tester.pump(const Duration(milliseconds: 50));
-      } while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline));
-      expect(finder, findsOneWidget);
-      await tester.ensureVisible(finder);
-      await tester.pumpAndSettle();
-    }
+      Future<void> waitFor(Finder finder, {bool startup = false}) async {
+        final deadline = DateTime.now().add(
+          Duration(seconds: startup ? 60 : 15),
+        );
+        final loadError = find.byType(SelectableText);
+        do {
+          await tester.pump(const Duration(milliseconds: 50));
+        } while (finder.evaluate().isEmpty &&
+            (!startup || loadError.evaluate().isEmpty) &&
+            DateTime.now().isBefore(deadline));
+        expect(
+          finder,
+          findsOneWidget,
+          reason: tester
+              .widgetList<SelectableText>(loadError)
+              .map((text) => text.data)
+              .join('\n'),
+        );
+        await tester.ensureVisible(finder);
+        // A focused input or an active progress indicator can keep scheduling
+        // frames. Only wait for the field and its route to become interactive.
+        await tester.pump(const Duration(milliseconds: 350));
+      }
 
-    Future<void> tap(Finder finder) async {
-      await waitFor(finder);
-      await tester.tap(finder.hitTestable());
-    }
+      Future<void> tap(Finder finder) async {
+        await waitFor(finder);
+        await tester.tap(finder.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+      }
 
-    Future<void> enter(String label, String value) async {
-      final field = find.widgetWithText(TextField, label);
-      await waitFor(field);
-      await tester.enterText(field, value);
-    }
+      Future<void> enter(String label, String value) async {
+        final field = find.widgetWithText(TextField, label);
+        await waitFor(field);
+        await tester.enterText(field, value);
+      }
 
-    final clients = find.descendant(
-      of: find.byWidgetPredicate(
-        (widget) =>
-            widget is NavigationRail ||
-            widget is NavigationBar ||
-            widget is NavigationDrawer,
-      ),
-      matching: find.text(strings.clients),
-    );
-    await tap(clients);
-    await tap(find.widgetWithText(TextButton, strings.memoryLibrary));
-    await tap(find.widgetWithText(TextButton, strings.memorySync));
-    await enter(strings.memorySyncUrl, 'http://127.0.0.1:${server.port}/dav/');
-    await enter(strings.memorySyncUser, 'user');
-    await enter(strings.memorySyncPassword, 'pass');
-    await enter(strings.memorySyncPassphrase, 'fixture backup key');
-    await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
-    await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
-    expect(writes, 0);
-    tester.view.physicalSize = const Size(560, 800);
-    await tester.pumpAndSettle();
-    await tap(find.widgetWithText(FilledButton, strings.memorySyncApply));
-    await waitFor(find.text(strings.memorySyncComplete));
-    expect(writes, 1);
-    final saved = utf8.decode(encrypted!);
-    expect(jsonDecode(saved)['format'], 'crabforge-backup');
-    expect(saved, isNot(contains('Fixture sync note')));
-    expect(note.readAsStringSync(), original);
-    expect(tester.takeException(), isNull);
-  });
+      final gatewayMenu = find.byKey(const ValueKey('gateway-menu'));
+      await waitFor(gatewayMenu, startup: true);
+      await tester.tap(gatewayMenu.hitTestable());
+      await tap(find.widgetWithText(MenuItemButton, strings.clients));
+      await tap(find.widgetWithText(TextButton, strings.memoryLibrary));
+      await tap(find.widgetWithText(TextButton, strings.memorySync));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
+      expect(writes, 0);
+      tester.view.physicalSize = const Size(560, 800);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tap(find.widgetWithText(FilledButton, strings.memorySyncApply));
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 1);
+      final saved = utf8.decode(encrypted!);
+      expect(jsonDecode(saved)['format'], 'crabforge-backup');
+      expect(saved, isNot(contains('Fixture sync note')));
+      final storage = find.byKey(const ValueKey('backup-storage'));
+      await tap(storage);
+      await tap(find.text('GitHub').last);
+      await enter(strings.backupRepository, 'github://owner/repo');
+      final token = find.widgetWithText(TextField, strings.backupToken);
+      expect(tester.widget<TextField>(token).controller!.text, isEmpty);
+      await enter(strings.backupToken, 'private-token');
+      await tap(storage);
+      await tap(find.text('S3').last);
+      final secret = find.widgetWithText(TextField, strings.backupSecretKey);
+      await waitFor(secret);
+      expect(tester.widget<TextField>(secret).controller!.text, isEmpty);
+      await enter(strings.backupBucket, 's3://vault/memory');
+      await enter(strings.backupEndpoint, 'http://127.0.0.1:${server.port}');
+      await enter(strings.backupRegion, 'auto');
+      await enter(strings.backupAccessKey, 'client');
+      await enter(strings.backupSecretKey, 's3-secret');
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
+      expect(writes, 1);
+      await enter(strings.backupRegion, 'us-east-1');
+      await tester.pump();
+      final apply = find.widgetWithText(FilledButton, strings.memorySyncApply);
+      expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+      await enter(strings.backupRegion, 'auto');
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
+      await tap(find.widgetWithText(FilledButton, strings.memorySyncApply));
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 2);
+      final s3Backup = utf8.decode(object!);
+      expect(jsonDecode(s3Backup)['format'], 'crabforge-backup');
+      expect(s3Backup, isNot(contains('Fixture sync note')));
+      expect(s3Backup, isNot(contains('s3-secret')));
+      await tap(storage);
+      await tap(find.text('Azure Blob').last);
+      final credential = find.widgetWithText(
+        TextField,
+        strings.backupAzureCredential,
+      );
+      await waitFor(credential);
+      expect(tester.widget<TextField>(credential).obscureText, isTrue);
+      expect(tester.widget<TextField>(credential).controller!.text, isEmpty);
+      final endpoint = 'http://127.0.0.1:${server.port}/fixturestore';
+      const sas = 'sv=2023-11-03&sr=c&sp=rcw&sig=fixture%2Bsig%3D';
+      await enter(strings.backupAzureCredential, '$endpoint/backup?$sas');
+      await tester.pump();
+      String value(String label) => tester
+          .widget<TextField>(find.widgetWithText(TextField, label))
+          .controller!
+          .text;
+      expect(
+        value(strings.backupAzureContainer),
+        'azure://fixturestore/backup',
+      );
+      expect(value(strings.backupAzureEndpoint), endpoint);
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
+      expect(writes, 2);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 3);
+      final azureBackup = utf8.decode(blob!);
+      expect(jsonDecode(azureBackup)['format'], 'crabforge-backup');
+      expect(azureBackup, isNot(contains('Fixture sync note')));
+      expect(azureBackup, isNot(contains('fixture%2Bsig')));
+      await enter(strings.backupAzureContainer, 'azure://different/backup');
+      await tester.pump();
+      expect(value(strings.backupAzureCredential), isEmpty);
+      expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+      expect(note.readAsStringSync(), original);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

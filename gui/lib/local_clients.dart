@@ -6,9 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'backend_error.dart';
+import 'client_profiles.dart';
 import 'integration_icon.dart';
 import 'language.dart';
 import 'material_symbols.dart';
+import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
 
 const localClients = [
@@ -62,6 +64,13 @@ const localClients = [
     launch: 'opencode',
   ),
   (
+    id: 'grok',
+    name: 'Grok Build',
+    preset: null,
+    profile: '.grok',
+    launch: 'grok',
+  ),
+  (
     id: 'qwen',
     name: 'Qwen Code',
     preset: null,
@@ -72,8 +81,15 @@ const localClients = [
 
 typedef ClientLocation = ({String? executable, bool profile});
 
-const _nativeCliClients = {'codex', 'agy', 'claude'};
-const _nativeSetupClients = {'opencode', 'codex', 'claude', 'dsh'};
+const _nativeCliClients = {'codex', 'agy', 'claude', 'grok', 'qwen'};
+const _nativeSetupClients = {
+  'opencode',
+  'codex',
+  'claude',
+  'dsh',
+  'grok',
+  'qwen',
+};
 
 Future<Map<String, ClientLocation>> detectLocalClients() async {
   final env = Platform.environment;
@@ -104,6 +120,7 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
               'copilot' => 'COPILOT_HOME',
               'opencode' => 'OPENCODE_CONFIG_DIR',
               'qwen' => 'QWEN_HOME',
+              'grok' => 'GROK_HOME',
               _ => '',
             }];
         final profiles = [
@@ -191,6 +208,7 @@ class QuickClientSetup extends StatefulWidget {
     required this.canAdd,
     required this.running,
     required this.fixedPort,
+    required this.mcpRouter,
   });
 
   final Map<String, String> providers;
@@ -199,6 +217,7 @@ class QuickClientSetup extends StatefulWidget {
   final bool canAdd;
   final bool running;
   final bool fixedPort;
+  final bool mcpRouter;
 
   @override
   State<QuickClientSetup> createState() => _QuickClientSetupState();
@@ -270,17 +289,31 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(strings.quickClientSetupHelp),
+            if (widget.fixedPort)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => ClientProfiles(
+                      models: widget.models,
+                      clients: {
+                        for (final client in localClients)
+                          if (_nativeSetupClients.contains(client.id))
+                            client.id: client.name,
+                      },
+                    ),
+                  ),
+                  icon: const Icon(CrabforgeSymbols.devices),
+                  label: Text(strings.modelProfiles),
+                ),
+              ),
             if (widget.models.isNotEmpty) ...[
               const SizedBox(height: 16),
-              DropdownMenu<String>(
-                expandedInsets: EdgeInsets.zero,
-                initialSelection: model,
-                enableFilter: true,
-                label: Text(strings.models),
-                dropdownMenuEntries: [
-                  for (final id in widget.models)
-                    DropdownMenuEntry(value: id, label: id),
-                ],
+              ModelPickerField(
+                value: model,
+                label: strings.models,
+                models: widget.models,
                 onSelected: (model) => setState(() => selectedModel = model),
               ),
               const SizedBox(height: 8),
@@ -306,7 +339,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                       (client) =>
                           client.preset != null ||
                           client.id == 'workbuddy' ||
-                          client.id == 'opencode' ||
+                          _nativeSetupClients.contains(client.id) ||
                           found[client.id]?.executable != null ||
                           found[client.id]?.profile == true,
                     ))
@@ -487,7 +520,9 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
               if (chooseFile && file == null) return;
               final path = await api.configureGatewayClient(
                 client: client,
-                model: client == 'codex' ? model : null,
+                model: const {'codex', 'grok', 'qwen'}.contains(client)
+                    ? model
+                    : null,
                 file: file?.path,
               );
               if (context.mounted) update(() => installedPath = path);
@@ -510,15 +545,22 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           final credentials = Platform.isWindows
               ? '\$env:$variable = ($keyCommand).Trim()'
               : 'export $variable="\$($keyCommand)"';
+          final claudeMcp = !widget.mcpRouter
+              ? ''
+              : Platform.isWindows
+              ? '\$env:CRABFORGE_GATEWAY_KEY = \$env:ANTHROPIC_AUTH_TOKEN\n'
+              : 'export CRABFORGE_GATEWAY_KEY="\$ANTHROPIC_AUTH_TOKEN"\n';
           final shellCommand = switch ((client, filename)) {
             ('codex', final String filename) =>
               '$credentials\ncodex -p '
                   '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',
             ('claude', final String _) =>
-              '$credentials\nclaude --settings ${_quote(path!)} '
+              '$credentials\n${claudeMcp}claude --settings ${_quote(path!)} '
                   '--model ${_quote(model)}',
             ('dsh', 'settings.yaml') when executable != null =>
               '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
+            ('grok' || 'qwen', final String _) =>
+              '$credentials\n${Platform.isWindows ? '\$env:' : 'export '}${client.toUpperCase()}_HOME=${_quote(File(path!).parent.path)}\n$client',
             _ => credentials,
           };
           return PopScope(

@@ -15,6 +15,7 @@ pub(super) fn configure(
     root: &str,
     model: &str,
     ids: Vec<String>,
+    catalog: &std::collections::BTreeMap<String, crate::agent::NativeProtocols>,
 ) -> Result<()> {
     let home = std::path::absolute(dir.join("agents/crush"))?;
     let profile = home.join("config");
@@ -32,7 +33,19 @@ pub(super) fn configure(
     lock.lock()?;
     let models: Vec<_> = ids
         .into_iter()
-        .map(|id| json!({"id":id,"name":id}))
+        .map(|id| {
+            let mut row = json!({"id":id,"name":id});
+            if let Some(info) = catalog.get(&id) {
+                let fields = row.as_object_mut().unwrap();
+                if let Some(n) = info.context_window() {
+                    fields.insert("context_window".into(), n.into());
+                }
+                if let Some(n) = info.max_output_tokens() {
+                    fields.insert("default_max_tokens".into(), n.into());
+                }
+            }
+            row
+        })
         .collect();
     super::edit_json_object(&profile.join("crush.json"), "providers", |providers| {
         let provider = json!({

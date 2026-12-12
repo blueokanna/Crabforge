@@ -110,8 +110,51 @@ Future<void> renameProvider({
   to: to,
 );
 
+Future<String> catalogPrice({
+  required String configuration,
+  required String id,
+}) => RustLib.instance.api.crateApiCatalogPrice(
+  configuration: configuration,
+  id: id,
+);
+
+Future<String> modelSettings({
+  required String configuration,
+  required String id,
+}) => RustLib.instance.api.crateApiModelSettings(
+  configuration: configuration,
+  id: id,
+);
+
+Future<String> changedModelSettings({
+  required String configuration,
+  required String id,
+  int? context,
+  int? output,
+  String? alias,
+}) => RustLib.instance.api.crateApiChangedModelSettings(
+  configuration: configuration,
+  id: id,
+  context: context,
+  output: output,
+  alias: alias,
+);
+
 Future<String> routeGroups({required String configuration}) =>
     RustLib.instance.api.crateApiRouteGroups(configuration: configuration);
+
+Future<String> routingTemplates({required String configuration}) =>
+    RustLib.instance.api.crateApiRoutingTemplates(configuration: configuration);
+
+Future<String> groupFromTemplate({
+  required String configuration,
+  required String kind,
+  required String name,
+}) => RustLib.instance.api.crateApiGroupFromTemplate(
+  configuration: configuration,
+  kind: kind,
+  name: name,
+);
 
 Future<List<String>> matchGroupModels({
   required String configuration,
@@ -851,6 +894,16 @@ Future<void> installNativePlugin({
 Future<String> subscriptionPluginAccounts({required String plugin}) =>
     RustLib.instance.api.crateApiSubscriptionPluginAccounts(plugin: plugin);
 
+Future<void> updateSubscriptionAccount({
+  required String plugin,
+  required String account,
+  required String changes,
+}) => RustLib.instance.api.crateApiUpdateSubscriptionAccount(
+  plugin: plugin,
+  account: account,
+  changes: changes,
+);
+
 Future<bool> authorizeSubscriptionPlugin({
   required String plugin,
   required String account,
@@ -873,7 +926,84 @@ Future<List<String>> subscriptionUsageProviders({
 Future<String> providerSubscriptionUsage({required String id}) =>
     RustLib.instance.api.crateApiProviderSubscriptionUsage(id: id);
 
+Future<String> usageHistory({required int days, required String by}) =>
+    RustLib.instance.api.crateApiUsageHistory(days: days, by: by);
+
 Future<String> gatewayKey() => RustLib.instance.api.crateApiGatewayKey();
+
+Future<String> transferAccountGroups({
+  required String operation,
+  required String location,
+  required String passphrase,
+  String? user,
+  String? password,
+  String? revision,
+}) => RustLib.instance.api.crateApiTransferAccountGroups(
+  operation: operation,
+  location: location,
+  passphrase: passphrase,
+  user: user,
+  password: password,
+  revision: revision,
+);
+
+Future<String> gatewayKeyLimit({
+  required String id,
+  required String period,
+  String? tokens,
+  double? cost,
+  required bool countCache,
+  GatewayLimitScope? scope,
+}) => RustLib.instance.api.crateApiGatewayKeyLimit(
+  id: id,
+  period: period,
+  tokens: tokens,
+  cost: cost,
+  countCache: countCache,
+  scope: scope,
+);
+
+Future<String> issueGatewayKey({required GatewayIssue request}) =>
+    RustLib.instance.api.crateApiIssueGatewayKey(request: request);
+
+Future<String> manageGatewayKeys({
+  required String action,
+  required String id,
+  required String name,
+  required List<String> models,
+  required List<String> accounts,
+  List<String>? mcp,
+  String? credential,
+}) => RustLib.instance.api.crateApiManageGatewayKeys(
+  action: action,
+  id: id,
+  name: name,
+  models: models,
+  accounts: accounts,
+  mcp: mcp,
+  credential: credential,
+);
+
+Future<String> clientProfiles() =>
+    RustLib.instance.api.crateApiClientProfiles();
+
+Future<String> saveClientProfile({
+  required String previous,
+  required String name,
+  String? selections,
+}) => RustLib.instance.api.crateApiSaveClientProfile(
+  previous: previous,
+  name: name,
+  selections: selections,
+);
+
+Future<List<String>> applyClientProfile({
+  required String previous,
+  required String name,
+}) => RustLib.instance.api.crateApiApplyClientProfile(
+  previous: previous,
+  name: name,
+);
 
 Future<String> configureGatewayClient({
   required String client,
@@ -920,6 +1050,95 @@ abstract class LocalAgentSession implements RustOpaqueInterface {
   Future<String?> ask({required String prompt});
 
   Future<void> cancel();
+}
+
+class GatewayIssue {
+  final String name;
+  final String? issuer;
+  final String ttl;
+  final bool readOnly;
+  final List<String> models;
+  final List<String> accounts;
+  final List<String> mcp;
+  final String? tokens;
+  final double? cost;
+
+  const GatewayIssue({
+    required this.name,
+    this.issuer,
+    required this.ttl,
+    required this.readOnly,
+    required this.models,
+    required this.accounts,
+    required this.mcp,
+    this.tokens,
+    this.cost,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      issuer.hashCode ^
+      ttl.hashCode ^
+      readOnly.hashCode ^
+      models.hashCode ^
+      accounts.hashCode ^
+      mcp.hashCode ^
+      tokens.hashCode ^
+      cost.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GatewayIssue &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          issuer == other.issuer &&
+          ttl == other.ttl &&
+          readOnly == other.readOnly &&
+          models == other.models &&
+          accounts == other.accounts &&
+          mcp == other.mcp &&
+          tokens == other.tokens &&
+          cost == other.cost;
+}
+
+class GatewayLimitScope {
+  final List<String> models;
+  final int? index;
+  final String? account;
+  final String? window;
+  final double? stopAt;
+
+  const GatewayLimitScope({
+    required this.models,
+    this.index,
+    this.account,
+    this.window,
+    this.stopAt,
+  });
+
+  static Future<GatewayLimitScope> default_() =>
+      RustLib.instance.api.crateApiGatewayLimitScopeDefault();
+
+  @override
+  int get hashCode =>
+      models.hashCode ^
+      index.hashCode ^
+      account.hashCode ^
+      window.hashCode ^
+      stopAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GatewayLimitScope &&
+          runtimeType == other.runtimeType &&
+          models == other.models &&
+          index == other.index &&
+          account == other.account &&
+          window == other.window &&
+          stopAt == other.stopAt;
 }
 
 enum ProjectPluginAgent { pi, claude, codex, antigravity }

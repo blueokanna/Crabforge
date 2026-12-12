@@ -2,9 +2,11 @@ use super::{
     Api, Config, Destination, Gateway, NativeProtocols, Round, Target, affinity,
     classifier::{Choice, Classification, Question},
 };
+use crate::config::QuotaStrategy;
 use futures_util::{Stream, StreamExt, stream};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
+    num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -48,15 +50,50 @@ pub(super) struct Candidate<'a> {
     pub target: Target,
     pub destination: Destination<'a>,
     pub via: Vec<&'a str>,
-    pub first_content: Option<Duration>,
-    pub patience: Duration,
+    // Configuration has whole-second precision. Only materialize Durations
+    // for attempts that are actually dispatched.
+    first_content_secs: Option<NonZeroU32>,
+    patience_secs: u32,
+    pub quota: Option<QuotaStrategy>,
+    pub drain_group: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub rule: Option<Box<super::telemetry::RuleMatch>>,
+}
+
+impl Candidate<'_> {
+    pub(super) fn clear_first_content_timeout(&mut self) {
+        self.first_content_secs = None;
+    }
+
+    pub(super) fn first_content(&self) -> Option<Duration> {
+        self.first_content_secs
+            .map(|n| Duration::from_secs(n.get().into()))
+    }
+
+    pub(super) fn patience(&self) -> Duration {
+        Duration::from_secs(self.patience_secs.into())
+    }
+
+    pub(super) fn api_limits<'a>(
+        &self,
+        gateway: &'a Gateway,
+    ) -> Option<&'a super::rate_limit::RateLimits> {
+        matches!(self.destination, Destination::Upstream(..))
+            .then(|| gateway.rate_limits[self.target.provider].as_ref())
+    }
+
+    fn cooldown(&self, gateway: &Gateway) -> Option<super::rate_limit::Window> {
+        self.api_limits(gateway)?
+            .active(&gateway.config.providers[self.target.provider].models[self.target.model])
+    }
 }
 
 enum Plan<'a> {
     Model(Candidate<'a>),
     Group {
+        index: usize,
         round: Option<&'a Round>,
+        quota: Option<QuotaStrategy>,
         branches: Vec<(usize, Plan<'a>)>,
         preferred: usize,
         classify: Option<Box<Decision<'a>>>,
@@ -64,22 +101,123 @@ enum Plan<'a> {
     },
 }
 
+// Defer tight windows across the entire group tree. Otherwise a failed large
+// member in a subgroup can send a long turn to its short sibling too early.
+#[derive(Default)]
+struct Pending<'a> {
+    ready: Vec<Plan<'a>>,
+    later: VecDeque<Plan<'a>>,
+    minimum: u32,
+}
+
+impl<'a> Pending<'a> {
+    fn pop(&mut self) -> Option<Plan<'a>> {
+        self.ready.pop().or_else(|| {
+            self.minimum = 0;
+            self.later.pop_front()
+        })
+    }
+}
+
+// Use the same eligibility checks when looking ahead for a fitting subgroup,
+// computing quota ranks and deciding whether a fallback is available.
+#[derive(Clone, Copy)]
+struct Eligible<'a> {
+    gateway: &'a Gateway,
+    emitted: &'a HashSet<(usize, usize)>,
+    unrestricted: bool,
+    skipped: &'a super::rate_limit::SkippedLimits,
+}
+
+impl Eligible<'_> {
+    fn accepts(self, candidate: &Candidate<'_>, minimum: u32) -> bool {
+        let target = candidate.target;
+        target
+            .protocols
+            .context_window()
+            .is_none_or(|n| n >= minimum)
+            && !self.emitted.contains(&(target.provider, target.model))
+            && (!self.unrestricted || !self.gateway.config.providers[target.provider].no_stand_in)
+            && !self.skipped.skip(candidate.cooldown(self.gateway))
+    }
+}
+
 impl Plan<'_> {
-    fn has_model(
-        &self,
-        config: &Config,
-        emitted: &HashSet<(usize, usize)>,
-        require_unrestricted: bool,
-    ) -> bool {
+    fn windows(&self, visit: &mut impl FnMut(&Candidate<'_>)) {
         match self {
-            Self::Model(candidate) => {
-                let target = candidate.target;
-                !emitted.contains(&(target.provider, target.model))
-                    && (!require_unrestricted || !config.providers[target.provider].no_stand_in)
+            Self::Model(c) => visit(c),
+            Self::Group { branches, .. } => {
+                for (_, branch) in branches {
+                    branch.windows(visit);
+                }
+            }
+        }
+    }
+
+    fn minimum_window(&self, tokens: usize, eligible: Eligible<'_>) -> u32 {
+        if tokens == 0 {
+            return 0;
+        }
+        let mut largest = 0;
+        let mut smallest = u32::MAX;
+        self.windows(&mut |candidate| {
+            if let Some(n) = candidate.target.protocols.context_window() {
+                smallest = smallest.min(n);
+                if n > largest && n as usize >= tokens && eligible.accepts(candidate, 0) {
+                    largest = n;
+                }
+            }
+        });
+        // If even the largest fit is at 95%, it is still a better choice
+        // than a window the conversation has already outgrown.
+        let minimum = u64::from(largest).min(tokens as u64 * 100 / 95 + 1) as u32;
+        if minimum > smallest { minimum } else { 0 }
+    }
+
+    fn has_model(&self, eligible: Eligible<'_>, minimum: u32) -> bool {
+        match self {
+            Self::Model(c) => eligible.accepts(c, minimum),
+            Self::Group { branches, .. } => {
+                branches.iter().any(|(_, p)| p.has_model(eligible, minimum))
+            }
+        }
+    }
+
+    fn affinity(&self, session: &super::group_session::Selection) -> (bool, usize) {
+        match self {
+            Self::Model(c) => {
+                let id = (c.target.provider, c.target.model);
+                (
+                    session.preferred != Some(id),
+                    session.loads.get(&id).copied().unwrap_or_default(),
+                )
             }
             Self::Group { branches, .. } => branches
                 .iter()
-                .any(|(_, plan)| plan.has_model(config, emitted, require_unrestricted)),
+                .map(|(_, p)| p.affinity(session))
+                .min()
+                .unwrap_or((true, usize::MAX)),
+        }
+    }
+
+    fn eligible_targets(
+        &self,
+        branch: usize,
+        targets: &mut Vec<(usize, Target)>,
+        eligible: Eligible<'_>,
+        minimum: u32,
+    ) {
+        match self {
+            Self::Model(candidate) => {
+                if eligible.accepts(candidate, minimum) {
+                    targets.push((branch, candidate.target));
+                }
+            }
+            Self::Group { branches, .. } => {
+                for (_, plan) in branches {
+                    plan.eligible_targets(branch, targets, eligible, minimum);
+                }
+            }
         }
     }
 }
@@ -107,10 +245,17 @@ struct Visited {
 
 #[derive(Clone, Copy)]
 pub(super) struct RequestRoute<'a> {
+    pub window_tokens: usize,
+    pub billing: crate::config::BillingTime,
+    pub budget: Option<&'a super::keys::budget::Reservation>,
+    pub access: &'a super::keys::Access,
+    pub pin: Option<&'a super::accounts::Pin>,
     pub api: Api<'a>,
     pub picks: &'a BTreeMap<String, usize>,
     pub facts: Option<&'a super::rules::Facts>,
+    pub session: Option<&'a super::group_session::Selection>,
     pub paused: &'a AtomicBool,
+    pub rate_limited: &'a super::rate_limit::SkippedLimits,
     pub classifier: bool,
     pub explicit_web: Option<(usize, usize)>,
     pub web_only: bool,
@@ -118,6 +263,10 @@ pub(super) struct RequestRoute<'a> {
 
 #[derive(Clone, Copy)]
 struct Limits<'a> {
+    in_group: bool,
+    drain_group: Option<usize>,
+    rule: Option<usize>,
+    quota: Option<QuotaStrategy>,
     first_content: Option<i32>,
     patience: i32,
     group_effort: Option<&'a str>,
@@ -126,7 +275,8 @@ struct Limits<'a> {
 }
 
 impl<'a> Limits<'a> {
-    fn within(self, config: &Config, group: &str) -> Self {
+    fn within(self, config: &Config, id: &'a str, index: usize) -> Self {
+        let group = &id["group/".len()..];
         let inherit = |values: &BTreeMap<String, i32>, enclosing| {
             values
                 .get(group)
@@ -135,6 +285,12 @@ impl<'a> Limits<'a> {
                 .unwrap_or(enclosing)
         };
         Self {
+            // A nested route selected for a parent belongs to the parent's drain
+            // scope. Calling the subgroup directly has an independent choice.
+            drain_group: self.drain_group.or_else(|| {
+                (config.group_quota.get(group) == Some(&QuotaStrategy::PaceDrain)).then_some(index)
+            }),
+            quota: config.group_quota.get(group).copied().or(self.quota),
             first_content: self
                 .first_content
                 .map(|seconds| inherit(&config.group_first_content, seconds)),
@@ -199,13 +355,16 @@ impl Gateway {
         request: RequestRoute<'a>,
         classification: Classification<'a>,
     ) -> impl Stream<Item = Candidate<'a>> + Send + 'a {
-        let fallbacks = if request.web_only {
+        let fallbacks = if request.web_only || request.pin.is_some() {
             &[]
         } else {
             route.fallbacks(&self.config)
         };
         let backups = fallbacks.iter().filter_map(|id| {
             let (_, backup) = self.resolve(id)?;
+            if !request.access.allows(self, *backup) {
+                return None;
+            }
             Some((
                 *backup,
                 matches!(backup, Route::Group { .. }).then_some(id.as_str()),
@@ -214,6 +373,10 @@ impl Gateway {
         let roots = std::iter::once((route, None)).chain(backups);
         let requested_group = matches!(route, Route::Group { .. });
         let limits = Limits {
+            in_group: false,
+            drain_group: None,
+            rule: None,
+            quota: None,
             first_content: requested_group.then_some(self.config.default_group_first_content),
             patience: match route {
                 Route::Model(target) => self.config.providers[target.provider].patience,
@@ -228,7 +391,7 @@ impl Gateway {
             matches!(route, Route::Model(t) if !self.config.providers[t.provider].no_stand_in);
         let state = (
             roots,
-            Vec::new(),
+            Pending::default(),
             Visited::default(),
             HashSet::new(),
             unrestricted,
@@ -247,10 +410,19 @@ impl Gateway {
                 mut judged,
             )| async move {
                 loop {
+                    let eligible = Eligible {
+                        gateway: self,
+                        emitted: &emitted,
+                        unrestricted,
+                        skipped: request.rate_limited,
+                    };
                     let plan = pending.pop().or_else(|| {
                         roots.find_map(|(root, group)| {
                             let mut via = group.into_iter().collect();
-                            self.expand(root, &request, &mut via, &mut seen, limits, None)
+                            let plan =
+                                self.expand(root, &request, &mut via, &mut seen, limits, None)?;
+                            pending.minimum = plan.minimum_window(request.window_tokens, eligible);
+                            Some(plan)
                         })
                     })?;
                     match plan {
@@ -265,13 +437,24 @@ impl Gateway {
                                 continue;
                             }
                             unrestricted |= !restricted;
+                            if request.rate_limited.skip(candidate.cooldown(self)) {
+                                continue;
+                            }
                             // Check for a viable fallback without spending a nested group's turn.
-                            if candidate.first_content.is_some()
-                                && !pending
-                                    .iter()
-                                    .any(|p| p.has_model(&self.config, &emitted, unrestricted))
+                            if candidate.first_content_secs.is_some()
+                                && !pending.ready.iter().chain(&pending.later).any(|p| {
+                                    p.has_model(
+                                        Eligible {
+                                            gateway: self,
+                                            emitted: &emitted,
+                                            unrestricted,
+                                            skipped: request.rate_limited,
+                                        },
+                                        0,
+                                    )
+                                })
                             {
-                                candidate.first_content = None;
+                                candidate.first_content_secs = None;
                             }
                             return Some((
                                 candidate,
@@ -287,16 +470,16 @@ impl Gateway {
                             ));
                         }
                         Plan::Group {
+                            index,
                             round,
+                            quota,
                             mut branches,
                             preferred,
                             classify,
                             remember,
                         } => {
                             if let Some(mut decision) = classify {
-                                if !branches.iter().any(|(_, plan)| {
-                                    plan.has_model(&self.config, &emitted, unrestricted)
-                                }) {
+                                if !branches.iter().any(|(_, plan)| plan.has_model(eligible, 0)) {
                                     continue;
                                 }
                                 let Route::Group { index, .. } = decision.route else {
@@ -329,7 +512,7 @@ impl Gateway {
                                         models: emitted.clone(),
                                         groups: HashSet::new(),
                                     };
-                                    pending.extend(self.expand(
+                                    pending.ready.extend(self.expand(
                                         decision.route,
                                         &request,
                                         &mut decision.via,
@@ -341,9 +524,7 @@ impl Gateway {
                                 }
                             }
                             if let Some(remember) = remember
-                                && branches.iter().any(|(_, plan)| {
-                                    plan.has_model(&self.config, &emitted, unrestricted)
-                                })
+                                && branches.iter().any(|(_, plan)| plan.has_model(eligible, 0))
                             {
                                 let Remember {
                                     key,
@@ -352,21 +533,88 @@ impl Gateway {
                                 } = *remember;
                                 self.turn_affinity.remember(key, decision, replaced);
                             }
+                            let mut preferred = preferred;
+                            if pending.minimum != 0
+                                && branches
+                                    .iter()
+                                    .any(|(_, p)| !p.has_model(eligible, pending.minimum))
+                            {
+                                let mut later_preferred = 0;
+                                let mut ready = Vec::with_capacity(branches.len());
+                                let mut later = Vec::new();
+                                for (pos, branch) in branches.into_iter().enumerate() {
+                                    if branch.1.has_model(eligible, pending.minimum) {
+                                        ready.push(branch);
+                                    } else {
+                                        later_preferred += usize::from(pos < preferred);
+                                        later.push(branch);
+                                    }
+                                }
+                                preferred -= later_preferred;
+                                branches = ready;
+                                pending.later.push_back(Plan::Group {
+                                    index,
+                                    round: if branches.is_empty() { round } else { None },
+                                    quota,
+                                    branches: later,
+                                    preferred: later_preferred,
+                                    classify: None,
+                                    remember: None,
+                                });
+                                if branches.is_empty() {
+                                    continue;
+                                }
+                            }
+                            let mut ranks = BTreeMap::new();
                             if preferred != 0 && preferred < branches.len() {
-                                pending.push(Plan::Group {
+                                pending.ready.push(Plan::Group {
+                                    index,
                                     round,
+                                    quota,
                                     branches: branches.split_off(preferred),
                                     preferred: 0,
                                     classify: None,
                                     remember: None,
                                 });
-                            } else if preferred == 0
-                                && let Some(round) = round
-                            {
+                            } else if preferred == 0 && (round.is_some() || quota.is_some()) {
                                 // A subgroup spends its turn only when forwarding reaches it.
-                                round.order(&mut branches);
+                                branches.retain(|(_, plan)| plan.has_model(eligible, 0));
+                                if let Some(round) = round {
+                                    round.order(&mut branches);
+                                } else if let Some(mode) = quota
+                                    && branches.len() > 1
+                                {
+                                    let mut targets = Vec::new();
+                                    for (index, plan) in &branches {
+                                        plan.eligible_targets(
+                                            *index,
+                                            &mut targets,
+                                            eligible,
+                                            pending.minimum,
+                                        );
+                                    }
+                                    ranks = self.quota_ranks(mode, targets, index, request).await;
+                                    branches.sort_by(|(a, _), (b, _)| {
+                                        let rank = |i| ranks.get(i).copied().unwrap_or_default();
+                                        rank(a).compare(rank(b), mode)
+                                    });
+                                }
                             }
-                            pending.extend(branches.into_iter().rev().map(|(_, plan)| plan));
+                            if let Some(session) = request
+                                .session
+                                .filter(|s| s.preferred.is_some() || !s.loads.is_empty())
+                            {
+                                branches.sort_by_cached_key(|(index, plan)| {
+                                    let (other, load) = plan.affinity(session);
+                                    let remaining = ranks.get(index).and_then(|r| r.remaining());
+                                    let low = remaining.is_some_and(|n| n <= 10.0);
+                                    let spent = remaining.is_some_and(|n| n <= 2.0);
+                                    (other || spent, if low { usize::MAX } else { load })
+                                });
+                            }
+                            pending
+                                .ready
+                                .extend(branches.into_iter().rev().map(|(_, plan)| plan));
                         }
                     }
                 }
@@ -378,13 +626,7 @@ impl Gateway {
     fn member_context(&self, id: &str, picks: &BTreeMap<String, usize>) -> Option<u32> {
         match *self.routes.get(id)? {
             Route::Disabled => None,
-            Route::Model(target) => {
-                let p = &self.config.providers[target.provider];
-                p.contexts
-                    .get(&p.models[target.model])
-                    .or_else(|| p.contexts.get("*"))
-                    .copied()
-            }
+            Route::Model(target) => target.protocols.context_window(),
             Route::Group { index, .. } => self
                 .live_members(&self.group_ids[index]["group/".len()..], picks)
                 .iter()
@@ -406,10 +648,28 @@ impl Gateway {
             Route::Disabled => return None,
             Route::Group { index, .. } => index,
             Route::Model(target) => {
+                if !request.access.allowed_provider(target.provider) {
+                    return None;
+                }
+                if request
+                    .pin
+                    .is_some_and(|pin| pin.provider != target.provider)
+                {
+                    return None;
+                }
+                if request.session.is_some_and(|s| !s.allows(target)) {
+                    return None;
+                }
                 if !seen.models.insert((target.provider, target.model)) {
                     return None;
                 }
                 let p = &self.config.providers[target.provider];
+                if request
+                    .budget
+                    .is_some_and(|b| b.skips(&p.id, &p.models[target.model]))
+                {
+                    return None;
+                }
                 if p.web_site.is_some()
                     && request.explicit_web != Some((target.provider, target.model))
                 {
@@ -422,16 +682,27 @@ impl Gateway {
                         !request.classifier || matches!(destination, Destination::Upstream(..))
                     })
                     .map(|destination| Candidate {
+                        rule: limits.rule.map(|index| {
+                            Box::new(super::telemetry::RuleMatch {
+                                index,
+                                pick: limits.automatic_effort,
+                            })
+                        }),
+                        quota: limits.quota,
+                        drain_group: limits
+                            .drain_group
+                            .filter(|_| request.pin.is_none())
+                            .map(|i| self.group_ids[i].as_str()),
                         target,
                         destination,
                         via: via.clone(),
-                        first_content: limits
+                        first_content_secs: limits
                             .first_content
-                            .filter(|&seconds| seconds > 0)
-                            .map(|seconds| Duration::from_secs(seconds as u64)),
-                        patience: match limits.patience {
-                            0 => Duration::from_secs(60),
-                            seconds => Duration::from_secs(seconds.max(0) as u64),
+                            .and_then(|n| u32::try_from(n).ok())
+                            .and_then(NonZeroU32::new),
+                        patience_secs: match limits.patience {
+                            0 => 60,
+                            seconds => seconds.max(0) as u32,
                         },
                         effort: limits
                             .member_effort
@@ -448,7 +719,7 @@ impl Gateway {
         let name = &id["group/".len()..];
         let members = self.live_members(name, request.picks);
         let outer_limits = limits;
-        let mut limits = outer_limits.within(&self.config, name);
+        let mut limits = outer_limits.within(&self.config, id, index);
         let facts = request.facts.filter(|_| !request.picks.contains_key(name));
         let rules = self.rules.get(name).map_or(&[][..], Vec::as_slice);
         let settings = self.config.group_classifiers.get(name);
@@ -470,9 +741,24 @@ impl Gateway {
             .or_else(|| choice.and_then(|choice| choice.effort));
         limits.automatic_effort = limits.automatic_effort.or(effort);
         let classify = facts
-            .filter(|_| choice.is_none() && held.is_none())
+            .filter(|_| request.pin.is_none() && choice.is_none() && held.is_none())
             .zip(settings)
             .and_then(|(facts, settings)| {
+                // The smart template has exactly two routes. Its compaction and
+                // image rules decide the entire order before either intent can
+                // apply. Avoid sending these turns to a classifier as well.
+                if self
+                    .config
+                    .group_templates
+                    .get(name)
+                    .is_some_and(|t| t.kind == "smart")
+                    && rules
+                        .iter()
+                        .take_while(|r| !r.has_intent())
+                        .any(|r| r.matches(facts))
+                {
+                    return None;
+                }
                 let intents = super::rules::intents(rules, facts);
                 let automatic = settings.automatic_effort()
                     && facts.requests_reasoning()
@@ -508,6 +794,10 @@ impl Gateway {
         let (mut ordered, primary) = ordered.map_or((None, None), |order| {
             (Some(order.members.into_iter()), order.primary)
         });
+        if !limits.in_group {
+            limits.in_group = true;
+            limits.rule = primary.map(|r| r.index);
+        }
         let remember = key
             .filter(|_| classify.is_none() && (held.is_none() || grew))
             .map(|key| {
@@ -550,8 +840,17 @@ impl Gateway {
                 branches.push((i, plan));
             }
         }
+        let quota = self.config.group_quota.get(name).copied().or_else(|| {
+            (limits.quota == Some(QuotaStrategy::PaceDrain)).then_some(QuotaStrategy::PaceDrain)
+        });
         (!branches.is_empty()).then(|| Plan::Group {
+            index: if quota == Some(QuotaStrategy::PaceDrain) {
+                limits.drain_group.unwrap_or(index)
+            } else {
+                index
+            },
             round: self.rounds.get(id).map(std::sync::Arc::as_ref),
+            quota,
             branches,
             preferred: preferred_count,
             classify,

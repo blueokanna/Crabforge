@@ -62,6 +62,37 @@ The adapter requests account selection during browser sign-in and records the se
 
 Gemini CLI’s published ACP runtime requires Node.js, so the native plugin setup has no Gemini CLI adapter. Google ended Gemini CLI access for personal Code Assist and Google AI Pro and Ultra on June 18, 2026, and stopped selling new Standard and Enterprise seats on October 9, 2026. Existing organization seats follow Google’s sunset schedule. For Gemini API keys, use the **Gemini** preset. Antigravity account sign-in has its own entry. [Gemini CLI ACP](https://geminicli.com/docs/cli/acp-mode/) · [Personal plan migration](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) · [Organization plan sunset](https://docs.cloud.google.com/gemini/docs/codeassist/sunset)
 
+## Account policies
+
+`crabforge-cli accounts --provider <id> --models` lists selectable account pins. `quota --json --provider <id>` includes the reported windows and available completion timestamps. Send a pin in `X-Crabforge-Account` on a local request. The gateway applies the plugin’s exclusions, cooldowns, caps and strict session bindings before submitting the turn.
+
+A [named gateway key](gateway-behavior.md#gateway-keys) can select an account directly or through an account group. Positive grants bind to the current authorization revision. A login or logout attempt invalidates that revision before credentials can change, even if the operation later fails. Remove the old grant and select the new authorization explicitly. `--stop-at` on a key’s account window limits calls through that key. A plugin account’s `window_caps` apply to every caller.
+
+Open the provider's account dialog or run `subscription-plugin configure` with the plugin ID and account ID. The command validates the complete manifest before replacing the local file. Changes apply to subsequent selections. `accounts` queries the adapters and displays the effective policy.
+
+```sh
+crabforge-cli subscription-plugin configure copilot-subscription work --first --max-used-percent 90 --routing smart --session-policy session
+crabforge-cli subscription-plugin accounts copilot-subscription
+```
+
+`--enabled false` excludes one account. `--first` moves it to the front for ties. Repeat `--exclude <model>` to replace the exclusion list with upstream IDs, or use `--clear-exclusions`. `--max-used-percent` accepts 1 through 100. At 90, an applicable window with 10% remaining or less blocks that account. The default of 100 blocks exhausted windows. An unreported percentage cannot enforce a cap. Directory refresh incorporates exclusions when merging models.
+
+`--window-cap weekly=80` sets a maximum of 80% used for the exact quota ID `weekly`. Other windows inherit the account cap unless they have their own `window_caps` entry. Repeat the flag for distinct IDs or use `--window-cap weekly=default` to remove one override. The editor lists reported windows and saved overrides. Clearing a field restores inheritance. Expired and unrelated model windows do not block the request.
+
+`--routing` and `--session-policy` apply to the **whole plugin**. `default` restores the manifest's original ordering rules. `smart`, `usage`, `pace`, `pace-drain` and `fast` use the [group ranking rules](gateway-behavior.md#ranking). A group's account strategy takes precedence. A session key combines the provider, upstream model, client and session ID. Send `x-crabforge-session` or a recognized client session header to enable binding.
+
+`pace-drain` retains an eligible account until failure, exhaustion or loss of eligibility. `fast` compares successful streams by authorization and model, using first-token latency and projected completion time for 200 tokens. A new authorization starts with fresh measurements. Strict selection holds its reservation through response completion. Only a successfully completed turn publishes a new binding. A late response cannot displace a newer successful choice.
+
+| Session policy | Account selection |
+| --- | --- |
+| `off` | Select independently on each request. |
+| `prefer` | Prefer the previous eligible account. With quota routing, a remaining share of 2% or less removes this preference. |
+| `auto` | Prefer the previous account for up to five minutes while a response is pending or when it reported at least 1,024 cache tokens, or at least 1,024 input tokens without cache activity. |
+| `session` | Prefer the last eligible account. Distribute new sessions by the number of bindings used in the past 30 minutes, favoring accounts above the low-quota threshold. |
+| `strict` | Bind on success. Return an error if the bound account becomes unavailable, reaches its cap or changes identity. Simultaneous attempts to establish the same binding receive HTTP 503. |
+
+Bindings live in memory, with up to 128 entries per plugin. Restarting the gateway, disabling affinity, eviction or expiry of the idle pool can end a binding. Affinity applies within a plugin and a single upstream model. A group can select another provider or model on a later request. Each account permits one active adapter operation. At most four directory or quota inspections run concurrently per Crabforge process.
+
 ## Executable protocol v1
 
 Registration stores the manifest under `CRABFORGE_HOME/subscription-plugins`. Shared provider configurations reference the plugin ID. Each gateway host registers its executable locally. A manifest contains an absolute executable path and up to sixteen accounts with unique lowercase IDs. Each account can supply `args`, `disabled` and `env`, a list of environment variable names whose values are supplied outside the manifest.
@@ -77,7 +108,9 @@ Crabforge appends the account’s `args` and then the operation name to `command
 
 `reset_at` is a UTC Unix timestamp in seconds. Omit `model` for an account-wide window. Omit `remaining_percent` or use `null` when the quota is unknown. A value of `0` marks the window exhausted. For each account, the gateway takes the lowest remaining percentage across active windows for the requested model. It prefers the largest positive known quota, then unknown quotas, with manifest order breaking ties. **Read models** and `crabforge-cli provider refresh <provider-id>` refresh discovery immediately. The default scheduled directory refresh runs every 15 minutes. A partial refresh preserves known entries, and a complete refresh delists models no longer available from any enabled account. A running gateway checks for saved changes every five seconds.
 
-Use `reset_first: true` to prioritize available accounts with the earliest known reset for the selected model. Use `session_affinity: true` to prefer the account last used by the same client session, provider and model while that account can answer. Desktop registration of the Antigravity adapter enables both options. Existing manifests use remaining-quota order unless these options are set.
+`duration_seconds` distinguishes weekly (604800) and five-hour (18000) windows. In its absence a standalone `week`, `weekly` or `7d` in the quota ID identifies a week. Expired readings are ignored. `reset_first: true` prioritizes the earliest known reset under the default order. `session_affinity: true` maps to `prefer` unless `session_policy` is present. Desktop registration of the Antigravity adapter enables both legacy options. New manifests can specify `routing` and `session_policy` at the top level and `max_used_percent` and `excluded_models` on each account.
+
+For `pace`, optional `limit` and `unit` report the window's total capacity and unit. Use the same unit for comparable weekly and short windows. `expires_at` is a UTC Unix timestamp in seconds for a tranche of remaining credits. Give `expiring` in the same units as `limit` when known. With an expiry and no amount, the calculation assumes the full remaining share expires on that date. Include `remaining_percent` for either form.
 
 Before submitting a turn upstream, an adapter can return `401`, `403`, `429` or `503` with `"retryable":true` to authorize failover to another account. Optional `retry_after` gives the cooldown in seconds. A response that carries `retry_after` alone applies the cooldown to future turns. A `429` cools down the requested model. Other eligible statuses cool down the account. The gateway forwards `Retry-After` for waits of up to 30 seconds. Longer cooldowns stay local, so clients can continue their own fallback. Account-wide exhaustion can be reported through `inspect`.
 
@@ -136,6 +169,37 @@ Windows x64 也可直接下载 Microsoft 官方 SDK `2.0.4` 平台压缩包，�
 
 Gemini CLI 发布的 ACP 运行时依赖 Node.js，当前原生插件入口没有 Gemini CLI 适配器。Google 已在 2026 年 6 月 18 日终止个人 Code Assist、Google AI Pro 和 Ultra 的 Gemini CLI 登录，并于 2026 年 10 月 9 日停止销售新的 Standard 和 Enterprise 席位。存量组织套餐按 Google 的计划退役。Gemini API 密钥可用「Gemini」预设，Antigravity 账号使用独立登录入口。[Gemini CLI ACP](https://geminicli.com/docs/cli/acp-mode/) · [个人套餐迁移](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) · [组织套餐退役](https://docs.cloud.google.com/gemini/docs/codeassist/sunset)
 
+### 账号策略
+
+`crabforge-cli accounts --provider <id> --models` 列出可指定的账号及其 `pin`。`quota --json --provider <id>` 返回账号上报的额度窗口和可用的最近成功响应时间。本机请求可通过 `X-Crabforge-Account` 指定账号，网关在提交前检查排除规则、冷却状态、用量上限及严格会话绑定。
+
+[具名网关密钥](gateway-behavior.md#gateway-keys)可直接选择账号，也可引用账号组。允许列表中的账号绑定到当前授权版本。登录或退出操作在更改凭据前使原版本失效，操作失败也不会恢复原授权。重新授权后，需先移除旧授权，再选择新账号。密钥账号窗口的 `--stop-at` 仅限制通过该密钥发起的请求。插件账号的 `window_caps` 对所有调用方生效。
+
+可在供应商的账号窗口修改设置，或运行 `subscription-plugin configure` 并指定插件 ID 与账号 ID。命令会验证整份清单，再替换本机文件。后续选路读取新设置。`accounts` 会调用适配器查询账号状态，并显示生效的策略。
+
+```sh
+crabforge-cli subscription-plugin configure copilot-subscription work --first --max-used-percent 90 --routing smart --session-policy session
+crabforge-cli subscription-plugin accounts copilot-subscription
+```
+
+`--enabled false` 停用指定账号。`--first` 将其移至同分排序首位。重复传入 `--exclude <模型>` 可用上游模型 ID 替换排除列表，`--clear-exclusions` 清空列表。`--max-used-percent` 取值为 1 至 100。设为 90 时，任一适用窗口剩余不超过 10% 即暂停使用该账号。默认值 100 只拦截已耗尽的窗口。上游未报告使用率时，网关无法据此限制用量。刷新模型目录后，合并结果会反映排除设置。
+
+`--window-cap weekly=80` 将 ID 为 `weekly` 的额度窗口上限设为 80%。其余窗口沿用账号上限，除非在 `window_caps` 中另有配置。可重复传入该参数设置不同窗口，也可使用 `--window-cap weekly=default` 单独删除一项。账号编辑器列出已上报的窗口及已保存的设置，清空对应输入框即可恢复继承。已过期或仅适用于其他模型的窗口不会阻止当前请求。
+
+`--routing` 和 `--session-policy` 对**整个插件**生效。`default` 恢复清单原有排序，`smart`、`usage`、`pace`、`pace-drain` 和 `fast` 使用[路由组排序规则](gateway-behavior.md#ranking)。路由组指定的账号策略优先。会话按供应商、上游模型、客户端和会话 ID 区分。客户端需发送 `x-crabforge-session` 或受支持的原生会话请求头。
+
+`pace-drain` 持续使用选中的账号，直至请求失败、额度耗尽或账号不再满足条件。`fast` 按账号授权和模型分别统计成功的流式请求，比较首个 token 的延迟和生成 200 个 token 的预计总耗时。重新授权后重新测量。严格模式将所选路由保留到响应结束，只有成功完成的请求才会建立新绑定。先发后至的响应无法覆盖更新的成功选择。
+
+| 会话策略 | 账号选择 |
+| --- | --- |
+| `off` | 每次请求独立选择。 |
+| `prefer` | 优先沿用上次可用账号。启用额度路由且剩余额度不超过 2% 时取消优先。 |
+| `auto` | 最多优先沿用五分钟。上次响应仍在传输、缓存读写合计至少 1,024 个 token，或无缓存活动且输入至少 1,024 个 token 时生效。 |
+| `session` | 优先沿用可用账号。新会话按最近 30 分钟内使用过的绑定数分配，优先保留额度充足的账号。 |
+| `strict` | 成功后绑定账号。账号不可用、达到用量上限或身份变更时返回错误。并发建立同一会话绑定时，竞争请求返回 HTTP 503。 |
+
+每个插件在内存中最多保留 128 条绑定。重启网关、关闭绑定、记录被淘汰或空闲账号池过期时，绑定可能结束。绑定范围限于同一插件和上游模型，路由组仍可在后续请求中选择其他供应商或模型。每个账号同时只运行一个适配器操作。每个 Crabforge 进程最多并行执行四次目录或额度检查。
+
 ### 可执行协议与额度路由
 
 本机清单保存在 `CRABFORGE_HOME/subscription-plugins`，共享配置只引用插件 ID。每份清单可配置最多十六个账号。账号支持 `args`、`disabled` 和要转交的环境变量名 `env`，变量值由本机提供。Crabforge 在 `command` 后追加账号参数和操作名，并设置 `CRABFORGE_SUBSCRIPTION_ACCOUNT` 与 `CRABFORGE_SUBSCRIPTION_DIRECTORY`。
@@ -144,7 +208,9 @@ Gemini CLI 发布的 ACP 运行时依赖 Node.js，当前原生插件入口没�
 
 `reset_at` 为 Unix 秒。省略 `model` 表示账号级额度，`remaining_percent` 的 `0` 表示耗尽，缺失或 `null` 表示未知。每个账号按适用的未过期窗口中最低的余额参与路由。网关优先选择已知余额最高的账号，其次选择额度未知的账号，同分按清单顺序。「读取模型」和 `crabforge-cli provider refresh <供应商ID>` 可立即刷新目录。默认每 15 分钟刷新，部分失败时保留已知条目，完整刷新后下架所有启用账号均已移除的模型。运行中的网关每五秒检查已保存的变更。
 
-设置 `reset_first: true` 可优先使用所选模型最早重置额度的可用账号。设置 `session_affinity: true` 后，同一客户端会话在同一供应商和模型上优先沿用上次使用的可用账号。桌面注册 Antigravity 插件时会开启两项设置。已有清单默认仍按剩余额度排序。
+`duration_seconds` 标明窗口时长，周窗口为 604800，五小时窗口为 18000。缺失时，额度 ID 中独立出现的 `week`、`weekly` 或 `7d` 表示周窗口。已过期的窗口不参与比较。默认排序下，`reset_first: true` 优先使用最早重置的可用账号。未指定 `session_policy` 时，`session_affinity: true` 等同于 `prefer`。桌面注册 Antigravity 插件时会开启两项旧版设置。新清单可在顶层设置 `routing`、`session_policy`，在各账号中设置 `max_used_percent`、`excluded_models`。
+
+`pace` 可以使用 `limit` 和 `unit` 比较窗口总额度。可直接比较的周窗口和短窗口应使用相同单位。`expires_at` 是一批剩余额度的 UTC Unix 到期时间，单位为秒。已知到期数量时，在 `expiring` 中按 `limit` 的单位上报。只提供到期时间时，按全部剩余额度到期计算。两种方式均需上报 `remaining_percent`。
 
 仅在尚未提交推理时，可给 `401`、`403`、`429` 或 `503` 标记 `retryable: true`，让网关切换账号。`retry_after` 指定秒数，单独返回时仅影响后续请求。`429` 按模型冷却，其他可冷却状态按账号处理。等待时间不超过 30 秒时，网关会向客户端发送 `Retry-After`。更长的冷却在网关内部执行，客户端可以继续尝试其他模型。账号整体额度可通过 `inspect` 报告。
 

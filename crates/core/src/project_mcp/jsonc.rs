@@ -4,7 +4,10 @@ use nextjson::{
     formats::{Format, Json5},
     json,
 };
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    ops::Range,
+};
 
 const MAX_DEPTH: usize = 64;
 
@@ -244,6 +247,120 @@ pub(crate) fn set(source: &str, path: &[&str], key: &str, value: Value) -> Resul
     anyhow::bail!("missing JSON configuration object")
 }
 
+/// Update a managed object in one pass. Preserve trivia around retained entries
+/// and descend only into changed objects, including annotated model limits.
+pub(crate) fn sync_object(source: &str, path: &[&str], old: &Value, new: &Value) -> Result<String> {
+    let (key, parent) = path.split_last().context("missing object path")?;
+    let Some(object) = parse(source, parent)? else {
+        return set(source, parent, key, new.clone());
+    };
+    let Some(member) = object.members.iter().find(|m| m.key == *key) else {
+        return object.edit(source, key, Some(new));
+    };
+    let mut out = String::with_capacity(source.len());
+    out.push_str(&source[..member.value.start]);
+    sync_value(&source[member.value.clone()], old, new, &mut out)?;
+    out.push_str(&source[member.value.end..]);
+    Ok(out)
+}
+
+pub(crate) fn sync_document(source: &str, old: &Value, new: &Value) -> Result<String> {
+    let mut cursor = Cursor {
+        source,
+        index: if source.starts_with('\u{feff}') { 3 } else { 0 },
+    };
+    cursor.skip()?;
+    let start = cursor.index;
+    cursor.value(0)?;
+    let mut out = String::with_capacity(source.len());
+    out.push_str(&source[..start]);
+    sync_value(&source[start..cursor.index], old, new, &mut out)?;
+    out.push_str(&source[cursor.index..]);
+    Ok(out)
+}
+
+fn sync_value(source: &str, old: &Value, new: &Value, out: &mut String) -> Result<()> {
+    if old == new {
+        out.push_str(source);
+        return Ok(());
+    }
+    if let (Some(before), Some(after)) = (old.as_array(), new.as_array()) {
+        let array = Cursor { source, index: 0 }.array(0, true)?;
+        ensure!(array.elements.len() == before.len(), "JSON array changed");
+        if let Some(key) = ["model", "id"].into_iter().find(|key| {
+            before
+                .iter()
+                .chain(after)
+                .all(|row| row.get(key).is_some_and(Value::is_string))
+        }) {
+            return array.sync_rows(source, before, after, key, out);
+        }
+        let mut start = 0;
+        for (index, (element, comma)) in array.elements.into_iter().enumerate() {
+            out.push_str(&source[start..element.start]);
+            if let Some(value) = after.get(index) {
+                sync_value(&source[element.clone()], &before[index], value, out)?;
+                if index + 1 < after.len() {
+                    out.push(',');
+                }
+            }
+            start = element.end;
+            if let Some(comma) = comma {
+                out.push_str(&source[start..comma]);
+                start = comma + 1;
+            }
+        }
+        out.push_str(&source[start..array.close]);
+        for (index, value) in after.iter().enumerate().skip(before.len()) {
+            out.push_str(&Object::encode(value)?);
+            if index + 1 < after.len() {
+                out.push(',');
+            }
+        }
+        out.push(']');
+        return Ok(());
+    }
+    let (Some(before), Some(after)) = (old.as_object(), new.as_object()) else {
+        out.push_str(&Object::encode(new)?);
+        return Ok(());
+    };
+    let object = Cursor { source, index: 0 }.object(0, true)?;
+    let mut start = 0;
+    let mut remaining = after.len();
+    for member in object.members {
+        out.push_str(&source[start..member.start]);
+        if let Some(value) = after.get(&member.key) {
+            out.push_str(&source[member.start..member.value.start]);
+            let previous = before
+                .get(&member.key)
+                .context("JSON configuration changed")?;
+            sync_value(&source[member.value.clone()], previous, value, out)?;
+            remaining -= 1;
+            if remaining > 0 {
+                out.push(',');
+            }
+        }
+        start = member.value.end;
+        if let Some(comma) = member.comma {
+            out.push_str(&source[start..comma]);
+            start = comma + 1;
+        }
+    }
+    out.push_str(&source[start..object.close]);
+    for (key, value) in after.iter().filter(|(key, _)| !before.contains_key(key)) {
+        out.push_str(&Object::encode(&Value::from(key))?);
+        out.push(':');
+        out.push_str(&Object::encode(value)?);
+        remaining -= 1;
+        if remaining > 0 {
+            out.push(',');
+        }
+    }
+    ensure!(remaining == 0, "JSON object changed");
+    out.push('}');
+    Ok(())
+}
+
 impl Object {
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.members.iter().map(|member| member.key.as_str())
@@ -335,6 +452,57 @@ impl Object {
 }
 
 impl Array {
+    // Keep leading annotations and nested comments with their model when a
+    // profile changes order. Legacy providers can share IDs across env keys.
+    fn sync_rows(
+        &self,
+        source: &str,
+        before: &[Value],
+        after: &[Value],
+        key: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        fn identity<'a>(row: &'a Value, key: &str) -> (&'a str, Option<&'a str>) {
+            (
+                row[key].as_str().expect("validated model identifier"),
+                row.get("envKey").and_then(Value::as_str),
+            )
+        }
+        let mut rows = HashMap::with_capacity(before.len());
+        let mut start = 1;
+        for ((span, comma), row) in self.elements.iter().zip(before) {
+            let end = comma.unwrap_or(span.end);
+            let parts = (
+                &source[start..span.start],
+                &source[span.clone()],
+                &source[span.end..end],
+                row,
+            );
+            rows.entry(identity(row, key))
+                .or_insert_with(VecDeque::new)
+                .push_back(parts);
+            start = comma.map_or(end, |at| at + 1);
+        }
+        out.push('[');
+        for (index, row) in after.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            if let Some((prefix, text, suffix, old)) = rows
+                .get_mut(&identity(row, key))
+                .and_then(VecDeque::pop_front)
+            {
+                out.push_str(prefix);
+                sync_value(text, old, row, out)?;
+                out.push_str(suffix);
+            } else {
+                out.push_str(&Object::encode(row)?);
+            }
+        }
+        out.push_str(&source[start..]);
+        Ok(())
+    }
+
     pub(crate) fn values<'a>(&'a self, source: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.elements
             .iter()
@@ -373,5 +541,64 @@ impl Array {
         let mut text = source.to_owned();
         text.replace_range(range.clone(), value);
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_comments_follow_retained_entries_across_profile_changes() -> Result<()> {
+        let source = r#"{"models":[/* old */{"id":"gone"},/* first */{"id":"m","envKey":"a","value": 2 /* note */},/* second */{"id":"m","envKey":"b"},]}"#;
+        let old: Value = Json5
+            .decode(source.as_bytes())
+            .map_err(anyhow::Error::msg)?;
+        let next = json!({"models":[{"id":"m","envKey":"b"},{"id":"added"},{"id":"m","envKey":"a","value":3}]});
+        let text = sync_document(source, &old, &next)?;
+        assert!(text.contains(r#"/* second */{"id":"m","envKey":"b"}"#));
+        assert!(text.contains(r#"/* first */{"id":"m","envKey":"a","value": 3 /* note */}"#));
+        let parsed: Value = Json5.decode(text.as_bytes()).map_err(anyhow::Error::msg)?;
+        assert_eq!(parsed, next);
+        Ok(())
+    }
+
+    #[test]
+    fn large_catalog_edits_keep_strict_json_and_nested_comments() -> Result<()> {
+        let rows = |start: usize, end: usize, window: u32| {
+            let entries: nextjson::Map = (start..end)
+                .map(|i| {
+                    (
+                        format!("p/{i}"),
+                        json!({"limit":{"context":window,"output":2048}}),
+                    )
+                })
+                .collect();
+            Value::from(entries)
+        };
+        let first = rows(0, 4000, 16000);
+        let second = rows(1500, 5000, 20000);
+        let source = json!({"models":first,"preserved":[1,2,3]}).to_string();
+        let output = sync_object(&source, &["models"], &first, &second)?;
+        let decoded: Value = nextjson::from_str(&output).map_err(anyhow::Error::msg)?;
+        assert_eq!(decoded["models"], second);
+        assert_eq!(decoded["preserved"], json!([1, 2, 3]));
+        let empty = sync_object(&output, &["models"], &second, &json!({}))?;
+        assert_eq!(
+            nextjson::from_str::<Value>(&empty).unwrap()["models"],
+            json!({})
+        );
+        let source = r#"{"models":{"a":1,"b":{"limit":{"context":2 /* 中文 */, "output":3}},"c":4,"d":5},"other":true}"#;
+        let old: Value = Json5
+            .decode(source.as_bytes())
+            .map_err(anyhow::Error::msg)?;
+        let new = json!({"b":{"limit":{"context":10,"extra":1}},"e":2,"f":3});
+        let updated = sync_object(source, &["models"], &old["models"], &new)?;
+        assert!(updated.contains("/* 中文 */"));
+        let parsed: Value = Json5
+            .decode(updated.as_bytes())
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(parsed, json!({"models":new,"other":true}));
+        Ok(())
     }
 }

@@ -2,9 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
-import 'appearance.dart';
 import 'language.dart';
-import 'material_symbols.dart';
+import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
 
 class MemoryTidySettings extends StatefulWidget {
@@ -64,7 +63,6 @@ class _MemoryTidySettingsState extends State<MemoryTidySettings> {
     final saved = status?['schedule'] as Map<String, dynamic>?;
     final last = status?['last'] as Map<String, dynamic>?;
     final model = selected;
-    final models = {...widget.models, ?model};
     final dirty =
         enabled != (saved != null) || (enabled && model != saved?['model']);
     final shownError = error ?? status?['error'] as String?;
@@ -90,22 +88,11 @@ class _MemoryTidySettingsState extends State<MemoryTidySettings> {
                     ? null
                     : (value) => setState(() => enabled = value),
               ),
-              DropdownButtonFormField<String>(
-                borderRadius: MaterialShape.large,
-                key: ValueKey(saved?['model']),
-                icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                initialValue: model,
-                isExpanded: true,
-                menuMaxHeight: 360,
-                decoration: InputDecoration(labelText: strings.models),
-                items: [
-                  for (final id in models)
-                    DropdownMenuItem(
-                      value: id,
-                      child: Text(id, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: busy
+              ModelPickerField(
+                value: model,
+                label: strings.models,
+                models: widget.models.followedBy([?model]),
+                onSelected: busy
                     ? null
                     : (value) => setState(() => selected = value),
               ),

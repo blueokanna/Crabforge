@@ -15,25 +15,35 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{HeaderMap, Method, Request, StatusCode, header};
 use nextjson::{NsonSerialize, json};
-use subtle::ConstantTimeEq;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
+mod accounts;
+mod admin;
 mod affinity;
 mod classifier;
+mod codex_catalog;
 mod cors;
 mod decision;
+mod group_session;
 pub(crate) use decision::{CLOUDFLARE_DECISION_MODELS, cloudflare_decision_base};
 pub(crate) use decision::{GEMINI_MODEL as GEMINI_DECISION_MODEL, gemini_decision_base};
 pub(crate) use decision::{VERCEL_EVALUATION_MODEL, vercel_evaluation_base};
 mod effort;
 mod first_content;
 mod keepalive;
+pub mod keys;
+pub(crate) mod lanes;
+mod mcp;
 mod native;
 mod patience;
+mod portal;
+mod quota;
+mod rate_limit;
 mod rules;
-pub use native::{NativeProtocols, native_protocols};
+pub use native::{NativeProtocols, agent_protocols, native_protocols};
 mod ollama;
+pub(crate) mod otel;
 mod round;
 mod routing;
 mod session;
@@ -44,6 +54,7 @@ use crate::config::{AccountSubscription, Config, Provider};
 use crate::media::{self, ark, dashscope, minimax, modelscope, speech};
 use crate::translate::{self, Format};
 use crate::webchat::{Site, WebPrompt};
+pub use accounts::{local_directory,provider_accounts};
 use round::Round;
 use routing::Route;
 use session::Caller;
@@ -53,6 +64,8 @@ pub use telemetry::{Attempt, History};
 
 pub(crate) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
+
+use crate::service::Connection;
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -64,12 +77,19 @@ struct Target {
 pub struct Gateway {
     root: PathBuf,
     source_config: Config,
-    config: Config,
+    usage_aliases: crate::config::UsageAliases,
+    config: Arc<Config>,
     routes: BTreeMap<String, Route>,
     group_ids: Vec<String>,
     manual_members: BTreeMap<String, Vec<String>>,
     anthropic_auth: Vec<std::sync::OnceLock<crate::config::AuthHeader>>,
     workers_accounts: Vec<decision::AccountCache>,
+    rate_limits: Vec<Arc<rate_limit::RateLimits>>,
+    quotas: Vec<Arc<quota::Cache>>,
+    speed_probes: Vec<crate::quota::Probes>,
+    drains: Arc<crate::quota::drain::Choices>,
+    measure_speed: bool,
+    smallest_window: Option<u32>,
     // IDs already listed in group order, or hidden aliases of public IDs.
     skip_in_sorted_catalog: std::collections::BTreeSet<String>,
     ordered_group_refs: Vec<String>,
@@ -77,14 +97,24 @@ pub struct Gateway {
     rules: BTreeMap<String, Vec<rules::Rule>>,
     classifier_cache: Arc<classifier::Cache>,
     turn_affinity: Arc<affinity::Cache>,
+    group_sessions: Arc<std::sync::Mutex<group_session::Sessions>>,
     models: Bytes,
     client: Arc<ForwardClient>,
     vertex_tokens: BTreeMap<String, crate::vertex::auth::TokenCache>,
     modelscope_queues: Arc<modelscope::Queues>,
     video_key: Arc<tokio::sync::OnceCell<ring::hmac::Key>>,
     token: crate::config::GatewayKey,
+    pub(crate) key_queue: Arc<keys::budget::Queue>,
+    traffic: Arc<keys::traffic::Traffic>,
+    lanes: Arc<lanes::Lanes>,
+    provider_sessions: bool,
+    mcp: Arc<mcp::Sessions>,
+    signins: Arc<admin::Signins>,
     slots: Arc<Semaphore>,
     history: History,
+    pub(crate) journal: Option<Arc<crate::usage::history::Writer>>,
+    served: Arc<crate::usage::history::served::Served>,
+    pub(crate) exporter: Option<Arc<otel::Exporter>>,
     active: Arc<ActiveAttempts>,
     offline: Arc<crate::offline::Backends>,
     browsers: Arc<crate::webchat::Browsers>,
@@ -99,9 +129,19 @@ struct Model<'a> {
     id: &'a str,
     object: &'static str,
     created: u64,
-    owned_by: &'static str,
+    owned_by: &'a str,
     #[njson(skip_serializing_if = "std::ops::Not::not")]
     free: bool,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u32>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    max_context_window: Option<u32>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pricing: Option<crate::catalog::TokenRates>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u32>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    modalities: Option<&'a crate::catalog::Modalities>,
     native_endpoints: Vec<&'static str>,
     #[njson(skip_serializing_if = "Option::is_none")]
     preferred_endpoint: Option<&'static str>,
@@ -112,12 +152,29 @@ struct Model<'a> {
 }
 
 fn listed_model<'a>(id: &'a str, route: Route, config: &'a Config) -> Model<'a> {
-    let protocols = route.protocols().expect("listed route");
-    let (free, reasoning_levels, service_tiers) = if let Route::Model(t) = route {
+    client_model(id, route, config, None)
+}
+
+fn client_model<'a>(
+    id: &'a str,
+    route: Route,
+    config: &'a Config,
+    agent: Option<&str>,
+) -> Model<'a> {
+    let mut protocols = route.protocols().expect("listed route");
+    if let Some(agent) = agent {
+        protocols = protocols.for_agent(config, agent, id);
+    }
+    let context_window = protocols.context_window();
+    let max_output_tokens = protocols.max_output_tokens();
+    let (free, pricing, spec, reasoning_levels, service_tiers) = if let Route::Model(t) = route {
         let provider = &config.providers[t.provider];
         let model = &provider.models[t.model];
+        let pricing = config.prices(provider, model);
         (
-            provider.free_models.contains(model),
+            config.free_model(provider, model),
+            pricing.map(Into::into),
+            provider.catalog_specs.get(model),
             config.model_levels(provider, model),
             provider
                 .model_directory
@@ -127,14 +184,22 @@ fn listed_model<'a>(id: &'a str, route: Route, config: &'a Config) -> Model<'a> 
                 .map(Vec::as_slice),
         )
     } else {
-        (false, &[][..], None)
+        (false, None, None, &[][..], None)
     };
     Model {
         id,
         free,
+        context_window,
+        max_context_window: protocols.extended_window(),
+        pricing,
+        max_output_tokens,
+        modalities: spec.and_then(|s| s.modalities.as_ref()),
         object: "model",
         created: 0,
-        owned_by: "crabforge",
+        owned_by: match route {
+            Route::Model(t) => &config.providers[t.provider].id,
+            _ => "crabforge",
+        },
         native_endpoints: protocols.endpoints(),
         preferred_endpoint: protocols.preferred_endpoint(),
         reasoning_levels: (!reasoning_levels.is_empty()).then_some(reasoning_levels),
@@ -147,6 +212,14 @@ fn gemini_model(id: &str) -> nextjson::Value {
 }
 
 impl Gateway {
+    pub(crate) fn stop_streams(&self) {
+        self.mcp.shutdown();
+        self.traffic.shutdown.cancel();
+    }
+
+    pub(crate) fn network_policy(&self) -> Result<(bool, Vec<ipnet::IpNet>)> {
+        Ok((self.config.share_lan, self.config.networks()?))
+    }
     pub(crate) fn use_browsers(gateway: &mut Arc<Self>, browsers: Arc<crate::webchat::Browsers>) {
         Arc::get_mut(gateway).expect("new gateway state").browsers = browsers;
     }
@@ -173,6 +246,15 @@ impl Gateway {
         let state = Arc::get_mut(&mut next).expect("new gateway state");
         state.slots = self.slots.clone();
         state.active = self.active.clone();
+        state.journal = self.journal.clone();
+        state.served = self.served.clone();
+        state.key_queue = self.key_queue.clone();
+        state.traffic = self.traffic.clone();
+        state.lanes = self.lanes.clone();
+        state.lanes.configure(&state.config.providers);
+        state.mcp = self.mcp.clone();
+        state.signins = self.signins.clone();
+        state.exporter = self.exporter.clone();
         state.offline = self.offline.clone();
         state.browsers = self.browsers.clone();
         state.subscriptions = self.subscriptions.clone();
@@ -181,7 +263,42 @@ impl Gateway {
         state.modelscope_queues = self.modelscope_queues.clone();
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
+        state.group_sessions = self.group_sessions.clone();
+        state.drains = self.drains.clone();
         state.classifier_cache = self.classifier_cache.clone();
+        let providers: BTreeMap<_, _> = previous
+            .config
+            .providers
+            .iter()
+            .zip(&previous.rate_limits)
+            .zip(&previous.quotas)
+            .map(|((p, limits), quota)| (p.id.as_str(), (p, limits, quota)))
+            .collect();
+        for ((p, limits), quota) in state
+            .config
+            .providers
+            .iter()
+            .zip(&mut state.rate_limits)
+            .zip(&mut state.quotas)
+        {
+            if let Some(&(old, saved, cached)) = providers.get(p.id.as_str())
+                && old.key_env == p.key_env
+                && old.endpoints == p.endpoints
+                && old.subscription_plugin == p.subscription_plugin
+                && old.subscription() == p.subscription()
+            {
+                let listed = |model: &str| {
+                    matches!(
+                        state.routes.get(&format!("{}/{model}", p.id)),
+                        Some(Route::Model(_))
+                    )
+                };
+                saved.retain(listed);
+                cached.retain(listed);
+                *limits = saved.clone();
+                *quota = cached.clone();
+            }
+        }
         for (id, round) in &mut state.rounds {
             let name = &id["group/".len()..];
             if let Some(saved) = previous.rounds.get(id)
@@ -233,6 +350,23 @@ impl Gateway {
             .or_else(|| self.routes.get_key_value(&self.config.auto_stand_in(id)?))
             .or_else(|| self.routes.get_key_value(&self.config.renamed_model(id)?))
     }
+
+    fn resolve_for(&self, id: &str, access: &keys::Access) -> Option<(&String, &Route)> {
+        let resolved = self.resolve(id)?;
+        if !access.named() || id.contains('/') || access.allows(self, *resolved.1) {
+            return Some(resolved);
+        }
+        // An alias can shadow a permitted bare model. Never redirect a
+        // qualified request to a different provider to satisfy a grant.
+        self.config
+            .providers
+            .iter()
+            .find_map(|p| {
+                let pair = self.routes.get_key_value(&format!("{}/{id}", p.id))?;
+                (matches!(pair.1, Route::Model(_)) && access.allows(self, *pair.1)).then_some(pair)
+            })
+            .or(Some(resolved))
+    }
 }
 
 pub fn router(
@@ -250,7 +384,19 @@ pub(crate) fn router_with_key(
     history: History,
     root: &Path,
 ) -> Result<Arc<Gateway>> {
-    router_with_client(config, token, history, root, ForwardClient::new())
+    let enabled = config.usage_history;
+    let mut app = router_with_client(config, token, history, root, ForwardClient::new())?;
+    let state = Arc::get_mut(&mut app).expect("new gateway state");
+    state.exporter = otel::Exporter::start(&state.config)?;
+    if enabled {
+        state.served.restore(root);
+        state.journal = Some(crate::usage::history::Writer::start(
+            root,
+            &state.token.value,
+            state.served.clone(),
+        )?);
+    }
+    Ok(app)
 }
 
 fn router_with_client(
@@ -272,7 +418,7 @@ fn router_with_client(
     for (i, p) in config.providers.iter().enumerate() {
         for (j, m) in p.models.iter().enumerate() {
             let id = format!("{}/{m}", p.id);
-            if p.delisted(m) {
+            if config.disabled_providers.contains(&p.id) || p.delisted(m) {
                 delisted.insert(id.clone());
                 routes.insert(id, Route::Disabled);
                 continue;
@@ -282,7 +428,8 @@ fn router_with_client(
                 Route::Model(Target {
                     provider: i,
                     model: j,
-                    protocols: NativeProtocols::model(p, m),
+                    protocols: NativeProtocols::model(p, m)
+                        .with_compact(config.provider_compact(&p.id, m)),
                 }),
             );
         }
@@ -346,11 +493,15 @@ fn router_with_client(
             continue;
         }
         let tools = config.groups[group].iter().any(|m| routes[m].tools());
+        // Groups are built in dependency order. Fold each edge once, even for
+        // nested groups shared by several parents.
         let protocols = NativeProtocols::group(
+            config.group_context.get(group).copied().unwrap_or_default(),
             config.groups[group]
                 .iter()
                 .filter_map(|m| routes[m].protocols()),
-        );
+        )
+        .with_compact(config.provider_compact("group", group));
         routes.insert(
             id.clone(),
             Route::Group {
@@ -413,7 +564,25 @@ fn router_with_client(
         rounds.insert(format!("group/{name}"), Arc::new(Round::weighted(weights)));
     }
     let mut state = Gateway {
+        lanes: Arc::default(),
+        provider_sessions: config.providers.iter().any(|p| p.max_sessions > 0),
+        smallest_window: routes
+            .values()
+            .filter_map(|route| match route {
+                Route::Model(t) => t.protocols.context_window(),
+                _ => None,
+            })
+            .min(),
+        usage_aliases: crate::config::UsageAliases::compile(&config)?,
         manual_members,
+        rate_limits: config.providers.iter().map(|_| Arc::default()).collect(),
+        quotas: config.providers.iter().map(|_| Arc::default()).collect(),
+        speed_probes: (0..group_ids.len()).map(|_| Default::default()).collect(),
+        drains: Arc::default(),
+        measure_speed: config
+            .group_quota
+            .values()
+            .any(|m| *m == crate::config::QuotaStrategy::Fast),
         anthropic_auth: (0..config.providers.len())
             .map(|_| Default::default())
             .collect(),
@@ -432,18 +601,26 @@ fn router_with_client(
         rules,
         classifier_cache: Default::default(),
         turn_affinity: Default::default(),
+        group_sessions: Default::default(),
         group_ids,
         skip_in_sorted_catalog: hidden_aliases,
         ordered_group_refs,
         root: root.to_owned(),
         source_config,
-        config,
+        config: Arc::new(config),
         routes,
         models: Bytes::new(),
         client: client.into(),
+        served: Arc::new(crate::usage::history::served::Served::new(&token.value)),
+        key_queue: Arc::default(),
+        traffic: Arc::default(),
+        mcp: Arc::default(),
+        signins: Arc::default(),
         token,
         slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         history,
+        journal: None,
+        exporter: None,
         active: Arc::default(),
         offline: Arc::default(),
         browsers: Arc::default(),
@@ -452,6 +629,7 @@ fn router_with_client(
         subscription_plugins: Arc::default(),
         refreshed: Default::default(),
     };
+    state.lanes.configure(&state.config.providers);
     state.models = Bytes::from(
         nextjson::to_vec(&ModelList {
             object: "list",
@@ -797,28 +975,25 @@ pub(crate) fn json_response(status: StatusCode, value: &impl NsonSerialize) -> R
     }
 }
 
-fn authorized(headers: &HeaderMap, token: &crate::config::GatewayKey) -> bool {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split_once(' '))
-        .filter(|(s, _)| s.eq_ignore_ascii_case("bearer"))
-        .map(|(_, v)| v.as_bytes());
-    [
-        bearer,
-        headers.get("x-api-key").map(|v| v.as_bytes()),
-        headers.get("x-goog-api-key").map(|v| v.as_bytes()),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|v| {
-        bool::from(v.ct_eq(token.value.as_bytes()))
-            || token.accept_legacy
-                && token
-                    .value
-                    .strip_prefix(crate::config::GATEWAY_KEY_PREFIX)
-                    .is_some_and(|legacy| v.ct_eq(legacy.as_bytes()).into())
-    })
+fn credential(headers: &HeaderMap) -> Option<&[u8]> {
+    let mut selected = None;
+    for name in ["authorization", "x-api-key", "x-goog-api-key"] {
+        for value in headers.get_all(name) {
+            let secret = if name == "authorization" {
+                let (scheme, secret) = value.to_str().ok()?.split_once(' ')?;
+                if !scheme.eq_ignore_ascii_case("bearer") {
+                    return None;
+                }
+                secret.as_bytes()
+            } else {
+                value.as_bytes()
+            };
+            if selected.replace(secret).is_some_and(|old| old != secret) {
+                return None;
+            }
+        }
+    }
+    selected
 }
 
 fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
@@ -848,16 +1023,25 @@ fn selection(bytes: &[u8]) -> nextjson::Result<(String, Range<usize>)> {
 }
 
 pub(crate) async fn dispatch(
-    gw: &Arc<Gateway>,
+    root: &Arc<Gateway>,
     req: Request<impl Future<Output = Result<Bytes>>>,
 ) -> Response {
-    let refreshed = gw
+    let refreshed = root
         .refreshed
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let gw = refreshed.as_ref().unwrap_or(gw);
+    let gw = refreshed.as_ref().unwrap_or(root);
     let (parts, body) = req.into_parts();
+    let source = parts.extensions.get::<Connection>().copied();
+    if source == Some(Connection::Denied)
+        || source == Some(Connection::Network) && !gw.config.share_lan
+    {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "network access is disabled for this connection",
+        );
+    }
     let mut origins = parts.headers.get_all(header::ORIGIN).iter();
     let origin = origins.next();
     let allowed = origin.filter(|v| {
@@ -871,25 +1055,99 @@ pub(crate) async fn dispatch(
             .headers
             .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let path = parts.uri.path().trim_start_matches('/');
-    let (path, agent) = crate::agents::by_path(path);
+    if let Some(resource) = path
+        .strip_prefix("v1/crabforge/admin/")
+        .or_else(|| path.strip_prefix("v1/magpie/admin/"))
+    {
+        let mut response = admin::serve(root, resource, &parts, body).await;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
+    if matches!(parts.method, Method::GET | Method::HEAD)
+        && let Some(page) = portal::asset(path)
+    {
+        return page;
+    }
+    let (path, client) = crate::agents::client_by_path(path);
     let ollama = ollama::Endpoint::parse(path);
+    let access = if !preflight
+        && (origin.is_none() || allowed.is_some())
+        && let Some(value) = credential(&parts.headers)
+    {
+        keys::authenticate(gw, value).await
+    } else {
+        None
+    };
     let mut response = if preflight {
         cors::preflight(&parts.headers)
-    } else if (origin.is_some() && allowed.is_none()) || !authorized(&parts.headers, &gw.token) {
-        if ollama.is_some() {
-            ollama::error(StatusCode::UNAUTHORIZED, "gateway key required")
+    } else if let Some(access) = access {
+        if source == Some(Connection::Network) && !access.named() {
+            failure(
+                StatusCode::FORBIDDEN,
+                "a named gateway key is required for network access",
+            )
+        } else if access.read_only
+            && (parts.method != Method::GET
+                || !matches!(
+                    gateway_resource(path),
+                    Some(
+                        "limit"
+                            | "me"
+                            | "quotas"
+                            | "concurrency"
+                            | "route-events"
+                            | "route-events/snapshot"
+                    )
+                ))
+        {
+            json_response(
+                StatusCode::FORBIDDEN,
+                &json!({"error":{"code":"gateway_key_read_only","message":"read-only gateway key"}}),
+            )
+        } else if let Some(resource) = path
+            .strip_prefix("v1/crabforge/")
+            .or_else(|| path.strip_prefix("v1/magpie/"))
+            .filter(|s| *s == "keys" || s.starts_with("keys/"))
+        {
+            let mut response = keys::issued_keys(gw, resource, &parts, body, access).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("no-store"),
+            );
+            response
+        } else if let Some(route) = mcp::Route::parse(path) {
+            let mut response = mcp::serve(gw, route, &parts, body, &access).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("no-store"),
+            );
+            response
+        } else if access.no_models()
+            && !matches!(gateway_resource(path), Some("limit" | "me" | "concurrency"))
+        {
+            keys::no_model_access(path, ollama.is_some())
+        } else if source != Some(Connection::Local) && accounts::has_pin(&parts.headers) {
+            failure(
+                StatusCode::FORBIDDEN,
+                "account selection requires a local connection",
+            )
         } else {
-            failure(StatusCode::UNAUTHORIZED, "gateway key required")
+            let caller = Caller::new(client.map(|(_, name)| name), &parts.headers, access);
+            let mut response = if let Some(endpoint) = ollama {
+                endpoint.serve(gw, &caller, &parts, body).await
+            } else {
+                serve_http(gw, client, path, &parts, body, &caller).await
+            };
+            caller.set_response_headers(response.headers_mut());
+            response
         }
+    } else if ollama.is_some() {
+        ollama::error(StatusCode::UNAUTHORIZED, "gateway key required")
     } else {
-        let caller = Caller::new(agent, &parts.headers);
-        let mut response = if let Some(endpoint) = ollama {
-            endpoint.serve(gw, &caller, &parts, body).await
-        } else {
-            serve_http(gw, agent, path, &parts, body).await
-        };
-        caller.set_response_headers(response.headers_mut());
-        response
+        failure(StatusCode::UNAUTHORIZED, "gateway key required")
     };
     let headers = response.headers_mut();
     headers.append(header::VARY, http::HeaderValue::from_static("Origin"));
@@ -903,13 +1161,88 @@ pub(crate) async fn dispatch(
     response
 }
 
+fn gateway_resource(path: &str) -> Option<&str> {
+    let path = path.strip_prefix("v1/").unwrap_or(path);
+    path.strip_prefix("crabforge/")
+        .or_else(|| path.strip_prefix("magpie/"))
+}
+
 async fn serve_http(
     gw: &Arc<Gateway>,
-    agent: Option<&'static str>,
+    client: Option<crate::agents::ClientInfo>,
     path: &str,
     parts: &http::request::Parts,
     body: impl Future<Output = Result<Bytes>>,
+    caller: &Caller<'_>,
 ) -> Response {
+    let agent = client.map(|(_, name)| name);
+    let access = &caller.access;
+    if let Some(
+        resource @ ("route"
+        | "accounts"
+        | "quotas"
+        | "limit"
+        | "me"
+        | "concurrency"
+        | "route-events"
+        | "route-events/snapshot"),
+    ) = gateway_resource(path)
+    {
+        if parts.method != Method::GET {
+            return failure(StatusCode::METHOD_NOT_ALLOWED, "GET required");
+        }
+        if resource == "me" {
+            return portal::summary(gw, access).await;
+        }
+        if matches!(
+            resource,
+            "concurrency" | "route-events" | "route-events/snapshot"
+        ) {
+            if !matches!(
+                parts.extensions.get::<Connection>(),
+                Some(Connection::Local | Connection::Network)
+            ) {
+                return keys::forbidden();
+            }
+            return match resource {
+                "concurrency" => gw.traffic.snapshot(access, &gw.lanes),
+                _ if !access.may_observe_routes() => keys::forbidden(),
+                "route-events/snapshot" => gw.traffic.routes(),
+                _ => gw.traffic.subscribe(gw, access, parts),
+            };
+        }
+        if resource == "limit" {
+            let Ok(status) = access.status(gw).await else {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "gateway key budget unavailable",
+                );
+            };
+            let mut response = json_response(StatusCode::OK, &status);
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("no-store"),
+            );
+            return response;
+        }
+        if parts.extensions.get::<Connection>() != Some(&Connection::Local) {
+            return failure(StatusCode::FORBIDDEN, "local owner connection required");
+        }
+        if access.named() && !(resource == "quotas" && access.quotas) {
+            return keys::forbidden();
+        }
+        let query = parts.uri.query().unwrap_or_default();
+        return if resource == "route" {
+            gw.route_status(query, agent).await
+        } else {
+            gw.directory(
+                resource == "quotas",
+                query,
+                access.named().then_some(access.as_ref()),
+            )
+            .await
+        };
+    }
     let path = path.strip_prefix("v1/").unwrap_or(path);
     if path == "web/models" {
         if parts.method != Method::GET {
@@ -924,7 +1257,7 @@ async fn serve_http(
                         .login_status(&gw.root, site)
                         .unwrap_or("profile_error")
                 });
-                models.extend(provider.models.iter().filter(|model| !provider.delisted(model)).map(|model| {
+                models.extend(provider.models.iter().filter(|model| !provider.delisted(model) && access.lists(gw,gw.routes[&format!("{}/{model}",provider.id)])).map(|model| {
                     json!({"id":format!("{}/{model}", provider.id), "object":"model", "owned_by":provider.id, "site":site, "status":status})
                 }));
             }
@@ -940,10 +1273,26 @@ async fn serve_http(
         if parts.method != Method::GET {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "GET required");
         }
-        return video::retrieve(gw, id, parts, body).await;
+        return video::retrieve(gw, id, parts, body, access).await;
     }
     if parts.method == Method::GET {
+        if path == "codex/models" {
+            return codex_catalog::response(gw, access, parts.uri.query());
+        }
+        let client = client.map(|(id, _)| id).filter(|id| {
+            gw.config.agent_windows.contains_key(*id)
+                || crate::config::Compact::supports_policy(id)
+                    && gw.config.compact_policy(id) == crate::config::Compact::Off
+        });
         if path == "models" {
+            if access.named() || client.is_some() {
+                let data: Vec<_> = gw
+                    .listed_ids()
+                    .filter(|id| access.lists(gw, gw.routes[*id]))
+                    .map(|id| client_model(id, gw.routes[id], &gw.config, client))
+                    .collect();
+                return json_response(StatusCode::OK, &json!({"object":"list","data":data}));
+            }
             return (
                 [(header::CONTENT_TYPE, "application/json")],
                 gw.models.clone(),
@@ -953,7 +1302,7 @@ async fn serve_http(
         if path == "v1beta/models" {
             return json_response(
                 StatusCode::OK,
-                &json!({"models":gw.listed_ids().map(|id|gemini_model(id)).collect::<Vec<_>>()}),
+                &json!({"models":gw.listed_ids().filter(|id|access.lists(gw,gw.routes[*id])).map(|id|gemini_model(id)).collect::<Vec<_>>()}),
             );
         }
         if let Some((is_gemini, id)) = path
@@ -965,17 +1314,27 @@ async fn serve_http(
                 return failure(StatusCode::BAD_REQUEST, "invalid model ID encoding");
             };
             let id = decoded.as_ref();
-            let route = match gw.resolve(id) {
+            let route = match gw.resolve_for(id, access) {
                 Some((route, Route::Disabled)) => {
                     return unavailable(route);
                 }
                 None => return unknown_model(id),
                 Some((_, route)) => route,
             };
+            if !access.allows(gw, *route) {
+                return if is_gemini {
+                    keys::denied(Api::Gemini(""))
+                } else {
+                    keys::forbidden()
+                };
+            }
             return if is_gemini {
                 json_response(StatusCode::OK, &gemini_model(id))
             } else {
-                json_response(StatusCode::OK, &listed_model(id, *route, &gw.config))
+                json_response(
+                    StatusCode::OK,
+                    &client_model(id, *route, &gw.config, client),
+                )
             };
         }
     }
@@ -1034,8 +1393,9 @@ async fn serve_http(
     {
         let gateway = gw.clone();
         let headers = parts.headers.clone();
+        let access = access.clone();
         let send = async move {
-            let caller = Caller::new(agent, &headers);
+            let caller = Caller::new(agent, &headers, access);
             let input = Inbound {
                 api,
                 path_model: None,
@@ -1043,6 +1403,7 @@ async fn serve_http(
                 bytes,
                 ollama: None,
                 classifier: false,
+                parent_budget: None,
                 web_only,
             };
             forward(&gateway, &caller, input, permit).await
@@ -1056,9 +1417,10 @@ async fn serve_http(
         bytes,
         ollama: None,
         classifier: false,
+        parent_budget: None,
         web_only,
     };
-    let response = forward(gw, &Caller::new(agent, &parts.headers), input, permit).await;
+    let response = forward(gw, caller, input, permit).await;
     if streaming.is_some() {
         keepalive::relay(response)
     } else {
@@ -1073,14 +1435,72 @@ struct Inbound<'a> {
     bytes: Bytes,
     ollama: Option<ollama::Output>,
     classifier: bool,
+    parent_budget: Option<Arc<keys::budget::Reservation>>,
     web_only: bool,
 }
 
 async fn forward(
     gw: &Gateway,
     caller: &Caller<'_>,
+    mut input: Inbound<'_>,
+    permit: Arc<OwnedSemaphorePermit>,
+) -> Response {
+    let conversation = if input.classifier {
+        None
+    } else {
+        keys::traffic::conversation(
+            caller,
+            input.api,
+            input.headers,
+            &input.bytes,
+            gw.provider_sessions,
+        )
+    };
+    if !caller.access.masks(gw)
+        || !gw.config.restore_redactions
+        || input.api.format().is_none()
+        || input.classifier
+    {
+        return dispatch_model(gw, caller, input, permit, conversation).await;
+    }
+    // Validate the original wire representation before any JSON rewrite can collapse duplicate fields.
+    if input.path_model.is_none() && selection(&input.bytes).is_err() {
+        return failure(StatusCode::BAD_REQUEST, "expected one string model field");
+    }
+    let Ok((masked, replacements)) = crate::redaction::reversible(
+        &input.bytes,
+        gw.token.value.as_bytes(),
+        caller.agent.as_deref(),
+        caller.affinity(),
+    ) else {
+        return failure(StatusCode::BAD_REQUEST, "could not mask request");
+    };
+    if let Some(masked) = masked {
+        input.bytes = masked;
+    }
+    let response = dispatch_model(gw, caller, input, permit, conversation).await;
+    replacements.restore(response)
+}
+
+async fn dispatch_model(
+    gw: &Gateway,
+    caller: &Caller<'_>,
     input: Inbound<'_>,
     permit: Arc<OwnedSemaphorePermit>,
+    conversation: Option<[u8; 32]>,
+) -> Response {
+    let mut log = telemetry::RequestLog::new(gw, input.headers, input.api);
+    let response = dispatch_logged(gw, caller, input, permit.clone(), conversation, &mut log).await;
+    log.finish(response, permit)
+}
+
+async fn dispatch_logged(
+    gw: &Gateway,
+    caller: &Caller<'_>,
+    input: Inbound<'_>,
+    permit: Arc<OwnedSemaphorePermit>,
+    conversation: Option<[u8; 32]>,
+    request_id: &mut telemetry::RequestLog,
 ) -> Response {
     let Inbound {
         api,
@@ -1089,6 +1509,7 @@ async fn forward(
         bytes,
         ollama,
         classifier,
+        parent_budget,
         web_only,
     } = input;
     let content_type = headers
@@ -1100,7 +1521,7 @@ async fn forward(
             .split(';')
             .next()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("multipart/form-data"));
-    if multipart && gw.config.redact_requests {
+    if multipart && caller.access.masks(gw) {
         return failure(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "request redaction requires a JSON body; multipart uploads are disabled",
@@ -1139,7 +1560,9 @@ async fn forward(
             }
         },
     };
-    let bytes = if gw.config.redact_requests {
+    let bytes = if caller.access.masks(gw)
+        && (!gw.config.restore_redactions || api.format().is_none() || classifier)
+    {
         match crate::redaction::apply(&bytes) {
             Ok(Some(body)) => {
                 if range.is_some() {
@@ -1161,12 +1584,89 @@ async fn forward(
     } else {
         bytes
     };
-    let Some((route_id, route)) = gw.resolve(&asked) else {
+    // A classifier is chosen by the group's saved policy. An alias supplied
+    // by a client must never substitute another target for that policy.
+    let resolved = if classifier {
+        gw.resolve(&asked)
+    } else {
+        gw.resolve_for(&asked, &caller.access)
+    };
+    let Some((route_id, route)) = resolved else {
         return unknown_model(&asked);
     };
     if matches!(route, Route::Disabled) {
         return unavailable(route_id);
     }
+    if !classifier && !caller.access.allows(gw, *route) {
+        return keys::denied(api);
+    }
+    if !classifier
+        && !matches!(
+            api,
+            Api::Messages("messages/count_tokens") | Api::Gemini("countTokens")
+        )
+    {
+        request_id.ticket = match gw.traffic.start(caller, &asked, conversation) {
+            Ok(ticket) => Some(ticket),
+            Err(refusal) => return refusal.response(api),
+        };
+    }
+    if classifier {
+        request_id.budget = parent_budget;
+    } else if caller.access.named() {
+        // A policy, key or budget may have changed while the client uploaded
+        // the request. Check even callers that had no limits at authentication.
+        use keys::budget::Admission;
+        loop {
+            if let Some(ticket) = &request_id.ticket
+                && let Err(refusal) = ticket.wait(gw, &caller.access).await
+            {
+                return refusal.response(api);
+            }
+            let readings = keys::budget::readings(gw, &caller.access).await;
+            let direct = if let Route::Model(target) = route {
+                let p = &gw.config.providers[target.provider];
+                let model = &p.models[target.model];
+                Some((
+                    format!("{}/{model}", p.id),
+                    gw.config
+                        .quote(p, model, request_id.billing)
+                        .map(|q| q.for_input(bytes.len().div_ceil(4) as u64)),
+                ))
+            } else {
+                None
+            };
+            match keys::budget::admit(
+                &gw.key_queue,
+                &gw.root,
+                &caller.access,
+                request_id.ticket.clone(),
+                readings,
+                bytes.len(),
+                direct,
+            )
+            .await
+            {
+                Ok(Admission::Wait) => continue,
+                Ok(Admission::Allowed(hold)) => {
+                    request_id.budget = hold;
+                    break;
+                }
+                Ok(Admission::Spent(limit)) => return limit.response(api, &caller.access.name),
+                Err(e) if e.is::<keys::budget::Revoked>() => return keys::denied(api),
+                Err(_) => {
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "gateway key budget unavailable",
+                    );
+                }
+            }
+        }
+    }
+    let group_id = match route {
+        Route::Group { index, .. } if !classifier => Some(gw.group_ids[*index].as_str()),
+        _ => None,
+    };
     let explicit_web = match route {
         Route::Model(target) if !classifier => {
             let provider = &gw.config.providers[target.provider];
@@ -1192,20 +1692,81 @@ async fn forward(
     } else {
         BTreeMap::new()
     };
+    let pin = match accounts::Pin::read(gw, *route, &picks, headers) {
+        Ok(pin) => pin,
+        Err(msg) => return failure(StatusCode::BAD_REQUEST, msg),
+    };
+    if let Some(pin) = &pin
+        && (!caller.access.allowed_provider(pin.provider)
+            || caller
+                .access
+                .accounts(pin.provider)
+                .is_some_and(|ids| !ids.contains_key(&pin.id)))
+    {
+        return keys::denied(api);
+    }
+    // Skip parsing prompt text on ordinary short turns. The estimator uses
+    // four bytes per token and inspects only the text and tool payloads.
+    let check_window = needs_group_rules
+        && gw
+            .smallest_window
+            .is_some_and(|n| bytes.len() as u64 * 100 >= u64::from(n) * 4 * 95);
     let facts = api
         .format()
         .filter(|_| {
             !classifier
-                && (!gw.rules.is_empty() || !gw.config.group_classifiers.is_empty())
+                && (check_window
+                    || !gw.rules.is_empty()
+                    || (caller.session.is_some()
+                        && group_id
+                            .and_then(|id| id.strip_prefix("group/"))
+                            .is_some_and(|name| {
+                                matches!(
+                                    gw.config.group_affinity.get(name),
+                                    Some(
+                                        crate::config::GroupAffinity::Turn
+                                            | crate::config::GroupAffinity::Auto
+                                    )
+                                )
+                            }))
+                    || !gw.config.group_classifiers.is_empty()
+                    || gw.config.group_quota.values().any(|m| {
+                        matches!(
+                            m,
+                            crate::config::QuotaStrategy::Small
+                                | crate::config::QuotaStrategy::Cheap
+                                | crate::config::QuotaStrategy::Free
+                        )
+                    }))
                 && needs_group_rules
         })
         .and_then(|format| rules::Facts::read(format, &bytes, caller, headers));
     let paused = std::sync::atomic::AtomicBool::new(false);
+    let session = if let Some(group) = group_id {
+        match gw.group_session(group, caller, facts.as_ref()) {
+            Ok(session) => session,
+            Err(error) => return failure(StatusCode::SERVICE_UNAVAILABLE, error),
+        }
+    } else {
+        None
+    };
+    let rate_limited = rate_limit::SkippedLimits::default();
+    let budget = request_id.budget.clone();
     let routing = routing::RequestRoute {
+        window_tokens: facts
+            .as_ref()
+            .filter(|_| check_window)
+            .map_or(0, |f| f.tokens),
+        billing: request_id.billing,
+        budget: budget.as_deref(),
         api,
+        access: &caller.access,
+        pin: pin.as_ref(),
         picks: &picks,
         facts: facts.as_ref(),
+        session: session.as_deref(),
         paused: &paused,
+        rate_limited: &rate_limited,
         classifier,
         explicit_web,
         web_only,
@@ -1213,9 +1774,21 @@ async fn forward(
     let mut candidates = patience::Attempts::new(gw.candidates(
         *route,
         routing,
-        classifier::Classification::new(&permit),
+        classifier::Classification::new(&permit, &caller.access, budget.as_ref()),
     ));
     if !candidates.has_more().await {
+        if let Some(limit) = budget.as_ref().and_then(|b| b.refusal()) {
+            return limit.response(api, &caller.access.name);
+        }
+        if let Some(response) = rate_limited.response() {
+            return response;
+        }
+        if session.as_ref().is_some_and(|s| s.pinned()) {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the session's route cannot serve this request",
+            );
+        }
         if paused.load(std::sync::atomic::Ordering::Relaxed) {
             return failure(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1228,18 +1801,79 @@ async fn forward(
         );
     }
     let mut requested_stream = None;
-    while let Some(candidate) = candidates.next().await {
+    let scope = lanes::Scope::new(
+        gw,
+        &caller.access,
+        request_id.ticket.as_deref(),
+        conversation,
+    );
+    while let Some(mut candidate) = candidates.next().await {
+        let lane = match candidates
+            .acquire(gw, scope, &mut candidate, group_id.is_some())
+            .await
+        {
+            Ok(lane) => lane,
+            Err(lanes::Refusal::Revoked) => return keys::denied(api),
+            Err(reason) => {
+                if candidates.advance().await {
+                    continue;
+                }
+                return reason.response(api);
+            }
+        };
         let p = &gw.config.providers[candidate.target.provider];
         let model = &p.models[candidate.target.model];
-        let attempt = gw
-            .active
-            .begin(&gw.history, caller, &asked, &p.id, model, &candidate.via);
+        let api_limits = candidate.api_limits(gw);
+        // Another in-flight request can extend the window after route planning.
+        if rate_limited.skip(api_limits.and_then(|limits| limits.active(model))) {
+            if candidates.advance().await {
+                continue;
+            }
+            break;
+        }
+        if caller.access.named() {
+            let price = || {
+                gw.config
+                    .quote(p, model, request_id.billing)
+                    .map(|q| q.for_input(bytes.len().div_ceil(4) as u64))
+            };
+            let decision = if let Some(budget) = &budget {
+                budget
+                    .select(&caller.access, &p.id, model, bytes.len(), price)
+                    .await
+            } else {
+                keys::budget::check_unlimited(&gw.key_queue, &gw.root, &caller.access)
+                    .await
+                    .map(|()| None)
+            };
+            match decision {
+                Ok(None) => (),
+                Ok(Some(limit)) => {
+                    if candidates.advance().await {
+                        continue;
+                    }
+                    return limit.response(api, &caller.access.name);
+                }
+                Err(e) if e.is::<keys::budget::Revoked>() => return keys::denied(api),
+                Err(_) => {
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "gateway key budget unavailable",
+                    );
+                }
+            }
+        }
+        let attempt = gw.begin_attempt(request_id, caller, &asked, &candidate, session.clone());
+        if let Some(lane) = &lane {
+            attempt.queued(lane.queued_ms);
+        }
         let record = |status| attempt.record(status);
         let retry_candidate = (!classifier
             && api.format().is_some()
-            && !candidate.patience.is_zero()
+            && !candidate.patience().is_zero()
             && matches!(candidate.destination, Destination::Upstream(..)))
         .then(|| candidate.clone());
+        let first_content_timeout = candidate.first_content();
         let destination = candidate.destination;
         let mut offline_key = None;
         let (mut url, mut native, mut translation) = match destination {
@@ -1274,6 +1908,7 @@ async fn forward(
                     Format::Chat,
                     &bytes,
                     model,
+                    None,
                     matches!(api, Api::Gemini("streamGenerateContent")),
                     |input, output| {
                         effort::translate(
@@ -1294,7 +1929,7 @@ async fn forward(
                         return failure(StatusCode::BAD_REQUEST, &error.to_string());
                     }
                 };
-                let response = match gw
+                let answer = gw
                     .subscription_plugins
                     .answer(
                         &gw.root,
@@ -1302,36 +1937,63 @@ async fn forward(
                         model,
                         &converted.body,
                         converted.stream,
-                        caller
-                            .session
-                            .map(|id| crate::subscription_plugins::SessionScope {
-                                provider: &p.id,
-                                client: caller.agent.as_deref().unwrap_or(""),
-                                id,
+                        crate::subscription_plugins::Selection {
+                            scope,
+                            provider: &p.id,
+                            grants: caller.access.accounts(candidate.target.provider),
+                            pin: pin.as_ref().map(|p| p.id.as_str()),
+                            client: caller.agent.as_deref().unwrap_or(""),
+                            session: caller.affinity(),
+                            affinity: session.as_ref().map(|s| {
+                                crate::subscription_plugins::GroupChoice {
+                                    policy: s.policy,
+                                    session: &s.session,
+                                    preferred: s.preferred
+                                        == Some((
+                                            candidate.target.provider,
+                                            candidate.target.model,
+                                        )),
+                                    account: s.account.as_ref(),
+                                }
                             }),
+                            strategy: candidate.quota,
+                            drain: attempt.drain_context(gw, &caller.access),
+                        },
                     )
-                    .await
-                {
-                    Ok(Answer::Reply(response)) if format != Format::Chat => {
-                        translate::convert_reply(
-                            response,
-                            Format::Chat,
-                            format,
-                            &asked,
-                            converted.stream,
-                            permit.clone(),
-                        )
-                        .await
-                        .unwrap_or_else(|error| {
-                            failure(StatusCode::BAD_GATEWAY, &error.to_string())
-                        })
+                    .await;
+                let response = match answer {
+                    Ok(Answer::Capacity(reason)) => {
+                        let response = reason.response(api);
+                        record(response.status().as_u16());
+                        if !matches!(reason, lanes::Refusal::Revoked) && candidates.advance().await
+                        {
+                            continue;
+                        }
+                        return response;
                     }
-                    Ok(Answer::Reply(response)) => match ollama {
-                        Some(out) => out.convert(response).await.unwrap_or_else(|error| {
-                            failure(StatusCode::BAD_GATEWAY, &error.to_string())
-                        }),
-                        None => upstream_response(response, permit.clone()),
-                    },
+                    Ok(Answer::Reply(response, measurement)) => {
+                        let response = attempt.measure(gw, candidate.target, response, measurement);
+                        if format != Format::Chat {
+                            translate::convert_reply(
+                                response,
+                                Format::Chat,
+                                format,
+                                &asked,
+                                converted.stream,
+                                permit.clone(),
+                            )
+                            .await
+                            .unwrap_or_else(|error| {
+                                failure(StatusCode::BAD_GATEWAY, &error.to_string())
+                            })
+                        } else if let Some(out) = ollama {
+                            out.convert(response).await.unwrap_or_else(|error| {
+                                failure(StatusCode::BAD_GATEWAY, &error.to_string())
+                            })
+                        } else {
+                            upstream_response(response, permit.clone())
+                        }
+                    }
                     Ok(Answer::Rejected(status, message)) => failure(status, &message),
                     Ok(Answer::AntigravityRejected {
                         rejection,
@@ -1383,6 +2045,7 @@ async fn forward(
                         Format::Chat,
                         &bytes,
                         &asked,
+                        None,
                         matches!(api, Api::Gemini("streamGenerateContent")),
                         |input, output| {
                             if codex && !levels.is_empty() {
@@ -1418,9 +2081,16 @@ async fn forward(
                 };
                 let stream = prompt.stream();
                 let session = caller
-                    .session
+                    .affinity()
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
+                let attempt = Arc::new(attempt);
+                if let Some(lane) = &lane {
+                    lane.submit();
+                }
                 let convert = async |response: Result<Response>, ollama: Option<ollama::Output>| {
+                    attempt.hold(lane.clone());
+                    let response = response
+                        .map(|response| attempt.measure(gw, candidate.target, response, None));
                     match response {
                         Ok(resp) if format != Format::Chat => translate::convert_reply(
                             resp,
@@ -1458,7 +2128,7 @@ async fn forward(
                         {
                             Ok(browser) => browser,
                             Err(error) => {
-                                record(crate::webchat::error_status(&error).as_u16());
+                                attempt.record(crate::webchat::error_status(&error).as_u16());
                                 if crate::webchat::can_fallback(&error)
                                     && candidates.has_more().await
                                 {
@@ -1467,6 +2137,7 @@ async fn forward(
                                 return convert(Err(error), ollama).await;
                             }
                         };
+                        let attempt = attempt.clone();
                         let response = prompt
                             .answer(browser, permit.clone(), move |status| {
                                 attempt.record(status)
@@ -1488,6 +2159,7 @@ async fn forward(
                             session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
                             effort,
                         };
+                        let attempt = attempt.clone();
                         let response = gw
                             .subscriptions
                             .answer(request, prompt, permit.clone(), move |status| {
@@ -1510,7 +2182,7 @@ async fn forward(
                     }
                 };
                 let response = convert(response, ollama).await;
-                record(response.status().as_u16());
+                attempt.record(response.status().as_u16());
                 // The backend may already have submitted the turn when it failed.
                 return response;
             }
@@ -1521,6 +2193,13 @@ async fn forward(
                 to,
                 &bytes,
                 model,
+                if to == Format::Messages {
+                    let info = candidate.target.protocols;
+                    info.max_output_tokens()
+                        .or_else(|| info.context_window().map(|n| n.min(16_384)))
+                } else {
+                    None
+                },
                 matches!(api, Api::Gemini("streamGenerateContent")),
                 |input, output| {
                     effort::translate(
@@ -1737,12 +2416,16 @@ async fn forward(
             request = request.header("ark-beta-systemone-api", "true");
         }
         if crate::opencode::Console::request(&url).is_some() && native.format().is_some() {
-            let seed = headers
-                .get("x-opencode-session")
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .or(caller.session);
+            let seed = if caller.access.named() {
+                caller.affinity()
+            } else {
+                headers
+                    .get("x-opencode-session")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .or(caller.session)
+            };
             let key = gw.token.value.as_str();
             let seed_key = if gw.token.accept_legacy {
                 key.strip_prefix(crate::config::GATEWAY_KEY_PREFIX)
@@ -1790,6 +2473,25 @@ async fn forward(
             };
             Some(key)
         };
+        if let Some(grants) = caller.access.accounts(candidate.target.provider)
+            && key
+                .as_deref()
+                .is_none_or(|key| !grants.contains_key(&accounts::key_id(gw, key)))
+        {
+            record(403);
+            return keys::denied(api);
+        }
+        if let Some(pin) = &pin
+            && key
+                .as_deref()
+                .is_none_or(|k| pin.id != accounts::key_id(gw, k))
+        {
+            record(403);
+            return failure(
+                StatusCode::FORBIDDEN,
+                "provider credential does not match the requested account",
+            );
+        }
         if workers_ai {
             match gw.workers_accounts[candidate.target.provider]
                 .run_url(&url, model, &gw.client, key.as_deref())
@@ -1809,7 +2511,7 @@ async fn forward(
             }
         }
         let video = if let Some(kind) = video_kind {
-            match video::signer(gw, p, &url, key.as_deref()).await {
+            match video::signer(gw, p, &url, key.as_deref(), &caller.access.id).await {
                 Ok(signer) => Some((kind, signer)),
                 Err(_) => {
                     record(500);
@@ -1822,7 +2524,21 @@ async fn forward(
         } else {
             None
         };
+        let mut meter = None;
         if let Some(key) = key {
+            if !p.key_env.is_empty() {
+                if lane
+                    .as_ref()
+                    .is_none_or(|l| !l.matches_key(&accounts::key_id(gw, &key)))
+                {
+                    record(503);
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "provider credential changed during selection",
+                    );
+                }
+                meter = attempt.provider_key(gw, candidate.target.provider, &key);
+            }
             let protocol = match native {
                 Api::Gemini(_) => "gemini",
                 Api::Messages(_) => "anthropic",
@@ -1877,11 +2593,20 @@ async fn forward(
             }
         };
         let length: usize = parts.iter().map(Bytes::len).sum();
-        let first_content = candidate.first_content.zip(native.format()).filter(|_| {
+        let first_content = first_content_timeout.zip(native.format()).filter(|_| {
             *requested_stream.get_or_insert_with(|| first_content::requested(api, &bytes))
         });
+        let metered = native.format().is_some()
+            || matches!(
+                native,
+                Api::Chat("embeddings" | "rerank") | Api::Responses("responses/compact")
+            );
+        let mut measurement = meter.filter(|_| metered).and_then(|m| m.begin(model));
         let send = async {
             let mut request = request.header(header::CONTENT_LENGTH, length).body(parts)?;
+            if let Some(lane) = &lane {
+                lane.submit();
+            }
             let upstream = if let Some(drawing) = ark_drawing {
                 drawing.send(&gw.client, request).await
             } else if let Some(drawing) = modelscope_drawing {
@@ -1935,6 +2660,17 @@ async fn forward(
             }
         };
         let status = upstream.status();
+        if status.is_client_error()
+            && status != StatusCode::REQUEST_TIMEOUT
+            && let Some(m) = measurement.take()
+        {
+            m.rejected();
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS
+            && let Some(limits) = api_limits
+        {
+            limits.observe(model, upstream.headers());
+        }
         let mut upstream = upstream;
         if status == StatusCode::TOO_MANY_REQUESTS
             || status.is_server_error()
@@ -1950,6 +2686,7 @@ async fn forward(
             if let Some(retry_at) = candidates.replan() {
                 record(status.as_u16());
                 drop(upstream);
+                drop(lane);
                 tokio::time::sleep_until(retry_at).await;
                 continue;
             }
@@ -1957,10 +2694,25 @@ async fn forward(
         if let Some((kind, signer)) = video
             && status.is_success()
         {
-            let response = video::created(upstream, &signer, p, model, kind).await;
+            let response = video::created(
+                upstream,
+                &signer,
+                p,
+                model,
+                kind,
+                group_id.filter(|_| caller.access.named()),
+            )
+            .await;
+            attempt.hold(lane);
             record(response.status().as_u16());
             return response;
         }
+        let upstream = if status.is_success() && metered {
+            attempt.measure(gw, candidate.target, upstream, measurement)
+        } else {
+            gw.quotas[candidate.target.provider].traffic(model).add(1);
+            upstream
+        };
         let response = if let Some((to, from)) = translation
             && status.is_success()
         {
@@ -1996,9 +2748,12 @@ async fn forward(
         {
             continue;
         }
+        attempt.hold(lane);
         return response;
     }
-    failure(StatusCode::BAD_GATEWAY, "no upstream available")
+    rate_limited
+        .response()
+        .unwrap_or_else(|| failure(StatusCode::BAD_GATEWAY, "no upstream available"))
 }
 
 fn upstream_response(upstream: Response, permit: Arc<OwnedSemaphorePermit>) -> Response {
@@ -2235,7 +2990,18 @@ mod tests {
             no_stand_in: false,
             model_protocols: Default::default(),
             model_reasoning_levels: Default::default(),
+            catalog_specs: Default::default(),
+            price_rate: None,
+            rate_windows: Vec::new(),
+            max_concurrency: 0,
+            account_concurrency: Default::default(),
+            max_accounts: 0,
+            max_sessions: 0,
+            max_rpm: 0,
+            queue_limit: 0,
+            queue_wait: 0,
             contexts: Default::default(),
+            outputs: Default::default(),
             free_models: Default::default(),
             id: "aws".into(),
             catalog: String::new(),

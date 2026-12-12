@@ -16,6 +16,225 @@ fn ephemeral() -> SocketAddr {
 }
 
 #[tokio::test]
+async fn revocation_while_receiving_a_body_blocks_an_initially_unlimited_client() -> Result<()> {
+    use crabforge_core::gateway::keys::manage;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempdir()?;
+    let root = dir.path();
+    let upstream = TcpListener::bind(ephemeral()).await?;
+    let settings = json!({"listen":"127.0.0.1:0","providers":[{"id":"work","models":["m"],"endpoints":{"chat":format!("http://{}/v1",upstream.local_addr()?)}}]});
+    config::save(root, &config::snapshot(root)?, &settings.to_string())?;
+    let client = manage(root, "add", "", "slow", vec![], vec![])?;
+    let key = client["key"].as_str().unwrap();
+    let service = Service::start(root).await?;
+    let mut conn = tokio::net::TcpStream::connect(service.addr).await?;
+    let body = r#"{"model":"work/m","messages":[{"role":"user","content":"hello"}]}"#;
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\nConnection: close\r\nExpect: 100-continue\r\n\r\n",
+        service.addr,
+        body.len()
+    );
+    conn.write_all(head.as_bytes()).await?;
+    let mut received = [0u8; 25];
+    timeout(Duration::from_secs(5), conn.read_exact(&mut received)).await??;
+    assert_eq!(&received, b"HTTP/1.1 100 Continue\r\n\r\n");
+    manage(
+        root,
+        "off",
+        client["id"].as_str().unwrap(),
+        "",
+        vec![],
+        vec![],
+    )?;
+    conn.write_all(body.as_bytes()).await?;
+    let mut response = String::new();
+    timeout(Duration::from_secs(5), conn.read_to_string(&mut response)).await??;
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    assert!(
+        timeout(Duration::from_millis(50), upstream.accept())
+            .await
+            .is_err()
+    );
+    service.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn masked_chat_restores_only_current_outputs_and_preserves_metering() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route("/v1/chat/completions", post(move |Incoming {body, ..}| {
+        let send = send.clone();
+        async move {
+            let data: Value = nextjson::from_slice(&body).unwrap();
+            let tag = data["messages"][0]["content"].as_str().unwrap();
+            send.send(data.clone()).unwrap();
+            let usage = json!({"prompt_tokens":20,"completion_tokens":3});
+            if data["stream"] == json!(true) {
+                let mut wire = String::new();
+                for (index, text) in [(0,&tag[..12]),(1,tag),(0,&tag[12..])] {
+                    let delta = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":index,"function":{"arguments":text}}]}}]});
+                    wire.push_str(&format!("data: {delta}\n\n"));
+                }
+                wire.push_str(&format!("data: {}\n\ndata: [DONE]\n\n",json!({"choices":[],"usage":usage})));
+                ([("content-type","text/event-stream")],wire)
+            } else {
+                ([("content-type","application/json")],json!({"metadata":{"text":tag,"input":{"arguments":tag}},"choices":[{"message":{"content":tag}}],"usage":usage}).to_string())
+            }
+        }
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","redact_requests":true,"restore_redactions":true,
+        "model_prices":{"p/m":{"input":1,"output":5}},
+        "providers":[{"id":"p","models":["m"],"endpoints":{"chat":base}}]});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    let request = |content: &str, stream: bool| {
+        client.post(format!("http://{}/v1/chat/completions", svc.addr))
+        .bearer_auth(&key).header("x-crabforge-session","same")
+        .body(json!({"model":"p/m","stream":stream,"messages":[{"role":"user","content":content}]}).to_string()).send()
+    };
+    let email = "alice@example.org";
+    let text = request(email, false)
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let answer: Value = nextjson::from_str(&text).map_err(anyhow::Error::msg)?;
+    let sent = receive.recv().await.unwrap();
+    let tag = sent["messages"][0]["content"].as_str().unwrap();
+    assert!(tag.starts_with("⟦cf_") && !sent.to_string().contains(email));
+    assert_eq!(answer["metadata"]["text"], json!(tag));
+    assert_eq!(answer["metadata"]["input"]["arguments"], json!(tag));
+    assert_eq!(answer["choices"][0]["message"]["content"], json!(email));
+    let foreign = request(tag, false)
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!foreign.contains(email) && foreign.contains(tag));
+    receive.recv().await.unwrap();
+    let reply = request(email, true)
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert_eq!(reply.matches(email).count(), 2, "{reply}");
+    assert!(reply.contains("data: [DONE]"));
+    assert_eq!(
+        receive.recv().await.unwrap()["messages"][0]["content"],
+        json!(tag)
+    );
+    for attempt in svc.attempts().1 {
+        let tokens = attempt.tokens.unwrap();
+        assert_eq!(
+            (tokens.input, tokens.output, tokens.estimated_usd),
+            (Some(20), Some(3), Some(35e-6))
+        );
+    }
+    let rejected = client
+        .post(format!("http://{}/v1/audio/transcriptions", svc.addr))
+        .bearer_auth(&key)
+        .header("content-type", "multipart/form-data; boundary=test")
+        .body("--test--\r\n")
+        .send()
+        .await?;
+    assert_eq!(rejected.status(), 415);
+    assert!(receive.try_recv().is_err());
+    svc.stop().await;
+    assert!(!root.path().join("usage").exists());
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn per_key_masking_tracks_live_issuer_and_global_policy() -> Result<()> {
+    use crabforge_core::gateway::keys::{Issue, issue, manage};
+    let dir = tempdir()?;
+    let root = dir.path();
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let upstream = format!("http://{}/v1", listener.local_addr()?);
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Incoming { body, .. }| {
+            let seen = seen.clone();
+            async move {
+                let data: Value = nextjson::from_slice(&body).unwrap();
+                let text = data["messages"][0]["content"].as_str().unwrap();
+                seen.send(text.to_owned()).unwrap();
+                crabforge_test_support::server::Json(
+                    json!({"choices":[{"message":{"content":text}}]}),
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let client = crabforge_test_support::Client::default();
+    let parent = manage(root, "add", "", "Issuer", vec![], vec![])?;
+    let id = parent["id"].as_str().unwrap();
+    let update = |action, id, value| manage(root, action, id, value, vec![], vec![]);
+    update("issuer", id, "on")?;
+    let child = issue(
+        root,
+        Some(id),
+        Issue {
+            ttl: "10m".into(),
+            ..Default::default()
+        },
+    )?;
+    let cid = child["id"].as_str().unwrap();
+    let secret = child["key"].as_str().unwrap();
+    let email = "fixture@example.org";
+    for global in [false, true] {
+        let cfg = json!({"listen":"127.0.0.1:0","redact_requests":global,"restore_redactions":global,
+            "providers":[{"id":"p","models":["m"],"endpoints":{"chat":upstream}}]});
+        config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+        let gateway = Service::start(root).await?;
+        let url = format!("http://{}/v1/chat/completions", gateway.addr);
+        let send = || {
+            client
+                .post(&url)
+                .bearer_auth(secret)
+                .body(
+                    json!({"model":"p/m","messages":[{"role":"user","content":email}]}).to_string(),
+                )
+                .send()
+        };
+        for (issuer, own, masked) in [
+            ("follow", "follow", global),
+            ("off", "follow", global),
+            ("on", "off", true),
+            ("follow", "off", false),
+            ("off", "on", true),
+        ] {
+            update("redact", id, issuer)?;
+            update("redact", cid, own)?;
+            let reply = send().await?.error_for_status()?.text().await?;
+            let text = requests.recv().await.unwrap();
+            assert_eq!(text.contains(email), !masked, "{global} {issuer} {own}");
+            assert_eq!(reply.contains(email), !masked || global);
+        }
+        let readonly = update("access", id, "read-only")?;
+        assert_eq!(readonly["issues"], json!(false));
+        assert_eq!(send().await?.status(), 403);
+        assert!(requests.try_recv().is_err());
+        update("access", id, "full")?;
+        gateway.stop().await;
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn web_http_endpoint_requires_the_gateway_key_and_never_uses_api_fallback() -> Result<()> {
     let root = tempdir()?;
     let listener = TcpListener::bind(ephemeral()).await?;
@@ -528,6 +747,101 @@ async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() 
 }
 
 #[tokio::test]
+async fn generated_groups_route_real_turns_and_skip_unnecessary_classification() -> Result<()> {
+    use crabforge_test_support::server::{IntoResponse, Json};
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (seen, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    let decisions = seen.clone();
+    let app = Router::new()
+        .route("/judge/decisions", post(move |Incoming { body, .. }| {
+            let decisions = decisions.clone();
+            async move {
+                let value: Value = nextjson::from_slice(&body).unwrap();
+                let message = value.pointer("/input/0/content/0/data/message").unwrap().as_str().unwrap();
+                decisions.send("judge".to_owned()).unwrap();
+                let choice = if message == "Design the migration" { "1" } else { "2" };
+                Json(json!({"answers":[{"type":"choice","name":"intent","choice":choice,"confidence":1.0}]}))
+            }
+        }))
+        .route("/chat/chat/completions", post(move |Incoming { body, .. }| {
+            let seen = seen.clone();
+            async move {
+                let value: Value = nextjson::from_slice(&body).unwrap();
+                let model = value["model"].as_str().unwrap();
+                seen.send(model.to_owned()).unwrap();
+                if model == "mini" && value["messages"][0]["content"] == json!("Retry elsewhere") {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                Json(json!({"choices":[{"message":{"role":"assistant","content":model}}]})).into_response()
+            }
+        }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let dir = tempdir()?;
+    let mut cfg = Config::parse(
+        &json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"judge","models":["decide"],"endpoints":{"decisions":format!("http://{addr}/judge")}},
+        {"id":"chat","models":["large","mini"],"endpoints":{"chat":format!("http://{addr}/chat")},
+         "catalog_specs":{"large":{"modalities":{"input":["text","image"],"output":["text"]}}}}
+    ],"model_prices":{"chat/large":{"input":1,"output":20},"chat/mini":{"input":1,"output":3}}})
+        .to_string(),
+    )?;
+    let smart = cfg.add_template("smart", "")?;
+    let low = cfg.add_template("thrifty", "")?;
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_json()?)?;
+    let gateway = Service::start(dir.path()).await?;
+    let token = config::token(dir.path())?;
+    let client = crabforge_test_support::Client::default();
+    let url = format!("http://{}/v1/chat/completions", gateway.addr);
+    let image = json!([{"type":"text","text":"Read this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]);
+    for (group, content, effort, expected) in [
+        (
+            &smart,
+            json!("Design the migration"),
+            "medium",
+            vec!["judge", "large"],
+        ),
+        (&smart, json!("List files"), "medium", vec!["judge", "mini"]),
+        (
+            &smart,
+            json!("You are performing a CONTEXT CHECKPOINT COMPACTION."),
+            "medium",
+            vec!["mini"],
+        ),
+        (&smart, image.clone(), "medium", vec!["large"]),
+        (&low, image, "low", vec!["large"]),
+        (&low, json!("Investigate"), "high", vec!["large"]),
+        (&low, json!("Small change"), "medium", vec!["mini"]),
+        (
+            &low,
+            json!("Retry elsewhere"),
+            "medium",
+            vec!["mini", "large"],
+        ),
+    ] {
+        let body = json!({"model":format!("group/{group}"),"reasoning_effort":effort,"messages":[{"role":"user","content":content}]});
+        let response = client
+            .post(&url)
+            .bearer_auth(&token)
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?;
+        let reply: Value =
+            nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
+        let order = std::iter::from_fn(|| attempts.try_recv().ok()).collect::<Vec<_>>();
+        assert_eq!(order, expected, "{body}");
+        assert_eq!(
+            reply["choices"][0]["message"]["content"],
+            json!(expected.last().unwrap())
+        );
+    }
+    gateway.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn decision_classifier_applies_native_confidence_and_keeps_automatic_effort() -> Result<()> {
     use crabforge_test_support::server::Json;
     let listener = TcpListener::bind(ephemeral()).await?;
@@ -612,9 +926,10 @@ async fn decision_classifier_applies_native_confidence_and_keeps_automatic_effor
 async fn native_endpoints_follow_models_aliases_and_enabled_group_members() -> Result<()> {
     let root = tempdir()?;
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
-        {"id":"both","models":["gpt-5"],"endpoints":{"responses":"https://api.openai.com/v1","chat":"https://api.openai.com/v1"}},
+        {"id":"both","models":["gpt-5"],"contexts":{"*":8192},"endpoints":{"responses":"https://api.openai.com/v1","chat":"https://api.openai.com/v1"}},
         {"id":"response","models":["r"],"endpoints":{"responses":"http://127.0.0.1:1/v1"}},
         {"id":"text","models":["claude-a"],"endpoints":{"chat":"http://127.0.0.1:1/v1","anthropic":"http://127.0.0.1:1"}}],
+        "model_prices":{"both/gpt-5":{"input":1.5,"output":5}},
         "groups":{"pool":["both/gpt-5","response/r"],"paused":["text/claude-a"],"outer":["group/pool","group/paused","text/claude-a"],"mixed":["group/pool","text/claude-a"]},
         "group_off":{"outer":["text/claude-a"]},"disabled_groups":["paused"],"former_groups":{"old":"outer"}});
     config::save(
@@ -669,6 +984,15 @@ async fn native_endpoints_follow_models_aliases_and_enabled_group_members() -> R
         )
         .map_err(anyhow::Error::msg)?;
         assert_eq!(detail["native_endpoints"], paths, "{id}");
+        if id == "gpt-5" {
+            assert_eq!(
+                detail["pricing"],
+                json!({"prompt":"0.0000015","completion":"0.000005"})
+            );
+            assert_eq!(detail["context_window"], json!(8192));
+        } else {
+            assert!(detail.get("pricing").is_none());
+        }
         assert_eq!(
             detail.get("preferred_endpoint"),
             (!preferred.is_null()).then_some(&preferred),
@@ -682,6 +1006,1131 @@ async fn native_endpoints_follow_models_aliases_and_enabled_group_members() -> R
         assert_eq!(listed, (id != "group/old").then_some(&detail));
     }
     svc.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cheap_route_uses_estimated_context_but_settles_at_reported_usage() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let app = Router::new().route("/v1/chat/completions", post(|Incoming {body,..}| async move {
+        let request: Value = nextjson::from_slice(&body).unwrap();
+        ([("content-type","application/json")],json!({"model":request["model"],"usage":{"prompt_tokens":101,"completion_tokens":10}}).to_string())
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"a","models":["short"],"price_rate":0.5,"endpoints":{"chat":base}},
+        {"id":"b","models":["flat"],"endpoints":{"chat":base}}],
+        "groups":{"cost":["b/flat","a/short"]},"group_quota":{"cost":"cheap"},
+        "model_prices":{"a/*":{"input":3,"output":3},"b/flat":{"input":2,"output":2}},
+        "model_price_tiers":{"a/*":[{"above":100,"prices":{"input":10,"output":12}}]}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let http = crabforge_test_support::Client::default();
+    for (size, expected, cost) in [(400, "short", 565.), (404, "flat", 222.)] {
+        let body =
+            json!({"model":"group/cost","messages":[{"role":"user","content":"x".repeat(size)}]});
+        let response = http
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(response.contains(expected), "{response}");
+        let attempts = svc.attempts().1;
+        assert_eq!(attempts[0].tokens.unwrap().estimated_usd, Some(cost / 1e6));
+    }
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_ranking_considers_prices_context_and_recent_stream_speed() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let first_seen = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = first_seen.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Incoming { body, .. }| {
+            let release = release.clone();
+            async move {
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                let model = request["model"].as_str().unwrap().to_owned();
+                let first = format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content":model}}]})
+                );
+                let tokens = if model == "large" { 2 } else { 201 };
+                let stream = stream::once(async move { Ok::<_, Infallible>(Bytes::from(first)) })
+                    .chain(stream::once(async move {
+                        // Keep the two events in different reads even on a busy test host.
+                        release.notified().await;
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        Ok(Bytes::from(format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"usage":{"prompt_tokens":42,"completion_tokens":tokens}})
+                        )))
+                    }));
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"p","models":["small","large","free","unknown"],
+        "contexts":{"large":1000},"free_models":["free","large"],"endpoints":{"chat":base},
+        "catalog_specs":{"small":{"context_window":100,"prices":{"input":2,"output":3,"cache_read":0.1}},"large":{"context_window":10,"prices":{"input":0,"output":0}}}}],
+        "groups":{"cheap":["p/unknown","p/large","p/small"],"free":["p/large","p/free"],"small":["p/unknown","p/large","p/small"],"fast":["p/large","p/small"],
+            "first":["p/small","group/long"],"long":["p/large"],"fixed":["p/small","p/large"],"pinned":["p/small","p/large"]},
+        "group_context":{"first":"smallest","long":10,"fixed":1000000},"group_picks":{"pinned":"p/small"},
+        "group_quota":{"cheap":"cheap","free":"free","small":"small","fast":"fast"},
+        "model_prices":{"p/large":{"input":2,"output":3,"cache_read":1}}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let http = crabforge_test_support::Client::default();
+    for (group, size, expected) in [
+        ("small", 4, "small"),
+        ("small", 1000, "large"),
+        ("cheap", 4, "small"),
+        ("free", 4, "free"),
+        ("fast", 4, "small"),
+        ("first", 376, "small"),
+        ("first", 380, "large"),
+        ("fixed", 380, "large"),
+        ("pinned", 380, "small"),
+        ("small", 380, "large"),
+    ] {
+        let body = json!({"model":format!("group/{group}"),"stream":true,"messages":[{"role":"user","content":"x".repeat(size)}]});
+        let mut response = http
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?;
+        let first = response.chunk().await?.expect("first content event");
+        first_seen.notify_one();
+        let response = format!("{}{}", std::str::from_utf8(&first)?, response.text().await?);
+        assert!(
+            response.contains(&format!("\"content\":\"{expected}\"")),
+            "{group} returned {response}"
+        );
+    }
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_turns_exhaust_fitting_leaves_before_shorter_nested_fallbacks() -> Result<()> {
+    let dir = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let mock = Router::new().route("/v1/chat/completions",post(move |Incoming{body,..}| {
+        let request:Value = nextjson::from_slice(&body).unwrap();
+        let model = request["model"].as_str().unwrap().to_owned();
+        seen.lock().unwrap().push(model.clone());
+        async move {
+            let status = match model.as_str() {
+                "busy" => StatusCode::SERVICE_UNAVAILABLE,
+                "limited" => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::OK,
+            };
+            (status, [("content-type","application/json"),("retry-after","60")], json!({"model":model,"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}).to_string())
+        }
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, mock));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"api","models":["short","busy","long","unknown","limited","judge"],"endpoints":{"chat":url},
+        "contexts":{"short":100,"busy":200,"long":300,"limited":500}}],
+        "groups":{"nested":["api/short","api/busy"],"sticky":["group/nested","api/long"],"strict":["api/short","api/long"],"missing":["api/unknown","api/long"],
+            "warm":["api/limited","api/long"],"decide":["api/short","api/limited"],"outer":["group/decide","api/long"]},
+        "group_rules":{"decide":[{"use":"api/short","intent":"simple task"}]},
+        "group_classifiers":{"decide":{"classifier":"api/judge"}},"group_quota":{"decide":"cheap"},
+        "group_affinity":{"sticky":"session","strict":"strict"},"group_context":{"nested":500,"sticky":25}});
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
+    let svc = Service::start(dir.path()).await?;
+    let key = config::token(dir.path())?;
+    let client = crabforge_test_support::Client::default();
+    for (name, tokens, expected) in [
+        ("sticky", 94, &["short"][..]),
+        ("sticky", 95, &["busy", "long"]),
+        ("sticky", 1, &["long"]),
+        ("strict", 1, &["short"]),
+        ("strict", 95, &["short"]),
+        ("missing", 110, &["unknown"]),
+        ("nested", 195, &["busy", "short"]),
+        ("warm", 20, &["limited", "long"]),
+        // A cooled-down large model must not make the subgroup look viable
+        // or trigger its classifier before the fitting sibling succeeds.
+        ("outer", 95, &["long"]),
+        ("outer", 94, &["judge", "short"]),
+    ] {
+        let data = json!({"model":format!("group/{name}"),"messages":[{"role":"user","content":"x".repeat(tokens*4)}]});
+        client
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&key)
+            .header("x-crabforge-session", "long-turn")
+            .body(data.to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert_eq!(
+            std::mem::take(&mut *calls.lock().unwrap()),
+            expected,
+            "{name} with {tokens} tokens"
+        );
+    }
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof() -> Result<()> {
+    use crabforge_core::usage::history;
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (release, ready) = watch::channel(false);
+    let app = Router::new().route("/{id}/chat/completions",post(move |Incoming{param,body,..}| {
+        let mut ready=ready.clone();
+        async move {
+            let status=if param=="busy" {StatusCode::SERVICE_UNAVAILABLE} else {StatusCode::OK};
+            let s=async_stream::stream! {
+                if status.is_success() {
+                    yield Ok::<_,Infallible>(Bytes::from_static(b"data: {\"usage\":{\"prompt_tokens\":7}}\n\n"));
+                    let req:Value=nextjson::from_slice(&body).unwrap();
+                    match req["messages"][0]["content"].as_str().unwrap(){
+                        "ok"=>{
+                            ready.wait_for(|v| *v).await.unwrap();
+                            yield Ok(Bytes::from_static(b"data: [DONE]\n\n"));
+                            std::future::pending::<()>().await;
+                        }
+                        "error"=>yield Ok(Bytes::from_static(b"event: error\ndata: {\"error\":{}}\n\n")),
+                        "drop"=>std::future::pending::<()>().await,
+                        _=>yield Ok(Bytes::from_static(b"data: {")),
+                    }
+                }
+            };
+            (status,[("content-type","text/event-stream")],Body::from_stream(s))
+        }
+    }));
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","usage_history":true,"providers":[
+        {"id":"busy","models":["m"],"endpoints":{"chat":format!("http://{addr}/busy")}},
+        {"id":"p","models":["m"],"endpoints":{"chat":format!("http://{addr}/ok")}}],
+        "groups":{"work":["p/m","busy/m"]},"former_groups":{"past":"work"},
+        "group_affinity":{"work":"strict"},"group_rules":{"work":[{"use":"busy/m","agents":["claude"]}]}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let token = config::token(root.path())?;
+    let client = crabforge_test_support::Client::default();
+    let base = format!("http://{}/v1", svc.addr);
+    let get = |q: &str| {
+        client
+            .get(format!("{base}/crabforge/route?{q}"))
+            .bearer_auth(&token)
+            .send()
+    };
+    let send = |session: &str, action: &str| {
+        client.post(format!("{base}/chat/completions")).bearer_auth(&token)
+        .header("user-agent","claude-cli/2.1").header("x-magpie-session",session)
+        .body(json!({"model":"group/past","stream":true,"messages":[{"role":"user","content":action}]}).to_string()).send()
+    };
+    let parse = async |response: crabforge_test_support::Response| -> Result<Value> {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        nextjson::from_slice(&response.error_for_status()?.bytes().await?)
+            .map_err(anyhow::Error::msg)
+    };
+    assert_eq!(
+        client
+            .get(format!("{base}/magpie/route?session=s"))
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    for bad in [
+        "session=",
+        "session=s&session=t",
+        "session=s&wait=61",
+        "after=4",
+    ] {
+        assert_eq!(get(bad).await?.status(), 400);
+    }
+    assert!(parse(get("session=s").await?).await?["route"].is_null());
+    let mut stream = send("s", "ok").await?.error_for_status()?;
+    assert!(stream.chunk().await?.is_some());
+    let snapshot = parse(get("session=s").await?).await?;
+    let route = &snapshot["route"];
+    assert_eq!(route["asked"], json!("group/past"));
+    assert_eq!(route["group"], json!("work"));
+    assert_eq!(route["rule"]["index"], json!(0));
+    assert_eq!(route["tries"][0]["status"], json!(503));
+    assert_eq!(route["model"], json!("p/m"));
+    assert_eq!(route["done"], json!(false));
+    assert!(parse(get("session=other").await?).await?["route"].is_null());
+    assert_eq!(send("s", "ok").await?.status(), 503);
+    let follow = format!(
+        "{base}/magpie/route?session=s&after={}&wait=5",
+        snapshot["seq"]
+    );
+    let (result, ()) = tokio::join!(client.get(follow).bearer_auth(&token).send(), async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        release.send_replace(true);
+    });
+    let done = parse(result?).await?;
+    assert_eq!(done["route"]["served"], json!("p/m"));
+    assert_eq!(done["route"]["tokens"]["input"], json!(7));
+    drop(stream);
+    for (action, expected) in [
+        ("error", "failed"),
+        ("truncated", "incomplete"),
+        ("drop", "cancelled"),
+    ] {
+        let mut stream = send(action, action).await?.error_for_status()?;
+        if action == "drop" {
+            assert!(stream.chunk().await?.is_some());
+            drop(stream);
+        } else {
+            stream.bytes().await?;
+        }
+        let mut report = parse(get(&format!("session={action}")).await?).await?;
+        if report["route"]["done"] == json!(false) {
+            report = parse(get(&format!("session={action}&after={}&wait=3", report["seq"])).await?)
+                .await?;
+        }
+        assert_eq!(report["route"]["body_error"], json!(expected), "{report}");
+        assert!(report["route"]["served"].is_null());
+    }
+    svc.stop().await;
+    upstream.abort();
+    let report = history::report(root.path(), 1, "session")?.total;
+    assert_eq!(
+        (
+            report.requests,
+            report.attempts,
+            report.retried,
+            report.failed,
+            report.cancelled
+        ),
+        (4, 8, 1, 2, 1)
+    );
+    assert_eq!(report.tokens.input, Some(28));
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_groups_attempts_omits_private_data_and_drains_on_stop() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app=Router::new().route("/{provider}/chat/completions",post(|Incoming{param,..}|async move {
+        if param=="busy" {return (StatusCode::SERVICE_UNAVAILABLE,"{}".to_owned());}
+        (StatusCode::OK,json!({"choices":[{"message":{"content":"private-reply"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}).to_string())
+    })).route("/collector/v1/{signal}",post(move |Incoming{param,headers,body,..}| {
+        assert_eq!(headers["content-type"],"application/json");
+        assert!(!headers.contains_key("authorization"));
+        let retry=param=="traces" && !dropped.swap(true,std::sync::atomic::Ordering::Relaxed);
+        tx.send((param,nextjson::from_slice::<Value>(&body).unwrap())).unwrap();
+        async move { (if retry {StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK},"{}") }
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","otel_enabled":true,"otel_metrics":true,"otel_endpoint":format!("{base}/collector/"),
+        "providers":[{"id":"busy","models":["m"],"endpoints":{"chat":format!("{base}/busy")}},
+         {"id":"ok","models":["m"],"endpoints":{"chat":format!("{base}/ok")}}],
+        "model_prices":{"ok/m":{"input":2,"output":4}},"groups":{"g":["busy/m","ok/m"]}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let service = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let trace = "01abcdef0123456789abcdef01234567";
+    let parent = "ab0123456789cdef";
+    let response = crabforge_test_support::Client::default()
+        .post(format!("http://{}/v1/chat/completions", service.addr))
+        .bearer_auth(&key)
+        .header("x-session-id", "private-session")
+        .header("user-agent", "private-product/2")
+        .header("traceparent", format!("00-{trace}-{parent}-01"))
+        .body(r#"{"model":"group/g","messages":[{"role":"user","content":"private-prompt"}]}"#)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(response.contains("private-reply"));
+    service.stop().await;
+    assert!(!root.path().join("usage").exists());
+    let mut traces = Vec::new();
+    let mut metrics = Vec::new();
+    while let Ok((signal, payload)) = rx.try_recv() {
+        let text = payload.to_string();
+        assert!(!text.contains("private-") && !text.contains(&key));
+        match signal.as_str() {
+            "traces" => traces.push(payload),
+            "metrics" => metrics.push(payload),
+            _ => panic!("unexpected signal"),
+        }
+    }
+    assert_eq!(traces.len(), 2);
+    assert_eq!(traces[0], traces[1]);
+    let spans = traces[0]
+        .pointer("/resourceSpans/0/scopeSpans/0/spans")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(spans.len(), 3);
+    assert!(spans.iter().all(|s| s["traceId"] == json!(trace)));
+    assert_eq!(spans[2]["parentSpanId"], json!(parent));
+    for child in &spans[..2] {
+        assert_eq!(child["parentSpanId"], spans[2]["spanId"]);
+    }
+    assert_eq!(spans[0]["status"]["code"], json!(2));
+    assert_eq!(spans[1]["status"]["code"], json!(1));
+    assert!(spans[1].to_string().contains("crabforge.estimated_usd"));
+    assert!(!spans[2].to_string().contains("gen_ai.usage"));
+    assert_eq!(metrics.len(), 1);
+    let histograms = metrics[0]
+        .pointer("/resourceMetrics/0/scopeMetrics/0/metrics")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(histograms.len(), 2);
+    let points = histograms[1]["histogram"]["dataPoints"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(
+        points
+            .iter()
+            .map(|p| p["sum"].as_f64().unwrap())
+            .sum::<f64>(),
+        14.0
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn scoped_stream_budget_settles_before_eof_and_filters_group_members_after_restart()
+-> Result<()> {
+    use crabforge_core::gateway::keys::{budget, manage_with_secret};
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app=Router::new().route("/{provider}/chat/completions",post(move |Incoming{param,..}|{
+        sent.send(param).unwrap();
+        async move{
+            let stream=async_stream::stream!{
+                yield Ok::<_,Infallible>(Bytes::from_static(b"data: {\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"));
+                std::future::pending::<()>().await;
+            };
+            ([("content-type","text/event-stream")],Body::from_stream(stream))
+        }
+    }));
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"a","models":["m"],"endpoints":{"chat":format!("http://{addr}/a")}},
+        {"id":"b","models":["n"],"endpoints":{"chat":format!("http://{addr}/b")}}],
+        "groups":{"outer":["group/inner"],"inner":["a/m","b/n"]},"model_prices":{"a/m":{"input":1,"output":2}}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let secret = "existing-client-key";
+    let key = manage_with_secret(
+        root.path(),
+        "add",
+        "",
+        "Remote",
+        vec![],
+        vec![],
+        Some(secret),
+    )?;
+    let id = key["id"].as_str().unwrap();
+    budget::configure(root.path(), id, "total", Some(100), None, false)?;
+    budget::edit(
+        root.path(),
+        id,
+        "total",
+        budget::Options {
+            models: vec!["a/*".into()],
+            cost: Some(0.000012),
+            add: true,
+            ..Default::default()
+        },
+    )?;
+    let client = crabforge_test_support::Client::default();
+    let post = |svc: &Service, model: &str| {
+        client
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(secret)
+            .body(json!({"model":model,"messages":[],"stream":true}).to_string())
+            .send()
+    };
+    let status = async |svc: &Service| -> Result<Value> {
+        let data = client
+            .get(format!("http://{}/v1/magpie/limit", svc.addr))
+            .bearer_auth(secret)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        nextjson::from_slice(&data).map_err(anyhow::Error::msg)
+    };
+    let svc = Service::start(root.path()).await?;
+    let stream = post(&svc, "group/outer").await?.error_for_status()?;
+    assert_eq!(calls.recv().await.as_deref(), Some("a"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let value = status(&svc).await?;
+            if value["limit"]["spent"] == json!(true) {
+                assert_eq!(value["limit"]["models"], json!(["a/*"]));
+                assert_eq!(value["limit"]["leftCost"].as_f64(), Some(0.));
+                assert_eq!(value["limits"][0]["reservedTokens"], json!(0));
+                break Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    drop(stream);
+    svc.stop().await;
+    let svc = Service::start(root.path()).await?;
+    assert_eq!(post(&svc, "m").await?.status(), 429);
+    assert!(calls.try_recv().is_err());
+    let stream = post(&svc, "group/outer").await?.error_for_status()?;
+    assert_eq!(calls.recv().await.as_deref(), Some("b"));
+    drop(stream);
+    svc.stop().await;
+    let view = budget::configure(root.path(), id, "list", None, None, false)?;
+    assert_eq!(view["limits"][1]["usedTokens"], json!(10));
+    assert!(!root.path().join("usage").exists());
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() -> Result<()> {
+    use crabforge_core::gateway::keys::manage;
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/{provider}/chat/completions",
+        post(move |Incoming { param, headers, .. }| {
+            sent.send((param.clone(), headers)).unwrap();
+            async move {
+                if param == "bad" {
+                    (StatusCode::SERVICE_UNAVAILABLE, "{}")
+                } else {
+                    (
+                        StatusCode::OK,
+                        r#"{"usage":{"prompt_tokens":8,"completion_tokens":2}}"#,
+                    )
+                }
+            }
+        }),
+    );
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let name = "CRABFORGE_KEY_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let cfg = json!({"listen":"127.0.0.1:0","usage_history":true,"providers":[
+        {"id":"bad","models":["a","text-embedding-3-small","picture"],"catalog_specs":{"picture":{"modalities":{"output":["image"]}}},"endpoints":{"chat":format!("http://{addr}/bad")},"fallback":["ok/b"]},
+        {"id":"ok","models":["b"],"key_env":name,"endpoints":{"chat":format!("http://{addr}/ok")}}],
+        "groups":{"outer":["group/inner"],"inner":["bad/a","ok/b"]}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    std::fs::write(root.path().join(name), "provider-secret")?;
+    let svc = Service::start(root.path()).await?;
+    let base = format!("http://{}", svc.addr);
+    let owner = config::token(root.path())?;
+    let key = manage(
+        root.path(),
+        "add",
+        "",
+        "Laptop",
+        vec!["bad/*".into()],
+        vec![],
+    )?;
+    let id = key["id"].as_str().unwrap();
+    let secret = key["key"].as_str().unwrap();
+    let change = |action: &str, models: Vec<String>, accounts: Vec<String>| {
+        manage(root.path(), action, id, "Laptop", models, accounts)
+    };
+    assert!(!std::fs::read_to_string(root.path().join("gateway-keys.json"))?.contains(secret));
+    assert!(!change("list", vec![], vec![])?.to_string().contains(secret));
+    let client = crabforge_test_support::Client::default();
+    let get = |path: &str, k: &str| {
+        client
+            .get(format!("{base}/{path}"))
+            .header("x-api-key", k)
+            .send()
+    };
+    let post = |model: &str, k: &str| {
+        client
+            .post(format!("{base}/v1/chat/completions"))
+            .bearer_auth(k)
+            .body(json!({"model":model,"messages":[]}).to_string())
+            .send()
+    };
+    for path in [
+        "v1/models",
+        "v1/codex/models?client_version=0.166.0",
+        "api/tags",
+        "v1beta/models",
+        "agent/claude/v1/models",
+    ] {
+        let list = get(path, secret).await?.error_for_status()?.text().await?;
+        assert!(
+            list.contains("bad/a") && !list.contains("ok/b") && !list.contains("group/"),
+            "{list}"
+        );
+    }
+    change("kinds-chat", vec![], vec![])?;
+    for path in ["v1/models", "v1beta/models", "api/tags", "v1/codex/models"] {
+        let list = get(path, secret).await?.error_for_status()?.text().await?;
+        assert!(
+            list.contains("bad/a") && !list.contains("embedding") && !list.contains("picture"),
+            "{list}"
+        );
+    }
+    assert_eq!(get("v1/models/bad/picture", secret).await?.status(), 200);
+    for header in [
+        "forwarded",
+        "x-forwarded-for",
+        "x-real-ip",
+        "cf-connecting-ip",
+        "true-client-ip",
+        "tailscale-user-login",
+    ] {
+        let proxied = client
+            .get(format!("{base}/v1/magpie/accounts"))
+            .bearer_auth(&owner)
+            .header(header, "127.0.0.1")
+            .send()
+            .await?;
+        assert_eq!(proxied.status(), 403);
+    }
+    let proxied = client
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth(&owner)
+        .header("x-forwarded-for", "127.0.0.1")
+        .header("x-magpie-account", "ok/unknown")
+        .body("{}")
+        .send()
+        .await?;
+    assert_eq!(proxied.status(), 403);
+    change("kinds-all", vec![], vec![])?;
+    assert!(
+        get("v1/models", secret)
+            .await?
+            .text()
+            .await?
+            .contains("text-embedding-3-small")
+    );
+    for (endpoint, field, value) in [
+        ("v1/messages", "type", "permission_error"),
+        (
+            "v1beta/models/ok%2Fb:generateContent",
+            "status",
+            "PERMISSION_DENIED",
+        ),
+    ] {
+        let rejected = client
+            .post(format!("{base}/{endpoint}"))
+            .bearer_auth(secret)
+            .body(r#"{"model":"ok/b","messages":[]}"#)
+            .send()
+            .await?;
+        assert_eq!(rejected.status(), 403);
+        let body: Value = nextjson::from_slice(&rejected.bytes().await?).unwrap();
+        assert_eq!(body["error"][field], json!(value));
+    }
+    for path in [
+        "v1/models/b",
+        "v1beta/models/ok%2Fb",
+        "v1/magpie/quotas",
+        "v1/crabforge/accounts",
+        "v1/magpie/route?session=x",
+    ] {
+        assert_eq!(get(path, secret).await?.status(), 403);
+    }
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/models"))
+            .bearer_auth(secret)
+            .header("x-api-key", &owner)
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    for model in ["ok/b", "b", "group/outer"] {
+        assert_eq!(post(model, secret).await?.status(), 403);
+    }
+    assert_eq!(post("a", secret).await?.status(), 503);
+    assert_eq!(calls.recv().await.unwrap().0, "bad");
+    assert!(calls.try_recv().is_err());
+    change("models", vec!["group/outer".into()], vec![])?;
+    assert_eq!(post("bad/a", secret).await?.status(), 403);
+    assert_eq!(post("group/inner", secret).await?.status(), 403);
+    let pin = client_directory(&format!("{base}/v1"), &owner).await?[0]["pin"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    change("accounts", vec![], vec![pin.clone()])?;
+    change("models", vec!["all".into()], vec![])?;
+    let listings = get("v1/models", secret).await?.text().await?;
+    assert!(
+        listings.contains("ok/b")
+            && !listings.contains("bad/a")
+            && !listings.contains("group/outer")
+    );
+    change("models", vec!["bad/a".into()], vec![])?;
+    let listings = get("v1/models", secret).await?.text().await?;
+    assert!(
+        listings.contains("ok/b") && listings.contains("bad/a") && !listings.contains("embedding")
+    );
+    change("models", vec!["group/outer".into()], vec![])?;
+    let limit = |period: &str, tokens| {
+        crabforge_core::gateway::keys::budget::configure(
+            root.path(),
+            id,
+            period,
+            tokens,
+            None,
+            false,
+        )
+    };
+    limit("5h", Some(10))?;
+    assert!(
+        post("group/outer", secret)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("usage")
+    );
+    let (provider, headers) = calls.recv().await.unwrap();
+    assert_eq!(provider, "ok");
+    assert_eq!(headers["authorization"], "Bearer provider-secret");
+    let spent = post("group/outer", secret).await?;
+    assert_eq!(spent.status(), 429);
+    assert!(spent.headers().contains_key("retry-after"));
+    let value: Value =
+        nextjson::from_str(&get("v1/crabforge/limit", secret).await?.text().await?).unwrap();
+    assert_eq!(value["limit"]["spent"], json!(true));
+    assert_eq!(value["limit"]["reservedTokens"], json!(0));
+    assert_eq!(value["limit"]["usedTokens"], json!(10));
+    assert!(
+        get("v1/magpie/limit", secret)
+            .await?
+            .text()
+            .await?
+            .contains("accounts")
+    );
+    svc.flush_usage().await;
+    let portal = client
+        .get(format!("{base}/me"))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(portal.headers().contains_key("content-security-policy"));
+    assert!(!portal.text().await?.contains(secret));
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/crabforge/me"))
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    // A second key cannot select a different client's totals through a query.
+    let other = manage(root.path(), "add", "", "Other", vec!["none".into()], vec![])?;
+    let other_secret = other["key"].as_str().unwrap();
+    for path in [
+        "v1/models",
+        "v1/codex/models",
+        "api/tags",
+        "v1beta/models",
+        "v1/web/models",
+        "v1/magpie/quotas",
+    ] {
+        assert_eq!(get(path, other_secret).await?.status(), 403);
+    }
+    let denied = client
+        .post(format!("{base}/v1/messages"))
+        .bearer_auth(other_secret)
+        .body("invalid JSON")
+        .send()
+        .await?;
+    assert_eq!(denied.status(), 403);
+    assert!(denied.text().await?.contains("gateway_key_mcp_only"));
+    let hidden = get(&format!("v1/crabforge/me?id={id}"), other_secret)
+        .await?
+        .error_for_status()?;
+    let hidden: Value = nextjson::from_slice(&hidden.bytes().await?).unwrap();
+    assert_eq!(hidden["models"], json!([]));
+    assert_eq!(hidden["limits"], json!([]));
+    assert_eq!(hidden["usage"]["month"]["attempts"], json!(0));
+    let own = get("v1/magpie/me", secret).await?.error_for_status()?;
+    assert_eq!(own.headers()["cache-control"], "private, no-store");
+    let own = own.text().await?;
+    for protected in [&pin[..], "ok/b", "bad/a", id, secret, "Other"] {
+        assert!(!own.contains(protected), "{own}");
+    }
+    let own: Value = nextjson::from_str(&own).unwrap();
+    assert!(own["models"].to_string().contains("outer"));
+    assert_eq!(own["limits"][0]["usedTokens"], json!(10));
+    for period in ["today", "week", "month"] {
+        assert_eq!(own["usage"][period]["attempts"], json!(2));
+    }
+    std::fs::write(root.path().join(name), "replacement")?;
+    assert_eq!(post("group/outer", secret).await?.status(), 403);
+    assert!(calls.try_recv().is_err());
+    let rotated = change("rotate", vec![], vec![])?;
+    assert_eq!(rotated["id"], key["id"]);
+    assert_eq!(rotated["limits"][0]["usedTokens"], json!(10));
+    let new_key = rotated["key"].as_str().unwrap();
+    assert_eq!(get("v1/models", secret).await?.status(), 401);
+    assert_eq!(get("v1/models", new_key).await?.status(), 200);
+    change("off", vec![], vec![])?;
+    assert_eq!(get("v1/models", new_key).await?.status(), 401);
+    change("on", vec![], vec![])?;
+    assert_eq!(get("v1/models", new_key).await?.status(), 200);
+    change("remove", vec![], vec![])?;
+    assert_eq!(get("v1/models", new_key).await?.status(), 401);
+    assert_eq!(get("v1/models", &owner).await?.status(), 200);
+    svc.stop().await;
+    let report = crabforge_core::usage::history::report(root.path(), 1, "gateway-key")?;
+    assert_eq!(report.groups[id].attempts, 2);
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_pins_reject_rotated_credentials_and_never_reach_upstreams() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Incoming { headers, .. }| {
+            sent.send(headers).unwrap();
+            async { "{}" }
+        }),
+    );
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let name = "CRABFORGE_KEY_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"p","models":["m"],"key_env":name,"endpoints":{"chat":format!("http://{addr}/v1")}}]});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    std::fs::write(root.path().join(name), "upstream-secret")?;
+    let service = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let base = format!("http://{}/v1", service.addr);
+    let body = client_directory(&base, &key).await?;
+    assert!(!body.to_string().contains("upstream-secret"));
+    let pin = body[0]["pin"].as_str().unwrap();
+    let send = || {
+        crabforge_test_support::Client::default()
+            .post(format!("{base}/chat/completions"))
+            .bearer_auth(&key)
+            .header("x-crabforge-account", pin)
+            .body(r#"{"model":"p/m","messages":[]}"#)
+    };
+    assert_eq!(
+        send()
+            .header("x-magpie-account", pin)
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    assert_eq!(send().send().await?.error_for_status()?.text().await?, "{}");
+    let headers = received.recv().await.unwrap();
+    assert!(
+        !headers.contains_key("x-crabforge-account") && !headers.contains_key("x-magpie-account")
+    );
+    assert_eq!(headers["authorization"], "Bearer upstream-secret");
+    let quotas = || async {
+        let bytes = crabforge_test_support::Client::default()
+            .get(format!("{base}/magpie/quotas?kept=1"))
+            .bearer_auth(&key)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        nextjson::from_slice::<Value>(&bytes).map_err(anyhow::Error::msg)
+    };
+    assert_eq!(quotas().await?[0]["last"], json!(true));
+    std::fs::write(root.path().join(name), "new-secret")?;
+    assert!(quotas().await?[0].get("lastServedAt").is_none());
+    assert_ne!(
+        client_directory(&base, &key).await?[0]["pin"],
+        body[0]["pin"]
+    );
+    assert_eq!(send().send().await?.status(), 403);
+    assert!(received.try_recv().is_err());
+    service.stop().await;
+    assert!(!root.path().join("usage").exists());
+    server.abort();
+    Ok(())
+}
+
+async fn client_directory(base: &str, key: &str) -> Result<Value> {
+    let reply = crabforge_test_support::Client::default()
+        .get(format!("{base}/crabforge/accounts?models=1"))
+        .bearer_auth(key)
+        .send()
+        .await?
+        .error_for_status()?;
+    nextjson::from_slice(&reply.bytes().await?).map_err(anyhow::Error::msg)
+}
+
+#[tokio::test]
+async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> Result<()> {
+    use crabforge_core::usage::history;
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let app=Router::new().route("/{provider}/chat/completions",post(|Incoming{param,..}| async move {
+        if param=="bad" {
+            return (StatusCode::SERVICE_UNAVAILABLE,[("content-type","application/json")],"{}".to_owned());
+        }
+        let usage=json!({"model":"resolved","usage":{"prompt_tokens":23,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}});
+        (StatusCode::OK,[("content-type","text/event-stream")],format!("data: {usage}\n\ndata: [DONE]\n\n"))
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let name = "CRABFORGE_KEY_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let cfg = json!({"listen":"127.0.0.1:0","usage_history":true,"providers":[
+        {"id":"bad","models":["m"],"endpoints":{"chat":format!("http://{addr}/bad")}},
+        {"id":"p","models":["m"],"key_env":name,"endpoints":{"chat":format!("http://{addr}/ok")},"catalog_specs":{"resolved":{"prices":{"input":1,"output":4,"cache_read":0}}}}],
+        "groups":{"work":["bad/m","p/m"]},"model_prices":{"bad/resolved":{"input":20,"output":50}}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let client = crabforge_test_support::Client::default();
+    let token = config::token(root.path())?;
+    let dir = root.path().join("usage");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("2000-01-01.jsonl"), "old")?;
+    std::fs::write(dir.join("notes.jsonl"), "keep")?;
+    for secret in ["secret-before-rotation", "secret-after-rotation"] {
+        std::fs::write(root.path().join(name), secret)?;
+        let quotas =
+            || crabforge_core::gateway::local_directory(root.path(), true, Some("p".into()), None);
+        assert!(!quotas().await?.contains("lastServedAt"));
+        let svc = Service::start(root.path()).await?;
+        let req = |model: &str| {
+            client.post(format!("http://{}/v1/chat/completions",svc.addr)).bearer_auth(&token)
+            .header("user-agent","private-product/1").header("x-session-id","sensitive-identifier").body(json!({"stream":true,"model":model,"messages":[{"role":"user","content":"private-text"}]}).to_string()).send()
+        };
+        assert!(
+            req("group/work")
+                .await?
+                .error_for_status()?
+                .text()
+                .await?
+                .contains("[DONE]")
+        );
+        assert_eq!(req("bad/m").await?.status(), 503);
+        assert!(svc.attempts().1.iter().any(|a| a.swapped
+            && a.upstream_model == "m"
+            && a.served_model.as_deref() == Some("resolved")));
+        svc.flush_usage().await;
+        assert_eq!(svc.usage_failures(), 0);
+        svc.stop().await;
+        let restored: Value = nextjson::from_str(&quotas().await?).unwrap();
+        assert_eq!(restored[0]["last"], json!(true));
+        assert!(restored[0]["lastServedAt"].as_str().unwrap().ends_with('Z'));
+        let index = std::fs::read_to_string(dir.join("served.json"))?;
+        assert!(!index.contains(secret) && !index.contains(restored[0]["id"].as_str().unwrap()));
+    }
+    server.abort();
+    assert!(!dir.join("2000-01-01.jsonl").exists() && dir.join("notes.jsonl").exists());
+    let report = history::report(root.path(), 7, "key")?;
+    let total = report.total;
+    assert_eq!(total.swapped, 2);
+    assert_eq!(
+        (total.requests, total.attempts, total.retried, total.failed),
+        (4, 6, 2, 2)
+    );
+    assert_eq!(
+        (
+            total.measured,
+            total.priced,
+            total.tokens.cache_read,
+            total.tokens.estimated_usd
+        ),
+        (2, 2, 6, Some(80e-6))
+    );
+    assert_eq!(report.groups.len(), 3);
+    assert_eq!(history::report(root.path(), 30, "session")?.groups.len(), 1);
+    let mut bytes = Vec::new();
+    assert_eq!(history::csv(root.path(), 1, &mut bytes)?, 0);
+    let csv = String::from_utf8(bytes)?;
+    assert_eq!(csv.lines().count(), 7);
+    assert_eq!(
+        csv.lines()
+            .filter(|line| line.ends_with("\"resolved\",true,0"))
+            .count(),
+        2
+    );
+    let day = std::fs::read_dir(&dir)?
+        .flatten()
+        .find(|f| {
+            f.file_name() != "notes.jsonl" && f.path().extension().is_some_and(|e| e == "jsonl")
+        })
+        .unwrap()
+        .path();
+    let log = std::fs::read_to_string(&day)?;
+    for value in [
+        "private-text",
+        "secret-before-rotation",
+        "secret-after-rotation",
+        "sensitive-identifier",
+        "private-product",
+        &token,
+    ] {
+        assert!(!csv.contains(value) && !log.contains(value));
+    }
+    std::fs::write(day, format!("{log}{{\"partial\":"))?;
+    let report = history::report(root.path(), 30, "day")?;
+    assert_eq!((report.total.requests, report.invalid_rows), (4, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_affinity_follows_successful_leaf_turns_and_cache_reports() -> Result<()> {
+    let root = tempdir()?;
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Incoming { body, .. }| async move {
+            let request: Value = nextjson::from_slice(&body).unwrap();
+            let model = request["model"].as_str().unwrap();
+            let input = request["messages"][0]["content"].as_str().unwrap();
+            let status = if model == "a" && input == "fail" {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::OK
+            };
+            let n = if input == "long" { 2048 } else { 12 };
+            (
+                status,
+                [("content-type", "application/json")],
+                json!({"model":model,"usage":{"prompt_tokens":n,"completion_tokens":2}})
+                    .to_string(),
+            )
+        }),
+    );
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"p","models":["a","b","c"],"endpoints":{"chat":base}}],
+      "groups":{"strict":["group/inner","p/c"],"inner":["p/a","p/b"],"balanced":["p/a","p/b"],
+        "auto":["p/a","p/b"],"turn":["p/a","p/b"],"off":["p/a","p/b"],"session":["p/a","p/b"]},
+      "group_affinity":{"strict":"strict","balanced":"session","auto":"auto","turn":"turn","off":"off","session":"session"},
+      "rotating_groups":["strict","inner","auto","turn","off"],"group_quota":{"balanced":"smart"}});
+    config::save(
+        root.path(),
+        &config::snapshot(root.path())?,
+        &cfg.to_string(),
+    )?;
+    let svc = Service::start(root.path()).await?;
+    let key = config::token(root.path())?;
+    let http = crabforge_test_support::Client::default();
+    let request = |group: &str, session: &str, prompt: &str, tool: bool| {
+        let mut messages = vec![json!({"role":"user","content":prompt})];
+        if tool {
+            messages.extend([
+                json!({"role":"assistant","content":"call"}),
+                json!({"role":"tool","content":"result"}),
+            ]);
+        }
+        http.post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&key)
+            .header("x-session-id", session)
+            .body(json!({"model":format!("group/{group}"),"messages":messages}).to_string())
+            .send()
+    };
+    for (group, id, prompt, tool, expected) in [
+        ("strict", "s", "start", false, "a"),
+        ("strict", "s", "more", false, "a"),
+        ("off", "s", "start", false, "a"),
+        ("off", "s", "start", true, "b"),
+        ("auto", "s", "short", false, "a"),
+        ("auto", "s", "long", false, "b"),
+        ("auto", "s", "again", false, "b"),
+        ("turn", "s", "question", false, "a"),
+        ("turn", "s", "question", true, "a"),
+        ("session", "s", "fail", false, "b"),
+        ("session", "s", "start", false, "b"),
+        ("balanced", "s", "first", false, "a"),
+        ("balanced", "t", "second", false, "b"),
+        ("balanced", "t", "third", false, "b"),
+    ] {
+        let body = request(group, id, prompt, tool)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let data: Value = nextjson::from_str(&body).unwrap();
+        assert_eq!(
+            data["model"].as_str(),
+            Some(expected),
+            "{group} {prompt}: {body}"
+        );
+    }
+    let count = svc.attempts().1.len();
+    assert_eq!(request("strict", "s", "fail", false).await?.status(), 503);
+    assert_eq!(svc.attempts().1.len(), count + 1);
+    svc.stop().await;
+    server.abort();
     Ok(())
 }
 
@@ -710,10 +2159,12 @@ async fn rotating_groups_share_turns_only_among_compatible_members() -> Result<(
        {"id":"d","models":["m"],"endpoints":{"chat":format!("http://{upstream}/d")}},
        {"id":"busy","models":["m"],"endpoints":{"chat":format!("http://{upstream}/busy")}}],
        "groups":{"pool":["a/m","b/m","c/m"],"weighted":["a/m","b/m","c/m"],
+                 "least":["a/m","b/m","c/m"],
                  "fallback":["a/m","busy/m","c/m"], "outer":["group/first","group/second","busy/m","c/m"],
                  "first":["busy/m","a/m"],"second":["b/m","c/m"],
                  "nested":["group/inner","d/m"],"inner":["a/m","c/m"],
                  "nested-weight":["group/inner-weight","d/m"],"inner-weight":["a/m","c/m"]},
+       "group_quota":{"least":"usage"},
        "rotating_groups":["pool","outer","nested","inner"], "group_weights":{"weighted":{"a/m":3,"b/m":50},"fallback":{"busy/m":1000},"nested-weight":{"group/inner-weight":3},"inner-weight":{"c/m":2}}});
     config::save(
         root.path(),
@@ -729,6 +2180,7 @@ async fn rotating_groups_share_turns_only_among_compatible_members() -> Result<(
             .body(json!({"model":format!("group/{group}"), "input":"sample"}).to_string())
     };
     for (group, sequence) in [
+        ("least", ["a", "c", "a", "c"]),
         ("pool", ["a", "c", "a", "c"]),
         ("weighted", ["a", "a", "c", "a"]),
         ("outer", ["a", "c", "a", "c"]),
@@ -844,7 +2296,18 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
         no_stand_in: false,
         model_protocols: Default::default(),
         model_reasoning_levels: Default::default(),
+        catalog_specs: Default::default(),
+        price_rate: None,
+        rate_windows: Vec::new(),
+        max_concurrency: 0,
+        account_concurrency: Default::default(),
+        max_accounts: 0,
+        max_sessions: 0,
+        max_rpm: 0,
+        queue_limit: 0,
+        queue_wait: 0,
         contexts: Default::default(),
+        outputs: Default::default(),
         free_models: Default::default(),
         catalog: String::new(),
         web_site: None,
@@ -971,6 +2434,10 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
             post(|_| async { StatusCode::SERVICE_UNAVAILABLE }),
         )
         .route(
+            "/cut/chat/completions",
+            post(|_| async { ([("content-type", "text/event-stream")], SLOW_PRELUDE) }),
+        )
+        .route(
             "/json/chat/completions",
             post(|_| async {
                 tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -986,12 +2453,14 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
         "providers":[
             {"id":"slow","models":["m"],"endpoints":{"chat":format!("http://{addr}/slow")}},
             {"id":"ready","models":["m"],"endpoints":{"chat":format!("http://{addr}/ready")}},
+            {"id":"cut","models":["m"],"endpoints":{"chat":format!("http://{addr}/cut")}},
             {"id":"busy","models":["m"],"endpoints":{"chat":format!("http://{addr}/busy")}},
             {"id":"other","models":["m"],"endpoints":{"chat":format!("http://{addr}/ready")}},
             {"id":"json","models":["m"],"endpoints":{"chat":format!("http://{addr}/json")}}
         ],
         "groups":{
             "timed":["group/inherits","ready/m","group/rotating"],
+            "cut":["cut/m","ready/m"],
             "inherits":["slow/m"],
             "wait":["group/untimed","ready/m"],
             "untimed":["slow/m"],
@@ -1042,6 +2511,17 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
     assert_eq!(rotated.status(), 200);
     assert_eq!(rotated.text().await?, format!("{FAST_PRELUDE}{DONE}"));
 
+    let recovered = send("group/cut", true).await?;
+    assert_eq!(recovered.status(), 200);
+    assert_eq!(recovered.text().await?, format!("{FAST_PRELUDE}{DONE}"));
+    {
+        let history = service.history.lock().unwrap();
+        let attempts: Vec<_> = history.iter().rev().take(3).collect();
+        assert_eq!(attempts[0].request_id, attempts[1].id);
+        assert_eq!(attempts[1].request_id, attempts[1].id);
+        assert_ne!(attempts[1].request_id, attempts[2].request_id);
+    }
+
     // Both requests expose their prelude while the slow upstream is still waiting.
     let mut waits = Vec::new();
     for group in ["group/wait", "group/last"] {
@@ -1076,6 +2556,8 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
             ("json", 200),
             ("busy", 503),
             ("other", 200),
+            ("cut", 502),
+            ("ready", 200),
             ("slow", 200),
             ("busy", 503),
             ("slow", 200)
@@ -1177,6 +2659,77 @@ async fn opted_in_sse_wait_keeps_first_content_fallback_and_late_errors() -> Res
             .iter()
             .any(|a| a.provider == "slow" && a.status == 504)
     );
+    service.stop().await;
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn api_rate_limit_skips_the_same_model_across_requests_and_catalog_refreshes() -> Result<()> {
+    let listener = TcpListener::bind(ephemeral()).await?;
+    let address = listener.local_addr()?;
+    let (seen, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let mock = Router::new().observe(seen).route(
+        "/{provider}/chat/completions",
+        post(|request: Incoming| async move {
+            use crabforge_test_support::server::IntoResponse;
+            let body: Value = nextjson::from_slice(&request.body).unwrap();
+            if request.param == "paid" && body["model"].as_str() == Some("a") {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "3600")],
+                    "quota window",
+                )
+                    .into_response()
+            } else {
+                (StatusCode::OK, "ready").into_response()
+            }
+        }),
+    );
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, mock));
+    let dir = tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"paid","models":["a","b"],"endpoints":{"chat":format!("http://{address}/paid")}},
+        {"id":"backup","models":["a"],"endpoints":{"chat":format!("http://{address}/backup")}}
+    ],"groups":{"pool":["paid/a","backup/a"]}});
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
+    let service = Service::start(dir.path()).await?;
+    let client = crabforge_test_support::Client::default();
+    let url = format!("http://{}/v1/chat/completions", service.addr);
+    let key = config::token(dir.path())?;
+    let send = |id: &str| {
+        client
+            .post(&url)
+            .bearer_auth(&key)
+            .body(json!({"model":id,"messages":[]}).to_string())
+            .send()
+    };
+
+    let first = send("paid/a").await?;
+    assert_eq!(first.status(), 429);
+    assert_eq!(first.headers()["retry-after"], "3600");
+    assert_eq!(first.text().await?, "quota window");
+    assert_eq!(calls.try_recv()?, "/paid/chat/completions");
+    let cached = send("paid/a").await?;
+    assert_eq!(cached.status(), 429);
+    let delay: u64 = cached.headers()["retry-after"].to_str()?.parse()?;
+    assert!((3500..=3600).contains(&delay));
+    assert!(calls.try_recv().is_err());
+    // The two providers advertising `a` share an automatic group alias.
+    assert_eq!(send("a").await?.text().await?, "ready");
+    assert_eq!(calls.try_recv()?, "/backup/chat/completions");
+
+    let previous = config::snapshot(dir.path())?;
+    let mut settings = config::load(dir.path())?;
+    settings.providers.reverse();
+    config::save(dir.path(), &previous, &settings.to_json()?)?;
+    service.reload_model_catalog()?;
+    assert_eq!(send("group/pool").await?.text().await?, "ready");
+    assert_eq!(calls.try_recv()?, "/backup/chat/completions");
+    assert_eq!(send("paid/b").await?.text().await?, "ready");
+    assert_eq!(calls.try_recv()?, "/paid/chat/completions");
+    assert!(calls.try_recv().is_err());
+    assert_eq!(service.history.lock().unwrap().len(), 4);
     service.stop().await;
     upstream.abort();
     Ok(())
@@ -1689,6 +3242,32 @@ async fn intent_classifier_is_called_only_on_reached_groups_and_uses_backups() -
             "usual",
         ]
     );
+    calls.lock().unwrap().clear();
+    let limited = crabforge_core::gateway::keys::manage(
+        dir.path(),
+        "add",
+        "",
+        "Reviewer",
+        vec!["group/threshold".into()],
+        vec![],
+    )?;
+    let as_reviewer = |model: &str| {
+        client
+            .post(&url)
+            .bearer_auth(limited["key"].as_str().unwrap())
+            .header("x-session-id", "intent-fixture")
+            .body(
+                json!({"model":model,"messages":[{"role":"user","content":"Review it"}]})
+                    .to_string(),
+            )
+            .send()
+    };
+    assert_eq!(as_reviewer("fixture/confidence").await?.status(), 403);
+    assert_eq!(
+        as_reviewer("group/threshold").await?.text().await?,
+        "review"
+    );
+    assert_eq!(*calls.lock().unwrap(), ["confidence", "review"]);
     let config = config::load(dir.path())?;
     let shared = config.share_group("intent")?;
     let (restored, report) = config.import_group(&shared, false)?;
@@ -2226,6 +3805,18 @@ async fn quic_peer_identity_and_gateway_key_are_both_required() -> Result<()> {
         json!({"object":"list","data":[]})
     );
     let stranger = libp2p::identity::Keypair::generate_ed25519();
+    for path in [
+        "crabforge/accounts",
+        "magpie/quotas",
+        "crabforge/route?session=test",
+    ] {
+        let response = http
+            .get(format!("http://{local}/v1/{path}"))
+            .bearer_auth(config::token(server_dir.path())?)
+            .send()
+            .await?;
+        assert_eq!(response.status(), 403);
+    }
     if let Ok((untrusted, denied)) = peer::tunnel(stranger, &address, ephemeral()).await {
         // The dialer can complete TLS just before the listener rejects its identity.
         let response = http

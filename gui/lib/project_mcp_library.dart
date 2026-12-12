@@ -50,21 +50,23 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
 
   Future<void> _editServer({_View? entry, String? command}) async {
     final server = entry?['server'] as _View?;
+    final config = server == null
+        ? <String, dynamic>{
+            'transport': 'stdio',
+            'command': command ?? 'path-to-server',
+            'args': <String>[],
+            if (command != null && widget.agent == 'opencode')
+              'opencode_protocol': 'legacy',
+          }
+        : _View.of(server['config'] as _View);
+    final policy = _ServerPolicy(config);
     final result = await showDialog<_View>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _ServerEditor(
         name: entry?['name'] as String?,
-        source: const JsonEncoder.withIndent('  ').convert(
-          server?['config'] ??
-              {
-                'transport': 'stdio',
-                'command': command ?? 'path-to-server',
-                'args': <String>[],
-                if (command != null && widget.agent == 'opencode')
-                  'opencode_protocol': 'legacy',
-              },
-        ),
+        source: const JsonEncoder.withIndent('  ').convert(config),
+        policy: policy,
         syntax: 'json',
         save: (name, source) => api.saveMcpLibraryServer(
           name: name,
@@ -168,7 +170,9 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                 child: CustomScrollView(
                   slivers: [
                     if (_error != null)
-                      SliverToBoxAdapter(child: SelectableText('$_error')),
+                      SliverToBoxAdapter(
+                        child: SelectableText(backendError(_error!)),
+                      ),
                     if (!_busy && servers.isEmpty)
                       SliverToBoxAdapter(child: Text(strings.noMcpServers)),
                     CollectionSliver.builder(
@@ -179,6 +183,7 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                         final entry = servers[index];
                         final name = entry['name'] as String;
                         final server = entry['server'] as _View;
+                        final config = server['config'] as _View;
                         final assignments = (server['assignments'] as List)
                             .cast<_View>();
                         final assigned = assignments.any(_matches);
@@ -189,7 +194,12 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                           title: Text(name),
                           leading: const Icon(CrabforgeSymbols.dns),
                           onTap: _busy ? null : () => _edit(entry),
-                          detail: placement == null
+                          detail:
+                              config['hidden'] == true &&
+                                  placement?['detail'] == null &&
+                                  placement?['status'] != 'conflict'
+                              ? Text(strings.disabled)
+                              : placement == null
                               ? null
                               : Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -275,6 +285,103 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
           ),
         ),
       ),
+    );
+  }
+}
+
+// Keep the raw transport editor independent of the library's routing policy.
+class _ServerPolicy {
+  _ServerPolicy(_View config)
+    : enabled = config.remove('hidden') != true,
+      shared = config.remove('hub') != 'direct',
+      keepAlive = config.remove('keep_alive') == true,
+      idle = config.remove('idle_timeout')?.toString() ?? '',
+      disabled = (config.remove('disabled_tools') as List?)?.join(', ') ?? '';
+
+  bool enabled, shared, keepAlive;
+  String idle, disabled;
+
+  String merge(String source) {
+    final config = jsonDecode(source) as _View;
+    final tools = disabled
+        .split(RegExp(r'[,，\s]+'))
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    return jsonEncode({
+      ...config,
+      if (!enabled) 'hidden': true,
+      if (!shared) 'hub': 'direct',
+      if (tools.isNotEmpty) 'disabled_tools': tools.toList(),
+      if (keepAlive) 'keep_alive': true,
+      if (!keepAlive && idle.trim().isNotEmpty)
+        'idle_timeout': int.parse(idle.trim()),
+    });
+  }
+}
+
+class _PolicyFields extends StatefulWidget {
+  const _PolicyFields({required this.policy, required this.busy});
+  final _ServerPolicy policy;
+  final bool busy;
+
+  @override
+  State<_PolicyFields> createState() => _PolicyFieldsState();
+}
+
+class _PolicyFieldsState extends State<_PolicyFields> {
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final policy = widget.policy;
+    Widget toggle(String label, bool value, ValueChanged<bool> update) =>
+        SwitchListTile.adaptive(
+          title: Text(label),
+          contentPadding: EdgeInsets.zero,
+          value: value,
+          onChanged: widget.busy
+              ? null
+              : (value) => setState(() => update(value)),
+        );
+    return Column(
+      children: [
+        toggle(
+          strings.pluginEnabled,
+          policy.enabled,
+          (v) => policy.enabled = v,
+        ),
+        toggle(strings.mcpShared, policy.shared, (v) => policy.shared = v),
+        if (policy.shared) ...[
+          toggle(
+            strings.mcpKeepAlive,
+            policy.keepAlive,
+            (v) => policy.keepAlive = v,
+          ),
+          if (!policy.keepAlive)
+            TextFormField(
+              key: const ValueKey('mcp-idle'),
+              initialValue: policy.idle,
+              onChanged: (value) => policy.idle = value,
+              enabled: !widget.busy,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: strings.mcpIdle,
+                hintText: '600',
+              ),
+            ),
+        ],
+        TextFormField(
+          key: const ValueKey('mcp-disabled-tools'),
+          enabled: !widget.busy,
+          initialValue: policy.disabled,
+          onChanged: (value) => policy.disabled = value,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: strings.mcpDisabledTools,
+            hintText: 'write_file, delete_file',
+          ),
+        ),
+      ],
     );
   }
 }
