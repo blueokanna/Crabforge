@@ -42,6 +42,7 @@ pub const CLIENTS: &[(&str, &str)] = &[
     ("claude-desktop", "Claude Desktop"),
     ("claude-science", "Claude Science"),
     ("agy", "Antigravity CLI"),
+    ("gemini", "Gemini CLI"),
     ("dim", "Dim"),
     ("antigravity", "Antigravity"),
     ("openchamber", "OpenChamber"),
@@ -111,6 +112,10 @@ pub(crate) fn client_by_path(path: &str) -> (&str, Option<ClientInfo>) {
 }
 
 mod command;
+mod pi;
+mod probe;
+pub use pi::check_pi_provider;
+pub(crate) use probe::client_probe;
 pub mod omp_catalog;
 pub mod omp_profiles;
 

@@ -273,9 +273,6 @@ pub fn save_role(
         );
     }
     let takeover = value.as_ref().is_some_and(on_gateway) && !was_gateway;
-    if takeover {
-        remember(home, &backup, current.as_ref(), &text)?;
-    }
     if let Some(v) = &value {
         yaml::section(&mut expected, "modelRoles")?.insert(name.into(), v.clone());
     } else if let Some(roles) = expected
@@ -330,7 +327,7 @@ pub fn save_role(
             rendered = candidate;
         }
     }
-    if used {
+    let removal = if used {
         ensure!(
             cfg.listen.port() != 0,
             "configure a fixed gateway port before setting a gateway role"
@@ -341,17 +338,23 @@ pub fn save_role(
         omp_catalog::write_provider(
             home,
             &ids,
-            &format!("http://{}/agent/omp", cfg.listen),
+            &crate::client_setup::gateway_root(cfg.listen, "omp"),
             &protocols,
             version.as_ref(),
         )?;
+        None
+    } else {
+        Some(omp_catalog::prepare_removal(home)?)
+    };
+    if takeover {
+        remember(home, &backup, current.as_ref(), &text)?;
     }
     persist(home, &path, &text, &rendered)?;
     if enabled_by_pick {
         fs::write(&marker, b"1")?;
     }
-    if !used {
-        omp_catalog::drop_provider(home)?;
+    if let Some(remove) = removal {
+        remove()?;
         remove_file(&home.join("crabforge-scope-history.json"))?;
     }
     if !value.as_ref().is_some_and(on_gateway) {
@@ -369,6 +372,31 @@ mod tests {
 
     fn config() -> Config {
         Config::parse(r#"{"providers":[{"id":"local","models":["a", "qwen3:8b"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#).unwrap()
+    }
+
+    #[test]
+    fn credential_conflict_preserves_the_role_and_its_restore_point() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let cfg = config();
+        let path = home.join("config.yml");
+        let backup = home.join("crabforge-role-task.yml");
+        let catalog = home.join("models.yml");
+        let personal = "providers: {crabforge: {apiKey: PERSONAL}}\n";
+        fs::write(&path, "modelRoles: {task: original/model}\n")?;
+        fs::write(&catalog, personal)?;
+        assert!(save_role(home, &cfg, "task", Some("crabforge/local/a"), None).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&catalog)?;
+        save_role(home, &cfg, "task", Some("crabforge/local/a"), None)?;
+        let saved = fs::read(&backup)?;
+        let assigned = fs::read(&path)?;
+        fs::write(&catalog, personal)?;
+        assert!(save_role(home, &cfg, "task", None, None).is_err());
+        assert_eq!(fs::read(backup)?, saved);
+        assert_eq!(fs::read(path)?, assigned);
+        assert_eq!(fs::read_to_string(catalog)?, personal);
+        Ok(())
     }
 
     #[test]

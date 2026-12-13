@@ -267,7 +267,9 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 **Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity CLI, Antigravity desktop, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
 
-Quick client setup also detects Pi, Oh My Pi, OmO, mu, Prime Agent, Crush, DevEco Code, Goose, Kimi Code, MiMo Code, nanobot and Mistral Vibe. Select a model, copy the launch command and run it in your project. Desktop discovery and the CLI use the same executable lookup. The copied command contains the model ID and leaves the gateway key out of shell history.
+Quick client setup also detects Gemini CLI, Pi, Oh My Pi, OmO, mu, Prime Agent, Crush, DevEco Code, Goose, Kimi Code, MiMo Code, nanobot and Mistral Vibe. Select a model, copy the launch command and run it in your project. Desktop discovery and the CLI use the same executable lookup. The copied command contains the model ID and leaves the gateway key out of shell history.
+
+Run `crabforge-cli agent gemini <model-id>` with a fixed local gateway port. Gemini CLI stores its gateway sessions in a separate profile under `agents/gemini` in the Crabforge data directory. Run `gemini` directly for your usual Google account and settings.
 
 Run `crabforge-cli agent agy` to use your Google account in the [official CLI](docs/antigravity.md). For a gateway session, run `crabforge-cli agent agy <model-id>`. To reuse a selection, run `crabforge-cli client-setup agy --model <model-id>` and then `crabforge-cli agent agy --saved`. Setup accepts `--effort high` when the model offers that level. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) separately with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
 
@@ -376,6 +378,27 @@ crabforge-cli local-agent offline/qwen3-4b --workspace .
 ```
 
 The primary model receives conversation history and tool results. Optional `/web` consultation sends the question to a selected browser model and adds its reply to the conversation. [Tool permissions and fallback](docs/harness.md#local-harness) · [Peer tunnels](CRABFORGE.md#p2p)
+
+## Verify a peer before sending a gateway key
+
+[Remote magpie](https://usemagpie.ai/docs/remote) documents sharing a gateway by address and API key. With Crabforge’s signed routes, you can test which QUIC path reaches the expected gateway before giving an application its key. The HTTP listener can stay on loopback.
+
+Run `crabforge-cli peer-id` on each device. Verify the gateway ID through a separate trusted channel. Add the client ID to the gateway’s P2P allowlist, configure its QUIC listener and start the gateway. In another terminal on the gateway, sign a reachable address from `serve`, including its final `/p2p/…` component.
+
+```powershell
+crabforge-cli peer-invite $clientId --address $directAddress --ttl 600
+```
+
+Transfer the single line privately to the client as `$invite`. It contains peer IDs and addresses in readable form, without any API key. Use the gateway ID you verified separately. Piping the invitation through `--invite -` keeps it out of the process arguments.
+
+```powershell
+$invite | crabforge-cli peer-check $gatewayId --invite -
+$invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
+```
+
+`peer-check` makes a live connection and prints a NextJSON report with both identities, the selected address, protocol, connection time in milliseconds and expiry in Unix seconds. Configure your application to use `http://127.0.0.1:3426/v1` with a dedicated gateway key. A successful check confirms transport and peer access only.
+
+Repeat `--address` for up to two direct addresses and one relay circuit. The first verified direct route wins. The relay is contacted only if every direct route fails. During recovery the tunnel retains its local port and closes interrupted requests without replaying them. Invitations last 600 seconds by default, up to 3,600. Expiry stops new handshakes and reconnects. Established connections continue. For peers without the verification protocol, use the [original address-based tunnel](CRABFORGE.md#p2p).
 
 ## Build and test
 

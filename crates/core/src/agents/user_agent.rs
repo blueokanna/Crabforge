@@ -25,6 +25,7 @@ const SIGNATURES: &[(&str, &[&str], &[&str])] = &[
     ("claude-science", &["operon", "science"], &[]),
     ("codex", &[], &["codex", "acp-extension-codex"]),
     ("agy", &["antigravity-cli"], &[]),
+    ("gemini", &["gemini-cli"], &["geminicli", "gemini-cli"]),
     ("dim", &["dima", "dimcode-alpha"], &[]),
     ("antigravity", &["antigravity-app", "agy-app"], &[]),
     ("opencode", &["oc"], &["opencode"]),

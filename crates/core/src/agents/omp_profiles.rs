@@ -34,25 +34,9 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn config_path(command: &Command, profile: &str) -> Result<PathBuf> {
-    let mut probe = Command::new(command.get_program());
-    probe
-        .args(command.get_args())
-        .env("OMP_PROFILE", profile)
-        .env_remove("PI_PROFILE")
-        .env_remove("PI_CODING_AGENT_DIR");
-    if !profile.is_empty() {
-        probe.args(["--profile", profile]);
-    }
-    let out = probe
-        .args(["config", "path"])
-        .output()
-        .context("run Oh My Pi config path")?;
-    ensure!(
-        out.status.success(),
-        "could not resolve Oh My Pi profile {profile:?}: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    let path = PathBuf::from(std::str::from_utf8(&out.stdout)?.trim());
+    let out = super::client_probe(command, &["config", "path"], Some(profile))
+        .with_context(|| format!("could not resolve Oh My Pi profile {profile:?}"))?;
+    let path = PathBuf::from(out.trim());
     ensure!(
         path.is_absolute() && path.ends_with("agent"),
         "Oh My Pi reported an unexpected agent directory"
@@ -177,6 +161,15 @@ pub fn native_profile(args: &[OsString]) -> Result<Option<&str>> {
         let Some(flag) = token.to_str() else { continue };
         match flag {
             "--" => break,
+            flag if matches!(
+                flag.split('=').next(),
+                Some("--provider" | "--api-key" | "--model" | "--models")
+            ) =>
+            {
+                anyhow::bail!(
+                    "provider or model option conflicts with the Oh My Pi gateway launch"
+                );
+            }
             "--profile" => {
                 let name = tokens
                     .next()
@@ -195,8 +188,6 @@ pub fn native_profile(args: &[OsString]) -> Result<Option<&str>> {
             | "--add-dir"
             | "--mode"
             | "--fork"
-            | "--provider"
-            | "--model"
             | "--smol"
             | "--slow"
             | "--goal"
@@ -209,14 +200,12 @@ pub fn native_profile(args: &[OsString]) -> Result<Option<&str>> {
             | "--spinner-interval"
             | "--max-fps"
             | "--motion"
-            | "--api-key"
             | "--system-prompt"
             | "--system-prompt-template"
             | "--append-system-prompt"
             | "--provider-session-id"
             | "--prompt-cache-key"
             | "--session-dir"
-            | "--models"
             | "--tools"
             | "--thinking"
             | "--export"
@@ -242,6 +231,7 @@ mod tests {
     fn respects_native_launch_argument_boundaries() {
         for (args, selected) in [
             (vec!["--system-prompt", "--profile", "work"], None),
+            (vec!["--system-prompt", "--api-key", "--", "--model"], None),
             (
                 vec![
                     "--session",
@@ -259,6 +249,15 @@ mod tests {
         ] {
             let args: Vec<_> = args.into_iter().map(OsString::from).collect();
             assert_eq!(native_profile(&args).unwrap(), selected);
+        }
+        for option in [
+            "--model",
+            "--provider=other",
+            "--models",
+            "--api-key=private",
+        ] {
+            let error = native_profile(&[option.into()]).unwrap_err();
+            assert!(!error.to_string().contains("private"));
         }
         for name in [
             "work.",

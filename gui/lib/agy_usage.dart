@@ -29,6 +29,7 @@ class AgyUsage {
     'PATH',
     'PATHEXT',
     'SYSTEMROOT',
+    'SYSTEMDRIVE',
     'WINDIR',
     'COMSPEC',
     'TEMP',
@@ -64,6 +65,30 @@ class AgyUsage {
     'GEMINI_HOME',
     'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
   };
+  static const _terminal = {
+    'TERM',
+    'COLORTERM',
+    'TERM_PROGRAM',
+    'SHELL',
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'XAUTHORITY',
+    'XDG_CURRENT_DESKTOP',
+    'XDG_SESSION_TYPE',
+    'XDG_DATA_DIRS',
+    'AGY_CLI_DISABLE_AUTO_UPDATE',
+  };
+
+  static Map<String, String> accountEnvironment(
+    Map<String, String> source, {
+    bool interactive = false,
+  }) => {
+    for (final entry in source.entries)
+      if (_allowed.contains(entry.key.toUpperCase()) ||
+          interactive && _terminal.contains(entry.key.toUpperCase()))
+        entry.key: entry.value,
+  };
+
   Process? _child;
   bool _cancelled = false;
   bool _started = false;
@@ -113,9 +138,7 @@ class AgyUsage {
       executable,
       const ['--settings', accountSettings, 'usage', '--output-format', 'text'],
       environment: {
-        for (final entry in environment.entries)
-          if (_allowed.contains(entry.key.toUpperCase()))
-            entry.key: entry.value,
+        ...accountEnvironment(environment),
         'NO_COLOR': '1',
         'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
       },

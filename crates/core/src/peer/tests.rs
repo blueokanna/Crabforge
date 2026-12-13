@@ -3,6 +3,118 @@ use super::*;
 use crate::{config, service::Service};
 use futures_util::{AsyncReadExt, AsyncWriteExt};
 
+#[tokio::test]
+async fn signed_routes_race_and_recover_on_the_same_loopback_port() -> Result<()> {
+    use crabforge_test_support::Client;
+    let root = tempfile::tempdir()?;
+    let client = Keypair::generate_ed25519();
+    let client_id = client.public().to_peer_id().to_string();
+    let gateway_id = identity(root.path())?.public().to_peer_id().to_string();
+    let mut cfg = config::Config {
+        listen: "127.0.0.1:0".parse()?,
+        peer_listen: "/ip4/127.0.0.1/udp/0/quic-v1".into(),
+        allowed_peers: vec![format!("/p2p/{client_id}")],
+        ..Default::default()
+    };
+    let save = |cfg: &config::Config| {
+        config::save(
+            root.path(),
+            &config::snapshot(root.path())?,
+            &cfg.to_json()?,
+        )
+    };
+    save(&cfg)?;
+    let first = Service::start(root.path()).await?;
+    let active = first.peer.as_ref().unwrap().address.to_string();
+    let unused = tokio::net::UdpSocket::bind("[::1]:0").await?;
+    let next = format!("/ip6/::1/udp/{}/quic-v1", unused.local_addr()?.port());
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let relay_id = Keypair::generate_ed25519().public().to_peer_id();
+    let circuit = format!(
+        "/ip4/127.0.0.1/udp/{}/quic-v1/p2p/{relay_id}/p2p-circuit/p2p/{gateway_id}",
+        relay.local_addr()?.port()
+    );
+    let code = invite::issue(
+        root.path(),
+        &client_id,
+        vec![circuit, format!("{next}/p2p/{gateway_id}"), active.clone()],
+        120,
+    )?;
+    let verified = timeout(
+        Duration::from_secs(5),
+        invite::connect(client, &gateway_id, &code),
+    )
+    .await??;
+    let report = verified.report();
+    assert_eq!(report["address"].as_str(), Some(active.as_str()));
+    assert_eq!(report["client"].as_str(), Some(client_id.as_str()));
+    assert!(!report.to_string().contains(&code));
+    let (addr, task) = verified.tunnel("127.0.0.1:0".parse()?).await?;
+    let url = format!("http://{addr}/v1/models");
+    let http = Client::with_timeout(Duration::from_secs(2));
+    let token = config::token(root.path())?;
+    assert_eq!(http.get(&url).send().await?.status().as_u16(), 401);
+    assert_eq!(
+        http.get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        http.get(format!("http://{addr}/v1/crabforge/accounts"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        403
+    );
+    // A direct connection must keep even the initial QUIC packet off the relay.
+    assert!(
+        timeout(Duration::from_millis(100), relay.recv_from(&mut [0; 1500]))
+            .await
+            .is_err()
+    );
+    first.stop().await;
+    let offline = http
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .bearer_auth(&token)
+        .body("{}")
+        .send();
+    assert!(timeout(Duration::from_secs(1), offline).await?.is_err());
+    cfg.peer_listen = next;
+    save(&cfg)?;
+    drop(unused);
+    let restarted = Service::start(root.path()).await?;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            ensure!(
+                !task.is_finished(),
+                "local tunnel exited after gateway restart"
+            );
+            if http
+                .get(&url)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().as_u16() == 200)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .context("tunnel did not recover over IPv6")??;
+    task.abort();
+    let _ = task.await;
+    restarted.stop().await;
+    Ok(())
+}
+
 #[derive(NetworkBehaviour)]
 struct TestRelay {
     relay: relay::Behaviour,

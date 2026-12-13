@@ -29,6 +29,8 @@ pub(crate) enum Agent {
     Crush,
     Claude,
     Deveco,
+    #[value(alias = "gemini-cli")]
+    Gemini,
     Kimi,
     #[value(alias = "mimo")]
     Mimocode,
@@ -85,6 +87,9 @@ impl Agent {
         if matches!(self, Self::Pi | Self::Mu | Self::Omo | Self::Prime) {
             pi::check_arguments(&args)?;
         }
+        if matches!(self, Self::Gemini) {
+            native::check_gemini(&args)?;
+        }
         ensure!(
             !saved || matches!(self, Self::Claude | Self::Codex),
             "--saved applies to Antigravity CLI, Claude Code and Codex"
@@ -100,6 +105,7 @@ impl Agent {
             Self::Crush => "crush",
             Self::Claude => "claude",
             Self::Deveco => "deveco",
+            Self::Gemini => "gemini",
             Self::Mimocode => "mimo",
             Self::Kimi => "kimi",
             Self::Nanobot => "nanobot",
@@ -156,6 +162,36 @@ impl Agent {
         let mut codex_catalog;
         let mut crush_server = None;
         match self {
+            Self::Gemini => {
+                ensure!(
+                    cfg.listen.ip().is_loopback() || cfg.listen.ip().is_unspecified(),
+                    "Gemini CLI requires a loopback gateway for HTTP"
+                );
+                ensure!(
+                    !model.contains("..") && !model.contains(['?', '&', '#', '%', '\\']),
+                    "Gemini CLI cannot address this model ID. Assign a gateway alias."
+                );
+                let home = std::path::absolute(dir.join("agents/gemini"))?;
+                fs::create_dir_all(&home)?;
+                // The CLI creates .gemini under this root. Keep Google sign-in,
+                // Antigravity settings and the user's .env out of the launch.
+                command
+                    .env("GEMINI_CLI_HOME", home)
+                    .env("GEMINI_CLI_AUTH_OVERRIDE", "gemini-api-key")
+                    .env("GOOGLE_GENAI_USE_GCA", "false")
+                    .env("GOOGLE_GENAI_USE_VERTEXAI", "false")
+                    .env("GOOGLE_GENAI_API_VERSION", "v1beta")
+                    .env("GEMINI_CLI_CUSTOM_HEADERS", "")
+                    .env("GEMINI_API_KEY_AUTH_MECHANISM", "x-goog-api-key")
+                    .env("GEMINI_API_KEY", key)
+                    .env("GOOGLE_GEMINI_BASE_URL", root);
+                // The Google SDK treats these prefixes as resource names.
+                if model.starts_with("models/") || model.starts_with("tunedModels/") {
+                    command.args(["--model", &format!("models/{model}")]);
+                } else {
+                    command.args(["--model", model]);
+                }
+            }
             Self::Opencode | Self::Deveco | Self::Mimocode => {
                 let selected = format!("crabforge/{model}");
                 let (variable, profile) = if matches!(self, Self::Opencode) {
@@ -430,6 +466,7 @@ impl Agent {
         if !matches!(
             self,
             Self::Goose
+                | Self::Gemini
                 | Self::Grok
                 | Self::Qwen
                 | Self::Vibe
@@ -520,7 +557,7 @@ fn pi_profile(
     edit_json_object(&home.join("models.json"), "providers", |providers| {
         let provider =
             object_section(providers, "crabforge").context("invalid Pi gateway provider")?;
-        pi::check_provider(provider)?;
+        crabforge_core::agents::check_pi_provider(provider)?;
         if !provider.contains_key("api") {
             provider.insert("api".into(), "openai-completions".into());
         }

@@ -32,13 +32,32 @@ fn clear_auth(command: &mut Command) {
         "CLAUDE_CODE_SUBAGENT_MODEL",
         "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
         "GEMINI_API_KEY",
+        "GEMINI_API_KEY_AUTH_MECHANISM",
+        "GEMINI_CLI_AUTH_OVERRIDE",
+        "GEMINI_CLI_CUSTOM_HEADERS",
+        "GEMINI_CLI_USE_COMPUTE_ADC",
         "GOOGLE_API_KEY",
+        "GOOGLE_GENAI_USE_GCA",
+        "GOOGLE_GENAI_API_VERSION",
         "GOOGLE_GEMINI_BASE_URL",
         "GOOGLE_VERTEX_BASE_URL",
         "AGY_ADC_AUTH",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GOOGLE_GENAI_USE_VERTEXAI",
         "GOOGLE_GENAI_USE_ENTERPRISE",
+        "COPILOT_PROVIDER_API_KEY",
+        "COPILOT_PROVIDER_API_KEY_COMMAND",
+        "COPILOT_PROVIDER_BEARER_TOKEN",
+        "COPILOT_PROVIDER_HEADERS",
+        "DEEPSEEK_API_KEY",
+        "DASHSCOPE_API_KEY",
+        "GROK_API_KEY",
+        "KIMI_API_KEY",
+        "MISTRAL_API_KEY",
+        "MOONSHOT_API_KEY",
+        "OPENROUTER_API_KEY",
+        "QWEN_API_KEY",
+        "XAI_API_KEY",
     ] {
         command.env_remove(key);
     }
@@ -149,6 +168,18 @@ pub(super) fn gateway_environment(command: &mut Command, cfg: &Config, root: &st
     }
     let bypass = excluded.join(",");
     command.env("NO_PROXY", &bypass).env("no_proxy", bypass);
+    Ok(())
+}
+
+pub(super) fn check_gemini(args: &[OsString]) -> Result<()> {
+    for arg in args.iter().take_while(|arg| *arg != "--") {
+        let arg = arg.to_string_lossy();
+        let name = arg.split('=').next().unwrap_or_default();
+        ensure!(
+            name != "--model" && !name.starts_with("-m"),
+            "model option conflicts with the Gemini CLI gateway launch"
+        );
+    }
     Ok(())
 }
 

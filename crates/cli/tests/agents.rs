@@ -28,6 +28,10 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
         !native.status.success() && String::from_utf8_lossy(&native.stderr).contains("conflicts")
     );
     for (client, args, expected) in [
+        ("gemini", vec!["-m", "other"], "conflicts"),
+        ("gemini", vec!["--model=other"], "conflicts"),
+        ("pi", vec!["--api-key=not-for-output"], "conflicts"),
+        ("prime-agent", vec!["--provider", "other"], "conflicts"),
         ("agy", vec!["--settings={}"], "conflicts"),
         ("agy", vec!["--remote-agent"], "conflicts"),
         ("agy", vec!["remote-control", "status"], "conflicts"),
@@ -377,6 +381,7 @@ async fn every_advertised_agent_root_forwards_and_records_its_own_name() -> Resu
         ("dimcode-alpha/0.1.0", "Dim"),
         ("githubcopilotchat/1", "VS Code"),
         ("KIMI-CODE-CLI/2.8.0", "Kimi Code"),
+        ("GeminiCLI/0.73.0/local/m (win32)", "Gemini CLI"),
         ("Python-urllib/3.12", "Python-urllib"),
     ] {
         client
@@ -481,6 +486,20 @@ fn gemini_stream() -> Router {
         let reply=json!({"candidates":[{"content":{"role":"model","parts":[{"text":"CRABFORGE_FIXTURE_REPLY"}]},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5},"modelVersion":"m"});
         ([("content-type","text/event-stream")],format!("data: {reply}\r\n\r\n"))
     }))
+}
+
+#[tokio::test]
+#[ignore = "requires Google's Gemini CLI on PATH"]
+async fn gemini_cli_streams_with_an_isolated_gateway_profile() -> Result<()> {
+    client_round(
+        "gemini",
+        "Gemini CLI",
+        "gemini",
+        "v1beta",
+        gemini_stream(),
+        &["--approval-mode", "plan", "-p", "Please say hello."],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -1843,6 +1862,16 @@ async fn client_round(
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
     let pi_format = matches!(client, "pi" | "mu" | "omo" | "prime-agent");
+    let google_settings =
+        r#"{"security":{"auth":{"selectedType":"oauth-personal"}},"model":{"name":"personal"}}"#;
+    let google_env = "GEMINI_API_KEY=personal-fixture\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:1\n";
+    if client == "gemini" {
+        fs::create_dir_all(root.join(".gemini"))?;
+        fs::write(root.join(".gemini/settings.json"), google_settings)?;
+        fs::write(root.join(".gemini/.env"), google_env)?;
+        fs::create_dir_all(root.join("project/.gemini"))?;
+        fs::write(root.join("project/.gemini/.env"), google_env)?;
+    }
     let omp_profile = match protocol {
         "responses" => "work",
         "anthropic" => "messages",
@@ -1959,6 +1988,21 @@ max_context_size = 32768
     let history = &service.history;
     let run = |selection: &'static str| async move {
         let mut command = isolated_cli(root);
+        if client == "gemini" {
+            command
+                .current_dir(root.join("project"))
+                .env("GEMINI_CLI_HOME", root)
+                .env("GEMINI_CLI_TRUST_WORKSPACE", "true")
+                .env(
+                    "GEMINI_CLI_CUSTOM_HEADERS",
+                    "Authorization: Bearer unrelated",
+                )
+                .env("GOOGLE_GENAI_USE_GCA", "true")
+                .env("GOOGLE_GENAI_USE_VERTEXAI", "true")
+                .env("GOOGLE_API_KEY", "unrelated")
+                .env("GEMINI_API_KEY", "unrelated")
+                .env("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1");
+        }
         if client == "claude" {
             command
                 .current_dir(root.join("project"))
@@ -2057,6 +2101,19 @@ max_context_size = 32768
             .iter()
             .any(|a| a.agent.as_deref() == Some(name) && a.status == 200)
     );
+    if client == "gemini" {
+        assert!(root.join("agents/gemini/.gemini").is_dir());
+        assert_eq!(
+            fs::read_to_string(root.join(".gemini/settings.json"))?,
+            google_settings
+        );
+        assert_eq!(fs::read_to_string(root.join(".gemini/.env"))?, google_env);
+        assert_eq!(
+            fs::read_to_string(root.join("project/.gemini/.env"))?,
+            google_env
+        );
+        assert!(!root.join("agents/gemini/.gemini/.env").exists());
+    }
     if client == "kimi" {
         let text = fs::read_to_string(root.join("agents/kimi/config.toml"))?;
         let config = crabforge_core::toml_config::parse(&text)?;

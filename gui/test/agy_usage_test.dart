@@ -81,8 +81,26 @@ void main() {
     'ANTHROPIC_AUTH_TOKEN': 'secret',
     'CRABFORGE_GATEWAY_KEY': 'secret',
     'CUSTOM_PROVIDER_CREDENTIAL': 'secret',
+    'GEMINI_CLI_CUSTOM_HEADERS': 'secret',
+    'COPILOT_PROVIDER_BEARER_TOKEN': 'secret',
+    'GEMINI_HOME': 'personal-profile',
+    'WAYLAND_DISPLAY': 'wayland-0',
+    'TERM': 'xterm-256color',
   };
   const unavailable = (signedOut: false, text: '');
+
+  test(
+    'desktop sign-in keeps terminal access without provider credentials',
+    () {
+      final child = AgyUsage.accountEnvironment(env, interactive: true);
+      expect(child.values, isNot(contains('secret')));
+      expect(child['GEMINI_HOME'], 'personal-profile');
+      expect(child['WAYLAND_DISPLAY'], 'wayland-0');
+      expect(child['TERM'], 'xterm-256color');
+      expect(child['https_proxy'], 'local');
+      expect(env['CUSTOM_PROVIDER_CREDENTIAL'], 'secret');
+    },
+  );
 
   test('native usage keeps the profile and proxy, strips credentials and terminal codes', () async {
     final client = _Client()..ready.complete();
@@ -96,6 +114,8 @@ void main() {
     expect(await report, (signedOut: false, text: '剩余 85%'));
     expect(client.inherited.values, isNot(contains('secret')));
     expect(client.inherited['https_proxy'], 'local');
+    expect(client.inherited, isNot(contains('WAYLAND_DISPLAY')));
+    expect(client.inherited, isNot(contains('TERM')));
     expect(client.inherited['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1');
     expect(client.inherited['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
     expect(client.input.closed, isTrue);

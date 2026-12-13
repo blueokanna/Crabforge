@@ -269,7 +269,9 @@ crabforge-cli quota-history --shared
 
 「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity CLI、Antigravity 桌面端、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
 
-快速连接还会检测 Pi、Oh My Pi、OmO、mu、Prime Agent、Crush、DevEco Code、Goose、Kimi Code、MiMo Code、nanobot 和 Mistral Vibe。选择模型后，复制启动命令，在项目目录中运行即可。桌面端和 CLI 使用相同的规则查找客户端。命令中包含模型 ID，网关密钥不会写入终端历史。
+快速连接还会检测 Gemini CLI、Pi、Oh My Pi、OmO、mu、Prime Agent、Crush、DevEco Code、Goose、Kimi Code、MiMo Code、nanobot 和 Mistral Vibe。选择模型后，复制启动命令，在项目目录中运行即可。桌面端和 CLI 使用相同的规则查找客户端。命令中包含模型 ID，网关密钥不会写入终端历史。
+
+为本机网关设置固定端口后，运行 `crabforge-cli agent gemini <模型 ID>`。Gemini CLI 会把网关会话保存在 Crabforge 数据目录下的独立配置目录 `agents/gemini` 中。直接运行 `gemini` 即可继续使用原来的 Google 账号和设置。
 
 运行 `crabforge-cli agent agy` 使用 [Antigravity CLI](docs/antigravity.md#简体中文) 的 Google 账号。运行 `crabforge-cli agent agy <模型 ID>` 可为本次会话指定网关模型。要复用选择，先执行 `crabforge-cli client-setup agy --model <模型 ID>`，之后用 `crabforge-cli agent agy --saved` 启动。模型支持高推理强度时，保存命令可加 `--effort high`。用 `crabforge-cli client-setup antigravity --model group/review:high` 单独配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
 
@@ -378,6 +380,27 @@ crabforge-cli local-agent offline/qwen3-4b --workspace .
 ```
 
 主模型会收到对话历史和工具结果。启用网页咨询后，`/web` 会将指定问题发送给所选网页模型，并把回复加入对话。[工具权限与回退](docs/harness.md) · [点对点隧道](CRABFORGE.md#p2p)
+
+## 先验证远端节点，再使用网关密钥
+
+[Remote magpie](https://usemagpie.ai/docs/remote) 的公开接入流程使用网关地址和 API 密钥。Crabforge 支持由网关签发连接邀请。客户端可以先确认哪条 QUIC 路径能到达指定网关，再为应用配置密钥。网关的 HTTP 端口可以始终只监听本机回环地址。
+
+两台设备分别运行 `crabforge-cli peer-id`。通过独立的可信渠道核对网关 ID。将客户端 ID 加入网关的 P2P 允许列表，配置 QUIC 监听地址并启动网关。在网关的另一个终端里，用 `serve` 输出的完整可达地址签发邀请，保留末尾的 `/p2p/…`。
+
+```powershell
+crabforge-cli peer-invite $clientId --address $directAddress --ttl 600
+```
+
+将单行输出私下传给客户端，保存到 `$invite`。邀请不含 API 密钥，持有者可以读出节点 ID 和网络地址。客户端使用事先独立核对的网关 ID，通过 `--invite -` 从标准输入读取邀请，避免邀请出现在进程参数中。
+
+```powershell
+$invite | crabforge-cli peer-check $gatewayId --invite -
+$invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
+```
+
+`peer-check` 会实际连接网关，输出 NextJSON 报告，包含双方身份、选中的地址、协议、连接耗时（毫秒）和到期时间（Unix 秒）。核验成功表示节点和传输路径可用。应用访问 `http://127.0.0.1:3426/v1` 时仍需单独配置网关密钥。
+
+重复指定 `--address` 最多可加入两条直连地址和一条中继线路。客户端采用最先通过验证的直连路径，全部直连失败后才联系中继。断线恢复期间保留本地端口，中断的请求会关闭，不会自动重放。邀请默认有效 600 秒，最长 3,600 秒。到期后停止新握手和重连，已建立的连接仍可使用。旧节点可继续使用[原有地址隧道](CRABFORGE.md#p2p)。
 
 ## 构建与测试
 

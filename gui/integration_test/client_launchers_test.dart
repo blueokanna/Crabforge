@@ -28,7 +28,7 @@ void main() {
     final bin = Directory('${home.path}/.local/bin')
       ..createSync(recursive: true);
     // Discovery only checks the installation. No program should run here.
-    for (final name in ['pi', 'omp', 'mimo', 'agy', 'prime-agent']) {
+    for (final name in ['pi', 'omp', 'mimo', 'agy', 'prime-agent', 'gemini']) {
       final file = File('${bin.path}/$name.exe')..createSync(exclusive: true);
       addTearDown(file.delete);
     }
@@ -64,7 +64,14 @@ void main() {
     addTearDown(
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
-    for (final id in ['agy', 'pi', 'omp', 'mimocode', 'prime-agent']) {
+    for (final id in [
+      'agy',
+      'gemini',
+      'pi',
+      'omp',
+      'mimocode',
+      'prime-agent',
+    ]) {
       if (id == 'mimocode') tester.view.physicalSize = const Size(1280, 800);
       final button = find.byKey(ValueKey('launch-$id'));
       final deadline = DateTime.now().add(const Duration(seconds: 15));

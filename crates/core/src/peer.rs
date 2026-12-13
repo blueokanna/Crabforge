@@ -22,6 +22,7 @@ const PROTOCOL: StreamProtocol = StreamProtocol::new("/crabforge/gateway/1.0.0")
 const HANDSHAKE: Duration = Duration::from_secs(15);
 const STREAM_LIFETIME: Duration = Duration::from_secs(3600);
 
+pub mod invite;
 #[cfg(test)]
 mod tests;
 
@@ -159,7 +160,10 @@ pub async fn serve(
     if relay.is_some() {
         listen_for_punch(&mut net, &addr)?;
     }
-    let mut incoming = net.behaviour().streams.new_control().accept(PROTOCOL)?;
+    let gateway = *net.local_peer_id();
+    let mut control = net.behaviour().streams.new_control();
+    let mut incoming = control.accept(PROTOCOL)?;
+    let mut challenges = control.accept(invite::VERIFY)?;
     let mut requested = net.listen_on(addr.clone())?;
     let address = timeout(HANDSHAKE, async {
         loop {
@@ -190,6 +194,7 @@ pub async fn serve(
     .with(Protocol::P2p(*net.local_peer_id()));
     let task = tokio::spawn(async move {
         let mut connections = JoinSet::new();
+        let mut checks = JoinSet::new();
         let mut retry = tokio::time::interval(Duration::from_secs(5));
         let mut reserving = false;
         loop {
@@ -211,10 +216,14 @@ pub async fn serve(
                         reserving = false;
                     }
                 }
-                Some((peer,stream))=incoming.next()=>if clients.contains(&peer) && connections.len()<32 {
-                    connections.spawn(crate::service::serve_connection(stream.compat(),app.clone(),crate::service::Connection::Peer));
+                Some((peer, stream)) = incoming.next() => if clients.contains(&peer) && connections.len() < 32 {
+                    connections.spawn(crate::service::serve_connection(stream.compat(), app.clone(), crate::service::Connection::Peer));
                 },
-                _=connections.join_next(), if !connections.is_empty()=>(),
+                Some((peer, stream)) = challenges.next() => if clients.contains(&peer) && checks.len() < 8 {
+                    checks.spawn(timeout(HANDSHAKE, invite::answer(stream, gateway, peer)));
+                },
+                _ = checks.join_next(), if !checks.is_empty() => (),
+                _ = connections.join_next(), if !connections.is_empty() => (),
             }
         }
     });
@@ -271,7 +280,7 @@ pub async fn tunnel_with_relay(
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
     ensure!(bind.ip().is_loopback(), "tunnel must bind to loopback");
     let (addr, id) = destination(remote)?;
-    let mut net = if let Some(fallback) = fallback {
+    let net = if let Some(fallback) = fallback {
         let (circuit, target) = destination(fallback)?;
         ensure!(
             target == id,
@@ -292,23 +301,37 @@ pub async fn tunnel_with_relay(
     };
     let listener = TcpListener::bind(bind).await?;
     let local = listener.local_addr()?;
-    let control = net.behaviour().streams.new_control();
     let task = tokio::spawn(async move {
-        let mut sessions = JoinSet::new();
-        loop {
-            tokio::select! {
-                event=net.select_next_some()=>if let SwarmEvent::ConnectionClosed{peer_id,num_established:0,..}=event && peer_id==id {bail!("remote peer disconnected");},
-                conn=listener.accept(), if sessions.len()<16=>{
-                    let (mut socket,_)=conn?; let mut control=control.clone();
-                    sessions.spawn(async move {
-                        if let Ok(Ok(stream))=timeout(HANDSHAKE,control.open_stream(id,PROTOCOL)).await {
-                            let _=timeout(STREAM_LIFETIME,tokio::io::copy_bidirectional(&mut socket,&mut stream.compat())).await;
-                        }
-                    });
-                },
-                _=sessions.join_next(), if !sessions.is_empty()=>(),
-            }
-        }
+        forward(net, id, &listener).await?;
+        bail!("remote peer disconnected")
     });
     Ok((local, task))
+}
+
+fn disconnected(event: &SwarmEvent<behaviour::NetworkEvent>, id: PeerId) -> bool {
+    matches!(event, SwarmEvent::ConnectionClosed {peer_id, num_established: 0, ..} if *peer_id == id)
+}
+
+// Only loss of the last path to the gateway is recoverable. Dropping this
+// session set closes active HTTP connections before any new dial.
+async fn forward(mut net: Swarm<Network>, id: PeerId, listener: &TcpListener) -> Result<()> {
+    let control = net.behaviour().streams.new_control();
+    let mut sessions = JoinSet::new();
+    loop {
+        tokio::select! {
+            event = net.select_next_some() => if disconnected(&event, id) { return Ok(()); },
+            conn = listener.accept(), if sessions.len() < 16 => {
+                let (mut socket, _) = conn?;
+                let mut control = control.clone();
+                sessions.spawn(async move {
+                    if let Ok(Ok(stream)) = timeout(HANDSHAKE, control.open_stream(id, PROTOCOL)).await {
+                        let mut stream = stream.compat();
+                        let transfer = tokio::io::copy_bidirectional(&mut socket, &mut stream);
+                        let _ = timeout(STREAM_LIFETIME, transfer).await;
+                    }
+                });
+            },
+            _ = sessions.join_next(), if !sessions.is_empty() => (),
+        }
+    }
 }

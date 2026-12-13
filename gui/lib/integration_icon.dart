@@ -128,6 +128,7 @@ class IntegrationIcon extends StatelessWidget {
     'deepseek-harness': 'deepseek-color.svg',
     'empryo': 'empryo-color.svg',
     'fx': 'fx.svg',
+    'gemini': 'gemini-color.svg',
     'goose': 'goose.svg',
     'grok': 'grok.svg',
     'grok-app': 'grok.svg',

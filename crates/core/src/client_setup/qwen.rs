@@ -3,52 +3,15 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, Value, json};
-use std::{
-    collections::BTreeMap,
-    io::{Read, Seek},
-    process::Stdio,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
 
 pub(super) const KEY: &str = "${CRABFORGE_GATEWAY_KEY}";
 const SHARE: &str = "autoCompactThreshold";
 
 // A missing or broken CLI must still allow an existing profile to be edited.
-// Capture into a private file so a subprocess inheriting stdout cannot hold up EOF.
 pub(super) fn installed_major() -> Option<u64> {
-    let mut command = crate::agents::DesktopClient::Qwen.command().ok()?;
-    let mut capture = tempfile::tempfile().ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command
-        .arg("--version")
-        .env_remove(GATEWAY_KEY_ENV)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(capture.try_clone().ok()?)
-        .spawn()
-        .ok()?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
-            Ok(None) if start.elapsed() < Duration::from_secs(3) => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    capture.rewind().ok()?;
-    let mut version = String::new();
-    capture.take(4096).read_to_string(&mut version).ok()?;
+    let command = crate::agents::DesktopClient::Qwen.command().ok()?;
+    let version = crate::agents::client_probe(&command, &["--version"], None).ok()?;
     version.split_ascii_whitespace().find_map(|token| {
         semver::Version::parse(token.trim_start_matches('v'))
             .ok()

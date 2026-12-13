@@ -380,6 +380,25 @@ enum Command {
     },
     /// Print this installation's stable, public libp2p identity.
     PeerId,
+    /// Sign a short-lived set of gateway routes for an allowlisted client.
+    PeerInvite {
+        /// The client Peer ID, as printed by peer-id on that device.
+        client: String,
+        /// Full gateway address. Repeat for up to two direct routes and one circuit.
+        #[arg(long = "address", value_name = "MULTIADDR")]
+        addresses: Vec<String>,
+        /// Seconds to allow new tunnel handshakes and reconnects.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        ttl: u32,
+    },
+    /// Verify a signed route with a live gateway without sending an API key.
+    PeerCheck {
+        /// Gateway Peer ID obtained independently of the invitation.
+        gateway: String,
+        /// Signed invitation, or - to read one line from stdin.
+        #[arg(long)]
+        invite: String,
+    },
     /// Query supported providers and registered subscription pools for current quotas.
     Quota {
         /// Use the gateway's per-account JSON format.
@@ -419,7 +438,11 @@ enum Command {
     Serve,
     /// Bind a local HTTP endpoint to a trusted remote peer over QUIC.
     Tunnel {
+        /// Full gateway address, or its independently verified Peer ID with --invite.
         remote: String,
+        /// Verify signed routes and reconnect until expiry. Use - to read from stdin.
+        #[arg(long, conflicts_with = "relay_fallback")]
+        invite: Option<String>,
         /// Relay circuit address for the same peer, tried if the direct QUIC dial fails.
         #[arg(long)]
         relay_fallback: Option<String>,
@@ -970,6 +993,27 @@ enum GroupCommand {
     Remove {
         id: String,
     },
+}
+
+fn read_invitation(value: String) -> Result<String> {
+    use std::io::{BufRead, Read};
+    if value != "-" {
+        return Ok(value);
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .take((peer::invite::MAX_INVITE + 2) as u64)
+        .read_line(&mut line)
+        .context("read peer invitation from stdin")?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    ensure!(!line.is_empty(), "missing peer invitation on stdin");
+    Ok(line)
 }
 
 fn parse_weight(input: &str) -> Result<(String, u32), String> {
@@ -2481,6 +2525,23 @@ async fn dispatch(args: Args) -> Result<()> {
         Command::Key => println!("{}", config::token(&dir)?),
         Command::GatewayKey { command } => gateway_keys::run(&dir, command)?,
         Command::PeerId => println!("{}", peer::identity(&dir)?.public().to_peer_id()),
+        Command::PeerInvite {
+            client,
+            addresses,
+            ttl,
+        } => {
+            println!("{}", peer::invite::issue(&dir, &client, addresses, ttl)?);
+        }
+        Command::PeerCheck { gateway, invite } => {
+            let invite = read_invitation(invite)?;
+            let verified = Box::pin(peer::invite::connect(
+                peer::identity(&dir)?,
+                &gateway,
+                &invite,
+            ))
+            .await?;
+            println!("{}", verified.report());
+        }
         Command::Serve => {
             let mut service = Box::pin(Service::start(&dir)).await?;
             eprintln!("HTTP http://{}/v1", service.addr);
@@ -2491,16 +2552,26 @@ async fn dispatch(args: Args) -> Result<()> {
         }
         Command::Tunnel {
             remote,
+            invite,
             relay_fallback,
             listen,
         } => {
-            let (addr, mut task) = Box::pin(peer::tunnel_with_relay(
-                peer::identity(&dir)?,
-                &remote,
-                relay_fallback.as_deref(),
-                listen,
-            ))
-            .await?;
+            ensure!(listen.ip().is_loopback(), "tunnel must bind to loopback");
+            let key = peer::identity(&dir)?;
+            let (addr, mut task) = if let Some(invite) = invite {
+                let invite = read_invitation(invite)?;
+                let verified = Box::pin(peer::invite::connect(key, &remote, &invite)).await?;
+                eprintln!("{}", verified.report());
+                Box::pin(verified.tunnel(listen)).await?
+            } else {
+                Box::pin(peer::tunnel_with_relay(
+                    key,
+                    &remote,
+                    relay_fallback.as_deref(),
+                    listen,
+                ))
+                .await?
+            };
             eprintln!("Tunnel http://{addr}/v1");
             tokio::select! { r=&mut task=>r.context("tunnel task")??, r=tokio::signal::ctrl_c()=>{r?;task.abort();} }
         }

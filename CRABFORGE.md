@@ -174,7 +174,9 @@ carbforge-cli serve
 ```powershell
 carbforge-cli agent codex deepseek/deepseek-chat -- exec "你好"
 carbforge-cli agent copilot deepseek/deepseek-chat -- -p "你好"
-carbforge-cli agent claude deepseek/deepseek-chat -- -p "你好"
+crabforge-cli agent claude deepseek/deepseek-chat -- -p "你好"
+crabforge-cli agent agy deepseek/deepseek-chat -- --print "你好"
+crabforge-cli agent gemini deepseek/deepseek-chat -- -p "你好"
 carbforge-cli agent pi deepseek/deepseek-chat -- -p "你好"
 carbforge-cli agent omp deepseek/deepseek-chat -- -p "你好"
 carbforge-cli agent omp deepseek/deepseek-chat --profile work -- -p "你好"
@@ -194,6 +196,8 @@ carbforge-cli agents
 ```
 
 把示例中的模型替换为供应商实际提供的 ID，并安装相应客户端。启动器通过环境变量向子进程传递网关密钥。Pi 的 `agents/pi/models.json` 和 Goose 的 `agents/goose/config/custom_providers/crabforge.json` 包含裸模型名、供应商前缀名和路由组，启动器在每次运行时更新这两个文件。文件中只保存密钥变量名。Agent 请求的可用参数取决于上游协议，使用客户端的原生协议端点可保留其专用字段。 [Antigravity 配置步骤](docs/antigravity.md#简体中文)
+
+Gemini CLI 使用本机回环地址和固定端口。启动器将子进程的 `GEMINI_CLI_HOME` 指向数据目录下的 `agents/gemini`，通过 `GEMINI_API_KEY` 传入网关密钥，不改动用户的 `.gemini/settings.json` 和 `.gemini/.env`。首次使用时，在 Gemini CLI 中确认项目是否可信。直接运行 `gemini` 可使用原来的个人配置。Antigravity CLI 的账号入口是 `crabforge-cli agent agy`。
 
 Qwen Code 和 Grok Build 的启动器分别使用 `agents/qwen` 和 `agents/grok`，通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 提供网关密钥。可用 `CRABFORGE_QWEN` 和 `CRABFORGE_GROK` 指定客户端的可执行文件。Qwen Code 0.x 在 `modelProviders.openai` 中读取模型列表，1.x 格式使用 `providers.crabforge`。Grok Build 按模型的原生能力选择 Responses、Messages 或 Chat Completions。
 
@@ -509,7 +513,7 @@ Pi、mu、OmO 和 Prime Agent 各用 `agents/<客户端>/models.json`。启动�
 
 连接另一个模型网关时，用 `carbforge-cli models 供应商 --sync` 或桌面的「读取模型目录」再保存。目录中的 `native_endpoints` 表示模型能直接处理的协议，`preferred_endpoint` 表示上游首选协议。启动器据此配置每个模型。Pi 和 mu 的 Gemini 模型默认经 Chat 转换，OmO 和 Prime Agent 可直接使用 Gemini。Responses 模型支持严格模式，Messages 模型使用网关根地址。
 
-首次同步已有 Pi 格式的配置会建立模型协议记录。此后，在 `models.json` 中给某个模型指定一个此前未由 Crabforge 写入的 `api`，下次同步会保留它及同一条目中的 `baseUrl`、`compat`。删除模型的 `api` 可恢复自动选择。
+首次同步已有 Pi 格式的配置会建立模型协议记录。此后，在 `models.json` 中给某个模型指定一个此前未由 Crabforge 写入的受支持 `api`，下次同步会保留它及同一条目中的 `baseUrl`、`compat`。`baseUrl` 只能指向当前网关的同一客户端路径，可带 `/v1` 或 `/v1beta`。删除模型的 `api` 可恢复自动选择。Pi 和 Oh My Pi 遇到与网关冲突的凭据时会停止写入。Pi 还会检查独立配置目录的 `auth.json` 是否已为 `crabforge` 保存凭据。
 
 Oh My Pi 的命令名是 `omp`。Windows 使用 npm 安装的 Oh My Pi 19.2.1 时，需将 Bun 1.4.4 或更高版本加入 `PATH`。启动器按 `models.yml`、`models.yaml`、`models.json` 的顺序读取 `agents/omp` 中的目录，并将旧 JSON 中的供应商带入 YAML。它保留个人供应商，将网关密钥通过子进程的 `CRABFORGE_GATEWAY_KEY` 提供。对话使用 `/agent/omp` 下的协议地址。
 
@@ -640,6 +644,31 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 ```
 
 客户端首先校验两个地址指向相同的服务端身份。在首选地址拨号失败后才尝试预约地址。中继中断时，已经升级的直连仍可接受新的 HTTP 请求；中继恢复后，网关自动尝试重新预约。IPv6 回环专项可用 `cargo test --locked -p crabforge-core --test relay` 和 `cargo test --locked -p crabforge-core --lib dcutr_upgrades` 复现。跨机 IPv6 和不同 NAT 后的成功率仍需独立网络实测。
+
+#### 签名邀请与断线恢复（CLI）
+
+在客户端和网关分别执行 `crabforge-cli peer-id`。用独立的可信渠道核对网关 ID，保存为客户端的 `$gatewayId`。网关只为已列入允许列表的 `$clientId` 签发邀请。修改允许列表后，重启网关使其生效。两端应使用相同版本的核验协议，并保持系统时钟同步。
+
+在网关上执行下列命令。`$directAddress` 和 `$reservedAddress` 均须为以 `/p2p/网关PeerID` 结尾的完整地址。只提供实际可用的线路。若已配置固定、可达的监听地址，可以省略所有 `--address` 参数。监听通配地址或端口 `0` 时，请填写客户端可达的 IP 和实际分配的 UDP 端口。
+
+```powershell
+crabforge-cli peer-invite $clientId --address $directAddress --address $reservedAddress --ttl 600
+```
+
+将单行输出私下交给指定客户端，存入 `$invite`。邀请用网关 Ed25519 身份签名，内容可读，包含客户端 ID、起止时间和线路，不含网关密钥。有效期为 1 至 3,600 秒，默认 600 秒，有效期内可重复使用。签发不会改动允许列表。
+
+`--invite` 可以直接接收邀请字符串。下方使用 `-` 从标准输入读取一行，避免在进程参数中留下邀请。
+
+```powershell
+$invite | crabforge-cli peer-check $gatewayId --invite -
+$invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
+```
+
+`peer-check` 先在本地校验签名、双方 ID 和有效期，再通过独立的 `/crabforge/gateway/verify/1.0.0` 子流发送 NextJSON 挑战。网关按连接的真实身份复核邀请，返回随机数、双方 ID 和 HTTP 流协议。客户端核对回执后输出 JSON 并断开，全程无需 HTTP 密钥。`tunnel` 会独立执行同一核验，成功后才开放本机端口。应用通过 `/crabforge/gateway/1.0.0` 传输原始 HTTP 请求，仍须使用网关密钥，无法取得本机管理权限。
+
+客户端并发尝试最多两条直连地址，选择最先核验成功的路径。仅当直连均不可用时，才拨号至邀请中指定的一条中继线路。`route` 和 `address` 记录核验时选择的入口，后续 DCUtR 升级不会改写这份报告。`--invite` 不能与 `--relay-fallback` 同用。
+
+失去最后一条连接后，隧道关闭原有 HTTP 会话，保留本机端口，并在邀请有效期内退避重连。恢复期间新连接会被关闭，隧道不重放请求。若写操作中途断线，请先确认远端是否已经执行。邀请到期不会切断现有连接，下一次断线后需重新签发。需要撤销节点访问时，请从允许列表移除该节点并重启网关，按需撤销对应的网关密钥。
 
 ### 同步供应商目录
 

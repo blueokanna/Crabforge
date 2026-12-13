@@ -151,6 +151,7 @@ pub fn gateway_command(id: &str) -> Result<Command> {
     let package = match id {
         "copilot" => "@github/copilot",
         "deveco" => "@deveco/deveco-code",
+        "gemini" => "@google/gemini-cli",
         "mimocode" => return installed_command("mimo", "@mimo-ai/cli", "node"),
         "kimi" => "@moonshot-ai/kimi-code",
         "pi" => "@earendil-works/pi-coding-agent",

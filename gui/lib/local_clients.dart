@@ -82,6 +82,8 @@ final _localClients = [
   ),
   (id: 'qwen', name: 'Qwen Code', preset: null, profile: '.qwen', launch: true),
   for (final (id, name) in const [
+    // Antigravity also creates ~/.gemini. Require the actual Gemini CLI.
+    ('gemini', 'Gemini CLI'),
     ('pi', 'Pi'),
     ('omp', 'Oh My Pi'),
     ('omo', 'OmO'),
@@ -897,6 +899,7 @@ class AntigravityQuota extends StatefulWidget {
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
   static const _accountSettings = AgyUsage.accountSettings;
+  // An already-running terminal server can supply its own environment.
   static const _overrides = {
     'AGY_ADC_AUTH',
     'AGY_LLM_GATEWAY_API_KEY',
@@ -905,7 +908,13 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     'AGY_LLM_GATEWAY_WIRE_PROTOCOL',
     'GOOGLE_GEMINI_BASE_URL',
     'GEMINI_API_KEY',
+    'GEMINI_CLI_AUTH_OVERRIDE',
+    'GEMINI_CLI_CUSTOM_HEADERS',
+    'GEMINI_CLI_USE_COMPUTE_ADC',
+    'GEMINI_API_KEY_AUTH_MECHANISM',
     'GOOGLE_API_KEY',
+    'GOOGLE_GENAI_USE_GCA',
+    'GOOGLE_GENAI_API_VERSION',
     'GOOGLE_APPLICATION_CREDENTIALS',
     'GOOGLE_GENAI_USE_VERTEXAI',
     'GOOGLE_GENAI_USE_ENTERPRISE',
@@ -933,17 +942,22 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     'CLAUDE_CODE_USE_FOUNDRY',
     'CLAUDE_CODE_USE_MANTLE',
     'CLAUDE_CODE_USE_AWS',
+    'COPILOT_PROVIDER_API_KEY',
+    'COPILOT_PROVIDER_API_KEY_COMMAND',
+    'COPILOT_PROVIDER_BEARER_TOKEN',
+    'COPILOT_PROVIDER_HEADERS',
+    'DEEPSEEK_API_KEY',
+    'DASHSCOPE_API_KEY',
+    'GROK_API_KEY',
+    'KIMI_API_KEY',
+    'MISTRAL_API_KEY',
+    'MOONSHOT_API_KEY',
+    'OPENROUTER_API_KEY',
+    'QWEN_API_KEY',
+    'XAI_API_KEY',
   };
-  static Map<String, String> get _accountEnvironment {
-    final result = Map.of(Platform.environment);
-    result.removeWhere((key, value) {
-      final name = key.toUpperCase();
-      return _overrides.contains(name) ||
-          name.startsWith('AGY_LLM_GATEWAY_') ||
-          name.startsWith('CRABFORGE_') && name.endsWith('_API_KEY');
-    });
-    return result;
-  }
+  static Map<String, String> get _accountEnvironment =>
+      AgyUsage.accountEnvironment(Platform.environment, interactive: true);
 
   late final _executable = _nativeExecutable('agy');
   bool _launching = false;

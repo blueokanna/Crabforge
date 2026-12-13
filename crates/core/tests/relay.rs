@@ -20,15 +20,26 @@ async fn catalog(tunnel: SocketAddr, key: &str) -> Result<String> {
 
 #[tokio::test]
 async fn ipv6_relay_reservation_carries_authenticated_gateway_requests() -> Result<()> {
-    check_circuit(false).await
+    check_circuit(Route::Circuit).await
 }
 
 #[tokio::test]
 async fn failed_direct_ipv6_dial_uses_the_same_gateways_relay() -> Result<()> {
-    check_circuit(true).await
+    check_circuit(Route::Fallback).await
 }
 
-async fn check_circuit(fallback: bool) -> Result<()> {
+#[tokio::test]
+async fn signed_invitation_verifies_the_gateway_after_ipv6_relay_fallback() -> Result<()> {
+    check_circuit(Route::Invitation).await
+}
+
+enum Route {
+    Circuit,
+    Fallback,
+    Invitation,
+}
+
+async fn check_circuit(route: Route) -> Result<()> {
     let mut relay = SwarmBuilder::with_new_identity()
         .with_tokio()
         .with_quic()
@@ -74,7 +85,7 @@ async fn check_circuit(fallback: bool) -> Result<()> {
         .address;
     assert_eq!(address.to_string(), format!("{circuit}/p2p/{gateway_id}"));
     let remote = address.to_string();
-    let (addr, tunnel) = if fallback {
+    let (addr, tunnel) = if !matches!(route, Route::Circuit) {
         let unavailable = tokio::net::UdpSocket::bind("[::1]:0").await?;
         let port = unavailable.local_addr()?.port();
         let direct = format!("/ip6/::1/udp/{port}/quic-v1/p2p/{gateway_id}");
@@ -83,7 +94,21 @@ async fn check_circuit(fallback: bool) -> Result<()> {
             .await
             .unwrap_err();
         ensure!(err.to_string().contains("same gateway Peer ID"));
-        peer::tunnel_with_relay(client, &direct, Some(&remote), local).await?
+        if matches!(route, Route::Invitation) {
+            let code = peer::invite::issue(
+                root.path(),
+                &client_id.to_string(),
+                vec![direct, remote.clone()],
+                120,
+            )?;
+            let verified = peer::invite::connect(client, &gateway_id.to_string(), &code).await?;
+            let report = verified.report();
+            assert_eq!(report["route"].as_str(), Some("relay"));
+            assert_eq!(report["address"].as_str(), Some(remote.as_str()));
+            verified.tunnel(local).await?
+        } else {
+            peer::tunnel_with_relay(client, &direct, Some(&remote), local).await?
+        }
     } else {
         peer::tunnel(client, &remote, local).await?
     };

@@ -14,17 +14,8 @@ use super::omp_profiles as profiles;
 mod protocol;
 
 pub fn installed_version(command: &Command) -> Option<semver::Version> {
-    let output = Command::new(command.get_program())
-        .args(command.get_args())
-        .env("OMP_PROFILE", "")
-        .env_remove("PI_PROFILE")
-        .arg("--version")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
+    super::client_probe(command, &["--version"], Some(""))
+        .ok()?
         .split_ascii_whitespace()
         .find_map(|s| {
             semver::Version::parse(s.trim_start_matches("omp/").trim_start_matches('v')).ok()
@@ -95,13 +86,14 @@ fn configure(
     let crate::gateway::AgentCatalog { ids, protocols } =
         crate::gateway::AgentCatalog::new(&cfg, &groups, "omp")?;
     let count = ids.len();
+    let version = installed_version(&command);
     let _lock = profiles::lock(&home)?;
     write_provider_with_protocol(
         &home,
         &ids,
-        &format!("http://{}/agent/omp", cfg.listen),
+        &crate::client_setup::gateway_root(cfg.listen, "omp"),
         &protocols,
-        installed_version(&command).as_ref(),
+        version.as_ref(),
         change,
     )?;
     super::omp_settings::sync_scope(&home, &ids)?;
@@ -161,6 +153,7 @@ fn write_provider_with_protocol(
     let mut doc = catalog(path.as_deref(), source.as_deref().unwrap_or_default())?;
     let providers = yaml::section(&mut doc, "providers")?;
     let provider = yaml::section(providers, "crabforge")?;
+    super::check_pi_provider(provider)?;
     let original = provider.clone();
     let mut preference = protocol::Preference::load(home)?;
     let file_api = provider
@@ -231,19 +224,31 @@ fn write_provider_with_protocol(
     preference.applied(home)
 }
 
-pub(super) fn drop_provider(home: &Path) -> Result<()> {
+pub(super) fn prepare_removal(home: &Path) -> Result<impl FnOnce() -> Result<()> + '_> {
+    let edit = removal(home)?;
+    Ok(move || {
+        if let Some((path, original, expected)) = edit {
+            persist_catalog(home, Some(&path), Some(&original), &expected)?;
+        }
+        Ok(())
+    })
+}
+
+fn removal(home: &Path) -> Result<Option<(PathBuf, String, Map)>> {
     let Some(path) = catalog_path(home) else {
-        return Ok(());
+        return Ok(None);
     };
     let original = fs::read_to_string(&path)?;
     let mut expected = catalog(Some(&path), &original)?;
     let Some(providers) = expected.get_mut("providers").and_then(Value::as_object_mut) else {
-        return Ok(());
+        return Ok(None);
     };
-    if providers.remove("crabforge").is_none() {
-        return Ok(());
-    }
-    persist_catalog(home, Some(&path), Some(&original), &expected)
+    let Some(provider) = providers.get("crabforge") else {
+        return Ok(None);
+    };
+    super::check_pi_provider(provider.as_object().context("invalid Oh My Pi provider")?)?;
+    providers.remove("crabforge");
+    Ok(Some((path, original, expected)))
 }
 
 pub(super) fn persist_catalog(
@@ -278,6 +283,27 @@ pub(super) fn persist_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_credentials_on_catalog_refresh_and_removal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("models.yml");
+        let text = "providers:\n  crabforge: {auth: personal, models: []}\n";
+        fs::write(&path, text)?;
+        assert!(
+            write_provider(
+                dir.path(),
+                &[],
+                "http://127.0.0.1:3330/agent/omp",
+                &BTreeMap::new(),
+                None
+            )
+            .is_err()
+        );
+        assert!(prepare_removal(dir.path()).is_err());
+        assert_eq!(fs::read_to_string(path)?, text);
+        Ok(())
+    }
 
     #[test]
     fn protocol_picks_override_hand_edits_and_restore_native_model_apis() -> Result<()> {
@@ -356,7 +382,8 @@ mod tests {
             } else {
                 assert!(after.contains("# keep"));
             }
-            drop_provider(home)?;
+            let remove = prepare_removal(home)?;
+            remove()?;
             assert_eq!(
                 yaml::configuration(&fs::read_to_string(dest)?)?,
                 yaml::configuration(text)?

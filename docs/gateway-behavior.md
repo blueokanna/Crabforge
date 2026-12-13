@@ -236,6 +236,10 @@ Crabforge records a SHA-256 digest of the generated OpenCode provider under the 
 
 After setup, `crabforge-cli agent codex --saved`, `crabforge-cli agent claude --saved` and `crabforge-cli agent agy --saved` use the saved model and reasoning settings. The launcher passes the gateway credential through the child process environment. Codex accepts `--profile <name>` for a managed `<name>.config.toml` in `CODEX_HOME`. Claude Code accepts `--profile <path>` for a managed settings file. The launcher checks the gateway address and model menu before starting either client. The settings MCP and current model sync edit the default files only. Running `crabforge-cli agent agy` without a model or `--saved` uses the official CLI account.
 
+`crabforge-cli agent gemini <model-id>` launches the installed Gemini CLI against the local `/agent/gemini` endpoint. The launcher sets `GEMINI_CLI_HOME` to the `agents/gemini` directory under Crabforge's data directory and passes the key through `GEMINI_API_KEY`. The CLI keeps its own workspace trust prompts. The launcher leaves the user's `.gemini/settings.json`, `.gemini/.env` and Antigravity configuration intact. A shared `.gemini` directory alone does not indicate that Gemini CLI is installed.
+
+Pi and Oh My Pi preserve unrelated providers and refuse conflicting credentials in the `crabforge` provider. Pi also checks for a stored `crabforge` credential in the gateway profile's `auth.json`. A custom model protocol can retain its API prefix only on the selected gateway and client path. To resolve a conflict, move personal credentials to a separate provider or profile before relaunching.
+
 ## Provider limits
 
 Choose **Request limits** on a provider card or run `crabforge-cli provider` with one of the commands below. Replace `work` with the provider ID. Omit the value to inspect the saved settings. `account-concurrency work` also lists local account IDs or API key fingerprints without contacting the provider.
