@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 mod providers;
 mod routing;
 mod signin;
+mod visibility;
 pub(super) use signin::Signins;
 
 fn forbidden() -> Response {
@@ -113,7 +114,9 @@ pub(super) async fn serve(
     let Some(access) = keys::authenticate(gw, secret).await else {
         return failure(StatusCode::UNAUTHORIZED, "gateway key required");
     };
+    let signin = route == "signin" || route.starts_with("signin/");
     if access.admin == keys::Admin::Off
+        || signin && source != Connection::Local
         || source == Connection::Network
             && (access.admin != keys::Admin::Any || !gw.config.share_lan)
     {
@@ -139,7 +142,7 @@ pub(super) async fn serve(
             .directory(
                 route != "accounts",
                 parts.uri.query().unwrap_or_default(),
-                None,
+                super::accounts::Audience::Admin,
             )
             .await;
         return if response.status().is_success() && !access.can_publish(gw).await {
@@ -161,12 +164,13 @@ pub(super) async fn serve(
                     "management input exceeds 1 MiB",
                 );
             }
-            let Ok(mut value) = nextjson::from_slice::<Value>(&bytes) else {
-                return failure(StatusCode::BAD_REQUEST, "expected JSON object");
+            let Some(mut value) = crate::json::unique_object(&bytes) else {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "expected an unambiguous JSON object",
+                );
             };
-            let Some(fields) = value.as_object_mut() else {
-                return failure(StatusCode::BAD_REQUEST, "expected JSON object");
-            };
+            let fields = value.as_object_mut().expect("validated management object");
             // Normalize Magpie's key ID before checking the protected target.
             if route.starts_with("gateway-keys/")
                 && route != "gateway-keys/add-key"
@@ -181,7 +185,7 @@ pub(super) async fn serve(
         }
         _ => return failure(StatusCode::METHOD_NOT_ALLOWED, "expected GET or POST"),
     };
-    if route == "signin" || route.starts_with("signin/") {
+    if signin {
         return signin::serve(gw, access, route, body).await;
     }
     if route == "provider/refresh"
@@ -282,12 +286,14 @@ fn read(root: &Path, route: &str) -> Result<Response> {
         )?),
         "providers" => providers::list(&cfg),
         "gateway-keys/models" => {
+            let private = keys::personal_groups(&cfg);
             let mut models = cfg
                 .groups
                 .keys()
+                .filter(|name| !private.contains(*name))
                 .map(|name| format!("group/{name}"))
                 .collect::<Vec<_>>();
-            for p in &cfg.providers {
+            for p in cfg.providers.iter().filter(|p| !p.owner_only()) {
                 models.extend(
                     p.models
                         .iter()
@@ -298,12 +304,15 @@ fn read(root: &Path, route: &str) -> Result<Response> {
             ok(json!(models))
         }
         "routing-groups" => routing::list(&cfg),
-        "routing-templates" => ok(json!(cfg.routing_templates())),
+        "routing-templates" => ok(json!(cfg.template_previews(true))),
         _ if route.starts_with("routing-groups/") => {
             let id = percent_encoding::percent_decode_str(&route["routing-groups/".len()..])
                 .decode_utf8()?;
             let id = cfg.group_name(&id);
-            if !cfg.resolved_groups().members.contains_key(&id) {
+            let resolved = cfg.resolved_groups();
+            if !resolved.members.contains_key(&id)
+                || visibility::private_groups(&cfg, &resolved).contains(&id)
+            {
                 return Ok(unknown());
             }
             ok(cfg.group_definition(&id)?)

@@ -200,7 +200,7 @@ fn split_keys(raw: &str) -> Option<Keys> {
 }
 
 impl Service {
-    fn keys(self) -> Option<Keys> {
+    pub(crate) fn keys(self) -> Option<Keys> {
         let name = match self {
             Self::Brave => "CRABFORGE_BRAVE_API_KEY",
             Self::Tavily => "CRABFORGE_TAVILY_API_KEY",

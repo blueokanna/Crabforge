@@ -612,7 +612,7 @@ enum ProviderCommand {
     Rename { from: String, to: String },
     /// Refresh a provider directory and apply the saved model inclusion rules.
     Refresh { id: String },
-    /// Read allowance windows from the provider's subscription API.
+    /// Read provider allowance windows. Use search:tavily for the active Tavily API keys.
     Usage { id: String },
     /// Set the model directory interval, such as 10m, 6h, 1d or off.
     RefreshEvery { id: String, interval: String },

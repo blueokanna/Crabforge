@@ -320,6 +320,52 @@ fn name(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+// Work upwards from personal providers. A group with even one shared
+// member remains grantable. Dispatch checks every candidate again.
+pub(super) fn personal_groups(cfg: &config::Config) -> BTreeSet<String> {
+    let private: BTreeSet<_> = cfg
+        .providers
+        .iter()
+        .filter(|p| p.owner_only())
+        .map(|p| p.id.as_str())
+        .collect();
+    if private.is_empty() || cfg.groups.is_empty() {
+        return BTreeSet::new();
+    }
+    let resolved = cfg.resolved_groups();
+    let mut parents = BTreeMap::<&str, Vec<&str>>::new();
+    let mut remaining = BTreeMap::new();
+    let mut pending = Vec::new();
+    for (group, members) in &resolved.members {
+        let mut count = members.len();
+        for member in members {
+            if let Some(child) = member.strip_prefix("group/") {
+                parents.entry(child).or_default().push(group);
+            } else if member.split_once('/').is_some_and(|(p, _)| {
+                private.contains(cfg.former_providers.get(p).map_or(p, String::as_str))
+            }) {
+                count -= 1;
+            }
+        }
+        if count == 0 && !members.is_empty() {
+            pending.push(group.as_str());
+        }
+        remaining.insert(group.as_str(), count);
+    }
+    let mut result = BTreeSet::new();
+    while let Some(group) = pending.pop() {
+        result.insert(group.to_owned());
+        for &parent in parents.get(group).into_iter().flatten() {
+            let count = remaining.get_mut(parent).expect("resolved group");
+            *count -= 1;
+            if *count == 0 {
+                pending.push(parent);
+            }
+        }
+    }
+    result
+}
+
 fn models(root: &Path, values: Vec<String>) -> Result<BTreeSet<String>> {
     if values.is_empty() || values == ["all"] {
         return Ok(Default::default());
@@ -329,15 +375,21 @@ fn models(root: &Path, values: Vec<String>) -> Result<BTreeSet<String>> {
         return Ok(values.into_iter().collect());
     }
     let config = config::load(root)?;
+    let mut private = None;
     for value in &values {
         let (provider, model) = value
             .split_once('/')
             .context("expected provider/model or group/name")?;
         let found = if provider == "group" {
-            model == "*" || config.groups.contains_key(model)
+            model == "*"
+                || config.groups.contains_key(model)
+                    && !private
+                        .get_or_insert_with(|| personal_groups(&config))
+                        .contains(model)
         } else {
             config.providers.iter().any(|p| {
                 p.id == provider
+                    && !p.owner_only()
                     && (model == "*" || p.models.iter().chain(p.variant_ids()).any(|m| m == model))
             })
         };
@@ -359,7 +411,7 @@ fn grants(root: &Path, values: Vec<String>) -> Result<BTreeMap<String, String>> 
         let p = cfg
             .providers
             .iter()
-            .find(|p| p.id == provider)
+            .find(|p| p.id == provider && !p.owner_only())
             .context("unknown account provider")?;
         let binding = if let Some(plugin) = &p.subscription_plugin {
             subscription_plugins::account_revision(root, plugin, id)?

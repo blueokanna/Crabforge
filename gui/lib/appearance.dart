@@ -151,10 +151,15 @@ ThemeData workspaceTheme(
       fillColor: colors.surfaceContainerLowest,
       border: fieldBorder,
       enabledBorder: fieldBorder.copyWith(
-        borderSide: BorderSide(color: highContrast ? colors.outline : colors.outlineVariant),
+        borderSide: BorderSide(
+          color: highContrast ? colors.outline : colors.outlineVariant,
+        ),
       ),
       focusedBorder: fieldBorder.copyWith(
-        borderSide: BorderSide(color: colors.primary, width: highContrast ? 3 : 2),
+        borderSide: BorderSide(
+          color: colors.primary,
+          width: highContrast ? 3 : 2,
+        ),
       ),
     ),
     dropdownMenuTheme: const DropdownMenuThemeData(
@@ -197,8 +202,12 @@ ThemeData workspaceTheme(
     minimumSize: const WidgetStatePropertyAll(Size(64, 40)),
   );
   final emphasized = theme.textTheme.copyWith(
-    titleMedium: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-    labelLarge: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+    titleMedium: theme.textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    ),
+    labelLarge: theme.textTheme.labelLarge?.copyWith(
+      fontWeight: FontWeight.w600,
+    ),
   );
   return theme.copyWith(
     textTheme: emphasized,
@@ -206,10 +215,16 @@ ThemeData workspaceTheme(
     filledButtonTheme: FilledButtonThemeData(style: button),
     outlinedButtonTheme: OutlinedButtonThemeData(style: button),
     textButtonTheme: TextButtonThemeData(
-      style: ButtonStyle(shape: roundButtonShape, animationDuration: MaterialMotion.fast),
+      style: ButtonStyle(
+        shape: roundButtonShape,
+        animationDuration: MaterialMotion.fast,
+      ),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: ButtonStyle(shape: roundButtonShape, animationDuration: MaterialMotion.fast),
+      style: ButtonStyle(
+        shape: roundButtonShape,
+        animationDuration: MaterialMotion.fast,
+      ),
     ),
     appBarTheme: theme.appBarTheme.copyWith(
       backgroundColor: colors.surfaceContainerLow,

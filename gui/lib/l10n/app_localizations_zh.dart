@@ -76,9 +76,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clientInstallGuide => '安装指南';
 
   @override
-  String get subscriptionCliMissing => '未找到官方 CLI。安装后重新检测即可连接账号。';
-
-  @override
   String configureProvider(String name) {
     return '配置 $name';
   }
@@ -1888,9 +1885,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get webLogin => '网页登录';
 
   @override
-  String get antigravityPlugin => 'Antigravity 插件';
-
-  @override
   String get webSignOut => '退出登录';
 
   @override
@@ -1921,13 +1915,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatgptSubscription => 'ChatGPT 订阅 · Codex';
 
   @override
-  String get chatgptSubscriptionHelp => '通过官方 Codex CLI 连接符合条件的 ChatGPT 账号。';
+  String get chatgptSubscriptionHelp =>
+      '通过 Codex 登录 ChatGPT，仅供本机所有者使用。命名网关密钥无法访问此账号。';
 
   @override
   String get chatgptConnect => '连接 ChatGPT';
 
   @override
-  String get chatgptConnected => '已登录。可在「模型」页查看账号可用的模型。';
+  String get chatgptConnected => '已配置本机 Codex 账号。点击「读取模型」可核对当前权限。';
 
   @override
   String get chatgptDeviceHelp =>
@@ -1943,17 +1938,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatgptOpenVerification => '打开 OpenAI 登录页';
 
   @override
-  String get antigravitySubscription => 'Google Antigravity 订阅';
-
-  @override
   String get antigravitySubscriptionHelp =>
-      '通过官方 Antigravity CLI（agy 1.5.17 或更新版本）连接 Google 账号。';
+      '在官方 CLI 中使用 Google 账号。如需使用网关模型，请在「快速连接客户端」中选择 Antigravity CLI。';
 
   @override
-  String get antigravityConnect => '使用 Google 登录';
-
-  @override
-  String get antigravityBrowserHelp => '在 Google 网站完成登录。Crabforge 会自动检测授权结果。';
+  String get agyDisconnectProfile => '退出旧配置中的账号';
 
   @override
   String get planConsole => '打开订阅控制台';

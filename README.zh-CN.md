@@ -178,6 +178,8 @@ crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 
 通过 `/mcp/crabforge/web-search` [搜索和读取网页](CRABFORGE.md#通过-mcp-搜索和读取网页)。在「网络设置」中指定供应商或模型、使用 Kimi Code 或 GLM Coding Plan 套餐搜索，或组合多个搜索 API。设置「额外的搜索 API」后，可选择在供应商搜索之前或之后尝试独立 API 方案。`web_search` 返回搜索来源，`web_fetch` 读取公开网页，两项工具可独立授权。跨协议对话也能直接使用上游的网页搜索功能，无需启用 MCP。
 
+当前搜索方案启用了 Tavily 时，设置 `CRABFORGE_TAVILY_API_KEY` 后，可在「供应商 → 账号与余额 → Tavily」或通过 `crabforge-cli provider usage search:tavily` 查看各密钥和所属账号的点数用量。
+
 [Codex web.run](CRABFORGE.md#codex-webrun) 通过 `POST /v1/alpha/search` 调用搜索，使用网关密钥和 `crabforge:web-search/web_search` 权限。关闭 MCP 路由后仍可使用。缓存和索引查询不会回退到实时联网搜索。在「网络设置」中可为 Codex 和 MCP 配置最多八个按顺序尝试的备用搜索服务（`searcher_then`）。主服务额度耗尽、余额不足或受到限流且备用项均未成功时，网关还可尝试最多两家其他已授权供应商。
 
 仅本次启动启用搜索时，运行 `crabforge-cli agent codex <模型 ID> --web-run live`。要写入 Codex 配置，可在「快速连接客户端 → Codex → 写入客户端配置」中选择「实时搜索」，或运行 `crabforge-cli client-setup codex --web-run live`。新配置默认关闭搜索（`off`）。选择 `cached` 时只使用兼容中转站的缓存。
@@ -231,9 +233,9 @@ crabforge-cli usage 30d --csv > usage.csv
 
 | 接入方式 | 依赖与配置 |
 | --- | --- |
-| ChatGPT 订阅 | 将官方 Codex CLI 加入 `PATH` 或设置 `CRABFORGE_CODEX`，通过「连接 ChatGPT」完成网页或设备授权。 |
+| ChatGPT 订阅 | 将官方 Codex CLI 加入 `PATH` 或设置 `CRABFORGE_CODEX`，通过「连接 ChatGPT」完成网页或设备授权，仅供本机所有者使用。 |
 | GitHub Copilot | 选择「连接 GitHub Copilot」，指定 Rust 适配器和官方运行时，再完成浏览器授权。 |
-| Antigravity | 需要 `agy` 1.5.18 或更新版本及 Zig 适配器。Windows x64 软件包内置适配器。 |
+| Antigravity CLI | [安装官方 CLI](https://antigravity.google/docs/install/)，运行 `crabforge-cli agent agy` 登录 Google。个人权益仅在官方客户端中使用。 |
 | OpenAI、Anthropic 与 Gemini API | 使用对应平台签发的 API 密钥。客户端的订阅登录不会签发 API 密钥。 |
 | Kimi Code 与 GLM Coding Plan | 使用套餐密钥及与服务、地区匹配的预设。 |
 | 原生订阅插件 | 注册本地可执行程序及账号清单。详见[插件协议](docs/subscription-plugins.md#订阅插件)。 |
@@ -246,7 +248,9 @@ crabforge-cli usage 30d --csv > usage.csv
 
 「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
 
-用 `crabforge-cli client-setup antigravity --model group/review:high` 配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。`crabforge-cli agent antigravity` 启动 `agy` 命令行客户端。
+运行 `crabforge-cli agent agy <模型 ID>` 在 [Antigravity CLI](docs/antigravity.md#简体中文) 中使用网关模型。省略模型 ID 时，客户端使用自己的 Google 账号配置，无需启动网关。用 `crabforge-cli client-setup antigravity --model group/review:high` 配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
+
+`crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 将网关凭据传给客户端进程，启动器会拒绝相互冲突的供应商或凭据覆盖项。使用 [Claude 订阅](https://code.claude.com/docs/en/legal-and-compliance)时直接打开官方 Claude Code。命名密钥和临时密钥均无法访问所有者的 ChatGPT 订阅或 ChatGPT 网页会话，模型别名和路由组也遵循这一限制。
 
 「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。Grok 和 Qwen 启动器通过进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥，独立配置保存在网关数据目录下。
 

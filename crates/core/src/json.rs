@@ -56,6 +56,78 @@ pub(crate) fn bounded_value(bytes: &[u8]) -> Option<Value> {
     nextjson::from_slice(bytes).ok()
 }
 
+/// The value decoder keeps the last occurrence of an object key. Reject
+/// ambiguous field names before accepting an authorization or RPC message.
+pub(crate) fn unique_object(bytes: &[u8]) -> Option<Value> {
+    fn check(decoder: &mut nextjson::Decoder<'_>, value: &Value) -> nextjson::Result<()> {
+        match value {
+            Value::Object(fields) => {
+                decoder.begin_object()?;
+                let mut count = 0;
+                while let Some(key) = decoder.object_key()? {
+                    let child = fields
+                        .get(key.as_ref())
+                        .ok_or_else(|| nextjson::Error::custom("ambiguous RPC field"))?;
+                    check(decoder, child)?;
+                    count += 1;
+                    if !decoder.object_entry_sep()? {
+                        break;
+                    }
+                }
+                decoder.end_object()?;
+                if count != fields.len() {
+                    return Err(nextjson::Error::custom("duplicate RPC field"));
+                }
+            }
+            Value::Array(items) => {
+                decoder.begin_array()?;
+                for (i, child) in items.iter().enumerate() {
+                    if i > 0 && !decoder.array_entry_sep()? {
+                        return Err(nextjson::Error::custom("invalid RPC array"));
+                    }
+                    check(decoder, child)?;
+                }
+                decoder.end_array()?;
+            }
+            _ => decoder.skip_value()?,
+        }
+        Ok(())
+    }
+    let value = bounded_value(bytes).filter(Value::is_object)?;
+    check(&mut nextjson::Decoder::new(bytes), &value).ok()?;
+    Some(value)
+}
+
+/// Both App Server and ACP can send requests while an RPC is pending. Only
+/// echo scalar request identifiers and never treat a method as a response.
+pub(crate) fn rpc_object(bytes: &[u8]) -> Option<Value> {
+    let frame = unique_object(bytes)?;
+    if let Some(method) = frame.get("method") {
+        if method.as_str()?.is_empty()
+            || frame.get("result").is_some()
+            || frame.get("error").is_some()
+        {
+            return None;
+        }
+        if let Some(id) = frame.get("id")
+            && !id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 512)
+            && !id.as_number().is_some_and(|n| !n.is_f64())
+        {
+            return None;
+        }
+    } else {
+        unsigned(frame.get("id")?)?;
+        if let Some(error) = frame.get("error") {
+            if frame.get("result").is_some() || error.get("code")?.as_number()?.is_f64() {
+                return None;
+            }
+        } else {
+            frame.get("result")?;
+        }
+    }
+    Some(frame)
+}
+
 /// Measure compact JSON without retaining a second copy of a tool catalog.
 pub(crate) fn encoded_len<T: nextjson::NsonSerialize + ?Sized>(
     value: &T,

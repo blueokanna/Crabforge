@@ -51,9 +51,17 @@ fn clear_auth(command: &mut Command) {
     }
 }
 
-pub(super) fn agy_account(command: &mut Command) {
+pub(super) fn agy_account(command: &mut Command, args: &[OsString]) -> Result<()> {
+    for arg in args.iter().take_while(|arg| *arg != "--") {
+        let arg = arg.to_string_lossy();
+        ensure!(
+            !matches!(arg.split('=').next(), Some("--settings" | "-settings")),
+            "--settings conflicts with an Antigravity account launch. Run agy directly to supply custom settings."
+        );
+    }
     clear_auth(command);
     command.args(["--settings", r#"{"modelProvider":""}"#]);
+    Ok(())
 }
 
 pub(super) fn gateway_environment(command: &mut Command, cfg: &Config, root: &str) -> Result<()> {
@@ -160,7 +168,12 @@ pub(super) fn claude_settings(args: &mut Vec<OsString>) -> Result<Option<nextjso
         ensure!(
             !matches!(
                 name,
-                "--model" | "--fallback-model" | "--remote" | "--remote-control" | "--sdk-url"
+                "--model"
+                    | "--fallback-model"
+                    | "--remote"
+                    | "--remote-control"
+                    | "--sdk-url"
+                    | "--environment"
             ),
             "{name} conflicts with a Claude Code gateway launch"
         );

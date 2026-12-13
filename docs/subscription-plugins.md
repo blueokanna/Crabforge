@@ -6,7 +6,7 @@ Crabforge runs subscription adapters as native executables. C, C++, Zig, Rust an
 
 ## Native registry
 
-Open **Providers → Native plugin registry**. The Windows package opens its bundled `desktop/native-plugins.json` with the Zig Antigravity and Rust Copilot adapters. Use **Open registry file** to browse a publisher’s local index. Search by name, ID, description or language. To install, enter the SHA-256 from the publisher’s release and select the local runtime if required. The Crabforge Windows release lists both adapter hashes in `SHA256SUMS`. Connect the `main` account from the provider card after installation.
+Open **Providers → Native plugin registry**. The Windows package includes the Zig Antigravity profile adapter and the Rust Copilot adapter in `desktop/native-plugins.json`. Use **Open registry file** to browse a publisher’s local index. Search by name, ID, description or language. To install, enter the SHA-256 from the publisher’s release and select the local runtime if required. The Crabforge Windows release lists both adapter hashes in `SHA256SUMS`.
 
 `crabforge-cli subscription-plugin browse <index.json>` reads the index. `crabforge-cli subscription-plugin install <index.json> <id> --sha256 <digest>` installs a binary. Add `--runtime <path>` when the package requires a runtime and repeat `--env <name>` for each environment variable the adapter needs. Installation never runs the binary and preserves existing registrations with a different manifest.
 
@@ -22,13 +22,11 @@ Doubao’s store-app flow allows eligible personal accounts to authorize an appr
 
 ## Google Antigravity
 
-1. Install the official `agy` 1.5.18 or later and put it on `PATH`, or set `CRABFORGE_AGY` to the executable. The Windows x64 package bundles `desktop/crabforge-antigravity.exe`. To build the adapter locally, use Zig 0.17.1 and run `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`.
-2. Open **Providers → Antigravity plugin → Connect** and authorize the account in Google’s browser flow. From the top-right gateway menu, open **Models** and copy the full ID under `antigravity-plugin`.
-3. Open the provider’s account dialog to see current quotas and reset times when `agy` reports them. For several accounts, register a manifest using the adapter and `agy` as the two `command` entries, `text_prompt: true`, and a distinct `id` for each account. The CLI commands below also accept `antigravity-plugin`.
+Use [Antigravity CLI](antigravity.md) for Google account sessions and gateway models. Both launch modes work without an adapter. The `antigravity-plugin` adapter supports existing isolated profiles with `agy` 1.5.18 or later. Windows x64 packages include `desktop/crabforge-antigravity.exe`. To build it with Zig 0.17.1, run `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`.
 
-During catalog discovery the gateway sets `CRABFORGE_SUBSCRIPTION_MODEL_LABELS=1`. The bundled adapter returns `model_labels` for listed ACP selectors, up to 512 bytes per label. Complete, distinct effort labels agreed by eligible accounts take precedence over ID suffixes. A partial inspection leaves the previous catalog in place. Quota selection, account exclusions and submission use the exact selector. Queued turns recheck its availability before submission. A standalone `-tiered` entry keeps its own selector and does not inherit unverified effort options.
+The account dialog shows connection status and available quota windows and allows sign-out. Each account has a dedicated home and workspace. Inspection opens an ACP session with cached credentials. A sign-in request returns a signed-out status without starting interactive authorization. `agy usage --json` supplies quota windows when available. A missing reading leaves the quota unknown.
 
-The adapter uses a dedicated `agy` home and workspace per account. It reads model IDs through ACP and tries the official `/usage` command for quota. Quota can be unknown while ACP inference is available. Plain text streams through ACP. Crabforge validates tool-call replies and forwards the calls to the client for execution. [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [Official usage command](https://antigravity.google/docs/cli/commands/usage/)
+ACP model selectors are profile metadata. The gateway excludes them from routing and the adapter rejects `complete` with status `403` before opening a profile or starting `agy`. [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [Official usage command](https://antigravity.google/docs/cli/commands/usage/)
 
 On Windows, the adapter uses the current user’s manual system proxy for `agy`. A manifest account can pass explicit `HTTP_PROXY` and `HTTPS_PROXY` values from the gateway environment by listing their names in `env`. `NO_PROXY` specifies hosts the runtime should contact directly.
 
@@ -126,7 +124,7 @@ When an adapter submits a different model variant, it can add `sent_model` to th
 
 `reset_at` is a UTC Unix timestamp in seconds. Omit `model` for an account-wide window. Omit `remaining_percent` or use `null` when the quota is unknown. A value of `0` marks the window exhausted. For each account, the gateway takes the lowest remaining percentage across active windows for the requested model. It prefers the largest positive known quota, then unknown quotas, with manifest order breaking ties. **Read models** and `crabforge-cli provider refresh <provider-id>` refresh discovery immediately. The default scheduled directory refresh runs every 15 minutes. A partial refresh preserves known entries, and a complete refresh delists models no longer available from any enabled account. A running gateway checks for saved changes every five seconds.
 
-`duration_seconds` distinguishes weekly (604800) and five-hour (18000) windows. In its absence a standalone `week`, `weekly` or `7d` in the quota ID identifies a week. Expired readings are ignored. `reset_first: true` prioritizes the earliest known reset under the default order. `session_affinity: true` maps to `prefer` unless `session_policy` is present. Desktop registration of the Antigravity adapter enables both legacy options. New manifests can specify `routing` and `session_policy` at the top level and `max_used_percent` and `excluded_models` on each account.
+`duration_seconds` distinguishes weekly (604800) and five-hour (18000) windows. In its absence a standalone `week`, `weekly` or `7d` in the quota ID identifies a week. Expired readings are ignored. `reset_first: true` prioritizes the earliest known reset under the default order. `session_affinity: true` maps to `prefer` unless `session_policy` is present. New manifests can specify `routing` and `session_policy` at the top level and `max_used_percent` and `excluded_models` on each account.
 
 For `pace`, optional `limit` and `unit` report the window's total capacity and unit. Use the same unit for comparable weekly and short windows. `expires_at` is a UTC Unix timestamp in seconds for a tranche of remaining credits. Give `expiring` in the same units as `limit` when known. With an expiry and no amount, the calculation assumes the full remaining share expires on that date. Include `remaining_percent` for either form.
 
@@ -140,7 +138,7 @@ Crabforge 以原生可执行文件运行订阅适配器。C、C++、Zig、Rust �
 
 ### 原生插件目录
 
-打开「供应商 → 原生插件目录」。Windows 包会加载随包提供的 `desktop/native-plugins.json`，其中包含 Zig Antigravity 和 Rust Copilot 适配器。通过「打开目录文件」浏览其他发布方提供的本地索引。可按名称、ID、描述或语言检索。安装时填写从可信发布渠道取得的可执行文件 SHA-256，Crabforge Windows 发行版可在 `SHA256SUMS` 中查询。按条目要求选择本机运行时，安装后从供应商卡片连接 `main` 账号。
+打开「供应商 → 原生插件目录」。Windows 包会加载随包提供的 `desktop/native-plugins.json`，其中包含 Zig Antigravity 账号适配器和 Rust Copilot 适配器。通过「打开目录文件」浏览其他发布方提供的本地索引。可按名称、ID、描述或语言检索。安装时填写从可信发布渠道取得的可执行文件 SHA-256，并按条目要求选择本机运行时。Crabforge Windows 发行版可在 `SHA256SUMS` 中查询摘要。
 
 CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通过 `crabforge-cli subscription-plugin install <索引.json> <ID> --sha256 <摘要>` 安装。需要运行时的条目使用 `--runtime <路径>`。适配器需要读取环境变量时，可重复指定 `--env <变量名>`，值由网关进程提供。安装阶段只校验和登记，已有同 ID 的不同注册会保留。
 
@@ -165,13 +163,11 @@ CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通
 
 ### Google Antigravity
 
-1. 安装官方 `agy` 1.5.18 或更新版本并加入 `PATH`，也可用 `CRABFORGE_AGY` 指定可执行文件。Windows x64 包内置 `desktop/crabforge-antigravity.exe`。本地编译使用 Zig 0.17.1，运行 `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`。
-2. 打开「供应商 → Antigravity 插件 → 连接」，在浏览器中完成 Google 授权。从右上角网关菜单进入「模型」，复制 `antigravity-plugin` 下的完整 ID。
-3. 点击供应商卡片打开账号窗口，查看 `agy` 返回的额度和重置时间。多个账号可用清单注册，将适配器和 `agy` 路径依次填入 `command`，设置 `text_prompt: true`，并给每个账号分配不同的 `id`。下面的 CLI 命令同样适用于 `antigravity-plugin`。
+使用 [Antigravity CLI](antigravity.md#简体中文) 登录 Google 或连接网关模型，两种启动方式均无需安装适配器。`antigravity-plugin` 为已有独立配置提供账号管理功能，需要 `agy` 1.5.18 或更新版本。Windows x64 包内置 `desktop/crabforge-antigravity.exe`。使用 Zig 0.17.1 本地编译时运行 `zig build-exe -O ReleaseSafe -femit-bin=crabforge-antigravity.exe plugins/antigravity/src/main.zig`。
 
-刷新目录时，网关设置 `CRABFORGE_SUBSCRIPTION_MODEL_LABELS=1`。内置适配器通过 `model_labels` 返回 ACP 模型选项的标签，每个标签最多 512 字节。可用账号对同一选项的标签一致且各档位标签完整、互不重复时，标签优先于 ID 后缀。部分账号检查失败时保留原目录。额度排序、账号排除规则和实际提交均使用准确的选项 ID，排队后会再次检查可用性。单独列出的 `-tiered` 模型保留自己的 ID，不继承未经确认的推理档位。
+账号窗口可查看连接状态和可用额度窗口，也可退出登录。每个账号使用独立的主目录和工作区。检查时，适配器使用已有凭据打开 ACP 会话。需要重新授权时返回未登录状态，无需交互。`agy usage --json` 提供额度窗口，未返回读数时显示为未知。
 
-适配器为每个账号使用独立的 `agy` 主目录和工作区，通过 ACP 读取模型 ID，并尝试用官方 `/usage` 命令读取额度。额度未知时，ACP 仍可能正常推理。普通文本通过 ACP 流式返回。Crabforge 校验工具调用后将请求交给客户端执行。[Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [官方用量命令](https://antigravity.google/docs/cli/commands/usage/)
+ACP 返回的模型选项仅用于检查账号。网关会将这些选项排除在路由之外，适配器在访问配置目录或启动 `agy` 前即以 `403` 拒绝 `complete`。[Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [官方用量命令](https://antigravity.google/docs/cli/commands/usage/)
 
 在 Windows 上，适配器会将当前用户配置的手动系统代理用于 `agy`。清单中的账号也可在 `env` 中列出 `HTTP_PROXY` 和 `HTTPS_PROXY`，使用网关环境提供的显式值。`NO_PROXY` 可指定需要直连的主机。
 
@@ -244,7 +240,7 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 
 `reset_at` 为 Unix 秒。省略 `model` 表示账号级额度，`remaining_percent` 的 `0` 表示耗尽，缺失或 `null` 表示未知。每个账号按适用的未过期窗口中最低的余额参与路由。网关优先选择已知余额最高的账号，其次选择额度未知的账号，同分按清单顺序。「读取模型」和 `crabforge-cli provider refresh <供应商ID>` 可立即刷新目录。默认每 15 分钟刷新，部分失败时保留已知条目，完整刷新后下架所有启用账号均已移除的模型。运行中的网关每五秒检查已保存的变更。
 
-`duration_seconds` 标明窗口时长，周窗口为 604800，五小时窗口为 18000。缺失时，额度 ID 中独立出现的 `week`、`weekly` 或 `7d` 表示周窗口。已过期的窗口不参与比较。默认排序下，`reset_first: true` 优先使用最早重置的可用账号。未指定 `session_policy` 时，`session_affinity: true` 等同于 `prefer`。桌面注册 Antigravity 插件时会开启两项旧版设置。新清单可在顶层设置 `routing`、`session_policy`，在各账号中设置 `max_used_percent`、`excluded_models`。
+`duration_seconds` 标明窗口时长，周窗口为 604800，五小时窗口为 18000。缺失时，额度 ID 中独立出现的 `week`、`weekly` 或 `7d` 表示周窗口。已过期的窗口不参与比较。默认排序下，`reset_first: true` 优先使用最早重置的可用账号。未指定 `session_policy` 时，`session_affinity: true` 等同于 `prefer`。新清单可在顶层设置 `routing`、`session_policy`，在各账号中设置 `max_used_percent`、`excluded_models`。
 
 `pace` 可以使用 `limit` 和 `unit` 比较窗口总额度。可直接比较的周窗口和短窗口应使用相同单位。`expires_at` 是一批剩余额度的 UTC Unix 到期时间，单位为秒。已知到期数量时，在 `expiring` 中按 `limit` 的单位上报。只提供到期时间时，按全部剩余额度到期计算。两种方式均需上报 `remaining_percent`。
 

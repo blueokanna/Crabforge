@@ -287,12 +287,20 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                               : strings.disconnected,
                         ),
                         trailing: TextButton(
-                          onPressed: busy || (legacy ? status != null && !connected : disabled)
+                          onPressed:
+                              busy ||
+                                  (legacy
+                                      ? status != null && !connected
+                                      : disabled)
                               ? null
-                              : () =>
-                                    authorize(row['id'] as String, !(legacy || connected)),
+                              : () => authorize(
+                                  row['id'] as String,
+                                  !(legacy || connected),
+                                ),
                           child: Text(
-                            connected || legacy ? strings.disconnect : strings.connect,
+                            connected || legacy
+                                ? strings.disconnect
+                                : strings.connect,
                           ),
                         ),
                       );

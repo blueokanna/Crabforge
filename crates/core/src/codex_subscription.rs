@@ -322,26 +322,14 @@ impl Server {
             let Some(line) = self.output.next().await.transpose()? else {
                 bail!("Codex App Server closed its stdio connection");
             };
-            let frame = crate::json::bounded_value(line.as_bytes())
-                .filter(Value::is_object)
+            let frame = crate::json::rpc_object(line.as_bytes())
                 .context("invalid Codex App Server frame")?;
-            if frame.get("method").is_some() {
-                ensure!(
-                    frame
-                        .get("method")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                        && frame.get("result").is_none()
-                        && frame.get("error").is_none(),
-                    "invalid Codex RPC method"
-                );
-            } else {
+            if frame.get("method").is_none() {
                 ensure!(
                     frame
                         .get("id")
                         .and_then(crate::json::unsigned)
-                        .is_some_and(|id| id != 0 && id <= self.next_id)
-                        && frame.get("result").is_some() != frame.get("error").is_some(),
+                        .is_some_and(|id| id != 0 && id <= self.next_id),
                     "invalid Codex RPC response"
                 );
             }
@@ -539,6 +527,7 @@ pub enum Connection {
 pub struct Login {
     server: Server,
     id: String,
+    root: PathBuf,
     _guard: std::fs::File,
 }
 
@@ -645,6 +634,7 @@ pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
         Box::new(Login {
             server,
             id: field("loginId")?.to_owned(),
+            root: root.to_owned(),
             _guard: guard,
         }),
     ))
@@ -674,6 +664,9 @@ impl Login {
                         message.pointer("/params/success").and_then(Value::as_bool) == Some(true),
                         "ChatGPT authorization failed or expired"
                     );
+                    // Requests queued during the interactive login belong to
+                    // neither the previous account nor the newly approved one.
+                    invalidate(&self.root)?;
                     break;
                 }
             }
@@ -833,7 +826,7 @@ impl Threads {
         // The gateway owns the borrowed lane and permissions. Ask it to
         // commit only after the worker has a signed-in thread ready to send.
         let (ready, prepared) = oneshot::channel();
-        let (approve, approved) = oneshot::channel();
+        let (mut approve, approved) = oneshot::channel();
         tokio::spawn(async move {
             let mut live = LiveReply {
                 completion,
@@ -857,7 +850,11 @@ impl Threads {
             let _ = output.send(result).await;
         });
         if prepared.await.is_ok() {
-            let _ = approve.send(admission.await);
+            tokio::select! {
+                biased;
+                _ = approve.closed() => (),
+                decision = admission => { let _ = approve.send(decision); }
+            }
         }
         let first = events
             .recv()
@@ -1009,6 +1006,7 @@ impl Runtime {
         let id = result
             .pointer("/thread/id")
             .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 512)
             .map(str::to_owned)
             .context("missing Codex thread ID")?;
         let effort = result
@@ -1048,6 +1046,7 @@ impl Runtime {
         let id = result
             .pointer("/turn/id")
             .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 512)
             .context("missing Codex turn ID")?;
         let mut output = String::new();
         let mut final_answer = false;
@@ -1154,6 +1153,148 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_ambiguous_rpc_and_missing_failure_details_are_generic() {
+        for frame in [
+            r#"{"id":1,"\u0069d":2,"result":{}}"#,
+            r#"{"method":"turn/completed","params":{"turn":{"status":"failed","status":"completed"}}}"#,
+            r#"{"id":1,"result":{"data":[{"id":"x","id":"y"}]}}"#,
+            "[]",
+            r#"{"id":1,"method":null,"result":{}}"#,
+            r#"{"id":1,"result":{},"error":null}"#,
+            r#"{"method":"run","id":{"unexpected":true}}"#,
+            r#"{"id":1,"error":{"code":-32000.5}}"#,
+        ] {
+            assert!(crate::json::rpc_object(frame.as_bytes()).is_none());
+        }
+        assert!(
+            crate::json::rpc_object(br#"{"method":"session/request_permission","id":"approval"}"#)
+                .is_some()
+        );
+        assert!(
+            crate::json::rpc_object(br#"{"id":1,"result":{"data":[{},[true,1,"ok"]]}}"#).is_some()
+        );
+        assert_eq!(turn_failure(&Value::Null).0, StatusCode::BAD_GATEWAY);
+        assert_eq!(turn_failure(&json!({})).0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn stale_codex_queue_entries_never_start_a_runtime_or_commit_a_turn() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let threads = Arc::new(Threads::default());
+        for stream in [true, false] {
+            let request = Request {
+                root: root.to_owned(),
+                identity: identity(root)?,
+                provider: "p".into(),
+                model: "model".into(),
+                session: None,
+                effort: None,
+            };
+            invalidate(root)?;
+            let prompt = WebPrompt::parse_codex(json!({"model":"fixture","stream":stream,"messages":[{"role":"user","content":"hello"}]}).to_string().as_bytes())?;
+            let permit = Arc::new(tokio::sync::Semaphore::new(1))
+                .acquire_owned()
+                .await?;
+            let result = timeout(
+                Duration::from_secs(2),
+                threads.answer(
+                    request,
+                    prompt,
+                    Arc::new(permit),
+                    async { panic!("a revoked identity must not commit a prompt") },
+                    |status| assert_eq!(status, 503),
+                ),
+            )
+            .await?;
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<Refusal>(),
+                Some(&Refusal::Unavailable)
+            );
+            assert!(!root.join("codex-subscription").exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, unix))]
+    #[tokio::test]
+    async fn cancelled_admission_releases_the_profile_without_sending_a_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        // Keep the pipe open after the final account check. An abandoned
+        // approval must close the worker even if the App Server stays idle.
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(
+                r#"
+                read -r line && printf '%s\n' '{"id":1,"result":{"thread":{"id":"thread"}}}'
+                read -r line && printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+                if read -r line; then touch submitted; fi
+            "#,
+            );
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+                $null = [Console]::ReadLine()
+                [Console]::WriteLine('{"id":1,"result":{"thread":{"id":"thread"}}}')
+                $null = [Console]::ReadLine()
+                [Console]::WriteLine('{"id":2,"result":{"account":{"type":"chatgpt"}}}')
+                if ($null -ne [Console]::ReadLine()) { Set-Content -Path submitted -Value 1 }
+            "#,
+            ]);
+            command
+        };
+        let threads = Arc::new(Threads::default());
+        *threads.runtime.lock().await = Some(Runtime {
+            identity: None,
+            server: Server::spawn(command.current_dir(root))?,
+            threads: VecDeque::new(),
+        });
+        let request = Request {
+            root: root.to_owned(),
+            identity: None,
+            provider: "fixture".into(),
+            model: "fixture".into(),
+            session: None,
+            effort: None,
+        };
+        let prompt = WebPrompt::parse_codex(
+            br#"{"model":"fixture","stream":true,"messages":[{"role":"user","content":"hello"}]}"#,
+        )?;
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = permits.clone().acquire_owned().await?;
+        let (ready, prepared) = oneshot::channel();
+        let answer = Box::pin(threads.answer(
+            request,
+            prompt,
+            Arc::new(permit),
+            async move {
+                ready.send(()).unwrap();
+                std::future::pending().await
+            },
+            |_| {},
+        ));
+        tokio::select! {
+            result = timeout(Duration::from_secs(10), prepared) => result??,
+            response = answer => anyhow::bail!("stream ended before admission: {response:?}"),
+        }
+        let state = timeout(Duration::from_secs(3), threads.runtime.lock()).await?;
+        assert!(state.is_none());
+        assert_eq!(permits.available_permits(), 1);
+        assert!(!root.join("submitted").exists());
+        authorization_lock(root)?;
+        Ok(())
+    }
 
     #[cfg(any(windows, unix))]
     #[tokio::test]

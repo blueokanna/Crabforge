@@ -533,7 +533,7 @@ fn build_routes(
     let rules = rules::compile(&config, &resolved)?;
     let mut hidden_aliases = config.unlisted_model_ids(&resolved);
     hidden_aliases.extend(delisted);
-    let ordered_group_refs = if config.group_display_order.is_empty() {
+    let mut ordered_group_refs = if config.group_display_order.is_empty() {
         vec![]
     } else {
         resolved.listed_refs(&config)
@@ -652,6 +652,9 @@ fn build_routes(
             }
         }
     }
+    // Account-only groups and their parents may have become unavailable
+    // after the saved display order was expanded. Resolve public aliases first.
+    ordered_group_refs.retain(|id| matches!(routes.get(id), Some(Route::Group { .. })));
     hidden_aliases.extend(ordered_group_refs.iter().cloned());
     let mut rounds: BTreeMap<_, _> = config
         .rotating_groups
@@ -1450,7 +1453,11 @@ async fn serve_http(
             gw.directory(
                 resource == "quotas",
                 query,
-                access.named().then_some(access.as_ref()),
+                if access.named() {
+                    accounts::Audience::Key(access)
+                } else {
+                    accounts::Audience::Owner
+                },
             )
             .await
         };
@@ -1462,8 +1469,10 @@ async fn serve_http(
         }
         let mut models = Vec::new();
         let mut statuses = BTreeMap::new();
-        for provider in &gw.config.providers {
-            if let Some(site) = provider.web_site {
+        for (index, provider) in gw.config.providers.iter().enumerate() {
+            if access.allowed_provider(index)
+                && let Some(site) = provider.web_site
+            {
                 let status = *statuses.entry(site.model()).or_insert_with(|| {
                     gw.browsers
                         .login_status(&gw.root, site)

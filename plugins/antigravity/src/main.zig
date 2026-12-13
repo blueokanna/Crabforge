@@ -51,8 +51,8 @@ const Server = struct {
         const capabilities = try client.initialize();
         if (operation == .logout) {
             if (field(field(field(capabilities, "agentCapabilities"), "auth"), "logout") != .object) return error.LogoutUnavailable;
-            _ = try client.call("logout", .{});
-            return self.success(.{});
+            _ = try client.call("logout", acp.empty_object);
+            return self.success(acp.empty_object);
         }
 
         const session = client.session() catch |err| retry: {
@@ -69,7 +69,7 @@ const Server = struct {
             .logout => unreachable,
             .login => {
                 _ = try client.call("session/close", .{ .sessionId = id });
-                try self.success(.{});
+                try self.success(acp.empty_object);
             },
             .inspect => {
                 _ = try client.call("session/close", .{ .sessionId = id });
@@ -150,4 +150,3 @@ test "inference is refused before profile access or process startup" {
     try std.testing.expect(canAuthenticate(caps.value, "oauth-personal"));
     try std.testing.expect(!canAuthenticate(caps.value, "terminal-login"));
 }
-

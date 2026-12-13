@@ -701,6 +701,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     for invalid in [
         json!({}),
         json!({"ttl":"59s"}),
+        json!({"ttl":60.5}),
         json!({"ttl":2592001}),
         json!({"ttl":60,"admin":"local"}),
         json!({"ttl":"1h","models":["other/c"]}),
@@ -711,6 +712,18 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             400,
             "{invalid}"
         );
+    }
+    for body in [
+        r#"{"ttl":60,"\u0074tl":3600}"#,
+        r#"{"ttl":60,"readOnly":true,"readOnly":false}"#,
+    ] {
+        let response = client
+            .post(format!("{base}/crabforge/keys"))
+            .bearer_auth(token)
+            .body(body)
+            .send()
+            .await?;
+        assert_eq!(response.status(), 400);
     }
     assert_eq!(
         client

@@ -306,6 +306,10 @@ fn register_manifest(
     let path = manifest_path(root, plugin)?;
     let manifest = Manifest::parse(bytes)?;
     let executable = Path::new(&manifest.command[0]);
+    ensure!(
+        plugin == "antigravity-plugin" || !bundled_antigravity(executable),
+        "register the Antigravity profile adapter as antigravity-plugin"
+    );
     if adapter
         .as_ref()
         .is_none_or(|adapter| adapter.path != executable)
@@ -571,10 +575,7 @@ async fn start(
         root,
         &["subscription-accounts", plugin, &account.id],
     )?)?;
-    let bundled_antigravity = Path::new(&manifest.command[0])
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"));
+    let bundled_antigravity = bundled_antigravity(Path::new(&manifest.command[0]));
     ensure!(
         !matches!(operation, Operation::Complete(..))
             || (!bundled_antigravity && plugin != "antigravity-plugin"),
@@ -799,6 +800,12 @@ async fn control(
     .context("subscription account response timed out")??;
     nextjson::from_slice(&body)
         .map_err(|_| anyhow::anyhow!("invalid subscription account response"))
+}
+
+fn bundled_antigravity(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"))
 }
 
 pub async fn authorize(root: &Path, plugin: &str, account: &str, sign_in: bool) -> Result<()> {

@@ -808,10 +808,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Future<void> showUsage(String id) => showDialog<void>(
     context: context,
     builder: (_) => SubscriptionUsageDialog(
-      provider: id,
+      provider: usageLabel(id),
       read: () => api.providerSubscriptionUsage(id: id),
     ),
   );
+
+  String usageLabel(String id) => id == 'search:tavily' ? 'Tavily' : id;
 
   Future<void> renameProvider(String id) async {
     final previous = snapshot!;
@@ -1711,39 +1713,46 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   List<Widget> providerPage() => [
-    if (desktop) SliverToBoxAdapter(child: webProvidersPanel()),
-    if (webSignInSite case final String site)
-      SliverToBoxAdapter(child: webSignInPanel(site)),
     if (desktop)
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: LayoutBuilder(builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            const gap = MaterialSpacing.medium;
-            final together = width >= 760 && MediaQuery.textScalerOf(context).scale(16) <= 20;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
-              children: [
-                for (final agy in [false, true])
-                  SizedBox(
-                    width: together ? (width - gap) / 2 : width,
-                    child: SubscriptionConnection(
-                      antigravity: agy,
-                      configured: providers.any((p) => p[agy ? 'antigravity_subscription' : 'codex_subscription'] == true),
-                      onConnected: reloadConfiguration,
+          padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              const gap = MaterialSpacing.medium;
+              final together =
+                  width >= 760 &&
+                  MediaQuery.textScalerOf(context).scale(16) <= 20;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final agy in [false, true])
+                    SizedBox(
+                      width: together ? (width - gap) / 2 : width,
+                      child: SubscriptionConnection(
+                        antigravity: agy,
+                        configured: providers.any(
+                          (p) =>
+                              p[agy
+                                  ? 'antigravity_subscription'
+                                  : 'codex_subscription'] ==
+                              true,
+                        ),
+                        onConnected: reloadConfiguration,
+                      ),
                     ),
-                  ),
-              ],
-            );
-          }),
+                ],
+              );
+            },
+          ),
         ),
       ),
     if (desktop)
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: Wrap(
@@ -1762,7 +1771,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 ),
                 OutlinedButton.icon(
                   onPressed: busy ? null : browseNativePlugins,
-                  icon: const Icon(CrabforgeSymbols.add),
+                  icon: const Icon(CrabforgeSymbols.extension),
                   label: Text(context.strings.nativePluginRegistry),
                 ),
                 OutlinedButton.icon(
@@ -1775,6 +1784,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           ),
         ),
       ),
+    if (desktop) SliverToBoxAdapter(child: webProvidersPanel()),
+    if (webSignInSite case final String site)
+      SliverToBoxAdapter(child: webSignInPanel(site)),
     if (providers.isEmpty)
       SliverToBoxAdapter(
         child: note(context.strings.providerHelp, CrabforgeSymbols.link),
@@ -1791,7 +1803,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           grid: grid,
           title: collectionTitle(p['id']),
           detail: Text(
-            personalAntigravity(p) ? context.strings.antigravitySubscriptionHelp : models.isEmpty ? context.strings.noProviderModels : models,
+            personalAntigravity(p)
+                ? context.strings.antigravitySubscriptionHelp
+                : models.isEmpty
+                ? context.strings.noProviderModels
+                : models,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
@@ -1931,21 +1947,30 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             for (final id in subscriptionProviders)
               OutlinedButton.icon(
                 onPressed: busy ? null : () => showUsage(id),
-                icon: IntegrationIcon.configuredProvider(
-                  providers.firstWhere((p) => p['id'] == id),
-                  size: 18,
-                ),
-                label: Text(id),
+                icon: id == 'search:tavily'
+                    ? const Icon(CrabforgeSymbols.search)
+                    : IntegrationIcon.configuredProvider(
+                        providers.firstWhere((p) => p['id'] == id),
+                        size: 18,
+                      ),
+                label: Text(usageLabel(id)),
               ),
           ]),
         ),
       ),
   ];
 
-  Widget webProvidersPanel() => Card.outlined(
-    margin: const EdgeInsets.only(bottom: 16),
+  Widget webProvidersPanel() => Card.filled(
+    color: Theme.of(context).colorScheme.surfaceContainerLow,
+    shape: RoundedRectangleBorder(
+      borderRadius: MaterialShape.largeIncreased,
+      side: MediaQuery.highContrastOf(context)
+          ? BorderSide(color: Theme.of(context).colorScheme.outline)
+          : BorderSide.none,
+    ),
+    margin: const EdgeInsets.only(bottom: MaterialSpacing.large),
     child: Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(MaterialSpacing.inset),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1956,9 +1981,14 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
-          const SizedBox(height: 8),
-          Text(context.strings.webHelp),
-          const SizedBox(height: 12),
+          const SizedBox(height: MaterialSpacing.small),
+          Text(
+            context.strings.webHelp,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: MaterialSpacing.medium),
           Wrap(
             spacing: 8,
             runSpacing: 8,

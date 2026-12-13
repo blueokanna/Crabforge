@@ -130,10 +130,7 @@ pub(super) fn adapter() -> Result<()> {
         let req: Value = nextjson::from_str(&line?).map_err(anyhow::Error::msg)?;
         let result = match req["method"].as_str().unwrap() {
             "initialize" => {
-                assert!(
-                    req.pointer("/params/clientCapabilities/auth/terminal")
-                        .is_none()
-                );
+                assert_eq!(req.pointer("/params/clientCapabilities"), Some(&json!({})));
                 json!({"protocolVersion":1,"agentInfo":{"version":"1.5.30"},"agentCapabilities":{"auth":{"logout":{}}},"authMethods":[{"id":"oauth-personal"}]})
             }
             "session/new" if fs::exists("signed-out")? => {
@@ -151,6 +148,7 @@ pub(super) fn adapter() -> Result<()> {
             }
             "session/close" => json!({}),
             "logout" => {
+                assert_eq!(req.get("params"), Some(&json!({})));
                 fs::write("signed-out", "")?;
                 json!({})
             }
@@ -214,15 +212,238 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
         .insert("nested".into(), vec!["group/archive".into()]);
     cfg.groups
         .insert("personal".into(), vec![owner_model.clone(), daily.clone()]);
+    cfg.groups
+        .insert("inherited".into(), vec!["group/personal".into()]);
+    cfg.providers.push(
+        nextjson::from_value(
+            json!({"id":"shared","models":["public"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}),
+        )
+        .map_err(anyhow::Error::msg)?,
+    );
+    cfg.groups.insert(
+        "both".into(),
+        vec!["group/inherited".into(), "shared/public".into()],
+    );
+    cfg.providers.last_mut().unwrap().fallback = vec![
+        owner_model.clone(),
+        "group/both".into(),
+        "owner-model".into(),
+    ];
+    cfg.providers.insert(
+        0,
+        nextjson::from_value(
+            json!({"id":"second","models":["public"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}),
+        )
+        .map_err(anyhow::Error::msg)?,
+    );
+    for name in ["first-shared", "second-shared", "judged"] {
+        cfg.groups.insert(name.into(), vec!["shared/public".into()]);
+    }
+    cfg.group_classifiers.insert(
+        "judged".into(),
+        config::Classifiers {
+            classifier: "group/inherited".into(),
+            ..Default::default()
+        },
+    );
+    cfg.group_display_order = ["first-shared", "both", "second-shared"]
+        .map(str::to_owned)
+        .to_vec();
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
     let menu = AgentCatalog::new(&cfg, &cfg.resolved_groups(), "agy")?;
     assert!(menu.protocols.contains_key(&owner_model));
     let owner = config::token(root)?;
     let named = keys::manage(root, "add", "", "Team", vec![], vec![])?;
     let team = named["key"].as_str().unwrap();
+    let issuer = named["id"].as_str().unwrap();
+    keys::manage(root, "issuer", issuer, "on", vec![], vec![])?;
+    keys::manage(root, "admin", issuer, "local", vec![], vec![])?;
+    for grant in [
+        &*owner_model,
+        "chatgpt-subscription/*",
+        &*daily,
+        "group/inherited",
+        "group/archive",
+    ] {
+        assert!(keys::manage(root, "add", "", "private", vec![grant.into()], vec![]).is_err());
+        assert!(
+            keys::issue(
+                root,
+                Some(issuer),
+                keys::Issue {
+                    ttl: "1h".into(),
+                    models: vec![grant.into()],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
+    keys::manage(root, "add", "", "Shared", vec!["group/both".into()], vec![])?;
+    let temporary = keys::issue(
+        root,
+        Some(issuer),
+        keys::Issue {
+            ttl: "1h".into(),
+            ..Default::default()
+        },
+    )?;
+    for id in [issuer, temporary["id"].as_str().unwrap()] {
+        for target in [&*owner_model, "group/inherited", &*daily] {
+            assert!(
+                keys::manage(
+                    root,
+                    "aliases",
+                    id,
+                    &json!({"borrowed":target}).to_string(),
+                    vec![],
+                    vec![]
+                )
+                .is_err()
+            );
+        }
+    }
     let svc = Service::start(root).await?;
     let client = crabforge_test_support::Client::default();
-    for key in [&*owner, team] {
+    for endpoint in [
+        "providers",
+        "accounts",
+        "login/usage?kept=1",
+        "gateway-keys/models",
+        "routing-groups",
+        "routing-templates",
+    ] {
+        let response = client
+            .get(format!("http://{}/v1/crabforge/admin/{endpoint}", svc.addr))
+            .bearer_auth(team)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(
+            !response.contains(provider)
+                && !response.contains("owner-model")
+                && !response.contains("chatgpt-subscription"),
+            "{response}"
+        );
+        if endpoint == "gateway-keys/models" {
+            assert!(
+                response.contains("group/both")
+                    && !response.contains("group/inherited")
+                    && !response.contains("group/nested"),
+                "{response}"
+            );
+        }
+        if endpoint == "routing-groups" {
+            assert!(
+                response.contains("first-shared")
+                    && !response.contains("both")
+                    && !response.contains("judged")
+                    && !response.contains("inherited"),
+                "{response}"
+            );
+        }
+    }
+    let admin = format!("http://{}/v1/crabforge/admin", svc.addr);
+    let change = |route: &str, data: Value| {
+        client
+            .post(format!("{admin}/{route}"))
+            .bearer_auth(team)
+            .body(data.to_string())
+            .send()
+    };
+    let saved = config::snapshot(root)?;
+    for id in ["archive", "group%2Finherited", "both", "judged"] {
+        assert_eq!(
+            client
+                .get(format!("{admin}/routing-groups/{id}"))
+                .bearer_auth(team)
+                .send()
+                .await?
+                .status(),
+            404
+        );
+    }
+    for (route, body) in [
+        ("provider/arrange", json!({"ids":[provider]})),
+        ("provider/route", json!({"id":"shared","fallback":[]})),
+        (
+            "provider/route",
+            json!({"id":"second","fallback":["owner-model"]}),
+        ),
+        (
+            "provider/save",
+            json!({"id":"second","fallback":["group/both"]}),
+        ),
+        ("routing-groups/share", json!({"id":"group/both"})),
+        (
+            "routing-groups/delete",
+            json!({"ids":["first-shared","personal"]}),
+        ),
+        ("routing-groups/arrange", json!({"ids":["both"]})),
+        (
+            "routing-groups/switch",
+            json!({"id":"inherited","on":false}),
+        ),
+        (
+            "routing-groups/save",
+            json!({"from":"both","id":"public-copy"}),
+        ),
+        (
+            "routing-groups/create",
+            json!({"id":"borrow","members":["shared/public",owner_model]}),
+        ),
+        (
+            "routing-groups/update",
+            json!({"id":"first-shared","classifier":"group/both"}),
+        ),
+        (
+            "routing-groups/import",
+            json!({"text":cfg.share_group("both")?}),
+        ),
+    ] {
+        assert_eq!(change(route, body).await?.status(), 400, "{route}");
+        assert_eq!(config::snapshot(root)?, saved, "{route}");
+    }
+    let order = change("routing-groups/arrange", json!({"ids":["second-shared"]}))
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(
+        !order.contains("both") && !order.contains("inherited"),
+        "{order}"
+    );
+    assert_eq!(
+        &config::load(root)?.group_display_order[..3],
+        ["second-shared", "both", "first-shared"]
+    );
+    change("provider/arrange", json!({"ids":["shared"]}))
+        .await?
+        .error_for_status()?;
+    let updated = config::load(root)?;
+    assert_eq!(updated.providers[0].id, "shared");
+    for (original, current) in cfg.providers.iter().zip(&updated.providers) {
+        if original.id != "second" && original.id != "shared" {
+            assert_eq!(original.id, current.id);
+        }
+    }
+    let template = change("routing-groups/template", json!({"kind":"even"}))
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(
+        !template.contains("owner-model") && template.contains("shared/public"),
+        "{template}"
+    );
+    assert!(
+        config::load(root)?.groups["spread-evenly"]
+            .iter()
+            .all(|m| m.ends_with("/public"))
+    );
+    for key in [&*owner, team, temporary["key"].as_str().unwrap()] {
         let listing = client
             .get(format!("http://{}/v1/models", svc.addr))
             .bearer_auth(key)
@@ -232,6 +453,52 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
             .text()
             .await?;
         assert_eq!(listing.contains("owner-model"), key == owner, "{listing}");
+        assert!(
+            listing.contains("shared/public") && listing.contains("group/both"),
+            "{listing}"
+        );
+        assert_eq!(
+            listing.contains("group/inherited"),
+            key == owner,
+            "{listing}"
+        );
+        if key != owner {
+            let status = client
+                .get(format!("http://{}/v1/crabforge/limit", svc.addr))
+                .bearer_auth(key)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            assert!(
+                status.contains("shared/public")
+                    && !status.contains("owner-model")
+                    && !status.contains("group/personal"),
+                "{status}"
+            );
+            for id in [
+                &*owner_model,
+                "owner-model",
+                "group/personal",
+                "group/inherited",
+            ] {
+                let response = client
+                    .post(format!("http://{}/v1/chat/completions", svc.addr))
+                    .bearer_auth(key)
+                    .body(
+                        json!({"model":id,"messages":[{"role":"user","content":"test"}]})
+                            .to_string(),
+                    )
+                    .send()
+                    .await?;
+                assert!(
+                    response.status().is_client_error(),
+                    "{id} {}",
+                    response.status()
+                );
+            }
+        }
         assert_eq!(
             listing.contains("group/personal"),
             key == owner,

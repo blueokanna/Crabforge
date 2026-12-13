@@ -232,6 +232,14 @@ Future<String?> _findExecutable(String binary, Set<String> paths) async {
   return null;
 }
 
+Future<void> _copy(BuildContext context, String value, String message) async {
+  await Clipboard.setData(ClipboardData(text: value));
+  if (context.mounted) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
 class QuickClientSetup extends StatefulWidget {
   const QuickClientSetup({
     super.key,
@@ -374,8 +382,12 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                   }
                   return Card.filled(
                     color: Theme.of(context).colorScheme.surfaceContainerLowest,
-                    margin: const EdgeInsets.only(bottom: MaterialSpacing.small),
-                    shape: const RoundedRectangleBorder(borderRadius: MaterialShape.large),
+                    margin: const EdgeInsets.only(
+                      bottom: MaterialSpacing.small,
+                    ),
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: MaterialShape.large,
+                    ),
                     child: Padding(
                       padding: const EdgeInsets.all(MaterialSpacing.medium),
                       child: Column(
@@ -383,9 +395,17 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                         children: [
                           ListTile(
                             contentPadding: EdgeInsets.zero,
-                            leading: IntegrationEmblem(active: found?.executable != null,child: IntegrationIcon.client(client.id, size: 24)),
+                            leading: IntegrationEmblem(
+                              active: found?.executable != null,
+                              child: IntegrationIcon.client(
+                                client.id,
+                                size: 24,
+                              ),
+                            ),
                             title: Text(client.name),
-                            titleTextStyle: Theme.of(context).textTheme.titleMedium,
+                            titleTextStyle: Theme.of(context)
+                                .textTheme
+                                .titleMedium,
                             subtitle: Text(switch (found) {
                               null when pending => '…',
                               (executable: final String path, profile: _)
@@ -408,9 +428,13 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                             spacing: 8,
                             runSpacing: MaterialSpacing.compact,
                             children: [
-                              if (client.id == 'agy' && found?.executable != null)
+                              if (client.id == 'agy' &&
+                                  found?.executable != null)
                                 FilledButton.tonalIcon(
-                                  onPressed: () => showDialog<void>(context: context, builder: (_) => const AntigravityQuota()),
+                                  onPressed: () => showDialog<void>(
+                                    context: context,
+                                    builder: (_) => const AntigravityQuota(),
+                                  ),
                                   icon: const Icon(CrabforgeSymbols.terminal),
                                   label: Text(strings.accountUsage),
                                 ),
@@ -522,14 +546,6 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
         ),
       ],
     );
-  }
-
-  Future<void> _copy(BuildContext context, String value, String message) async {
-    await Clipboard.setData(ClipboardData(text: value));
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-    }
   }
 
   Future<void> _nativeSetup(String client, String name, String model) async {
@@ -800,20 +816,45 @@ class AntigravityQuota extends StatefulWidget {
 class _AntigravityQuotaState extends State<AntigravityQuota> {
   static const _accountSettings = '{"modelProvider":""}';
   static const _overrides = {
-    'AGY_ADC_AUTH', 'AGY_LLM_GATEWAY_API_KEY', 'AGY_LLM_GATEWAY_BASE_URL',
-    'GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
-    'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI',
-    'GOOGLE_GENAI_USE_ENTERPRISE', 'GOOGLE_VERTEX_BASE_URL',
-    'CRABFORGE_GATEWAY_KEY', 'CRABFORGE_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY',
-    'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
+    'AGY_ADC_AUTH',
+    'AGY_LLM_GATEWAY_API_KEY',
+    'AGY_LLM_GATEWAY_BASE_URL',
+    'AGY_LLM_GATEWAY_URL',
+    'AGY_LLM_GATEWAY_WIRE_PROTOCOL',
+    'GOOGLE_GEMINI_BASE_URL',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'GOOGLE_GENAI_USE_VERTEXAI',
+    'GOOGLE_GENAI_USE_ENTERPRISE',
+    'GOOGLE_VERTEX_BASE_URL',
+    'CRABFORGE_GATEWAY_KEY',
+    'CRABFORGE_API_KEY',
+    'OPENAI_API_KEY',
+    'OPENAI_BASE_URL',
+    'CODEX_API_KEY',
+    'CODEX_ACCESS_TOKEN',
+    'CODEX_AUTH_TOKEN',
+    'CODEX_REFRESH_TOKEN',
+    'ANTHROPIC_AUTH_TOKEN',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_CUSTOM_HEADERS',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
   };
-  static Map<String, String> get _accountEnvironment => {
-    for (final entry in Platform.environment.entries)
-      if (!_overrides.contains(entry.key.toUpperCase()) &&
-          !entry.key.toUpperCase().startsWith('AGY_LLM_GATEWAY_') &&
-          !RegExp(r'^CRABFORGE_.*_API_KEY$', caseSensitive: false).hasMatch(entry.key))
-        entry.key: entry.value,
-  };
+  static Map<String, String> get _accountEnvironment {
+    final result = Map.of(Platform.environment);
+    result.removeWhere((key, value) {
+      final name = key.toUpperCase();
+      return _overrides.contains(name) ||
+          name.startsWith('AGY_LLM_GATEWAY_') ||
+          name.startsWith('CRABFORGE_') && name.endsWith('_API_KEY');
+    });
+    return result;
+  }
+
   late final _executable = _nativeExecutable('agy');
   bool _launching = false;
   bool _failed = false;
@@ -849,9 +890,11 @@ Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USE
       } else if (Platform.isLinux) {
         await _launchLinuxTerminal(executable);
       } else if (Platform.isMacOS) {
-        final outcome = await Process.run('/usr/bin/osascript', [
-          '-e',
-          '''
+        final outcome = await Process.run(
+          '/usr/bin/osascript',
+          [
+            '-e',
+            '''
 on run argv
   tell application "Terminal"
     activate
@@ -859,9 +902,12 @@ on run argv
   end tell
 end run
 ''',
-          executable,
-          _accountSettings,
-        ], environment: _accountEnvironment, includeParentEnvironment: false).timeout(const Duration(seconds: 10));
+            executable,
+            _accountSettings,
+          ],
+          environment: _accountEnvironment,
+          includeParentEnvironment: false,
+        ).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       }
     } on Exception {
@@ -922,15 +968,27 @@ end run
           if (_failed) Text(context.strings.agyLaunchFailed),
           const SizedBox(height: 12),
           Container(
-            decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerLowest, borderRadius: MaterialShape.medium),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerLowest,
+              borderRadius: MaterialShape.medium,
+            ),
             padding: const EdgeInsets.all(MaterialSpacing.medium),
-            child: Row(children: [
-              const Icon(CrabforgeSymbols.terminal),
-              const SizedBox(width: MaterialSpacing.medium),
-              const Expanded(child: SelectableText('agy usage --json')),
-              IconButton(tooltip: context.strings.copyLaunchCommand, icon: const Icon(CrabforgeSymbols.contentCopy),
-                onPressed: () => _copy(context, 'agy usage --json', context.strings.clientCommandCopied)),
-            ]),
+            child: Row(
+              children: [
+                const Icon(CrabforgeSymbols.terminal),
+                const SizedBox(width: MaterialSpacing.medium),
+                const Expanded(child: SelectableText('agy usage --json')),
+                IconButton(
+                  tooltip: context.strings.copyLaunchCommand,
+                  icon: const Icon(CrabforgeSymbols.contentCopy),
+                  onPressed: () => _copy(
+                    context,
+                    'agy usage --json',
+                    context.strings.clientCommandCopied,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -939,8 +997,22 @@ end run
           onPressed: () => Navigator.pop(context),
           child: Text(MaterialLocalizations.of(context).closeButtonLabel),
         ),
-        if (snapshot.connectionState == ConnectionState.done && !snapshot.hasData)
-          FilledButton.tonal(onPressed: () => api.openClientInstallation(client: 'agy'), child: Text(context.strings.clientInstallGuide)),
+        if (snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasData)
+          FilledButton.tonal(
+            onPressed: () async {
+              try {
+                await api.openClientInstallation(client: 'agy');
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(backendError(error))));
+                }
+              }
+            },
+            child: Text(context.strings.clientInstallGuide),
+          ),
         if (snapshot.data case final executable?)
           FilledButton(
             onPressed: _launching ? null : () => _launch(executable),

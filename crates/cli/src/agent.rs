@@ -104,7 +104,7 @@ impl Agent {
                 "a gateway model ID is required for this client"
             );
             let mut command = DesktopClient::Antigravity.command()?;
-            native::agy_account(&mut command);
+            native::agy_account(&mut command, &args)?;
             let status = command.args(args).status().context("start agy")?;
             ensure!(status.success(), "agy exited with {status}");
             return Ok(());
@@ -321,7 +321,7 @@ impl Agent {
                     }
                 }
                 command
-                    .env("ANTHROPIC_BASE_URL", root)
+                    .env("ANTHROPIC_BASE_URL", &root)
                     .env("ANTHROPIC_AUTH_TOKEN", &key)
                     .env("ANTHROPIC_DEFAULT_MODEL", model)
                     .env("ANTHROPIC_CUSTOM_MODEL_OPTION", model)
@@ -335,8 +335,21 @@ impl Agent {
                 {
                     // Discovery filters out IDs that don't contain Claude or Anthropic.
                     // Use the full gateway catalog so translated providers appear as well.
-                    let settings =
-                        claude_custom.unwrap_or_else(|| json!({"modelPicker":claude_picker(&ids)}));
+                    let mut settings = claude_custom.unwrap_or_else(|| json!({}));
+                    let fields = settings.as_object_mut().expect("validated Claude settings");
+                    if !fields.contains_key("modelPicker") {
+                        fields.insert("modelPicker".into(), claude_picker(&ids));
+                    }
+                    // Claude merges project settings into its environment. Pin the
+                    // destination at CLI precedence. The key stays process-local.
+                    if !fields.contains_key("env") {
+                        fields.insert("env".into(), json!({}));
+                    }
+                    fields
+                        .get_mut("env")
+                        .and_then(nextjson::Value::as_object_mut)
+                        .expect("validated Claude environment")
+                        .insert("ANTHROPIC_BASE_URL".into(), json!(root));
                     // A file keeps Windows command lines short, even with large model catalogs.
                     claude_settings = tempfile::Builder::new().suffix(".json").tempfile()?;
                     claude_settings

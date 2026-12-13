@@ -13,10 +13,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get subscriptionUsage => '구독 사용량';
 
   @override
-  String get registerSubscriptionPlugin => 'Register subscription plugin';
+  String get registerSubscriptionPlugin => '구독 플러그인 등록';
 
   @override
-  String get connectCopilot => 'Connect GitHub Copilot';
+  String get connectCopilot => 'GitHub Copilot 연결';
 
   @override
   String get copilotAdapterFile => 'Select the Crabforge Copilot adapter';
@@ -59,30 +59,26 @@ class AppLocalizationsKo extends AppLocalizations {
       'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
 
   @override
-  String get quickClientSetup => 'Quick client setup';
+  String get quickClientSetup => '클라이언트 빠른 설정';
 
   @override
   String get quickClientSetupHelp =>
-      'Choose a detected client to see a recommended provider and connect it to this gateway.';
+      '감지된 클라이언트를 선택해 추천 제공업체를 확인하고 이 게이트웨이에 연결하세요.';
 
   @override
-  String get clientCliReady => 'CLI found';
+  String get clientCliReady => 'CLI 감지됨';
 
   @override
-  String get clientAppReady => 'Desktop app found';
+  String get clientAppReady => '데스크톱 앱 감지됨';
 
   @override
-  String get clientProfileFound => 'Local profile found';
+  String get clientProfileFound => '로컬 프로필 찾음';
 
   @override
-  String get clientNotDetected => 'CLI not detected';
+  String get clientNotDetected => 'CLI를 찾을 수 없음';
 
   @override
-  String get clientInstallGuide => 'Installation guide';
-
-  @override
-  String get subscriptionCliMissing =>
-      'The official CLI was not found. Install it, then select Reload to connect your account.';
+  String get clientInstallGuide => '설치 안내';
 
   @override
   String configureProvider(String name) {
@@ -90,7 +86,7 @@ class AppLocalizationsKo extends AppLocalizations {
   }
 
   @override
-  String get copyLaunchCommand => 'Copy launch command';
+  String get copyLaunchCommand => '실행 명령 복사';
 
   @override
   String get clientLaunchHelp =>
@@ -123,7 +119,7 @@ class AppLocalizationsKo extends AppLocalizations {
       'Run the copied command in your terminal to open this configuration with the gateway key.';
 
   @override
-  String get clientCommandCopied => 'Launch command copied';
+  String get clientCommandCopied => '실행 명령을 복사했습니다';
 
   @override
   String get clientConnectionSettings => 'Connection settings';
@@ -140,18 +136,18 @@ class AppLocalizationsKo extends AppLocalizations {
   String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
 
   @override
-  String get accountUsage => 'Accounts and balances';
+  String get accountUsage => '계정 및 잔액';
 
   @override
   String get agyUsageHelp =>
-      'In the signed-in Antigravity CLI, use /usage for model quotas and reset times, or /credits for your AI credit balance.';
+      'Antigravity CLI에 로그인한 후 /usage로 모델별 할당량과 초기화 시간을 확인하거나 /credits로 AI 크레딧 잔액을 확인하세요.';
 
   @override
-  String get agyOpenCli => 'Open Antigravity CLI';
+  String get agyOpenCli => 'Antigravity CLI 열기';
 
   @override
   String get agyLaunchFailed =>
-      'Could not open a terminal. Run agy in your terminal, then enter /usage.';
+      '터미널을 열 수 없습니다. 터미널에서 agy를 실행한 다음 /usage를 입력하세요.';
 
   @override
   String get usageRefresh => 'Refresh usage';
@@ -1123,7 +1119,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get installPlugin => '플러그인 설치';
 
   @override
-  String get nativePluginRegistry => 'Native plugin registry';
+  String get nativePluginRegistry => '네이티브 플러그인 목록';
 
   @override
   String get nativePluginOpenIndex => 'Open registry file';
@@ -1926,9 +1922,6 @@ class AppLocalizationsKo extends AppLocalizations {
   String get webLogin => '웹 로그인';
 
   @override
-  String get antigravityPlugin => 'Antigravity plugin';
-
-  @override
   String get webSignOut => '로그아웃';
 
   @override
@@ -1957,58 +1950,51 @@ class AppLocalizationsKo extends AppLocalizations {
   }
 
   @override
-  String get chatgptSubscription => 'ChatGPT subscription · Codex';
+  String get chatgptSubscription => 'ChatGPT 구독 · Codex';
 
   @override
   String get chatgptSubscriptionHelp =>
-      'Connect an eligible ChatGPT account through the official Codex CLI.';
+      '이 기기에서 ChatGPT를 사용하려면 Codex로 로그인하세요. 이름이 지정된 게이트웨이 키로는 이 계정을 사용할 수 없습니다.';
 
   @override
-  String get chatgptConnect => 'Connect ChatGPT';
+  String get chatgptConnect => 'ChatGPT 연결';
 
   @override
   String get chatgptConnected =>
-      'Signed in. Account models are available in Models.';
+      '로컬 Codex 프로필이 설정되었습니다. 모델 목록을 새로고침하여 접근 권한을 확인하세요.';
 
   @override
   String get chatgptDeviceHelp =>
-      'Open the verification address on a device you trust and enter this one-time code. Crabforge will detect when you finish.';
+      '신뢰할 수 있는 기기에서 인증 주소를 열고 이 일회용 코드를 입력하세요. Crabforge가 로그인을 자동으로 감지합니다.';
 
   @override
   String get chatgptBrowserHelp =>
-      'Finish signing in on OpenAI’s website. Crabforge will detect when you finish.';
+      'OpenAI 웹사이트에서 로그인을 완료하세요. Crabforge가 자동으로 감지합니다.';
 
   @override
-  String get chatgptUseDeviceCode => 'Use a device code';
+  String get chatgptUseDeviceCode => '기기 코드 사용';
 
   @override
-  String get chatgptOpenVerification => 'Open OpenAI sign-in';
-
-  @override
-  String get antigravitySubscription => 'Google Antigravity subscription';
+  String get chatgptOpenVerification => 'OpenAI 로그인 열기';
 
   @override
   String get antigravitySubscriptionHelp =>
-      'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).';
+      '공식 CLI에서 Google 계정을 사용하세요. 게이트웨이 모델을 사용하려면 빠른 설정에서 Antigravity CLI를 선택하세요.';
 
   @override
-  String get antigravityConnect => 'Sign in with Google';
-
-  @override
-  String get antigravityBrowserHelp =>
-      'Finish signing in on Google’s website. Crabforge will detect when you finish.';
+  String get agyDisconnectProfile => '이전 프로필에서 로그아웃';
 
   @override
   String get planConsole => 'Open subscription console';
 
   @override
-  String get chatgptCopyUrl => 'Copy verification address';
+  String get chatgptCopyUrl => '인증 주소 복사';
 
   @override
-  String get chatgptCopyCode => 'Copy device code';
+  String get chatgptCopyCode => '기기 코드 복사';
 
   @override
-  String get chatgptDisconnect => 'Sign out';
+  String get chatgptDisconnect => '로그아웃';
 
   @override
   String get mcpAddExecutable => 'Add native executable';

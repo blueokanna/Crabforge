@@ -4,6 +4,9 @@ const Value = std.json.Value;
 const Environment = std.process.Environ.Map;
 const eql = std.mem.eql;
 
+// An untyped .{} is a tuple and encodes as [] in Zig. ACP requires an object.
+pub const empty_object = struct {}{};
+
 pub const frame_limit = 4 * 1024 * 1024;
 const pipe_buffer_size = 16 * 1024;
 const app_dir = "antigravity-cli";
@@ -16,7 +19,7 @@ const settings =
 const agent =
     \\---
     \\name: crabforge
-    \\description: Respond to API client messages
+    \\description: Inspect the Antigravity account profile
     \\mainAgent: true
     \\subagent: false
     \\tools: [send_message]
@@ -26,7 +29,7 @@ const agent =
     \\inheritCustomizations: false
     \\commandExecutionPolicy: "off"
     \\---
-    \\Respond to the API client's messages. The client performs its own tools. Use only the supplied conversation.
+    \\This session is used only for account inspection. Do not invoke tools.
 ;
 
 pub fn field(value: Value, key: []const u8) Value {
@@ -240,7 +243,7 @@ pub const Client = struct {
         const result = try self.call("initialize", .{
             .protocolVersion = 1,
             .clientInfo = .{ .name = "crabforge-antigravity", .version = "1.0.0" },
-            .clientCapabilities = .{},
+            .clientCapabilities = empty_object,
         });
         const protocol = field(result, "protocolVersion");
         const version = text(field(field(result, "agentInfo"), "version"));
@@ -277,8 +280,10 @@ pub const Client = struct {
             if (!is(field(frame, "jsonrpc"), "2.0")) return error.InvalidAcpFrame;
             const id = field(frame, "id");
             const request = text(field(frame, "method"));
-            if (request.len != 0) {
-                if (id != .null) {
+            if (frame.object.contains("method")) {
+                if (request.len == 0 or frame.object.contains("result") or frame.object.contains("error")) return error.InvalidAcpFrame;
+                if (frame.object.contains("id")) {
+                    if (id != .integer and (id != .string or id.string.len == 0 or id.string.len > 512)) return error.InvalidAcpFrame;
                     if (eql(u8, request, "session/request_permission")) {
                         try self.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "cancelled" } } });
                     } else {
@@ -290,12 +295,11 @@ pub const Client = struct {
             if (id != .integer or id.integer != self.next_id or frame.object.contains("result") == frame.object.contains("error")) return error.InvalidAcpFrame;
             const rpc_error = field(frame, "error");
             const code = field(rpc_error, "code");
+            if (frame.object.contains("error") and code != .integer) return error.InvalidAcpFrame;
             if (code == .integer and code.integer == -32000 and eql(u8, method, "session/new")) return error.SignInRequired;
             if (rpc_error != .null) return rpcFailure(rpc_error);
             // Parse the matched result into storage that outlives this frame.
-            const result = field(try parse(self.runtime.allocator, line), "result");
-            if (result == .null and (frame != .object or !frame.object.contains("result"))) return error.InvalidAcpFrame;
-            return result;
+            return field(try parse(self.runtime.allocator, line), "result");
         }
         return error.AcpClosed;
     }

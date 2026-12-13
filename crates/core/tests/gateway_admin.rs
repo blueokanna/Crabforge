@@ -392,6 +392,19 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             && !providers.contains("private-upstream-value")
     );
     assert_eq!(get("signin").send().await?.status(), 404);
+    for body in [
+        r#"{"id":"work","\u0069d":"other"}"#,
+        r#"{"id":"work","contexts":{"review":100,"review":200}}"#,
+    ] {
+        let response = client
+            .post(format!("{base}/crabforge/admin/provider/save"))
+            .bearer_auth(key)
+            .body(body)
+            .send()
+            .await?;
+        assert_eq!(response.status(), 400);
+        assert!(response.text().await?.contains("unambiguous"));
+    }
     for invalid in [
         json!({"agent":"unknown"}),
         json!({"agent":"codex","password":"not accepted"}),
@@ -809,6 +822,19 @@ async fn sharing_preserves_local_address_and_requires_network_admin_permission()
     };
     for (role, expected) in [("local", 403), ("any", 200), ("off", 403)] {
         manage(root, "admin", id, role, vec![], vec![])?;
+        let endpoint = format!("http://{}/v1/crabforge/admin/signin", service.addr);
+        for request in [
+            client.post(&endpoint).body(r#"{"agent":"codex"}"#),
+            client.get(format!("{endpoint}/job")),
+            client.post(format!("{endpoint}/job/cancel")).body("{}"),
+        ] {
+            let response = request
+                .bearer_auth(created["key"].as_str().unwrap())
+                .header("forwarded", "for=127.0.0.1")
+                .send()
+                .await?;
+            assert_eq!(response.status(), 403);
+        }
         assert_eq!(
             query()
                 .header("forwarded", "for=127.0.0.1")

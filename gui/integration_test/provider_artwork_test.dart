@@ -183,15 +183,11 @@ void main() {
       final strings = lookupAppLocalizations(const Locale('en'));
       await tester.pumpAndSettle();
       await checkWebActions(strings);
-      await tester.scrollUntilVisible(
-        find.text(strings.accountUsage),
-        240,
-        scrollable: providerScroll,
-      );
       final quota = find.widgetWithText(OutlinedButton, 'Antigravity CLI');
-      await tester.ensureVisible(quota);
+      await tester.scrollUntilVisible(quota, 240, scrollable: providerScroll);
       await tester.tap(quota);
       await waitFor(find.text(strings.agyUsageHelp));
+      expect(find.text('agy usage --json'), findsOneWidget);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
 

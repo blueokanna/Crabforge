@@ -81,10 +81,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clientInstallGuide => 'Installation guide';
 
   @override
-  String get subscriptionCliMissing =>
-      'The official CLI was not found. Install it, then select Reload to connect your account.';
-
-  @override
   String configureProvider(String name) {
     return 'Configure $name';
   }
@@ -1953,9 +1949,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get webLogin => 'Web sign-in';
 
   @override
-  String get antigravityPlugin => 'Antigravity plugin';
-
-  @override
   String get webSignOut => 'Sign out';
 
   @override
@@ -1989,14 +1982,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatgptSubscriptionHelp =>
-      'Connect an eligible ChatGPT account through the official Codex CLI.';
+      'Sign in through Codex to use ChatGPT on this device. Named gateway keys cannot use this account.';
 
   @override
   String get chatgptConnect => 'Connect ChatGPT';
 
   @override
   String get chatgptConnected =>
-      'Signed in. Account models are available in Models.';
+      'A local Codex profile is configured. Refresh Models to check your current access.';
 
   @override
   String get chatgptDeviceHelp =>
@@ -2013,18 +2006,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatgptOpenVerification => 'Open OpenAI sign-in';
 
   @override
-  String get antigravitySubscription => 'Google Antigravity subscription';
-
-  @override
   String get antigravitySubscriptionHelp =>
-      'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).';
+      'Use your Google account in the official CLI. To use gateway models, select Antigravity CLI in Quick client setup.';
 
   @override
-  String get antigravityConnect => 'Sign in with Google';
-
-  @override
-  String get antigravityBrowserHelp =>
-      'Finish signing in on Google’s website. Crabforge will detect when you finish.';
+  String get agyDisconnectProfile => 'Sign out of the previous profile';
 
   @override
   String get planConsole => 'Open subscription console';

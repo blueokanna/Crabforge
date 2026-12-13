@@ -28,6 +28,9 @@ fn digest(fields: &impl NsonSerialize) -> Result<[u8; 32]> {
 pub struct TemplateBinding {
     pub kind: String,
     generated: String,
+    // Administrative templates must keep the same audience on later catalog refreshes.
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_only: bool,
 }
 
 #[derive(Clone, Debug, Default, NsonSerialize)]
@@ -179,13 +182,14 @@ struct Ranking<'a> {
 }
 
 impl<'a> Ranking<'a> {
-    fn new(cfg: &'a Config) -> Self {
+    fn new(cfg: &'a Config, shared_only: bool) -> Self {
         let mut models = Vec::new();
         let mut decision = None;
         for p in cfg
             .providers
             .iter()
             .filter(|p| !p.account_only() && !cfg.disabled_providers.contains(&p.id))
+            .filter(|p| !shared_only || !p.owner_only())
         {
             let plan = plan(p);
             for model in p.listed_models().filter(|m| !p.delisted(m)) {
@@ -437,7 +441,7 @@ impl GroupTemplate {
         }
     }
 
-    fn apply(&self, cfg: &mut Config, id: &str) -> Result<()> {
+    fn apply(&self, cfg: &mut Config, id: &str, shared_only: bool) -> Result<()> {
         ensure!(self.need.is_empty(), "{}", self.why);
         cfg.groups.insert(id.into(), self.members.clone());
         cfg.restore_group_routing(id, self.routing, None, Default::default());
@@ -460,6 +464,7 @@ impl GroupTemplate {
             TemplateBinding {
                 kind: self.kind.into(),
                 generated: cfg.template_digest(id, self.kind)?,
+                shared_only,
             },
         );
         Ok(())
@@ -468,6 +473,10 @@ impl GroupTemplate {
 
 impl Config {
     pub fn routing_templates(&self) -> [GroupTemplate; 6] {
+        self.template_previews(false)
+    }
+
+    pub(crate) fn template_previews(&self, shared_only: bool) -> [GroupTemplate; 6] {
         // The running service rereads settings every five seconds. Only the
         // latest six small results are retained, never provider configurations.
         struct Preview {
@@ -476,6 +485,7 @@ impl Config {
         }
         static LAST: Mutex<Option<Preview>> = Mutex::new(None);
         let inputs = (
+            shared_only,
             &self.providers,
             &self.disabled_providers,
             &self.model_prices,
@@ -483,7 +493,7 @@ impl Config {
             &self.model_efforts,
         );
         let Ok(key) = digest(&inputs) else {
-            return Ranking::new(self).templates();
+            return Ranking::new(self, shared_only).templates();
         };
         if let Some(hit) = LAST
             .lock()
@@ -493,7 +503,7 @@ impl Config {
         {
             return hit.templates.clone();
         }
-        let templates = Ranking::new(self).templates();
+        let templates = Ranking::new(self, shared_only).templates();
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Preview {
             key,
             templates: templates.clone(),
@@ -502,8 +512,17 @@ impl Config {
     }
 
     pub fn add_template(&mut self, kind: &str, name: &str) -> Result<String> {
+        self.add_scoped_template(kind, name, false)
+    }
+
+    pub(crate) fn add_scoped_template(
+        &mut self,
+        kind: &str,
+        name: &str,
+        shared_only: bool,
+    ) -> Result<String> {
         let template = self
-            .routing_templates()
+            .template_previews(shared_only)
             .into_iter()
             .find(|t| t.kind == kind)
             .context("unknown route template")?;
@@ -516,7 +535,7 @@ impl Config {
         ensure!(!name.chars().any(char::is_control), "invalid group name");
         let (label, _) = self.free_group_name(&resolved, name, None);
         let id = self.free_group_id(&resolved, template.id);
-        template.apply(self, &id)?;
+        template.apply(self, &id, shared_only)?;
         self.group_labels.insert(id.clone(), label);
         self.group_display_order = resolved
             .ordered_names(&self.group_display_order)
@@ -546,7 +565,7 @@ impl Config {
         if self.group_templates.is_empty() {
             return Ok(());
         }
-        let mut previews = None;
+        let mut previews = [None, None];
         for (id, binding) in std::mem::take(&mut self.group_templates) {
             if !self.groups.contains_key(&id)
                 || self.group_match.contains_key(&id)
@@ -560,13 +579,14 @@ impl Config {
             {
                 continue;
             }
-            let all = previews.get_or_insert_with(|| self.routing_templates());
+            let all = previews[usize::from(binding.shared_only)]
+                .get_or_insert_with(|| self.template_previews(binding.shared_only));
             let t = all
                 .iter()
                 .find(|t| t.kind == binding.kind)
                 .context("unknown route template")?;
             if t.need.is_empty() {
-                t.apply(self, &id)?;
+                t.apply(self, &id, binding.shared_only)?;
             } else {
                 // A temporarily unavailable plan or provider may return later.
                 // Explicit deletions, unlike disablement or delisting, would
@@ -580,9 +600,11 @@ impl Config {
     fn retain_template_members(&mut self, id: String, mut binding: TemplateBinding) -> Result<()> {
         let configured = |target: &str| {
             let (provider, model) = target.split_once('/')?;
-            self.providers
-                .iter()
-                .find(|p| p.id == provider && p.models.iter().any(|m| m == model))
+            self.providers.iter().find(|p| {
+                p.id == provider
+                    && (!binding.shared_only || !p.owner_only())
+                    && p.models.iter().any(|m| m == model)
+            })
         };
         let members = self.groups.get_mut(&id).expect("bound template group");
         members.retain(|m| configured(m).is_some());

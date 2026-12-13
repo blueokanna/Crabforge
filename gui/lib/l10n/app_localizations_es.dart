@@ -13,10 +13,11 @@ class AppLocalizationsEs extends AppLocalizations {
   String get subscriptionUsage => 'Uso de la suscripción';
 
   @override
-  String get registerSubscriptionPlugin => 'Register subscription plugin';
+  String get registerSubscriptionPlugin =>
+      'Registrar complemento de suscripción';
 
   @override
-  String get connectCopilot => 'Connect GitHub Copilot';
+  String get connectCopilot => 'Conectar GitHub Copilot';
 
   @override
   String get copilotAdapterFile => 'Select the Crabforge Copilot adapter';
@@ -59,30 +60,26 @@ class AppLocalizationsEs extends AppLocalizations {
       'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
 
   @override
-  String get quickClientSetup => 'Quick client setup';
+  String get quickClientSetup => 'Configuración rápida de clientes';
 
   @override
   String get quickClientSetupHelp =>
-      'Choose a detected client to see a recommended provider and connect it to this gateway.';
+      'Elige un cliente detectado para ver un proveedor recomendado y conectarlo a esta puerta de enlace.';
 
   @override
-  String get clientCliReady => 'CLI found';
+  String get clientCliReady => 'CLI detectada';
 
   @override
-  String get clientAppReady => 'Desktop app found';
+  String get clientAppReady => 'Aplicación de escritorio detectada';
 
   @override
-  String get clientProfileFound => 'Local profile found';
+  String get clientProfileFound => 'Perfil local encontrado';
 
   @override
-  String get clientNotDetected => 'CLI not detected';
+  String get clientNotDetected => 'CLI no detectada';
 
   @override
-  String get clientInstallGuide => 'Installation guide';
-
-  @override
-  String get subscriptionCliMissing =>
-      'The official CLI was not found. Install it, then select Reload to connect your account.';
+  String get clientInstallGuide => 'Guía de instalación';
 
   @override
   String configureProvider(String name) {
@@ -90,7 +87,7 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get copyLaunchCommand => 'Copy launch command';
+  String get copyLaunchCommand => 'Copiar comando de inicio';
 
   @override
   String get clientLaunchHelp =>
@@ -123,7 +120,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Run the copied command in your terminal to open this configuration with the gateway key.';
 
   @override
-  String get clientCommandCopied => 'Launch command copied';
+  String get clientCommandCopied => 'Comando de inicio copiado';
 
   @override
   String get clientConnectionSettings => 'Connection settings';
@@ -140,18 +137,18 @@ class AppLocalizationsEs extends AppLocalizations {
   String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
 
   @override
-  String get accountUsage => 'Accounts and balances';
+  String get accountUsage => 'Cuentas y saldos';
 
   @override
   String get agyUsageHelp =>
-      'In the signed-in Antigravity CLI, use /usage for model quotas and reset times, or /credits for your AI credit balance.';
+      'Después de iniciar sesión en Antigravity CLI, usa /usage para consultar las cuotas de los modelos y cuándo se restablecen, o /credits para ver tu saldo de créditos de IA.';
 
   @override
-  String get agyOpenCli => 'Open Antigravity CLI';
+  String get agyOpenCli => 'Abrir Antigravity CLI';
 
   @override
   String get agyLaunchFailed =>
-      'Could not open a terminal. Run agy in your terminal, then enter /usage.';
+      'No se pudo abrir el terminal. Ejecuta agy en tu terminal y escribe /usage.';
 
   @override
   String get usageRefresh => 'Refresh usage';
@@ -1143,7 +1140,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get installPlugin => 'Instalar complemento';
 
   @override
-  String get nativePluginRegistry => 'Native plugin registry';
+  String get nativePluginRegistry => 'Registro de complementos nativos';
 
   @override
   String get nativePluginOpenIndex => 'Open registry file';
@@ -1972,9 +1969,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get webLogin => 'Acceso web';
 
   @override
-  String get antigravityPlugin => 'Antigravity plugin';
-
-  @override
   String get webSignOut => 'Cerrar sesión';
 
   @override
@@ -2003,58 +1997,51 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get chatgptSubscription => 'ChatGPT subscription · Codex';
+  String get chatgptSubscription => 'Suscripción a ChatGPT · Codex';
 
   @override
   String get chatgptSubscriptionHelp =>
-      'Connect an eligible ChatGPT account through the official Codex CLI.';
+      'Inicia sesión en Codex para usar ChatGPT en este dispositivo. Las claves con nombre no tienen acceso a la cuenta.';
 
   @override
-  String get chatgptConnect => 'Connect ChatGPT';
+  String get chatgptConnect => 'Conectar ChatGPT';
 
   @override
   String get chatgptConnected =>
-      'Signed in. Account models are available in Models.';
+      'Hay un perfil local de Codex configurado. Actualiza la lista de modelos para comprobar el acceso.';
 
   @override
   String get chatgptDeviceHelp =>
-      'Open the verification address on a device you trust and enter this one-time code. Crabforge will detect when you finish.';
+      'Abre la dirección de verificación en un dispositivo de confianza e introduce este código de un solo uso. Crabforge detectará el inicio de sesión.';
 
   @override
   String get chatgptBrowserHelp =>
-      'Finish signing in on OpenAI’s website. Crabforge will detect when you finish.';
+      'Termina de iniciar sesión en el sitio web de OpenAI. Crabforge lo detectará automáticamente.';
 
   @override
-  String get chatgptUseDeviceCode => 'Use a device code';
+  String get chatgptUseDeviceCode => 'Usar código de dispositivo';
 
   @override
-  String get chatgptOpenVerification => 'Open OpenAI sign-in';
-
-  @override
-  String get antigravitySubscription => 'Google Antigravity subscription';
+  String get chatgptOpenVerification => 'Iniciar sesión en OpenAI';
 
   @override
   String get antigravitySubscriptionHelp =>
-      'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).';
+      'Usa tu cuenta de Google en la CLI oficial. Para usar modelos de la pasarela, selecciona Antigravity CLI en la configuración rápida.';
 
   @override
-  String get antigravityConnect => 'Sign in with Google';
-
-  @override
-  String get antigravityBrowserHelp =>
-      'Finish signing in on Google’s website. Crabforge will detect when you finish.';
+  String get agyDisconnectProfile => 'Cerrar la sesión del perfil anterior';
 
   @override
   String get planConsole => 'Open subscription console';
 
   @override
-  String get chatgptCopyUrl => 'Copy verification address';
+  String get chatgptCopyUrl => 'Copiar dirección de verificación';
 
   @override
-  String get chatgptCopyCode => 'Copy device code';
+  String get chatgptCopyCode => 'Copiar código de dispositivo';
 
   @override
-  String get chatgptDisconnect => 'Sign out';
+  String get chatgptDisconnect => 'Cerrar sesión';
 
   @override
   String get mcpAddExecutable => 'Add native executable';

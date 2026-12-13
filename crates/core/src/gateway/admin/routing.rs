@@ -1,16 +1,19 @@
 //! Apply edits to a private configuration snapshot under the settings lock.
 use super::{
     Response, Result, StatusCode, config, ensure, failure, json, ok, strings, text, unknown,
+    visibility,
 };
 use anyhow::Context;
 use nextjson::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 pub(super) fn list(cfg: &config::Config) -> Response {
     let resolved = cfg.resolved_groups();
+    let private = visibility::private_groups(cfg, &resolved);
     let rows = resolved
         .ordered_names(&cfg.group_display_order)
         .into_iter()
+        .filter(|id| !private.contains(*id))
         .map(|id| {
             json!({
                 "id":id,"name":cfg.group_labels.get(id).unwrap_or(id),
@@ -27,7 +30,13 @@ pub(super) fn list(cfg: &config::Config) -> Response {
 pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
     let current = config::load(root)?;
     let mut cfg = current.clone();
-    let group = |cfg: &config::Config| -> Result<String> { Ok(cfg.group_name(text(&body, "id")?)) };
+    let private = visibility::private_groups(&current, &current.resolved_groups());
+    let visible = |id: String| -> Result<String> {
+        ensure!(!private.contains(&id), "unknown group");
+        Ok(id)
+    };
+    let group =
+        |cfg: &config::Config| -> Result<String> { visible(cfg.group_name(text(&body, "id")?)) };
     let response = match action {
         "tier" => {
             ensure!(
@@ -61,7 +70,7 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
                 .map(|v| v.as_str().context("invalid group name"))
                 .transpose()?
                 .unwrap_or_default();
-            let id = cfg.add_template(text(&body, "kind")?, name)?;
+            let id = cfg.add_scoped_template(text(&body, "kind")?, name, true)?;
             cfg.group_definition(&id)?
         }
         "defaults" => {
@@ -92,7 +101,7 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
             let id = if body.get("id").is_some() {
                 group(&cfg)?
             } else {
-                text(&body, "name")?.to_owned()
+                visible(text(&body, "name")?.to_owned())?
             };
             let create = action == "create"
                 || (action == "save"
@@ -100,7 +109,8 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
                     && !cfg.groups.contains_key(&id));
             if let Some(from) = body.get("from") {
                 ensure!(!create, "cannot rename on creation");
-                cfg = cfg.renamed_group(from.as_str().context("invalid group name")?, &id)?;
+                let from = visible(cfg.group_name(from.as_str().context("invalid group name")?))?;
+                cfg = cfg.renamed_group(&from, &id)?;
             }
             if create
                 && (cfg.resolved_groups().members.contains_key(&id)
@@ -121,7 +131,7 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
             };
             ensure!(!ids.is_empty(), "expected a group");
             for name in &ids {
-                let id = cfg.group_name(name);
+                let id = visible(cfg.group_name(name))?;
                 cfg.remove_group(&id)?;
             }
             json!({"removed":ids})
@@ -152,26 +162,21 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
         }
         "arrange" => {
             let resolved = cfg.resolved_groups();
-            let mut ids = Vec::new();
-            let mut seen = BTreeSet::new();
             ensure!(body.get("ids").is_some(), "missing group IDs");
-            for reference in strings(&body, "ids")? {
-                let id = cfg.group_name(&reference);
-                ensure!(
-                    resolved.members.contains_key(&id) && seen.insert(id.clone()),
-                    "unknown or duplicate group"
-                );
-                ids.push(id);
-            }
-            ids.extend(
-                resolved
-                    .ordered_names(&cfg.group_display_order)
-                    .into_iter()
-                    .filter(|id| !seen.contains(*id))
-                    .cloned(),
-            );
+            let requested = strings(&body, "ids")?
+                .iter()
+                .map(|reference| cfg.group_name(reference))
+                .collect::<Vec<_>>();
+            let mut ids = resolved
+                .ordered_names(&cfg.group_display_order)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            visibility::arrange(&mut ids, &requested, |id| {
+                (!private.contains(id)).then_some(id.as_str())
+            })?;
             cfg.group_display_order = ids;
-            json!({"ids":cfg.group_display_order})
+            json!({"ids":cfg.group_display_order.iter().filter(|id| !private.contains(*id)).collect::<Vec<_>>()})
         }
         "share" => {
             return Ok(ok(
@@ -196,6 +201,15 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
         _ => return Ok(unknown()),
     };
     let checked = config::Config::parse(&cfg.to_json()?)?;
+    // Imports can map an unfamiliar model to a local equivalent. Check both
+    // the old destination and the fully expanded result before publishing.
+    if let Some(id) = response.get("id").and_then(Value::as_str) {
+        ensure!(
+            !private.contains(id)
+                && !visibility::private_groups(&checked, &checked.resolved_groups()).contains(id),
+            "unknown group"
+        );
+    }
     crate::gateway::keys::before_edit(root, &current, &checked)?;
     config::write_settings(root, &checked)?;
     Ok(ok(response))

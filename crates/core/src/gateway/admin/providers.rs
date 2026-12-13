@@ -2,17 +2,19 @@
 //! environment variable, local executable, token file or browser profile.
 use super::{
     Gateway, Response, StatusCode, catalog, config, failure, forbidden, keys::Access, ok, strings,
-    text, unknown,
+    text, unknown, visibility,
 };
 use crate::subscription_plugins::{self, AccountChanges};
 use anyhow::{Context, Result, ensure};
 use nextjson::{Value, json};
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 pub(super) fn list(cfg: &config::Config) -> Response {
-    let rows=cfg.providers.iter().map(|p|json!({
+    let resolved = cfg.resolved_groups();
+    let private = visibility::PrivateRoutes::new(cfg, &resolved);
+    let rows=cfg.providers.iter().filter(|p| !p.owner_only()).map(|p|json!({
         "id":p.id,"on":!cfg.disabled_providers.contains(&p.id),"models":p.models,"hasKey":!p.key_env.is_empty(),
-        "fallback":p.fallback,"patience":p.patience,"no_stand_in":p.no_stand_in,"native_fetch":p.native_fetch,"searches":p.searches,
+        "fallback":p.fallback.iter().filter(|id| !private.contains(id)).collect::<Vec<_>>(),"patience":p.patience,"no_stand_in":p.no_stand_in,"native_fetch":p.native_fetch,"searches":p.searches,
         "price_rate":p.price_rate,"rate_windows":p.rate_windows,
         "max_concurrency":p.max_concurrency,"account_concurrency":p.account_concurrency,
         "max_accounts":p.max_accounts,"max_sessions":p.max_sessions,"max_rpm":p.max_rpm,
@@ -166,15 +168,10 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
     if route == "provider/arrange" {
         fields(&data, &["ids"])?;
         let ids = strings(&data, "ids")?;
-        let unique = ids.iter().collect::<BTreeSet<_>>();
-        ensure!(
-            unique.len() == ids.len()
-                && !ids.is_empty()
-                && unique.is_subset(&cfg.providers.iter().map(|p| &p.id).collect()),
-            "invalid provider order"
-        );
-        cfg.providers
-            .sort_by_key(|p| ids.iter().position(|id| id == &p.id).unwrap_or(usize::MAX));
+        ensure!(!ids.is_empty(), "invalid provider order");
+        visibility::arrange(&mut cfg.providers, &ids, |p| {
+            (!p.owner_only()).then_some(p.id.as_str())
+        })?;
     } else {
         let supported = matches!(
             route,
@@ -226,6 +223,19 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
             .or_else(|| (route == "provider/save").then(|| cfg.providers.len() - 1))
             .context("provider not found")?;
         let p = &mut cfg.providers[index];
+        ensure!(!p.owner_only(), "provider not found");
+        if data.get("fallback").is_some() {
+            let resolved = current.resolved_groups();
+            let private = visibility::PrivateRoutes::new(&current, &resolved);
+            let requested = strings(&data, "fallback")?;
+            ensure!(
+                p.fallback
+                    .iter()
+                    .chain(&requested)
+                    .all(|id| !private.contains(id)),
+                "unavailable fallback"
+            );
+        }
         match route {
             "provider/save" => {
                 fields(

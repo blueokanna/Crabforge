@@ -14,6 +14,7 @@ mod codex;
 pub mod history;
 pub(crate) mod outcome;
 mod plans;
+mod tavily;
 pub(crate) mod tokens;
 mod web;
 pub use tokens::{BodyError, Prices, Tokens};
@@ -153,6 +154,9 @@ pub(crate) fn deepseek_rate(p: &config::Provider, model: &str, day: u8, minute: 
 
 pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
     let cfg = config::load(dir)?;
+    if id == tavily::ID {
+        return tavily::report(&cfg, &ForwardClient::new()).await;
+    }
     let provider = cfg
         .providers
         .iter()
@@ -174,7 +178,7 @@ pub async fn overview(dir: &Path) -> Result<Value> {
             Some(id) => pools.insert(id.as_str()),
             None => supported(provider),
         });
-    let reports = stream::iter(providers)
+    let mut reports = stream::iter(providers)
         .map(|p| {
             let client = &client;
             async move {
@@ -193,6 +197,12 @@ pub async fn overview(dir: &Path) -> Result<Value> {
         .buffered(4)
         .collect::<Vec<_>>()
         .await;
+    if tavily::available(&cfg) {
+        reports.push(match tavily::report(&cfg, &client).await {
+            Ok(report) => json!(report),
+            Err(error) => json!({"provider":tavily::ID, "error":error.to_string()}),
+        });
+    }
     Ok(Value::Array(reports))
 }
 
@@ -278,6 +288,7 @@ pub fn available(cfg: &config::Config) -> Vec<&str> {
         .iter()
         .filter(|provider| supported(provider))
         .map(|provider| provider.id.as_str())
+        .chain(tavily::available(cfg).then_some(tavily::ID))
         .collect()
 }
 
@@ -314,10 +325,7 @@ async fn fetch(client: &ForwardClient, url: &Url, key: &str, bearer: bool) -> Re
             .await
             .map_err(anyhow::Error::from_boxed)?
             .to_bytes();
-        let value: Value = nextjson::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid subscription response JSON"))?;
-        ensure!(value.is_object(), "subscription response must be an object");
-        Ok(value)
+        crate::json::unique_object(&bytes).context("invalid subscription response JSON")
     })
     .await
     .context("subscription request timed out")?

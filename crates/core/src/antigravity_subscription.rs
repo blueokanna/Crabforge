@@ -19,7 +19,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const APP_DIR: &str = "crabforge-antigravity";
 const AGENT: &str = r#"---
 name: crabforge
-description: Respond to API client messages
+description: Inspect the Antigravity account profile
 mainAgent: true
 subagent: false
 tools: [send_message]
@@ -29,7 +29,7 @@ inheritMcp: false
 inheritCustomizations: false
 commandExecutionPolicy: "off"
 ---
-Respond to the API client's messages. The client performs its own tools. Use only the supplied conversation.
+This session is used only for account inspection. Do not invoke tools.
 "#;
 
 struct Client {
@@ -237,7 +237,10 @@ impl Client {
             )
             .await?;
         ensure!(
-            result.get("protocolVersion").and_then(Value::as_u64) == Some(1),
+            result
+                .get("protocolVersion")
+                .and_then(crate::json::unsigned)
+                == Some(1),
             "unsupported Antigravity ACP version"
         );
         let version = result
@@ -252,17 +255,14 @@ impl Client {
             (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= (1, 5, 18)),
             "Antigravity CLI 1.5.18 or later is required for an isolated account profile"
         );
-        let has_method = |id| {
-            result
-                .get("authMethods")
-                .and_then(Value::as_array)
-                .is_some_and(|methods| {
-                    methods
-                        .iter()
-                        .any(|method| method.get("id").and_then(Value::as_str) == Some(id))
+        client.login = result
+            .get("authMethods")
+            .and_then(Value::as_array)
+            .is_some_and(|methods| {
+                methods.iter().any(|method| {
+                    method.get("id").and_then(Value::as_str) == Some("oauth-personal")
                 })
-        };
-        client.login = has_method("oauth-personal");
+            });
         client.logout = result
             .pointer("/agentCapabilities/auth/logout")
             .is_some_and(Value::is_object);
@@ -288,7 +288,7 @@ impl Client {
         self.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
             .await?;
         while let Some(line) = self.output.next().await.transpose()? {
-            let mut frame = crate::json::bounded_value(line.as_bytes())
+            let mut frame = crate::json::rpc_object(line.as_bytes())
                 .filter(|frame| frame.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))
                 .context("invalid Antigravity ACP frame")?;
             if let Some(request) = frame.get("method").and_then(Value::as_str) {
@@ -303,8 +303,7 @@ impl Client {
                 continue;
             }
             ensure!(
-                frame.get("id").and_then(crate::json::unsigned) == Some(id)
-                    && frame.get("error").is_some() != frame.get("result").is_some(),
+                frame.get("id").and_then(crate::json::unsigned) == Some(id),
                 "invalid Antigravity ACP response"
             );
             if let Some(code) = frame.pointer("/error/code").and_then(Value::as_i64) {
@@ -391,7 +390,7 @@ fn session_id(session: &Value) -> Result<&str> {
     session
         .get("sessionId")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
+        .filter(|id| !id.is_empty() && id.len() <= 256)
         .context("missing Antigravity session ID")
 }
 

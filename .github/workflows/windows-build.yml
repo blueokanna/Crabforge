@@ -158,6 +158,8 @@ jobs:
           zig test plugins/antigravity/src/windows_proxy.zig
           cargo build --locked --release --target x86_64-pc-windows-msvc --package crabforge-cli
           ./.github/scripts/stage-windows.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64')
+          $adapter = Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64/desktop/crabforge-antigravity.exe'
+          cargo test --locked -p crabforge-core --test subscription_pool -- --zig-acp-check $adapter
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

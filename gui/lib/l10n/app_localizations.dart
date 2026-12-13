@@ -244,12 +244,6 @@ abstract class AppLocalizations {
   /// **'Installation guide'**
   String get clientInstallGuide;
 
-  /// No description provided for @subscriptionCliMissing.
-  ///
-  /// In en, this message translates to:
-  /// **'The official CLI was not found. Install it, then select Reload to connect your account.'**
-  String get subscriptionCliMissing;
-
   /// No description provided for @configureProvider.
   ///
   /// In en, this message translates to:
@@ -3597,12 +3591,6 @@ abstract class AppLocalizations {
   /// **'Web sign-in'**
   String get webLogin;
 
-  /// No description provided for @antigravityPlugin.
-  ///
-  /// In en, this message translates to:
-  /// **'Antigravity plugin'**
-  String get antigravityPlugin;
-
   /// No description provided for @webSignOut.
   ///
   /// In en, this message translates to:
@@ -3660,7 +3648,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatgptSubscriptionHelp.
   ///
   /// In en, this message translates to:
-  /// **'Connect an eligible ChatGPT account through the official Codex CLI.'**
+  /// **'Sign in through Codex to use ChatGPT on this device. Named gateway keys cannot use this account.'**
   String get chatgptSubscriptionHelp;
 
   /// No description provided for @chatgptConnect.
@@ -3672,7 +3660,7 @@ abstract class AppLocalizations {
   /// No description provided for @chatgptConnected.
   ///
   /// In en, this message translates to:
-  /// **'Signed in. Account models are available in Models.'**
+  /// **'A local Codex profile is configured. Refresh Models to check your current access.'**
   String get chatgptConnected;
 
   /// No description provided for @chatgptDeviceHelp.
@@ -3699,29 +3687,17 @@ abstract class AppLocalizations {
   /// **'Open OpenAI sign-in'**
   String get chatgptOpenVerification;
 
-  /// No description provided for @antigravitySubscription.
-  ///
-  /// In en, this message translates to:
-  /// **'Google Antigravity subscription'**
-  String get antigravitySubscription;
-
   /// No description provided for @antigravitySubscriptionHelp.
   ///
   /// In en, this message translates to:
-  /// **'Connect a Google account through the official Antigravity CLI (agy 1.5.17 or later).'**
+  /// **'Use your Google account in the official CLI. To use gateway models, select Antigravity CLI in Quick client setup.'**
   String get antigravitySubscriptionHelp;
 
-  /// No description provided for @antigravityConnect.
+  /// No description provided for @agyDisconnectProfile.
   ///
   /// In en, this message translates to:
-  /// **'Sign in with Google'**
-  String get antigravityConnect;
-
-  /// No description provided for @antigravityBrowserHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'Finish signing in on Google’s website. Crabforge will detect when you finish.'**
-  String get antigravityBrowserHelp;
+  /// **'Sign out of the previous profile'**
+  String get agyDisconnectProfile;
 
   /// No description provided for @planConsole.
   ///

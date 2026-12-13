@@ -176,6 +176,8 @@ The management API requires an administrative role on a named key. It manages HT
 
 For [web search and page reading](docs/gateway-behavior.md#web-search-over-mcp), mount `/mcp/crabforge/web-search`. In **Network settings**, choose a provider or model, use Kimi Code or GLM Coding Plan search, or combine search APIs. **Additional search APIs** lets you try a separate API plan before or after provider search. `web_search` returns sources and `web_fetch` reads a public page. Each tool has a separate grant. [Hosted search in translated conversations](docs/gateway-behavior.md#web-search-in-translated-conversations) works independently of MCP.
 
+When the active plan includes Tavily, set `CRABFORGE_TAVILY_API_KEY` and open **Providers → Accounts and balances → Tavily** or run `crabforge-cli provider usage search:tavily` to check credit usage by key and account.
+
 [Codex web.run](docs/gateway-behavior.md#codex-webrun) uses `POST /v1/alpha/search` with the gateway key. It works with the MCP router off and honors the `crabforge:web-search/web_search` grant. Cached and indexed requests never fall back to live search. In **Network settings**, Codex and MCP share up to eight ordered search alternatives (`searcher_then`). If the primary reaches a quota, credit or rate limit and the list yields no successful search, the gateway can try two more authorized providers.
 
 To enable search for one launch, run `crabforge-cli agent codex <model-id> --web-run live`. To save it in the Codex profile, use **Quick client setup → Codex → Write client configuration** or `crabforge-cli client-setup codex --web-run live`. New profiles default to `off`. Use `cached` to restrict search to a compatible relay's cache.
@@ -229,9 +231,9 @@ If a relay requires a different submission name, set **Model sent upstream** or 
 
 | Integration | Requirements |
 | --- | --- |
-| ChatGPT subscription | Official Codex CLI on `PATH` or `CRABFORGE_CODEX`. Use **Connect ChatGPT** for browser or device authorization. |
+| ChatGPT subscription | Install the official Codex CLI on `PATH` or set `CRABFORGE_CODEX`. **Connect ChatGPT** supports browser and device authorization for the local owner. |
 | GitHub Copilot | Rust adapter, official Copilot runtime and browser authorization through **Connect GitHub Copilot**. |
-| Antigravity | `agy` 1.5.18 or later and the Zig adapter. Windows x64 packages include the adapter. |
+| Antigravity CLI | [Install the official CLI](https://antigravity.google/docs/install/) and run `crabforge-cli agent agy` to sign in with Google. Personal entitlements stay in the CLI. |
 | OpenAI, Anthropic and Gemini APIs | A key for the corresponding API. A subscription login in a client does not issue an API key. |
 | Kimi Code and GLM Coding Plan | A plan key and a preset matching the service and region. |
 | Native subscription plugins | A registered executable and account manifest. See the [plugin protocol](docs/subscription-plugins.md). |
@@ -244,7 +246,9 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 **Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
 
-Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) with `crabforge-cli client-setup antigravity --model group/review:high`. Launch the app with `AGY_LLM_GATEWAY_API_KEY` in its environment. `crabforge-cli agent antigravity` launches the `agy` CLI.
+Run `crabforge-cli agent agy <model-id>` to use a gateway model in [Antigravity CLI](docs/antigravity.md). Omit the model ID to use the official Google account profile without starting the gateway. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
+
+`crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential to the client process. The launchers reject conflicting provider or credential overrides. Use the official Claude Code client directly for [Claude subscription access](https://code.claude.com/docs/en/legal-and-compliance). Named and temporary gateway keys cannot access the owner’s ChatGPT subscription or ChatGPT browser session, including through aliases and groups.
 
 **Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings. The Grok and Qwen launchers set `CRABFORGE_GATEWAY_KEY` for the client process and keep their profiles under the gateway data directory.
 

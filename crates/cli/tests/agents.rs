@@ -9,6 +9,113 @@ use tokio::{net::TcpListener, process::Command, time::timeout};
 mod codex;
 
 #[tokio::test]
+async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let settings = json!({"listen":"127.0.0.1:3330","providers":[{"id":"local","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]});
+    config::save(root, &config::snapshot(root)?, &settings.to_string())?;
+    let file = root.join("custom.json");
+    fs::write(
+        &file,
+        r#"{"env":{"anthropic_base_url":"http://127.0.0.1:1"}}"#,
+    )?;
+    let native = isolated_cli(root)
+        .env("CRABFORGE_AGY", env::current_exe()?)
+        .args(["agent", "agy", "--", "--settings={}"])
+        .output()
+        .await?;
+    assert!(
+        !native.status.success() && String::from_utf8_lossy(&native.stderr).contains("conflicts")
+    );
+    for (client, args, expected) in [
+        ("agy", vec!["--settings={}"], "conflicts"),
+        ("agy", vec!["--remote-agent"], "conflicts"),
+        (
+            "claude",
+            vec!["--environment", "ccpool_fixture"],
+            "conflicts",
+        ),
+        (
+            "codex",
+            vec![
+                "exec",
+                "-c",
+                "model_providers.crabforge.base_url='http://127.0.0.1:1'",
+            ],
+            "conflicts",
+        ),
+        (
+            "codex",
+            vec!["--config=model_provider=elsewhere"],
+            "conflicts",
+        ),
+        (
+            "claude",
+            vec!["--settings", file.to_str().unwrap()],
+            "gateway address",
+        ),
+        (
+            "claude",
+            vec![r#"--settings={"env":{"ANTHROPIC_CUSTOM_HEADERS":"not-for-output"}}"#],
+            "credential",
+        ),
+        (
+            "claude",
+            vec!["--settings", r#"{"apiKeyHelper":"not-for-output"}"#],
+            "credential",
+        ),
+    ] {
+        let out = isolated_cli(root)
+            .env("CRABFORGE_AGY", env::current_exe()?)
+            .env("CRABFORGE_CODEX", env::current_exe()?)
+            .env("CRABFORGE_CLAUDE", env::current_exe()?)
+            .args(["agent", client, "local/m", "--"])
+            .args(args)
+            .output()
+            .await?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        ensure!(
+            !out.status.success()
+                && stderr.contains(expected)
+                && !stderr.contains("not-for-output"),
+            "{client}: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Google's Antigravity CLI (agy) on PATH"]
+async fn antigravity_native_account_launch_needs_no_gateway_or_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let run = |args: &[&str]| {
+        let mut command = isolated_cli(root);
+        command
+            .env("AGY_ADC_AUTH", "true")
+            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+            .env("GEMINI_API_KEY", "unrelated")
+            .env("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1")
+            .args(["agent", "agy", "--"])
+            .args(args);
+        command
+    };
+    let version = timeout(Duration::from_secs(15), run(&["--version"]).output()).await??;
+    ensure!(
+        version.status.success(),
+        "{}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    let usage = timeout(Duration::from_secs(15), run(&["usage", "--json"]).output()).await??;
+    ensure!(
+        !usage.status.success() && String::from_utf8_lossy(&usage.stderr).contains("sign in"),
+        "unexpected usage response"
+    );
+    assert!(!root.join("settings.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn web_register_creates_the_default_route_and_preserves_existing_providers() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cli = || {
@@ -448,6 +555,10 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             Duration::from_secs(45),
             isolated_cli(root)
                 .env("AGY_ADC_AUTH", "true")
+                .env("AGY_LLM_GATEWAY_API_KEY", "unrelated")
+                .env("GOOGLE_GENAI_USE_VERTEXAI", "true")
+                .env("GOOGLE_API_KEY", "unrelated")
+                .env("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1")
                 .args([
                     "agent",
                     "antigravity",
@@ -514,7 +625,7 @@ async fn claude_receives_text_through_the_gateway() -> Result<()> {
         "anthropic",
         "v1",
         messages_stream(),
-        &["-p", "Please say hello.", "--tools", ""],
+        &["-p", "Please say hello.", "--tools", "", "--settings", r#"{"env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"},"includeCoAuthoredBy":false}"#],
     )
     .await
 }
@@ -1590,6 +1701,14 @@ max_context_size = 32768
     }
     let home = root.join("codex");
     fs::create_dir(&home)?;
+    if client == "claude" {
+        let profile = root.join(".claude");
+        fs::create_dir_all(&profile)?;
+        fs::write(
+            profile.join("settings.json"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}"#,
+        )?;
+    }
     let parallel = matches!(client, "crush" | "vibe");
     let models = if parallel {
         vec!["m", "n", "unlisted"]
@@ -1607,6 +1726,17 @@ max_context_size = 32768
     let history = &service.history;
     let run = |selection: &'static str| async move {
         let mut command = isolated_cli(root);
+        if client == "claude" {
+            command
+                .env(
+                    "ANTHROPIC_CUSTOM_HEADERS",
+                    "Authorization: Bearer unrelated",
+                )
+                .env("ANTHROPIC_API_KEY", "unrelated")
+                .env("CLAUDE_CODE_OAUTH_TOKEN", "unrelated")
+                .env("CLAUDE_CODE_USE_VERTEX", "1")
+                .env("CLAUDE_CODE_USE_BEDROCK", "1");
+        }
         command
             .env("CODEX_HOME", root.join("codex"))
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")

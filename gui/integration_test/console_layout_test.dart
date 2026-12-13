@@ -296,6 +296,54 @@ void main() {
       tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
     );
     final wideNav = navigation(1200);
+    final accessibility = tester.binding.platformDispatcher;
+    addTearDown(accessibility.clearAccessibilityFeaturesTestValue);
+    addTearDown(accessibility.clearTextScaleFactorTestValue);
+    accessibility.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(
+          highContrast: true,
+          disableAnimations: true,
+        );
+    accessibility.textScaleFactorTestValue = 1.4;
+    await tester.pumpAndSettle();
+    final cards = find.byType(SubscriptionConnection);
+    expect(
+      tester.getTopLeft(cards.last).dy,
+      greaterThan(tester.getBottomLeft(cards.first).dy),
+    );
+    expect(
+      find.descendant(of: cards, matching: find.byType(AnimatedSize)),
+      findsNothing,
+    );
+    final firstAction = find.descendant(
+      of: cards.first,
+      matching: find.byType(FilledButton),
+    );
+    final secondAction = find.descendant(
+      of: cards.first,
+      matching: find.byType(TextButton),
+    );
+    Focus.of(
+      tester.element(
+        find.descendant(of: firstAction, matching: find.byType(Text)),
+      ),
+    ).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(
+      Focus.of(
+        tester.element(
+          find.descendant(of: secondAction, matching: find.byType(Text)),
+        ),
+      ).hasFocus,
+      isTrue,
+    );
+    if (output != null) await saveCapture('$output/accounts-high-contrast.png');
+    FocusManager.instance.primaryFocus?.unfocus();
+    accessibility.clearTextScaleFactorTestValue();
+    accessibility.clearAccessibilityFeaturesTestValue();
+    await tester.pumpAndSettle();
     await openPage(wideNav, strings.clients);
     final copyRoot = find.byWidgetPredicate(
       (widget) => widget is IconButton && widget.tooltip == strings.copyRoot,

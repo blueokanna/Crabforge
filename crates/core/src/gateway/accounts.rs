@@ -207,7 +207,7 @@ pub async fn local_directory(
     };
     let mut rows = tokio::time::timeout(
         Duration::from_secs(30),
-        app.directory_rows(quotas, query, None),
+        app.directory_rows(quotas, query, Audience::Owner),
     )
     .await
     .map_err(|_| anyhow::anyhow!("account directory lookup timed out"))?
@@ -217,6 +217,13 @@ pub async fn local_directory(
 }
 
 type DirectoryError = (StatusCode, &'static str);
+
+#[derive(Clone, Copy)]
+pub(super) enum Audience<'a> {
+    Owner,
+    Admin,
+    Key(&'a super::keys::Access),
+}
 
 impl Directory {
     fn push(&mut self, row: Value) -> Result<(), DirectoryError> {
@@ -245,7 +252,7 @@ impl Gateway {
         &self,
         quotas: bool,
         query: &str,
-        access: Option<&super::keys::Access>,
+        audience: Audience<'_>,
     ) -> Response {
         static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let Some(query) = Query::parse(query, quotas) else {
@@ -256,12 +263,12 @@ impl Gateway {
         };
         match tokio::time::timeout(
             Duration::from_secs(30),
-            self.directory_rows(quotas, query, access),
+            self.directory_rows(quotas, query, audience),
         )
         .await
         {
             Ok(Ok(mut rows)) => {
-                if let Some(access) = access
+                if let Audience::Key(access) = audience
                     && !access.can_publish(self).await
                 {
                     return super::keys::forbidden();
@@ -322,13 +329,18 @@ impl Gateway {
         &self,
         quotas: bool,
         q: Query,
-        access: Option<&super::keys::Access>,
+        audience: Audience<'_>,
     ) -> Result<Directory, DirectoryError> {
         let mut rows = Directory(vec![b'[']);
+        let access = match audience {
+            Audience::Key(key) => Some(key),
+            Audience::Owner | Audience::Admin => None,
+        };
         let visible = access.map(|a| a.quota_models(self));
         let served = quotas.then(|| self.served.snapshot());
         for (index, p) in self.config.providers.iter().enumerate() {
-            if q.provider.as_ref().is_some_and(|id| id != &p.id)
+            if (!matches!(audience, Audience::Owner) && p.owner_only())
+                || q.provider.as_ref().is_some_and(|id| id != &p.id)
                 || visible.as_ref().is_some_and(|v| !v.contains_key(&index))
             {
                 continue;

@@ -63,7 +63,7 @@ try {
     $metadata = cargo metadata --locked --filter-platform $target --format-version 1 | ConvertFrom-Json
     $releaseVersion = ($metadata.packages | Where-Object name -EQ 'crabforge-cli').version
     $packages = @(
-        @{ id = 'antigravity-plugin'; name = 'Antigravity'; description = 'Google Antigravity CLI via ACP'; language = 'zig'; path = $adapter; affinity = $true },
+        @{ id = 'antigravity-plugin'; name = 'Antigravity'; description = 'Inspect and sign out of existing Antigravity profiles via ACP'; language = 'zig'; path = $adapter; affinity = $false },
         @{ id = 'copilot-subscription'; name = 'GitHub Copilot'; description = 'GitHub Copilot subscription via the official runtime'; language = 'rust'; path = $copilot; affinity = $false }
     ) | ForEach-Object {
         @{

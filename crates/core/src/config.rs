@@ -496,6 +496,12 @@ impl Provider {
         self.antigravity_subscription
             || self.subscription_plugin.as_deref() == Some("antigravity-plugin")
     }
+
+    pub(crate) fn owner_only(&self) -> bool {
+        self.account_only()
+            || self.codex_subscription
+            || self.web_site == Some(crate::webchat::Site::ChatGPT)
+    }
 }
 
 #[derive(Clone, Debug, NsonSerialize, NsonDeserialize)]

@@ -808,11 +808,14 @@ fn merge_opencode_provider(
 /// authentication and endpoint selection intact.
 pub fn claude_launch_settings(source: &str) -> Result<Value> {
     let value = json_object(source)?;
+    jsonc::parse(source, &["env"])?;
     ensure!(
-        value
+        !value
             .get("env")
-            .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
-            .is_none(),
+            .and_then(Value::as_object)
+            .is_some_and(|env| env
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("ANTHROPIC_BASE_URL"))),
         "Claude Code settings override the gateway address"
     );
     check_claude_credentials(&value)?;
@@ -828,6 +831,13 @@ fn edit_claude(
 ) -> Result<String> {
     let value = json_object(source)?;
     let env = value.get("env");
+    if let Some(vars) = env.and_then(Value::as_object) {
+        ensure!(
+            vars.keys().all(|key| key == "ANTHROPIC_BASE_URL"
+                || !key.eq_ignore_ascii_case("ANTHROPIC_BASE_URL")),
+            "Claude Code already has a differently cased gateway address in this file"
+        );
+    }
     if let Some(old) = env.and_then(|e| e.get("ANTHROPIC_BASE_URL")) {
         ensure!(
             old.as_str().is_some_and(|url| url == root

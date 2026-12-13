@@ -762,8 +762,12 @@ Future<void> _codexSetup(WidgetTester tester, String home) async {
       await tester.tap(find.text(choice).last);
       await tester.pumpAndSettle();
     }
+    final dialog = find.ancestor(of: field, matching: find.byType(AlertDialog));
     await tester.tap(
-      find.widgetWithText(FilledButton, strings.configureClient),
+      find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(FilledButton, strings.configureClient),
+      ),
     );
     await tester.pumpAndSettle();
     expect(field, findsNothing);

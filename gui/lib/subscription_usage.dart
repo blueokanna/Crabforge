@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'appearance.dart';
+import 'backend_error.dart';
 import 'collection_view.dart';
 import 'editors.dart' show JsonMap;
 import 'language.dart';
@@ -32,7 +34,9 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
       return const Center(child: CircularProgressIndicator());
     }
     if (snapshot.hasError) {
-      return SingleChildScrollView(child: SelectableText('${snapshot.error}'));
+      return SingleChildScrollView(
+        child: SelectableText(backendError(snapshot.error!)),
+      );
     }
     final data = snapshot.requireData;
     final windows = (data['windows'] as List).cast<JsonMap>();
@@ -41,10 +45,10 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text([widget.provider, ?plan].join(' · ')),
-        const SizedBox(height: 12),
+        const SizedBox(height: MaterialSpacing.medium),
         if (data['api_available'] == false) ...[
           Text(context.strings.usageApiBlocked),
-          const SizedBox(height: 8),
+          const SizedBox(height: MaterialSpacing.small),
         ],
         if (windows.isEmpty)
           Text(context.strings.noSubscriptionUsage)
@@ -68,7 +72,7 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
         width: 600,
         height: 420,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(MaterialSpacing.inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -76,11 +80,11 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
                 style: Theme.of(context).textTheme.titleLarge!,
                 child: EditorHeading(context.strings.subscriptionUsage),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               Expanded(child: _content(context, snapshot)),
               Wrap(
                 alignment: WrapAlignment.end,
-                spacing: 8,
+                spacing: MaterialSpacing.small,
                 children: [
                   TextButton(
                     onPressed: snapshot.connectionState == ConnectionState.done
@@ -112,6 +116,10 @@ class _QuotaWindow extends StatelessWidget {
   String title(BuildContext context, NumberFormat decimal) {
     final parts = (data['name'] as String).split(' · ');
     if (parts.last == 'API balance') return context.strings.usageApiBalance;
+    if (parts.last == 'Unavailable') {
+      parts.last = context.strings.subscriptionQuotaUnknown;
+      return parts.join(' · ');
+    }
     final kind = switch (parts.last) {
       'Allowance' => 'allowance',
       'Month' => 'month',
@@ -178,7 +186,9 @@ class _QuotaWindow extends StatelessWidget {
             LinearProgressIndicator(value: ratio),
           ],
           if (used != null && limit != null)
-            Text(amount('${decimal.format(used)} / ${decimal.format(limit)}')),
+            Text(amount('${decimal.format(used)} / ${decimal.format(limit)}'))
+          else if (used != null)
+            Text(context.strings.quotaUsed(amount(decimal.format(used)))),
           if (balance != null)
             Text(context.strings.quotaBalance(amount(decimal.format(balance)))),
           if (time != null)

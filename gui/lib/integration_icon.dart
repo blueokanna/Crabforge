@@ -5,7 +5,11 @@ import 'appearance.dart';
 import 'material_symbols.dart';
 
 class IntegrationEmblem extends StatelessWidget {
-  const IntegrationEmblem({super.key, required this.child, this.active = false});
+  const IntegrationEmblem({
+    super.key,
+    required this.child,
+    this.active = false,
+  });
   final Widget child;
   final bool active;
 
@@ -20,11 +24,22 @@ class IntegrationEmblem extends StatelessWidget {
         duration: MaterialMotion.duration(context),
         curve: MaterialMotion.spatial,
         decoration: BoxDecoration(
-          color: active ? colors.secondaryContainer : colors.surfaceContainerHighest,
+          color: active
+              ? colors.secondaryContainer
+              : colors.surfaceContainerHighest,
           borderRadius: active ? MaterialShape.large : MaterialShape.extraLarge,
-          border: MediaQuery.highContrastOf(context) ? Border.all(color: colors.outline) : null,
+          border: MediaQuery.highContrastOf(context)
+              ? Border.all(color: colors.outline)
+              : null,
         ),
-        child: child,
+        child: IconTheme.merge(
+          data: IconThemeData(
+            color: active
+                ? colors.onSecondaryContainer
+                : colors.onSurfaceVariant,
+          ),
+          child: child,
+        ),
       ),
     );
   }

@@ -214,14 +214,16 @@ impl Access {
     }
 
     pub(super) fn visible_models(&self, gw: &Gateway) -> BTreeSet<String> {
-        let Some(parent) = &self.issuer else {
-            return self.models.clone();
-        };
-        if self.models.is_empty() && !self.restricted_accounts() {
-            return parent.models.clone();
-        }
-        if parent.models.is_empty() && !self.restricted_accounts() {
-            return self.models.clone();
+        if self.owner_only.is_empty() {
+            let Some(parent) = &self.issuer else {
+                return self.models.clone();
+            };
+            if self.models.is_empty() && !self.restricted_accounts() {
+                return parent.models.clone();
+            }
+            if parent.models.is_empty() && !self.restricted_accounts() {
+                return self.models.clone();
+            }
         }
         let mut ids = BTreeSet::new();
         for id in gw.listed_ids().filter(|id| id.contains('/')) {
@@ -354,13 +356,13 @@ enum Action {
 }
 
 fn parse(bytes: &[u8]) -> Result<Issue> {
-    let mut value: Value =
-        nextjson::from_slice(bytes).map_err(|_| anyhow::anyhow!("expected JSON object"))?;
+    let mut value =
+        crate::json::unique_object(bytes).context("expected an unambiguous JSON object")?;
     let ttl = value
         .as_object_mut()
         .and_then(|o| o.get_mut("ttl"))
         .context("expected ttl")?;
-    if let Some(n) = ttl.as_u64() {
+    if let Some(n) = crate::json::unsigned(ttl) {
         *ttl = Value::String(format!("{n}s"));
     }
     nextjson::from_value(value).map_err(|_| anyhow::anyhow!("invalid key issuance fields"))
