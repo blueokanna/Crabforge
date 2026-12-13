@@ -30,11 +30,16 @@ async fn prepare(root: &Path) -> Result<String> {
 }
 
 fn run(root: &Path, args: &[&str]) -> Result<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"));
+    if args.contains(&"sync") {
+        command.env("BACKUP_STORAGE_SECRET", SECRET);
+    } else {
+        command.env_remove("BACKUP_STORAGE_SECRET");
+    }
+    let mut child = command
         .arg("--data-dir")
         .arg(root)
         .args(args)
-        .env("BACKUP_STORAGE_SECRET", SECRET)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -49,6 +54,10 @@ fn run(root: &Path, args: &[&str]) -> Result<Value> {
         assert!(!out.contains(value) && !err.contains(value));
     }
     ensure!(output.status.success(), "{err}");
+    if args.starts_with(&["profile", "save"]) || args.starts_with(&["profile", "remove"]) {
+        ensure!(out.is_empty(), "unexpected profile output");
+        return Ok(Value::Null);
+    }
     nextjson::from_str(&out).map_err(anyhow::Error::msg)
 }
 
@@ -56,7 +65,11 @@ fn run(root: &Path, args: &[&str]) -> Result<Value> {
 fn storage_specific_flags_are_checked_before_using_credentials_or_opening_a_connection()
 -> Result<()> {
     let root = tempfile::tempdir()?;
-    for prefix in [&["memory", "sync"][..], &["gateway-key", "groups", "sync"]] {
+    for prefix in [
+        &["memory", "sync"][..],
+        &["gateway-key", "groups", "sync"],
+        &["profile", "sync"],
+    ] {
         for (options, reason) in [
             (
                 &["azure://store/vault?sv=2023-11-03&sig=fixture-storage-secret"][..],
@@ -170,6 +183,8 @@ async fn two_clients_share_one_encrypted_s3_object_across_memory_and_group_edits
                 for value in [
                     "Fixture private note",
                     "TeamFixture",
+                    "PortableFixture",
+                    "office/chat",
                     SECRET,
                     UPSTREAM,
                     PASSPHRASE,
@@ -190,6 +205,7 @@ async fn two_clients_share_one_encrypted_s3_object_across_memory_and_group_edits
         let b = b.path();
         let memory = &["memory", "sync"][..];
         let groups = &["gateway-key", "groups", "sync"][..];
+        let profiles = &["profile", "sync"][..];
         let sync = |root: &Path, command: &[&str], preview: Option<&Value>| -> Result<Value> {
             let mut args = command.to_vec();
             args.extend([
@@ -209,6 +225,9 @@ async fn two_clients_share_one_encrypted_s3_object_across_memory_and_group_edits
                     "--apply",
                     preview["revision"].as_str().context("missing revision")?,
                 ]);
+                if root == a {
+                    args.extend(["--every", if command == memory { "0" } else { "15" }]);
+                }
             }
             run(root, &args)
         };
@@ -219,13 +238,19 @@ async fn two_clients_share_one_encrypted_s3_object_across_memory_and_group_edits
         let first = sync(a, memory, None)?;
         assert_eq!(first["uploaded"], json!(1));
         assert_eq!(object.lock().unwrap().1, 0);
-        sync(a, memory, Some(&first))?;
+        let saved = sync(a, memory, Some(&first))?;
+        let schedule = |section: &str, action: &str| run(a, &["sync-schedule", section, action]);
+        assert_eq!(saved["schedule"], schedule("memory", "status")?);
+        assert_eq!(saved["schedule"]["minutes"], json!(0));
+        assert_eq!(saved["schedule"]["destination"], json!("s3://vault/notes"));
         let error = sync(a, groups, Some(&stale)).unwrap_err();
         assert!(error.to_string().contains("preview"), "{error}");
+        assert_eq!(schedule("groups", "status")?["configured"], json!(false));
         assert_eq!(object.lock().unwrap().1, 1);
         let team = sync(a, groups, None)?;
         assert_eq!(team["upload"], json!(["TeamFixture"]));
         sync(a, groups, Some(&team))?;
+        assert_eq!(schedule("groups", "status")?["minutes"], json!(15));
         let notes = sync(b, memory, None)?;
         assert_eq!(notes["downloaded"], json!(1));
         sync(b, memory, Some(&notes))?;
@@ -240,6 +265,99 @@ async fn two_clients_share_one_encrypted_s3_object_across_memory_and_group_edits
             json!([imported])
         );
         assert_eq!(object.lock().unwrap().1, 3);
+        assert_eq!(schedule("memory", "now")?["report"]["downloaded"], json!(1));
+        assert!(fs::read_to_string(a.join("memory/two.md"))?.contains("A second note"));
+        run(
+            b,
+            &["gateway-key", "groups", "add", "SecondFixture", &imported],
+        )?;
+        sync(b, groups, Some(&sync(b, groups, None)?))?;
+        assert_eq!(
+            schedule("groups", "now")?["report"]["download"],
+            json!(["SecondFixture"])
+        );
+        assert_eq!(schedule("groups", "manual")?["minutes"], json!(0));
+        assert_eq!(schedule("memory", "60")?["minutes"], json!(60));
+        run(
+            a,
+            &[
+                "profile",
+                "save",
+                "PortableFixture",
+                "--client",
+                "codex=office/chat",
+                "--client",
+                "claude=office/chat",
+            ],
+        )?;
+        let saved = sync(a, profiles, Some(&sync(a, profiles, None)?))?;
+        assert_eq!(saved["upload"], json!(["PortableFixture"]));
+        assert_eq!(saved["schedule"], schedule("profiles", "status")?);
+        let stale = sync(b, profiles, None)?;
+        assert_eq!(stale["download"], json!(["PortableFixture"]));
+        assert_eq!(run(b, &["profile", "list"])?, json!({}));
+        run(
+            b,
+            &[
+                "profile",
+                "save",
+                "Other",
+                "--client",
+                "antigravity=office/chat",
+            ],
+        )?;
+        assert!(sync(b, profiles, Some(&stale)).is_err());
+        let mixed = sync(b, profiles, Some(&sync(b, profiles, None)?))?;
+        assert_eq!(mixed["upload"], json!(["Other"]));
+        assert_eq!(mixed["download"], json!(["PortableFixture"]));
+        assert_eq!(
+            schedule("profiles", "now")?["report"]["download"],
+            json!(["Other"])
+        );
+        assert_eq!(run(a, &["profile", "list"])?, run(b, &["profile", "list"])?);
+        run(b, &["profile", "remove", "Other"])?;
+        sync(b, profiles, Some(&sync(b, profiles, None)?))?;
+        assert_eq!(
+            schedule("profiles", "now")?["report"]["localChanges"][0]["after"],
+            Value::Null
+        );
+        run(
+            a,
+            &[
+                "profile",
+                "save",
+                "PortableFixture",
+                "--client",
+                "codex=office/chat",
+            ],
+        )?;
+        run(
+            b,
+            &[
+                "profile",
+                "save",
+                "PortableFixture",
+                "--client",
+                "claude=office/chat",
+            ],
+        )?;
+        sync(b, profiles, Some(&sync(b, profiles, None)?))?;
+        let error = schedule("profiles", "now").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("both copies changed client profile"),
+            "{error:#}"
+        );
+        assert_eq!(schedule("profiles", "status")?["failed"], json!(true));
+        assert_eq!(
+            run(a, &["profile", "list"])?,
+            json!({"PortableFixture":{"codex":["office/chat"]}})
+        );
+        assert_eq!(schedule("groups", "now")?["report"]["download"], json!([]));
+        assert_eq!(schedule("memory", "now")?["report"]["uploaded"], json!(0));
+        assert_eq!(schedule("profiles", "off")?["configured"], json!(false));
+        assert_eq!(schedule("groups", "off")?["configured"], json!(false));
+        assert_eq!(schedule("memory", "off")?["configured"], json!(false));
+        assert_eq!(object.lock().unwrap().1, 8);
         Ok(())
     })
     .await??;

@@ -277,6 +277,45 @@ class AppLocalizationsZh extends AppLocalizations {
   String get memorySyncComplete => '同步完成';
 
   @override
+  String get syncSaved => '已保存的同步位置';
+
+  @override
+  String get syncSave => '保存此同步位置';
+
+  @override
+  String get syncReplace => '替换已保存的同步位置';
+
+  @override
+  String get syncSaveHelp => '应用同步后，凭据将保存在此设备上。定时同步仅在网关运行时执行。';
+
+  @override
+  String get syncInterval => '同步间隔';
+
+  @override
+  String get syncManual => '仅手动同步';
+
+  @override
+  String get syncNow => '立即同步';
+
+  @override
+  String get syncForget => '移除同步位置';
+
+  @override
+  String get syncFailed => '上次同步失败。';
+
+  @override
+  String get syncLast => '上次同步成功';
+
+  @override
+  String get syncNext => '下次尝试';
+
+  @override
+  String get syncRetryAfter => '可重试时间';
+
+  @override
+  String get syncUnavailable => '无法读取已保存的凭据。你仍可进行一次性同步，或移除该同步位置后重新保存。';
+
+  @override
   String memorySyncChanges(
     String downloaded,
     String updated,
@@ -864,11 +903,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get searchApiFirst => '优先使用搜索 API';
 
   @override
-  String get codexManagedSearch => '让网关代为执行 Codex 搜索';
+  String get managedSearch => '在对话中使用网关搜索';
 
   @override
-  String get codexManagedSearchHelp =>
-      '即使中转站支持搜索，实时查询也优先使用此方案。固定账号、缓存和索引查询仍走原路由。';
+  String get managedSearchHelp => '对话和 Codex 的实时网页搜索使用此方案。固定账号、缓存和索引查询仍走原路由。';
 
   @override
   String get codexWebRunKeep => '保留配置文件中的设置';
@@ -1413,6 +1451,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelProfiles => '客户端模型方案';
+
+  @override
+  String get syncProfiles => '同步模型方案';
 
   @override
   String get modelProfileName => '方案名称';

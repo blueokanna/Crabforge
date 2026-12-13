@@ -1458,27 +1458,64 @@ pub fn search_memories(query: String) -> Result<String> {
     )?)
 }
 
+pub async fn backup_schedule(
+    section: String,
+    action: String,
+    revision: Option<String>,
+) -> Result<String> {
+    let section = crabforge_core::backup_sync::Section::parse(&section)?;
+    let dir = config::data_dir()?;
+    tokio::task::spawn_blocking(move || {
+        encode(&section.manage(&dir, &action, revision.as_deref())?)
+    })
+    .await?
+}
+
 pub async fn synchronize_memories(
     url: String,
     user: String,
     password: String,
     passphrase: String,
     revision: Option<String>,
+    every: Option<u8>,
+) -> Result<String> {
+    synchronize_backup(
+        "memory".into(),
+        url,
+        user,
+        password,
+        passphrase,
+        revision,
+        every,
+    )
+    .await
+}
+
+pub async fn synchronize_backup(
+    section: String,
+    url: String,
+    user: String,
+    password: String,
+    passphrase: String,
+    revision: Option<String>,
+    every: Option<u8>,
 ) -> Result<String> {
     let password = zeroize::Zeroizing::new(password);
     let passphrase = zeroize::Zeroizing::new(passphrase);
+    let section = crabforge_core::backup_sync::Section::parse(&section)?;
     let dir = config::data_dir()?;
     encode(
         &tokio::task::spawn_blocking(move || {
-            crabforge_core::memory::sync::synchronize(
+            section.synchronize(
                 &dir,
-                crabforge_core::memory::sync::Options {
+                crabforge_core::backup_sync::Options {
                     url: &url,
                     user: &user,
                     password: &password,
                     passphrase: &passphrase,
                     revision: revision.as_deref(),
                 },
+                every,
             )
         })
         .await??,
@@ -1868,21 +1905,25 @@ pub async fn transfer_account_groups(
     user: Option<String>,
     password: Option<String>,
     revision: Option<String>,
+    every: Option<u8>,
 ) -> Result<String> {
     use crabforge_core::gateway::keys::account_groups;
+    if operation == "sync" {
+        return synchronize_backup(
+            "groups".into(),
+            location,
+            user.unwrap_or_default(),
+            password.unwrap_or_default(),
+            passphrase,
+            revision,
+            every,
+        )
+        .await;
+    }
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    let password = zeroize::Zeroizing::new(password.unwrap_or_default());
     let root = config::data_dir()?;
     tokio::task::spawn_blocking(move || {
         let result = match operation.as_str() {
-            "sync" => account_groups::synchronize(
-                &root,
-                &location,
-                user.as_deref().unwrap_or_default(),
-                &password,
-                &passphrase,
-                revision.as_deref(),
-            )?,
             "export" => {
                 account_groups::export(&root, std::path::Path::new(&location), &passphrase)?
             }

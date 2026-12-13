@@ -65,7 +65,7 @@ pub(super) fn events(response: Response) -> Events {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Value> {
-    let message = nextjson::from_slice::<Value>(bytes).map_err(anyhow::Error::msg)?;
+    let message = crate::json::rpc_object(bytes).context("invalid MCP message")?;
     ensure!(
         message.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
         "invalid RPC response"

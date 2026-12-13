@@ -11,6 +11,8 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const REPLY_LIMIT: usize = 2 * 1024 * 1024;
 
+pub(crate) mod hosted;
+
 struct Reply {
     parts: Vec<Part>,
     search: Option<Value>,
@@ -244,7 +246,10 @@ fn charge(budget: &mut usize, part: &Part) -> Result<()> {
     let cost = match part {
         Part::Text(text) => text.len(),
         Part::Call { id, name, args } => {
-            id.len() + name.len() + args.to_string().len() + size_of::<Part>()
+            id.len()
+                + name.len()
+                + crate::json::encoded_len(args).map_err(anyhow::Error::msg)?
+                + size_of::<Part>()
         }
         _ => bail!("unexpected content in upstream reply"),
     };

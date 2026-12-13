@@ -16,6 +16,9 @@ use std::sync::Arc;
 pub(super) enum Purpose<'a> {
     Vision,
     Web(web::Wire),
+    // The client model asks for searches. A continuation stays on the
+    // model which produced the call, including when it came from a group.
+    Conversation(Option<(usize, usize)>),
     Services(&'a crate::config::SearchApis),
 }
 
@@ -29,18 +32,19 @@ pub(super) enum Availability {
 pub(in crate::gateway) struct Policy<'a> {
     pub(super) configured: &'a str,
     pub(super) network: bool,
-    pub(super) codex: bool,
+    pub(super) native: bool,
     pub(super) purpose: Purpose<'a>,
     pub(super) scope: Option<Selection<'a>>,
 }
 
-// A Codex request may originate in one group and delegate search to another.
+// A native request may originate in one group and delegate search to another.
 // Keep both roots tied to the same saved choices through queueing and delivery.
 #[derive(Clone, Copy)]
 pub(super) struct Selection<'a> {
     saved: &'a Settings,
     origin: Option<usize>,
     backend: Option<usize>,
+    previous: &'a [(Target, Option<usize>)],
 }
 
 impl<'a> Policy<'a> {
@@ -58,7 +62,15 @@ impl<'a> Policy<'a> {
             saved: cfg,
             origin: origin.and_then(group),
             backend: backend.and_then(group),
+            previous: &[],
         });
+        self
+    }
+
+    pub(super) fn with_results(mut self, results: &'a [(Target, Option<usize>)]) -> Self {
+        if let Some(scope) = &mut self.scope {
+            scope.previous = results;
+        }
         self
     }
 
@@ -79,10 +91,26 @@ impl<'a> Policy<'a> {
         matches!(self.configured, "" | "auto") && matches!(self.purpose, Purpose::Web(_))
     }
 
+    pub(in crate::gateway) fn conversation(self) -> bool {
+        matches!(self.purpose, Purpose::Conversation(_))
+    }
+
+    pub(in crate::gateway) fn continuing(self) -> bool {
+        matches!(self.purpose, Purpose::Conversation(Some(_)))
+    }
+
     pub(in crate::gateway) fn accepts(self, gw: &Gateway, target: Target) -> bool {
         let auto = matches!(self.configured, "" | "auto");
         match self.purpose {
             Purpose::Vision => vision::accepts(gw, target, auto),
+            Purpose::Conversation(selected) => {
+                let p = &gw.config.providers[target.provider];
+                target.protocols.text
+                    && !p.owner_only()
+                    && !p.remote_gateway
+                    && p.web_site.is_none()
+                    && selected.is_none_or(|t| t == (target.provider, target.model))
+            }
             Purpose::Services(_) => false,
             Purpose::Web(wire) => {
                 let selection = if auto {
@@ -134,7 +162,8 @@ impl<'a> Policy<'a> {
     }
 
     pub(in crate::gateway) async fn current(self, gw: &Gateway, access: &Access) -> bool {
-        self.current_for(gw, access, &[]).await
+        self.current_for(gw, access, self.scope.map_or(&[], |s| s.previous))
+            .await
     }
 
     pub(super) async fn current_for(
@@ -143,7 +172,32 @@ impl<'a> Policy<'a> {
         access: &Access,
         replies: &[(Target, Option<usize>)],
     ) -> bool {
-        let saved = tool_settings(gw, self.codex).await;
+        // A plugin manifest can be withdrawn on disk before the active
+        // catalog is replaced, including between queries in the same turn.
+        if !self.vision() && !replies.is_empty() {
+            let plugins = replies
+                .iter()
+                .filter_map(|(target, _)| {
+                    gw.config.providers[target.provider]
+                        .subscription_plugin
+                        .clone()
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            if !plugins.is_empty() {
+                let root = gw.root.clone();
+                if !tokio::task::spawn_blocking(move || {
+                    plugins
+                        .iter()
+                        .all(|plugin| crate::subscription_plugins::searches(&root, plugin))
+                })
+                .await
+                .unwrap_or(false)
+                {
+                    return false;
+                }
+            }
+        }
+        let saved = tool_settings(gw, self.native).await;
         saved.is_some_and(|cfg| {
             if self.network && !cfg.share_lan {
                 return false;
@@ -159,7 +213,7 @@ impl<'a> Policy<'a> {
                 {
                     return false;
                 }
-                if self.codex && cfg.search_all != scope.saved.search_all
+                if self.native && cfg.search_all != scope.saved.search_all
                     || !self.vision() && !cfg.same_search(scope.saved)
                 {
                     return false;
@@ -168,6 +222,7 @@ impl<'a> Policy<'a> {
             match self.purpose {
                 Purpose::Vision => cfg.vision == self.configured,
                 Purpose::Web(_) => self.scope.is_some() || cfg.web_search == self.configured,
+                Purpose::Conversation(_) => cfg.search_all && self.scope.is_some(),
                 // A saved pause must stop retries, later stages and publication
                 // even when the gateway has not refreshed its catalog yet.
                 Purpose::Services(previous) => {
@@ -194,6 +249,8 @@ impl Settings {
 
     fn same_search(&self, saved: &Settings) -> bool {
         self.web_search == saved.web_search
+            && (crate::config::search_plan(&self.web_search).is_none()
+                || self.same_apis(&self.web_search, &saved.search_apis))
             && (!crate::config::named_searcher(&self.web_search)
                 || self.searcher_then == saved.searcher_then)
             && self.additional_apis() == saved.additional_apis()
@@ -212,11 +269,15 @@ pub(super) async fn invoke(
     restore: Replacements,
     tried: Option<&mut std::collections::BTreeSet<usize>>,
 ) -> Result<(Value, Option<Target>)> {
-    let permit = gw
-        .slots
-        .clone()
-        .try_acquire_owned()
-        .context("Gateway busy")?;
+    let permit = match caller.tool_permit {
+        Some(slot) => slot.clone(),
+        None => Arc::new(
+            gw.slots
+                .clone()
+                .try_acquire_owned()
+                .context("Gateway busy")?,
+        ),
+    };
     let search = tried.is_some();
     let mut served = None;
     let input = Inbound {
@@ -233,7 +294,7 @@ pub(super) async fn invoke(
         parent_budget: None,
         web_only: false,
     };
-    let response = restore.restore(Box::pin(forward(caller, input, Arc::new(permit))).await);
+    let response = restore.restore(Box::pin(forward(caller, input, permit)).await);
     let status = response.status();
     let limited = response
         .extensions()
@@ -255,6 +316,9 @@ pub(super) async fn invoke(
         ensure!(!limited, web::ProviderLimit(status.as_u16()));
         if served.is_none() && status == http::StatusCode::FORBIDDEN {
             return Err(crate::gateway::lanes::Refusal::Revoked.into());
+        }
+        if status == http::StatusCode::TOO_MANY_REQUESTS {
+            return Err(web::LocalLimit.into());
         }
     }
     ensure!(

@@ -50,7 +50,7 @@ pub(super) fn gemini_declarations(tool: &Value) -> Result<&[Value]> {
     Ok(declarations)
 }
 
-fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
+pub(super) fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
     let Some(tools) = request.get("tools") else {
         return Ok(vec![]);
     };
@@ -106,7 +106,7 @@ fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
     Ok(definitions)
 }
 
-fn write_tools(format: Format, defs: Vec<Map>) -> Value {
+pub(super) fn write_tools(format: Format, defs: Vec<Map>) -> Value {
     if format == Format::Gemini {
         return json!([{"functionDeclarations":defs}]);
     }

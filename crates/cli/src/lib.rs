@@ -53,6 +53,13 @@ enum Command {
         #[command(subcommand)]
         command: RoutingPluginCommand,
     },
+    /// Inspect, run, pause or remove a saved encrypted sync destination.
+    SyncSchedule {
+        #[arg(value_parser=["memory","groups","profiles"])]
+        section: String,
+        #[arg(default_value="status",value_parser=["status","now","manual","3","15","30","60","off"])]
+        action: String,
+    },
     /// Preview or atomically import supported settings from a sealed encrypted backup.
     ImportBackup {
         file: PathBuf,
@@ -325,7 +332,7 @@ enum Command {
         /// contextdev, searxng). Use + to merge and comma to fall back, e.g. brave+exa,tavily.
         #[arg(long)]
         web_search: Option<String>,
-        /// Use the configured plan for live Codex queries even on search-capable relays.
+        /// Use the search plan for eligible live conversation and Codex web.run queries.
         #[arg(long, value_parser = ["on", "off"])]
         search_all: Option<String>,
         /// Replace named search fallbacks. Repeat in priority order, or use none to clear.
@@ -415,6 +422,8 @@ enum SessionAgent {
 enum ProfileCommand {
     /// Print the saved profiles as JSON.
     List,
+    /// Preview or merge saved client model lists with an encrypted backup.
+    Sync(Box<backup_sync::Sync>),
     /// Repeat --client client=provider/model to add models. The first is the default.
     Save {
         name: String,
@@ -946,6 +955,12 @@ async fn dispatch(args: Args) -> Result<()> {
         None => config::data_dir()?,
     };
     match args.command {
+        Command::SyncSchedule { section, action } => {
+            let section = crabforge_core::backup_sync::Section::parse(&section)?;
+            let status =
+                tokio::task::spawn_blocking(move || section.manage(&dir, &action, None)).await??;
+            println!("{status}");
+        }
         Command::ImportBackup {
             file,
             providers,
@@ -2070,9 +2085,12 @@ async fn dispatch(args: Args) -> Result<()> {
         }
         Command::Profile { command } => {
             use crabforge_core::client_setup::profiles;
-            let previous = profiles::snapshot(&dir)?;
+            let snapshot = || profiles::snapshot(&dir);
             match command {
-                ProfileCommand::List => println!("{previous}"),
+                ProfileCommand::List => println!("{}", snapshot()?),
+                ProfileCommand::Sync(sync) => {
+                    sync.execute(&dir, crabforge_core::backup_sync::Section::Profiles)?
+                }
                 ProfileCommand::Save { name, clients } => {
                     let mut profile = profiles::Profile::new();
                     for entry in clients {
@@ -2081,15 +2099,15 @@ async fn dispatch(args: Args) -> Result<()> {
                             .context("expected client=provider/model")?;
                         profile.entry(id.into()).or_default().push(model.into());
                     }
-                    profiles::save(&dir, &previous, &name, Some(profile))?;
+                    profiles::save(&dir, &snapshot()?, &name, Some(profile))?;
                 }
                 ProfileCommand::Use { name } => {
-                    for file in profiles::apply(&dir, &previous, &name)? {
+                    for file in profiles::apply(&dir, &snapshot()?, &name)? {
                         println!("{}", file.display());
                     }
                 }
                 ProfileCommand::Remove { name } => {
-                    profiles::save(&dir, &previous, &name, None)?;
+                    profiles::save(&dir, &snapshot()?, &name, None)?;
                 }
             }
         }

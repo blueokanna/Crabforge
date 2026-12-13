@@ -233,24 +233,11 @@ pub(super) async fn run(dir: &Path, command: Command) -> Result<()> {
             print(&memory::import_backup(dir, &file, &passphrase, apply)?)
         }
         Command::Sync(sync) => {
-            let (url, password) = sync.destination()?;
-            let passphrase = super::backup_passphrase()?;
             let dir = dir.to_owned();
-            print(
-                &tokio::task::spawn_blocking(move || {
-                    memory::sync::synchronize(
-                        &dir,
-                        memory::sync::Options {
-                            url: &url,
-                            user: sync.user(),
-                            password: &password,
-                            passphrase: &passphrase,
-                            revision: sync.apply.as_deref(),
-                        },
-                    )
-                })
-                .await??,
-            )
+            tokio::task::spawn_blocking(move || {
+                sync.execute(&dir, crabforge_core::backup_sync::Section::Memory)
+            })
+            .await?
         }
         Command::ProjectKey { folder } => {
             println!("{}", memory::project_key(&folder)?);

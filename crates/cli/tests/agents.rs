@@ -61,6 +61,11 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
         ),
         (
             "claude",
+            vec![r#"--settings={"env":{"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":"0"}}"#],
+            "credential",
+        ),
+        (
+            "claude",
             vec!["--settings", r#"{"apiKeyHelper":"not-for-output"}"#],
             "credential",
         ),
@@ -1708,6 +1713,16 @@ max_context_size = 32768
             profile.join("settings.json"),
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}"#,
         )?;
+        let project = root.join("project/.claude");
+        fs::create_dir_all(&project)?;
+        fs::write(
+            project.join("settings.json"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:2","ANTHROPIC_API_KEY":"project-fixture"}}"#,
+        )?;
+        fs::write(
+            project.join("settings.local.json"),
+            r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"local-fixture","ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer unrelated"}}"#,
+        )?;
     }
     let parallel = matches!(client, "crush" | "vibe");
     let models = if parallel {
@@ -1728,6 +1743,7 @@ max_context_size = 32768
         let mut command = isolated_cli(root);
         if client == "claude" {
             command
+                .current_dir(root.join("project"))
                 .env(
                     "ANTHROPIC_CUSTOM_HEADERS",
                     "Authorization: Bearer unrelated",

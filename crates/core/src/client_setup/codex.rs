@@ -28,7 +28,7 @@ impl std::str::FromStr for CodexWebRun {
 }
 
 impl CodexWebRun {
-    fn mode(self) -> &'static str {
+    pub(crate) fn mode(self) -> &'static str {
         match self {
             Self::Live => "live",
             Self::Cached => "cached",

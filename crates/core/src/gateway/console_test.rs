@@ -87,6 +87,141 @@ fn tls_hosts(
 }
 
 #[tokio::test]
+async fn peer_gateway_key_filters_personal_catalogs_and_dispatches_only_shared_members()
+-> Result<()> {
+    use crate::{catalog, config};
+    use http_body_util::BodyExt;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut models = catalog::ModelCatalog::default();
+    models.models.push("owner-model".into());
+    catalog::sync_subscription_models(root, config::AccountSubscription::Codex, models)?;
+    let mut cfg = config::load(root)?;
+    for provider in [
+        json!({"id":"browser","web_site":"chatgpt","models":["chatgpt-web"]}),
+        json!({"id":"public","models":["shared"],"endpoints":{"chat":"https://relay.example.org/v1"}}),
+    ] {
+        cfg.providers
+            .push(nextjson::from_value(provider).map_err(anyhow::Error::msg)?);
+    }
+    cfg.groups.insert(
+        "private".into(),
+        vec!["chatgpt-subscription/owner-model".into()],
+    );
+    cfg.groups
+        .insert("nested".into(), vec!["group/private".into()]);
+    cfg.groups.insert(
+        "mixed".into(),
+        vec!["group/nested".into(), "public/shared".into()],
+    );
+    cfg.former_providers
+        .insert("formerly".into(), "chatgpt-subscription".into());
+    config::write_settings(root, &cfg)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture("relay.example.org", listener.local_addr()?, None)?;
+    let gateway = router_with_client(cfg, "owner".to_owned(), Default::default(), root, client)?;
+    let call = |source: Connection, path: &'static str, model: Option<&'static str>| {
+        let gw = &gateway;
+        async move {
+            let (request, body) = match model {
+                Some(model) => (
+                    Request::post(path),
+                    Bytes::from(
+                        json!({"model":model,"messages":[{"role":"user","content":"hello"}]})
+                            .to_string(),
+                    ),
+                ),
+                None => (Request::get(path), Bytes::new()),
+            };
+            let req = request
+                .extension(source)
+                .header(header::HOST, "localhost")
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-crabforge-session", "same-session")
+                .body(async { Ok(body) })?;
+            let res = tokio::time::timeout(Duration::from_secs(6), dispatch(gw, req)).await?;
+            let status = res.status().as_u16();
+            let bytes = res.into_body().collect().await?.to_bytes();
+            Ok::<_, anyhow::Error>((status, String::from_utf8(bytes.to_vec())?))
+        }
+    };
+    let (status, local) = call(Connection::Local, "/v1/models", None).await?;
+    assert_eq!(status, 200);
+    assert!(local.contains("owner-model") && local.contains("group/nested"));
+    for path in [
+        "/v1/models",
+        "/v1/web/models",
+        "/v1beta/models",
+        "/v1/codex/models",
+        "/v1/models?format=antigravity",
+        "/v1/crabforge/me",
+        "/v1/crabforge/limit",
+    ] {
+        let (status, body) = call(Connection::Peer, path, None).await?;
+        assert_eq!(status, 200, "{path} {body}");
+        for restricted in [
+            "owner-model",
+            "group/private",
+            "group/nested",
+            "chatgpt-web",
+            "chatgpt-subscription",
+        ] {
+            assert!(!body.contains(restricted), "{path} {body}");
+        }
+        if path == "/v1/models" {
+            assert!(body.contains("public/shared") && body.contains("group/mixed"));
+        } else if path == "/v1/crabforge/limit" {
+            let status = crate::json::unique_object(body.as_bytes()).unwrap();
+            for name in ["full", "memory", "quotas"] {
+                assert_eq!(status[name], json!(false));
+            }
+        }
+    }
+    for model in [
+        "chatgpt-subscription/owner-model",
+        "owner-model",
+        "formerly/owner-model",
+        "group/private",
+        "group/nested",
+        "browser/chatgpt-web",
+    ] {
+        let (status, body) = call(Connection::Peer, "/v1/chat/completions", Some(model)).await?;
+        assert_eq!(status, 403, "{model} {body}");
+    }
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await?;
+        let router = Router::new().route(
+            "/v1/chat/completions",
+            post(|req: Incoming| async move {
+                assert_eq!(
+                    crate::json::unique_object(&req.body).unwrap()["model"],
+                    json!("shared")
+                );
+                (
+                    [("connection", "close")],
+                    r#"{"choices":[{"message":{"role":"assistant","content":"received"}}]}"#,
+                )
+                    .into_response()
+            }),
+        );
+        serve_io(tls.accept(tcp).await?, Arc::new(router)).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    let (status, reply) = call(
+        Connection::Peer,
+        "/v1/chat/completions",
+        Some("group/mixed"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{reply}");
+    assert!(reply.contains("received"));
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn console_go_forwards_untranslatable_input_in_its_original_protocol() -> Result<()> {
     const BODY: &str = r#"{ "model": "go/minimax-m2.7", "messages": [{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk=","detail":"high"}}]}] }"#;
     const REPLY: &str = r#"{"choices":[{"message":{"content":"received"}}]}"#;

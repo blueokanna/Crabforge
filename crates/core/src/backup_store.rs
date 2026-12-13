@@ -36,6 +36,36 @@ pub(crate) struct Document {
     pub(crate) content: Vec<u8>,
 }
 
+#[derive(Debug)]
+pub(crate) struct Limited(pub Duration);
+
+impl std::fmt::Display for Limited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("backup storage temporarily limited requests")
+    }
+}
+impl std::error::Error for Limited {}
+
+#[derive(Debug)]
+pub(crate) struct Changed;
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the remote backup changed, preview the sync again")
+    }
+}
+impl std::error::Error for Changed {}
+
+fn check_limit(response: &Response<Body>) -> Result<()> {
+    if matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return Err(Limited(crate::gateway::retry_after(response.headers())).into());
+    }
+    Ok(())
+}
+
 fn client(url: &Url) -> Result<ureq::Agent> {
     let loopback = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -196,6 +226,7 @@ impl Store {
             .header(header::CACHE_CONTROL, "no-cache")
             .call()
             .context("could not read the remote backup")?;
+        check_limit(&response)?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
             StatusCode::OK => self.document(response).map(Some),
@@ -233,13 +264,28 @@ impl Store {
     }
 
     pub(crate) fn write(&self, previous: Option<&Document>, bytes: &[u8]) -> Result<()> {
+        self.write_while(previous, bytes, None)
+    }
+
+    pub(crate) fn write_while(
+        &self,
+        previous: Option<&Document>,
+        bytes: &[u8],
+        active: Option<&dyn Fn() -> bool>,
+    ) -> Result<()> {
         ensure!(
             bytes.len() <= MAX_BACKUP,
             "encrypted backup exceeds its size limit"
         );
         let request = self.client.put(self.url.as_str());
         let response = if let Backend::Github(repo) = &self.backend {
-            repo.write(&self.client, repo.authenticate(request), previous, bytes)?
+            repo.write(
+                &self.client,
+                repo.authenticate(request),
+                previous,
+                bytes,
+                active,
+            )?
         } else {
             let request = match previous {
                 Some(previous) => request.header(
@@ -253,10 +299,13 @@ impl Store {
             };
             // Azure Shared Key covers both the content type and the condition.
             let request = request.header(header::CONTENT_TYPE, "application/octet-stream");
-            self.authenticate(request, "PUT", bytes)?
+            let request = self.authenticate(request, "PUT", bytes)?;
+            ensure!(active.is_none_or(|check| check()), "sync cancelled");
+            request
                 .send(bytes)
                 .context("could not write the remote backup")?
         };
+        check_limit(&response)?;
         let status = response.status();
         drop(response);
         ensure!(
@@ -264,7 +313,7 @@ impl Store {
                 status,
                 StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT
             ),
-            "the remote backup changed, preview the sync again"
+            Changed
         );
         ensure!(
             status.is_success(),

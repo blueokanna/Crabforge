@@ -207,6 +207,7 @@ pub(super) async fn complete(
                      {"role": "user", "content": input}]
     });
     let request = Request::post("/v1/chat/completions")
+        .extension(crate::service::Connection::Local)
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::USER_AGENT, "memory")

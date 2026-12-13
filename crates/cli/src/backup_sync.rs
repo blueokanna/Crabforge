@@ -43,9 +43,34 @@ pub(super) struct Sync {
     /// Apply only if this preview revision still matches.
     #[arg(long, value_name = "REVISION")]
     pub apply: Option<String>,
+    /// Save this reviewed destination locally. Use 0 for manual sync or 3, 15, 30 or 60 minutes.
+    #[arg(long, requires = "apply", value_name = "MINUTES")]
+    every: Option<u8>,
 }
 
 impl Sync {
+    pub fn execute(
+        &self,
+        root: &std::path::Path,
+        section: crabforge_core::backup_sync::Section,
+    ) -> Result<()> {
+        let (url, password) = self.destination()?;
+        let passphrase = super::backup_passphrase()?;
+        let result = section.synchronize(
+            root,
+            crabforge_core::backup_sync::Options {
+                url: &url,
+                user: self.user(),
+                password: &password,
+                passphrase: &passphrase,
+                revision: self.apply.as_deref(),
+            },
+            self.every,
+        )?;
+        println!("{result}");
+        Ok(())
+    }
+
     pub fn user(&self) -> &str {
         self.access_key_id
             .as_deref()

@@ -233,7 +233,7 @@ pub struct Provider {
     pub auto_include: Vec<String>,
     #[njson(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_gateway: bool,
-    /// A relay that executes hosted web search on its Messages or Responses API.
+    /// Hosted search on a Messages or Responses relay, or a structured Chat plugin.
     #[njson(default, skip_serializing_if = "std::ops::Not::not")]
     pub searches: bool,
     /// Allow DeepSeek's own Messages API to open pages during hosted searches.
@@ -304,7 +304,9 @@ impl Provider {
     fn supports_search_override(&self) -> bool {
         !self.remote_gateway
             && self.endpoints.vertex.is_none()
-            && (!self.endpoints.anthropic.is_empty() || !self.endpoints.responses.is_empty())
+            && (!self.endpoints.anthropic.is_empty()
+                || !self.endpoints.responses.is_empty()
+                || self.subscription_plugin.is_some() && !self.account_only())
     }
 
     fn supports_native_fetch(&self) -> bool {
@@ -522,7 +524,7 @@ pub struct Config {
     /// Empty selects a recognized native web search model. External services are opt-in.
     #[njson(skip_serializing_if = "String::is_empty")]
     pub web_search: String,
-    /// Route eligible live Codex queries through the configured search plan even on a relay.
+    /// Route eligible live conversation and Codex web.run queries through the search plan.
     #[njson(skip_serializing_if = "std::ops::Not::not")]
     pub search_all: bool,
     /// Ordered alternatives for a named model, provider or group. Dormant for auto and API plans.
@@ -761,13 +763,13 @@ pub(crate) fn valid_model_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-fn valid_model_ref(id: &str) -> bool {
+pub(crate) fn valid_model_ref(id: &str) -> bool {
     id.split_once('/').is_some_and(|(provider, model)| {
         valid_id(provider) && provider != "group" && valid_model_id(model)
     })
 }
 
-fn valid_group_name(name: &str) -> bool {
+pub(crate) fn valid_group_name(name: &str) -> bool {
     valid_id(name)
         || name.strip_prefix("auto-").is_some_and(|s| {
             !s.is_empty()
@@ -1102,7 +1104,7 @@ impl Config {
             );
             ensure!(
                 !p.searches || p.supports_search_override(),
-                "{}: search requires an HTTP provider with a Messages or Responses endpoint",
+                "{}: search requires a Messages or Responses endpoint or a structured Chat plugin",
                 p.id
             );
             ensure!(

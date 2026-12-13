@@ -44,6 +44,7 @@ mod patience;
 mod portal;
 mod quota;
 mod rate_limit;
+pub(crate) use rate_limit::retry_after;
 mod rules;
 pub(crate) use native::conversational_name;
 pub use native::{AgentCatalog, NativeProtocols, agent_protocols, native_protocols};
@@ -126,6 +127,7 @@ pub struct Gateway {
     modelscope_queues: Arc<modelscope::Queues>,
     video_key: Arc<tokio::sync::OnceCell<ring::hmac::Key>>,
     token: crate::config::GatewayKey,
+    peer_access: std::sync::OnceLock<Arc<keys::Access>>,
     pub(crate) key_queue: Arc<keys::budget::Queue>,
     traffic: Arc<keys::traffic::Traffic>,
     lanes: Arc<lanes::Lanes>,
@@ -395,7 +397,7 @@ impl Gateway {
 
     fn resolve_for(&self, id: &str, access: &keys::Access) -> Option<(&String, &Route)> {
         let resolved = self.resolve(id)?;
-        if !access.named() || id.contains('/') || access.allows(self, *resolved.1) {
+        if access.local_owner() || id.contains('/') || access.allows(self, *resolved.1) {
             return Some(resolved);
         }
         // An alias can shadow a permitted bare model. Never redirect a
@@ -732,6 +734,7 @@ fn build_routes(
         mcp: Arc::default(),
         signins: Arc::default(),
         token,
+        peer_access: Default::default(),
         slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
         history,
         journal: None,
@@ -1288,11 +1291,8 @@ pub(crate) async fn dispatch(
     }
     let (path, client) = crate::agents::client_by_path(path);
     let ollama = ollama::Endpoint::parse(path);
-    let access = if !preflight
-        && (origin.is_none() || allowed.is_some())
-        && let Some(value) = credential(&parts.headers)
-    {
-        keys::authenticate(gw, value).await
+    let access = if !preflight && (origin.is_none() || allowed.is_some()) {
+        keys::authenticate_request(gw, &parts).await
     } else {
         None
     };
@@ -1510,7 +1510,7 @@ async fn serve_http(
         });
         if path == "models" {
             let chat = agent.is_some() && gw.has_non_chat;
-            if access.named() || client.is_some() || chat {
+            if !access.local_owner() || client.is_some() || chat {
                 let data: Vec<_> = access
                     .catalog(gw)
                     .filter(|(_, id)| !chat || access.conversational(gw, gw.routes[*id]))
@@ -1622,6 +1622,28 @@ async fn serve_http(
         Err((status, msg)) => return failure(status, msg),
     };
     let streaming = keepalive::protocol(api).filter(|_| first_content::requested(api, &bytes));
+    // Only an authenticated external conversation may initiate the loop.
+    // Its model turns, classifiers and search backends dispatch below here.
+    if !web_only
+        && api.format().is_some()
+        && !accounts::has_pin(&parts.headers)
+        && let Some(response) = Box::pin(mcp::hosted_search(
+            gw,
+            parts,
+            caller,
+            api,
+            path_model.as_deref(),
+            &bytes,
+            &permit,
+        ))
+        .await
+    {
+        return if streaming.is_some() {
+            keepalive::relay(response)
+        } else {
+            response
+        };
+    }
     let keepalive = parts
         .headers
         .get("x-crabforge-keepalive")
@@ -1682,14 +1704,28 @@ enum Origin<'a> {
         tried: Option<&'a mut std::collections::BTreeSet<usize>>,
         served: &'a mut Option<Target>,
     },
+    // The conversation decoder needs the provider's native tool signatures.
+    // They never enter the client's transcript or a search backend request.
+    Conversation {
+        gw: &'a Gateway,
+        served: &'a mut Option<Target>,
+        replay: &'a translate::hosted::Replay,
+    },
 }
 
 impl Origin<'_> {
     // A tool may have several queries in flight over its lifetime. Keep the
     // final target for validation without retaining capacity between queries.
     fn served(&mut self, target: Target) {
-        if let Self::Builtin { served, .. } = self {
+        if let Self::Builtin { served, .. } | Self::Conversation { served, .. } = self {
             **served = Some(target);
+        }
+    }
+
+    fn replay(&self) -> Option<&translate::hosted::Replay> {
+        match self {
+            Self::Conversation { replay, .. } => Some(replay),
+            _ => None,
         }
     }
 }
@@ -1712,7 +1748,7 @@ async fn forward(
 ) -> Response {
     let gw = match input.origin {
         Origin::Client(gw) => gw.as_ref(),
-        Origin::Classifier(gw) | Origin::Builtin { gw, .. } => gw,
+        Origin::Classifier(gw) | Origin::Builtin { gw, .. } | Origin::Conversation { gw, .. } => gw,
     };
     let classifier = matches!(input.origin, Origin::Classifier(_));
     let conversation = if classifier {
@@ -1726,9 +1762,10 @@ async fn forward(
             gw.provider_sessions,
         )
     };
-    // Vision's worker masks the structured request before attaching binary
-    // data and retains the restoration table until the response is collected.
-    if caller.tool_policy.is_some_and(mcp::Policy::vision)
+    // Vision and managed search mask their structured requests. Restore
+    // their tags only at the outer boundary, never inside a private call.
+    if matches!(input.origin, Origin::Conversation { .. })
+        || caller.tool_policy.is_some_and(mcp::Policy::vision)
         || !caller.access.masks(gw)
         || !gw.config.restore_redactions
         || input.api.format().is_none()
@@ -1853,7 +1890,10 @@ async fn dispatch_logged(
         },
     };
     let mut bytes = bytes;
-    let asked = if classifier || ollama.is_some() || caller.tool_policy.is_some() {
+    let asked = if classifier
+        || ollama.is_some()
+        || caller.tool_policy.is_some_and(|p| !p.conversation())
+    {
         requested.as_str()
     } else if let Some(format) = api.effort_format()
         && let Some((id, level)) = antigravity_catalog::pick(gw, &caller.access, &requested)
@@ -1874,7 +1914,8 @@ async fn dispatch_logged(
         caller.access.original(&requested)
     };
     let mut native_tier = request_id.tier_asked;
-    let bytes = if !caller.tool_policy.is_some_and(mcp::Policy::vision)
+    let bytes = if !matches!(origin, Origin::Conversation { .. })
+        && !caller.tool_policy.is_some_and(mcp::Policy::vision)
         && caller.access.masks(gw)
         && (!gw.config.restore_redactions || api.format().is_none() || classifier)
     {
@@ -2319,6 +2360,7 @@ async fn dispatch_logged(
             Destination::SubscriptionPlugin(format) => {
                 use crate::subscription_plugins::Answer;
                 let own = sent;
+                let search = p.searches && matches!(&prepared, Some(Ok(plan)) if plan.searches());
                 let converted = translate::convert_request(
                     format,
                     Format::Chat,
@@ -2326,6 +2368,7 @@ async fn dispatch_logged(
                     own,
                     translate::RequestOptions {
                         stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
+                        search: search.then_some(translate::Search::Chat),
                         ..Default::default()
                     },
                     |input, output| {
@@ -2344,13 +2387,21 @@ async fn dispatch_logged(
                         )
                     },
                 );
-                let converted = match converted {
+                let mut converted = match converted {
                     Ok(body) => body,
                     Err(error) => {
                         record(400);
                         return failure(StatusCode::BAD_REQUEST, &error.to_string());
                     }
                 };
+                if let Some(replay) = origin.replay()
+                    && replay
+                        .apply(Format::Chat, &mut converted.body, None)
+                        .is_err()
+                {
+                    record(502);
+                    return failure(StatusCode::BAD_GATEWAY, "Cannot continue this tool call");
+                }
                 let answer = match prepared.expect("subscription selection") {
                     Err((status, message)) => Ok(Answer::Rejected(status, message)),
                     Ok(plan) => {
@@ -2383,10 +2434,13 @@ async fn dispatch_logged(
                         return response;
                     }
                     Ok(Answer::Reply(response, measurement)) => {
+                        origin.served(candidate.target);
                         let response =
                             attempt.measure(gw, candidate.target, response, measurement, None);
                         if !response.status().is_success() {
                             response
+                        } else if origin.replay().is_some() {
+                            translate::hosted::native(response, Format::Chat)
                         } else if format != Format::Chat {
                             translate::convert_reply(
                                 response,
@@ -2450,6 +2504,17 @@ async fn dispatch_logged(
             Destination::Conversation(conversation, format) => {
                 let levels = gw.config.model_levels(p, model);
                 let codex = conversation == Conversation::Codex;
+                let (search, bytes) = if codex {
+                    match translate::CodexSearch::split(format, bytes) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            record(400);
+                            return failure(StatusCode::BAD_REQUEST, &error.to_string());
+                        }
+                    }
+                } else {
+                    (Default::default(), bytes)
+                };
                 let converted;
                 let mut reply_options = translate::ReplyOptions::default();
                 let body = if format == Format::Chat {
@@ -2598,6 +2663,7 @@ async fn dispatch_logged(
                             model: sent.to_owned(),
                             session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
                             effort,
+                            search,
                         };
                         let attempt = attempt.clone();
                         let response = gw
@@ -2635,7 +2701,7 @@ async fn dispatch_logged(
                 .vendor_url(p, &wire, false)
                 .expect("validated Gemini endpoint");
         }
-        let converted = if let Some((from, to)) = translation {
+        let mut converted = if let Some((from, to)) = translation {
             match translate::convert_request(
                 from,
                 to,
@@ -2866,7 +2932,9 @@ async fn dispatch_logged(
                 (rewritten.is_none() && requested != wire).then_some(&wire),
                 // Web MCP filters published links independently. A direct
                 // request relies on the upstream enforcing its restrictions.
-                caller.tool_policy.is_some_and(|policy| !policy.vision()),
+                caller
+                    .tool_policy
+                    .is_some_and(|policy| !policy.vision() && !policy.conversation()),
             )
         {
             match body {
@@ -2879,6 +2947,23 @@ async fn dispatch_logged(
                     }
                     return failure(StatusCode::BAD_REQUEST, message);
                 }
+            }
+        }
+        if let Some(replay) = origin.replay().filter(|r| !r.is_empty()) {
+            let format = native.format().expect("conversation format");
+            let result = if let Some(body) = &mut converted {
+                replay.apply(format, &mut body.body, None)
+            } else {
+                let model = (rewritten.is_none() && range.is_some() && requested != wire)
+                    .then_some(wire.as_ref());
+                let mut body = rewritten.as_deref().unwrap_or(&bytes).to_vec();
+                let result = replay.apply(format, &mut body, model);
+                rewritten = Some(body.into());
+                result
+            };
+            if result.is_err() {
+                record(502);
+                return failure(StatusCode::BAD_GATEWAY, "Cannot continue this tool call");
             }
         }
         let vertex_body = if p.endpoints.vertex.is_some()
@@ -2917,7 +3002,7 @@ async fn dispatch_logged(
             request = request.header("ark-beta-systemone-api", "true");
         }
         if crate::opencode::Console::request(&url).is_some() && native.format().is_some() {
-            let seed = if caller.access.named() {
+            let seed = if !caller.access.local_owner() {
                 caller.affinity()
             } else {
                 headers
@@ -3189,7 +3274,7 @@ async fn dispatch_logged(
                 None => upstream,
             };
             match first_content {
-                Some((_, format)) if translation.is_none() => {
+                Some((_, format)) if translation.is_none() || origin.replay().is_some() => {
                     first_content::wait(upstream, format).await
                 }
                 _ => Ok(upstream),
@@ -3305,7 +3390,12 @@ async fn dispatch_logged(
                 .add(1);
             upstream
         };
-        let response = if let Some((to, from)) = translation {
+        let response = if origin.replay().is_some() {
+            Ok(translate::hosted::native(
+                upstream,
+                native.format().expect("conversation format"),
+            ))
+        } else if let Some((to, from)) = translation {
             let reply =
                 translate::convert_reply(upstream, from, to, asked, reply_options, permit.clone());
             if let Some((deadline, _)) = first_content {

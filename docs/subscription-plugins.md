@@ -12,6 +12,12 @@ Open **Providers → Native plugin registry**. The Windows package includes the 
 
 An index has `version: 1` and a `packages` array. Each entry supplies `id`, `name`, `description`, a SemVer `version`, `language` and an `artifacts` array. Optional flags are `text_prompt`, `requires_runtime`, `reset_first` and `session_affinity`. Each artifact specifies `os`, `arch`, a `file` beside the index and `sha256`. For `zig`, `rust`, `c`, `cpp`, `asm` and `go`, use a native executable for `windows`, `linux` or `macos` and `x86_64` or `aarch64`. For `nodejs`, use a self-contained `.mjs` or `.cjs` module. For `java`, use an executable `.jar`. Both require `requires_runtime: true` and can set `os` and `arch` to `any`. Select an installed interpreter when installing these entries. All adapters implement the same stdin/stdout protocol and run with the current user's permissions.
 
+### Hosted web search
+
+A structured Chat adapter can declare `"searches": true` in its registry entry or registration manifest. The adapter must accept `web_search_options` on `complete` and return `message.annotations` with `url_citation` entries. For managed searches, Crabforge requires evidence of a search, filters the sources and omits the unfiltered summary when a domain filter applies. Choose the provider, a model or a routing group explicitly to use its quota for another model. Automatic search skips subscription plugins.
+
+Registration updates the capability on all providers using the adapter. Removing the flag withdraws the capability. The gateway rechecks the installed manifest before submission and before returning managed results. Text-only adapters and Antigravity account profiles cannot declare this capability.
+
 ## Doubao Work OpenAPI
 
 Build the Rust adapter with `cargo build --locked --release -p crabforge-doubao`. Register it with `crabforge-cli subscription-plugin register doubao-work doubao-work.json`. Set `DOUBAO_WORK_USER_TOKEN` and `DOUBAO_WORK_MODEL` in the gateway environment before launching Crabforge. Use a user token issued to an approved Doubao application with `doubao:session:list`, `doubao:session:create` and `doubao:session.event:read` permissions. Enter the exact model ID available to that application and user. Run `crabforge-cli subscription-plugin login doubao-work main` to verify the token and publish the configured model. After token rotation restart the process with the new token and reconnect. [Registration manifest](#豆包工作-openapi)
@@ -143,6 +149,12 @@ Crabforge 以原生可执行文件运行订阅适配器。C、C++、Zig、Rust �
 CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通过 `crabforge-cli subscription-plugin install <索引.json> <ID> --sha256 <摘要>` 安装。需要运行时的条目使用 `--runtime <路径>`。适配器需要读取环境变量时，可重复指定 `--env <变量名>`，值由网关进程提供。安装阶段只校验和登记，已有同 ID 的不同注册会保留。
 
 索引使用 `version: 1` 和 `packages` 数组。条目填写 `id`、`name`、`description`、SemVer `version`、`language` 和 `artifacts` 数组。可选字段为 `text_prompt`、`requires_runtime`、`reset_first` 和 `session_affinity`。产物声明 `os`、`arch`、与索引同目录的文件名 `file` 和 `sha256`。`zig`、`rust`、`c`、`cpp`、`asm`、`go` 使用对应平台的可执行文件。`nodejs` 使用单文件 `.mjs` 或 `.cjs`，`java` 使用可执行 `.jar`，两者都设 `requires_runtime: true`，可将 `os` 与 `arch` 一并设为 `any`。安装时选择本机运行时，所有适配器共用以下标准输入输出协议。
+
+### 托管网页搜索
+
+支持结构化 Chat 请求的适配器可在插件目录条目或注册清单中声明 `"searches": true`。适配器需要在 `complete` 请求中接受 `web_search_options`，并在 `message.annotations` 中返回 `url_citation` 引用。执行托管搜索时，Crabforge 会检查搜索凭据并筛选来源。指定域名过滤条件后，只返回符合条件的来源，不附带未经筛选的摘要。要让插件为其他模型搜索，请明确选择供应商、模型或路由组。自动搜索会跳过订阅插件。
+
+注册时会同步更新所有使用该适配器的供应商。移除声明即可关闭该能力。网关在提交请求前和返回托管搜索结果前都会复核本机清单。纯文本适配器和 Antigravity 账号配置无法声明此能力。
 
 ### 豆包工作 OpenAPI
 

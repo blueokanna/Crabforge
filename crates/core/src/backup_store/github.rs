@@ -34,6 +34,7 @@ fn metadata(client: &Agent, api: &Url, auth: &HeaderValue) -> Result<(u64, Strin
         .header(header::CACHE_CONTROL, "no-cache")
         .call()
         .context("could not check GitHub repository visibility")?;
+    super::check_limit(&response)?;
     ensure!(
         response.status() == StatusCode::OK,
         "checking the private repository returned HTTP {}",
@@ -44,15 +45,19 @@ fn metadata(client: &Agent, api: &Url, auth: &HeaderValue) -> Result<(u64, Strin
         .with_config()
         .limit(256 * 1024)
         .read_to_vec()?;
-    let repo: Value = nextjson::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid GitHub repository metadata"))?;
+    let repo = crate::json::unique_object(&bytes).context("invalid GitHub repository metadata")?;
     ensure!(
-        repo["private"].as_bool() == Some(true) && repo["visibility"].as_str() == Some("private"),
+        repo.get("private").and_then(Value::as_bool) == Some(true)
+            && repo.get("visibility").and_then(Value::as_str) == Some("private"),
         "GitHub sync requires a private repository"
     );
-    let id = crate::json::unsigned(&repo["id"]).context("missing GitHub repository ID")?;
-    let branch = repo["default_branch"]
-        .as_str()
+    let id = repo
+        .get("id")
+        .and_then(crate::json::unsigned)
+        .context("missing GitHub repository ID")?;
+    let branch = repo
+        .get("default_branch")
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .context("missing GitHub default branch")?;
     Ok((id, branch.into()))
@@ -129,6 +134,7 @@ impl Repository {
                 .get(check.as_str())
                 .header(header::AUTHORIZATION, auth.clone())
                 .call()?;
+            super::check_limit(&response)?;
             ensure!(
                 response.status() == StatusCode::OK,
                 "the selected GitHub branch must already exist and be readable"
@@ -157,6 +163,7 @@ impl Repository {
         request: RequestBuilder<WithBody>,
         previous: Option<&Document>,
         bytes: &[u8],
+        active: Option<&dyn Fn() -> bool>,
     ) -> Result<Response<Body>> {
         let (id, default_branch) = metadata(client, &self.api, &self.auth)?;
         ensure!(
@@ -187,6 +194,7 @@ impl Repository {
                 offset: 0,
             })
             .chain(&b"\"}"[..]);
+        ensure!(active.is_none_or(|check| check()), "sync cancelled");
         request
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::CONTENT_LENGTH, length)

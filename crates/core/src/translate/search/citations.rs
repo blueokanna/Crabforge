@@ -27,7 +27,7 @@ impl Citations {
         self.link(raw, true);
     }
 
-    fn link(&mut self, raw: &Value, cited: bool) {
+    pub(in crate::translate) fn link(&mut self, raw: &Value, cited: bool) {
         const MAX: usize = 64 * 1024;
         let Some(raw) = raw.as_str().filter(|s| s.len() <= 8192) else {
             return;

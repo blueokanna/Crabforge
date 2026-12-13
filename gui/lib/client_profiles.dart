@@ -2,9 +2,12 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
+import 'backup_dialog.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'material_symbols.dart';
 import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
@@ -71,11 +74,21 @@ class _ClientProfilesState extends State<ClientProfiles> {
 
   Future<void> reload() => run(() async {
     final text = await api.clientProfiles();
+    final profiles = await decodeLibraryResult(text);
     if (!mounted) return;
     snapshot = text;
-    saved = jsonDecode(text) as Map<String, dynamic>;
+    saved = profiles;
     select(saved.containsKey(selected) ? selected : saved.keys.firstOrNull);
   });
+
+  Future<void> synchronize() async {
+    await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const BackupDialog(action: BackupAction.syncProfiles),
+    );
+    if (mounted) await reload();
+  }
 
   Future<void> save({bool remove = false}) => run(() async {
     final key = remove ? selected! : name.text.trim();
@@ -89,9 +102,10 @@ class _ClientProfilesState extends State<ClientProfiles> {
                 if (e.value.isNotEmpty) e.key: e.value,
             }),
     );
+    final profiles = await decodeLibraryResult(text);
     if (!mounted) return;
     snapshot = text;
-    saved = jsonDecode(text) as Map<String, dynamic>;
+    saved = profiles;
     select(remove ? saved.keys.firstOrNull : key);
   });
 
@@ -133,10 +147,11 @@ class _ClientProfilesState extends State<ClientProfiles> {
               Text(strings.modelProfileHelp),
               if (busy) const LinearProgressIndicator(),
               if (message != null) SelectableText(message!),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               Wrap(
-                spacing: 8,
-                runSpacing: 4,
+                spacing: MaterialSpacing.small,
+                runSpacing: MaterialSpacing.compact,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   for (final id in saved.keys)
                     ChoiceChip(
@@ -156,6 +171,12 @@ class _ClientProfilesState extends State<ClientProfiles> {
                     icon: const Icon(CrabforgeSymbols.refresh),
                     onPressed: busy ? null : reload,
                   ),
+                  TextButton.icon(
+                    key: const ValueKey('profile-sync'),
+                    icon: const Icon(CrabforgeSymbols.sync),
+                    label: Text(strings.syncProfiles),
+                    onPressed: busy || dirty ? null : synchronize,
+                  ),
                 ],
               ),
               TextField(
@@ -167,11 +188,11 @@ class _ClientProfilesState extends State<ClientProfiles> {
                 onChanged: (_) => edit(() {}),
               ),
               for (final client in widget.clients.entries) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: MaterialSpacing.large),
                 Row(
                   children: [
                     IntegrationIcon.client(client.key),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: MaterialSpacing.small),
                     Expanded(
                       child: Text(
                         client.value,
@@ -181,8 +202,8 @@ class _ClientProfilesState extends State<ClientProfiles> {
                   ],
                 ),
                 Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
+                  spacing: MaterialSpacing.small,
+                  runSpacing: MaterialSpacing.compact,
                   children: [
                     for (final model in lists[client.key] ?? const <String>[])
                       InputChip(

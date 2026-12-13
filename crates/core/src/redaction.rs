@@ -85,9 +85,15 @@ pub(crate) fn masked_value(value: &mut Value) {
 }
 
 pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
-    let mut value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
+    let mut value = request_object(body)?;
     let (changed, _) = RequestMask::default().apply(&mut value)?;
     encode(&value, changed)
+}
+
+// Re-encoding a masked request must not collapse two conflicting tool
+// declarations or search modes before the destination validates them.
+fn request_object(body: &[u8]) -> anyhow::Result<Value> {
+    crate::json::unique_object(body).ok_or_else(|| anyhow::anyhow!("invalid or ambiguous request"))
 }
 
 #[derive(Default)]
@@ -149,7 +155,7 @@ pub(crate) fn reversible(
     session: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<(Option<Bytes>, Replacements)> {
-    let mut value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
+    let mut value = request_object(body)?;
     let (changed, table) = RequestMask::scoped(key, client, session).apply(&mut value)?;
     let masked = encode(&value, changed)?;
     anyhow::ensure!(

@@ -2117,6 +2117,7 @@ class _NetworkEditorState extends State<NetworkEditor> {
                 ),
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
+                icon: const Icon(CrabforgeSymbols.arrowDropDown),
                 initialValue: searchCount,
                 decoration: InputDecoration(
                   labelText: context.strings.mcpSearchCount,
@@ -2132,8 +2133,8 @@ class _NetworkEditorState extends State<NetworkEditor> {
               SwitchListTile(
                 key: const ValueKey('search-all'),
                 contentPadding: EdgeInsets.zero,
-                title: Text(context.strings.codexManagedSearch),
-                subtitle: Text(context.strings.codexManagedSearchHelp),
+                title: Text(context.strings.managedSearch),
+                subtitle: Text(context.strings.managedSearchHelp),
                 value: searchAll,
                 onChanged: (value) => setState(() => searchAll = value),
               ),

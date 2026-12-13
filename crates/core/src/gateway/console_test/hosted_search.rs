@@ -10,6 +10,8 @@ const FORMATS: [Format; 4] = [
     Format::Gemini,
 ];
 
+mod managed;
+
 fn request(from: Format, stream: bool) -> (&'static str, Value) {
     match from {
         Format::Chat => (

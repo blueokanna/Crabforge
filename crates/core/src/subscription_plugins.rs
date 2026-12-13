@@ -96,6 +96,8 @@ struct Manifest {
     #[njson(default)]
     text_prompt: bool,
     #[njson(default)]
+    searches: bool,
+    #[njson(default)]
     reset_first: bool,
     #[njson(default)]
     session_affinity: bool,
@@ -168,6 +170,10 @@ impl Manifest {
         ensure!(
             manifest.version == VERSION,
             "unsupported subscription plugin version"
+        );
+        ensure!(
+            !(manifest.text_prompt && manifest.searches),
+            "hosted search requires a structured Chat adapter"
         );
         let executable = manifest.command.first().context("missing plugin command")?;
         ensure!(
@@ -286,6 +292,10 @@ fn load(root: &Path, plugin: &str) -> Result<Manifest> {
     Manifest::parse(&bytes)
 }
 
+pub(crate) fn searches(root: &Path, plugin: &str) -> bool {
+    plugin != "antigravity-plugin" && load(root, plugin).is_ok_and(|m| m.searches)
+}
+
 fn profile(root: &Path, plugin: &str, account: &Account) -> PathBuf {
     root.join("subscription-accounts")
         .join(plugin)
@@ -305,6 +315,10 @@ fn register_manifest(
 ) -> Result<()> {
     let path = manifest_path(root, plugin)?;
     let manifest = Manifest::parse(bytes)?;
+    ensure!(
+        plugin != "antigravity-plugin" || !manifest.searches,
+        "Antigravity profiles cannot serve hosted searches"
+    );
     let executable = Path::new(&manifest.command[0]);
     ensure!(
         plugin == "antigravity-plugin" || !bundled_antigravity(executable),
@@ -336,10 +350,17 @@ fn register_manifest(
     }
     let current = config::load(root)?;
     let mut settings = current.clone();
-    let provider_exists = settings
+    let mut provider_exists = false;
+    let mut changed = false;
+    for provider in settings
         .providers
-        .iter()
-        .any(|p| p.subscription_plugin.as_deref() == Some(plugin));
+        .iter_mut()
+        .filter(|p| p.subscription_plugin.as_deref() == Some(plugin))
+    {
+        provider_exists = true;
+        changed |= provider.searches != manifest.searches;
+        provider.searches = manifest.searches;
+    }
     if !provider_exists {
         ensure!(
             !settings.providers.iter().any(|p| p.id == plugin),
@@ -347,7 +368,7 @@ fn register_manifest(
         );
         settings.providers.push(
             nextjson::from_value(json!({
-                "id":plugin, "subscription_plugin":plugin, "models":[], "refresh_every":"15m"
+                "id":plugin, "subscription_plugin":plugin, "models":[], "refresh_every":"15m", "searches":manifest.searches
             }))
             .map_err(anyhow::Error::msg)?,
         );
@@ -360,7 +381,7 @@ fn register_manifest(
     if !registered {
         fs::create_dir_all(path.parent().context("missing plugin directory")?)?;
         config::replace_contents(&path, bytes, None)?;
-    } else if provider_exists {
+    } else if provider_exists && !changed {
         return Ok(());
     }
     config::write_settings(root, &settings)
@@ -1123,6 +1144,10 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn text_prompt(&self) -> bool {
         self.manifest.text_prompt
+    }
+
+    pub(crate) fn searches(&self) -> bool {
+        self.manifest.searches
     }
 
     pub(crate) fn defaults(&self) -> (u16, u16) {

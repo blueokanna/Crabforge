@@ -321,6 +321,10 @@ impl Agent {
                     }
                 }
                 command
+                    // Claude reapplies project env on trust, edits and /cd. Use
+                    // its host routing contract so those changes cannot replace
+                    // the process credential or select another cloud provider.
+                    .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
                     .env("ANTHROPIC_BASE_URL", &root)
                     .env("ANTHROPIC_AUTH_TOKEN", &key)
                     .env("ANTHROPIC_DEFAULT_MODEL", model)
@@ -340,8 +344,7 @@ impl Agent {
                     if !fields.contains_key("modelPicker") {
                         fields.insert("modelPicker".into(), claude_picker(&ids));
                     }
-                    // Claude merges project settings into its environment. Pin the
-                    // destination at CLI precedence. The key stays process-local.
+                    // Older clients also need the endpoint at CLI precedence.
                     if !fields.contains_key("env") {
                         fields.insert("env".into(), json!({}));
                     }

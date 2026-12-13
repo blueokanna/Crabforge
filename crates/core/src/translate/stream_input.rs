@@ -22,7 +22,13 @@ impl Function {
         let args = if self.arguments.is_empty() {
             self.input.context("missing function arguments")?
         } else {
-            nextjson::from_str(&self.arguments).map_err(anyhow::Error::msg)?
+            ensure!(
+                self.input
+                    .as_ref()
+                    .is_none_or(|v| v.is_null() || v.as_object().is_some_and(|o| o.is_empty())),
+                "conflicting function inputs"
+            );
+            super::function_arguments(&self.arguments)?
         };
         ensure!(args.is_object(), "expected function arguments object");
         Ok(Part::Call {
@@ -78,12 +84,16 @@ impl Decoder {
             return Ok(vec![]);
         }
         let v: Value = nextjson::from_str(data).map_err(anyhow::Error::msg)?;
+        self.frame(from, &v)
+    }
+
+    pub(super) fn frame(&mut self, from: Format, v: &Value) -> Result<Vec<Part>> {
         ensure!(v.get("error").is_none(), "upstream returned a stream error");
         match from {
-            Format::Chat => self.chat(&v),
-            Format::Messages => self.messages(&v),
-            Format::Responses => self.responses(&v),
-            Format::Gemini => self.gemini(&v),
+            Format::Chat => self.chat(v),
+            Format::Messages => self.messages(v),
+            Format::Responses => self.responses(v),
+            Format::Gemini => self.gemini(v),
         }
     }
 
@@ -111,6 +121,11 @@ impl Decoder {
             }
             if let Some(calls) = field(delta, "tool_calls").as_array() {
                 for call in calls {
+                    ensure!(
+                        self.functions.len() < 1024
+                            || self.functions.contains_key(&index(call, "index")?),
+                        "too many pending functions"
+                    );
                     let f = self.functions.entry(index(call, "index")?).or_default();
                     if let Some(s) = field(call, "id").as_str() {
                         f.id.push_str(s);
@@ -164,7 +179,8 @@ impl Decoder {
                             arguments: String::new(),
                         };
                         ensure!(
-                            self.functions.insert(index(v, "index")?, f).is_none(),
+                            self.functions.len() < 1024
+                                && self.functions.insert(index(v, "index")?, f).is_none(),
                             "duplicate function block"
                         );
                     }

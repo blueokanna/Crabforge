@@ -453,19 +453,7 @@ pub(super) fn run(root: &Path, command: Command) -> Result<()> {
                     return Ok(());
                 }
                 GroupCommand::Sync(sync) => {
-                    let (url, password) = sync.destination()?;
-                    println!(
-                        "{}",
-                        keys::account_groups::synchronize(
-                            root,
-                            &url,
-                            sync.user(),
-                            &password,
-                            &super::backup_passphrase()?,
-                            sync.apply.as_deref()
-                        )?
-                    );
-                    return Ok(());
+                    return sync.execute(root, crabforge_core::backup_sync::Section::Groups);
                 }
                 GroupCommand::List => ("groups", String::new(), vec![]),
                 GroupCommand::Add { name, accounts } => ("group-add", name, accounts),

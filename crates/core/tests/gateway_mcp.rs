@@ -1406,6 +1406,65 @@ async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelle
 }
 
 #[tokio::test]
+async fn ambiguous_mcp_messages_cannot_write_memory_over_http_or_stdio() -> Result<()> {
+    use crabforge_core::memory;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    config::save(
+        root,
+        &config::snapshot(root)?,
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let gateway = Service::start(root).await?;
+    let token = config::token(root)?;
+    let client = Client::default();
+    let post = |body: &str| {
+        client
+            .post(format!("http://{}/mcp/crabforge/memory", gateway.addr))
+            .bearer_auth(&token)
+            .body(body)
+    };
+    let valid = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"memory_save","arguments":{"scope":"global","text":"Test note"}}}"#;
+    for (wire, code) in [
+        (
+            valid.replace(r#""name""#, r#""name":"memory_search","n\u0061me""#),
+            -32700,
+        ),
+        (
+            valid.replace(r#""text""#, r#""text":"other","text""#),
+            -32700,
+        ),
+        (valid.replace(r#""id":7"#, r#""id":7.5"#), -32600),
+        (valid.replace(r#""id":7"#, r#""id":7,"result":{}"#), -32600),
+    ] {
+        let mut stdout = Vec::new();
+        memory::mcp::serve(root, None, None, wire.as_bytes(), &mut stdout)?;
+        let local: Value = nextjson::from_slice(&stdout).unwrap();
+        let http = data(post(&wire).send().await?).await?;
+        for reply in [local, http] {
+            assert_eq!(reply.pointer("/error/code"), Some(&json!(code)), "{reply}");
+            assert!(reply["id"].is_null());
+        }
+    }
+    let conflict = post(valid)
+        .header("mcp-session-id", "client-one")
+        .header("mcp-session-id", "client-two")
+        .send()
+        .await?;
+    assert_eq!(data(conflict).await?["error"]["code"], json!(-32602));
+    assert_eq!(memory::search(root, Default::default())?.total, 0);
+    assert!(
+        data(post(valid).send().await?)
+            .await?
+            .pointer("/result/structuredContent/id")
+            .is_some()
+    );
+    assert_eq!(memory::search(root, Default::default())?.total, 1);
+    gateway.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

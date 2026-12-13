@@ -184,7 +184,9 @@ crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 
 仅本次启动启用搜索时，运行 `crabforge-cli agent codex <模型 ID> --web-run live`。要写入 Codex 配置，可在「快速连接客户端 → Codex → 写入客户端配置」中选择「实时搜索」，或运行 `crabforge-cli client-setup codex --web-run live`。新配置默认关闭搜索（`off`）。选择 `cached` 时只使用兼容中转站的缓存。
 
-开启「让网关代为执行 Codex 搜索」（`crabforge-cli mcp-router --search-all on`）后，即使中转站支持搜索，实时查询也优先使用已配置的搜索方案。固定账号仍走原路由。
+本机所有者通过 [ChatGPT 订阅](docs/subscriptions.md#连接-chatgpt-订阅)使用搜索时，需在对话请求中声明网页搜索工具。搜索默认关闭，由官方 Codex App Server 在当前线程内执行，独立于 `--web-run` 和网关搜索方案。Responses 请求可在工具声明中设置 `external_web_access: false`，仅使用缓存。
+
+开启「在对话中使用网关搜索」（`crabforge-cli mcp-router --search-all on`）后，Chat、Responses、Messages、Gemini 和 Codex `web.run` 中符合条件的实时搜索会使用已配置的方案。支持函数调用的对话模型即使没有内置网页搜索，也能使用该方案。每轮模型请求和搜索都可能单独计费。固定账号、缓存和索引查询仍走原路由。此选项默认关闭。
 
 要在对话中使用 [DeepSeek Flash 网页读取](CRABFORGE.md#deepseek-flash-网页读取)，可在供应商设置中打开「允许 DeepSeek Flash 在搜索时读取网页」。该选项默认关闭。符合条件的对话使用该供应商的密钥和网页读取服务。
 
@@ -250,7 +252,7 @@ crabforge-cli usage 30d --csv > usage.csv
 
 运行 `crabforge-cli agent agy <模型 ID>` 在 [Antigravity CLI](docs/antigravity.md#简体中文) 中使用网关模型。省略模型 ID 时，客户端使用自己的 Google 账号配置，无需启动网关。用 `crabforge-cli client-setup antigravity --model group/review:high` 配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
 
-`crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 将网关凭据传给客户端进程，启动器会拒绝相互冲突的供应商或凭据覆盖项。使用 [Claude 订阅](https://code.claude.com/docs/en/legal-and-compliance)时直接打开官方 Claude Code。命名密钥和临时密钥均无法访问所有者的 ChatGPT 订阅或 ChatGPT 网页会话，模型别名和路由组也遵循这一限制。
+`crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 通过子进程环境变量传递网关凭据，启动器会拒绝相互冲突的供应商或凭据覆盖项。启动 Claude Code 时会设置 `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1`，防止项目配置覆盖网关连接。使用 [Claude 订阅](https://code.claude.com/docs/en/legal-and-compliance)时直接打开官方 Claude Code。命名密钥和临时密钥均无法访问所有者的 ChatGPT 订阅或 ChatGPT 网页会话，模型别名和路由组也遵循这一限制。
 
 「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。Grok 和 Qwen 启动器通过进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥，独立配置保存在网关数据目录下。
 
@@ -268,16 +270,31 @@ crabforge-cli agent opencode group/review
 
 ### 加密同步
 
-`memory sync` 和 `gateway-key groups sync` 可以共用一份加密备份。两条命令各自预览并更新相应的数据，保留备份中的其他部分。存储凭据从指定环境变量读取，备份加密口令单独输入。核对预览后，在原命令末尾加上 `--apply <revision>`，将 `<revision>` 替换为本次预览返回的版本号。
+记忆、账号组和客户端模型方案可以共用一份加密备份。每条命令只预览并更新对应的数据，保留备份中的其他部分。存储凭据从指定环境变量读取，备份加密口令单独输入。核对预览后，在原命令末尾加上 `--apply <revision>`，将 `<revision>` 替换为本次预览返回的版本号。
 
 ```sh
 crabforge-cli memory sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli memory sync s3://team-vault/desktop --region us-east-1 --access-key-id ID --secret-key-env S3_SECRET
 crabforge-cli memory sync azure://teamstore/vault/desktop --sas-env AZURE_CONTAINER_SAS
 crabforge-cli gateway-key groups sync github://owner/private-repo/desktop --branch main --token-env GITHUB_TOKEN
+crabforge-cli profile sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 ```
 
+在**快速连接客户端 → 客户端模型方案 → 同步模型方案**中合并已保存的模型列表。同步会保留模型顺序。两台设备对同名方案做了不同修改时，合并会停止。核对方案后，选择**应用方案**或运行 `crabforge-cli profile use work` 才会更新原生客户端的配置文件。
+
 兼容 S3 的服务可通过 `--endpoint` 指定服务地址，按需加上 `--path-style`。更新 WebDAV、S3 和 Azure Blob 对象需要强 ETag 和条件写入支持。Azure 支持容器 SAS URL、SAS 令牌和存储账户密钥。GitHub 同步会校验仓库的私有状态，未指定分支时使用默认分支。[存储要求](docs/gateway-behavior.md#encrypted-sync)
+
+要启用定时同步，在带有 `--apply <revision>` 的命令后追加 `--every 15`，或在桌面同步对话框中打开**保存此同步位置**并选择间隔。每类数据可以独立保存一个同步位置。网关运行时可每隔 3、15、30 或 60 分钟同步一次。使用 `--every 0` 可保存位置并仅手动同步。
+
+```sh
+crabforge-cli sync-schedule memory status
+crabforge-cli sync-schedule memory now
+crabforge-cli sync-schedule memory manual
+crabforge-cli sync-schedule memory 30
+crabforge-cli sync-schedule memory off
+```
+
+将 `memory` 换成 `groups` 可管理账号组同步，换成 `profiles` 可管理模型方案同步。`manual` 暂停自动同步，`off` 移除已保存的位置和本机对应凭据。[凭据存储与重试机制](docs/gateway-behavior.md#scheduled-sync)
 
 ## 隐私与存储
 

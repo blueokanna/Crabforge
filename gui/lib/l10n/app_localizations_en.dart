@@ -292,6 +292,47 @@ class AppLocalizationsEn extends AppLocalizations {
   String get memorySyncComplete => 'Sync complete';
 
   @override
+  String get syncSaved => 'Saved destination';
+
+  @override
+  String get syncSave => 'Save this destination';
+
+  @override
+  String get syncReplace => 'Replace the saved destination';
+
+  @override
+  String get syncSaveHelp =>
+      'Apply sync to save credentials on this device. Scheduled sync runs while the gateway is active.';
+
+  @override
+  String get syncInterval => 'Sync interval';
+
+  @override
+  String get syncManual => 'Manual only';
+
+  @override
+  String get syncNow => 'Sync now';
+
+  @override
+  String get syncForget => 'Forget destination';
+
+  @override
+  String get syncFailed => 'The last sync failed.';
+
+  @override
+  String get syncLast => 'Last successful sync';
+
+  @override
+  String get syncNext => 'Next attempt';
+
+  @override
+  String get syncRetryAfter => 'Retry available at';
+
+  @override
+  String get syncUnavailable =>
+      'The saved credentials couldn’t be opened. You can still sync once or forget this destination and save it again.';
+
+  @override
   String memorySyncChanges(
     String downloaded,
     String updated,
@@ -892,11 +933,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get searchApiFirst => 'Try search APIs first';
 
   @override
-  String get codexManagedSearch => 'Use gateway search for Codex';
+  String get managedSearch => 'Use gateway search in conversations';
 
   @override
-  String get codexManagedSearchHelp =>
-      'Use this plan for live queries even when the relay supports search. Pinned accounts and cached or indexed searches keep their original route.';
+  String get managedSearchHelp =>
+      'Use this plan for live web searches in chats and Codex. Pinned accounts and cached or indexed searches keep their original route.';
 
   @override
   String get codexWebRunKeep => 'Keep profile setting';
@@ -1458,6 +1499,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelProfiles => 'Client model profiles';
+
+  @override
+  String get syncProfiles => 'Sync model profiles';
 
   @override
   String get modelProfileName => 'Profile name';

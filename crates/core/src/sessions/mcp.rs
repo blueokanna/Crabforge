@@ -418,10 +418,7 @@ pub(crate) fn reply(
 pub fn serve(dir: &Path, input: impl BufRead, output: impl Write) -> Result<()> {
     mcp_stdio::serve(input, output, |message| {
         let id = message.get("id")?;
-        let Some(method) = message.get("method").and_then(Value::as_str).filter(|_| {
-            message.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-                && (id.is_string() || id.as_number().is_some())
-        }) else {
+        let Some(method) = mcp_stdio::request_method(message) else {
             return Some(rpc_error(&Value::Null, -32600, "Invalid request"));
         };
         let Ok(agents) = config::load(dir).map(|c| c.mcp_session_agents) else {

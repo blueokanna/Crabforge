@@ -9,6 +9,8 @@ pub(super) struct Caller<'a> {
     pub session: Option<&'a str>,
     pub native_session: Option<&'a str>,
     pub tool_policy: Option<super::mcp::Policy<'a>>,
+    /// Sequential tool calls inside an admitted conversation share its slot.
+    pub tool_permit: Option<&'a std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
     pub vision_opening: Option<&'a [u8; 32]>,
 }
 
@@ -40,9 +42,9 @@ impl<'a> Caller<'a> {
             .or_else(|| id("x-magpie-session"))
             .or(native_session);
         Self {
-            partition: access
-                .named()
-                .then(|| format!("{}\0{}", access.id, session.unwrap_or_default())),
+            partition: session
+                .filter(|_| !access.local_owner())
+                .map(|id| format!("{}\0{id}", access.id)),
             access,
             agent: agent
                 .map(Cow::Borrowed)
@@ -50,6 +52,7 @@ impl<'a> Caller<'a> {
             session,
             native_session,
             tool_policy: None,
+            tool_permit: None,
             vision_opening: None,
         }
     }

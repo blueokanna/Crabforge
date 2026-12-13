@@ -12,7 +12,7 @@ import 'desktop_widgets.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testDesktopWidgets(
-    'Encrypted memory sync checks credentials and previews across layouts',
+    'Encrypted memory and profile sync check credentials and previews across layouts',
     (tester) async {
       final home = Directory(Platform.environment['CRABFORGE_HOME'] ?? '');
       if (!home.uri.pathSegments.any(
@@ -30,6 +30,7 @@ void main() {
       List<int>? object;
       List<int>? blob;
       var writes = 0;
+      var throttleNextRead = false;
       server.listen((request) async {
         final s3 = request.uri.path.startsWith('/vault/');
         final azure = request.uri.path.startsWith('/fixturestore/');
@@ -59,9 +60,17 @@ void main() {
             'Basic dXNlcjpwYXNz',
           );
         }
-        if (request.method == 'PUT') {
+        if (throttleNextRead && request.method == 'GET') {
+          throttleNextRead = false;
+          request.response.statusCode = HttpStatus.tooManyRequests;
+          request.response.headers.set('retry-after', '4');
+        } else if (request.method == 'PUT') {
           writes++;
-          expectSync(request.headers.value('if-none-match'), '*');
+          if (!azure && !s3 && encrypted != null) {
+            expectSync(request.headers.value('if-match'), '"fixture"');
+          } else {
+            expectSync(request.headers.value('if-none-match'), '*');
+          }
           final content = await request.expand((chunk) => chunk).toList();
           if (azure) {
             blob = content;
@@ -146,6 +155,8 @@ void main() {
       await enter(strings.memorySyncUser, 'user');
       await enter(strings.memorySyncPassword, 'pass');
       await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.byKey(const ValueKey('sync-save')));
+      await waitFor(find.byKey(const ValueKey('sync-interval-false-3')));
       await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
       await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '1')));
       expect(writes, 0);
@@ -157,6 +168,40 @@ void main() {
       final saved = utf8.decode(encrypted!);
       expect(jsonDecode(saved)['format'], 'crabforge-backup');
       expect(saved, isNot(contains('Fixture sync note')));
+      final plan = File('${home.path}/backup-sync-memory.bin');
+      expect(plan.existsSync(), isTrue);
+      expect(
+        utf8.decode(plan.readAsBytesSync(), allowMalformed: true),
+        isNot(contains('fixture backup key')),
+      );
+      await tap(find.byKey(const ValueKey('sync-interval-true-3')));
+      await tap(find.text(strings.syncManual).last);
+      await waitFor(find.byKey(const ValueKey('sync-interval-true-0')));
+      final syncNow = find.byKey(const ValueKey('sync-now'));
+      throttleNextRead = true;
+      await tap(syncNow);
+      await waitFor(find.textContaining(strings.syncRetryAfter));
+      expect(tester.widget<FilledButton>(syncNow).onPressed, isNull);
+      await waitFor(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is FilledButton &&
+              widget.key == const ValueKey('sync-now') &&
+              widget.onPressed != null,
+        ),
+      );
+      expect(find.textContaining(strings.syncRetryAfter), findsNothing);
+      await tap(syncNow);
+      await waitFor(find.text(strings.memorySyncChanges('0', '0', '0', '0')));
+      expect(writes, 1);
+      plan.writeAsStringSync('unreadable');
+      await tap(find.byKey(const ValueKey('sync-refresh')));
+      await waitFor(find.text(strings.syncUnavailable));
+      expect(syncNow, findsNothing);
+      expect(find.byKey(const ValueKey('sync-save')), findsNothing);
+      await tap(find.byKey(const ValueKey('sync-off')));
+      await waitFor(find.text(strings.syncSave));
+      expect(plan.existsSync(), isFalse);
       final storage = find.byKey(const ValueKey('backup-storage'));
       await tap(storage);
       await tap(find.text('GitHub').last);
@@ -228,6 +273,53 @@ void main() {
       expect(value(strings.backupAzureCredential), isEmpty);
       expect(tester.widget<FilledButton>(apply).onPressed, isNull);
       expect(note.readAsStringSync(), original);
+
+      final close = find.widgetWithText(TextButton, 'Close').last;
+      await tap(close);
+      await tap(close);
+      final library = File('${home.path}/client-profiles.json');
+      library.writeAsStringSync(
+        jsonEncode({
+          'Portable': {
+            'codex': ['work/fast', 'group/review'],
+          },
+        }),
+      );
+      await tap(find.text(strings.quickClientSetup));
+      await tap(find.text(strings.modelProfiles));
+      await waitFor(find.byType(ChoiceChip).first);
+      await tap(find.byKey(const ValueKey('profile-sync')));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.byKey(const ValueKey('sync-save')));
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.keyGroupRemote));
+      await waitFor(
+        find.byWidgetPredicate(
+          (w) =>
+              w is SelectableText &&
+              (w.data?.contains('codex · 1 · work/fast') ?? false),
+        ),
+      );
+      expect(writes, 3);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 4);
+      expect(utf8.decode(encrypted!), isNot(contains('Portable')));
+      expect(
+        File('${home.path}/backup-sync-profiles.bin').existsSync(),
+        isTrue,
+      );
+      expect(plan.existsSync(), isFalse);
+      await tap(find.byKey(const ValueKey('sync-off')));
+      await waitFor(find.text(strings.syncSave));
+      await tap(close);
+      await waitFor(find.text('work/fast'));
       expect(tester.takeException(), isNull);
     },
   );

@@ -112,13 +112,15 @@ pub(super) struct Turn<'a> {
 // External service plans have no model and use the saved API settings instead.
 pub(super) struct Answer {
     pub text: String,
+    pub sources: Vec<String>,
     pub via: Option<(Target, Option<usize>)>,
 }
 
 impl Answer {
-    pub(super) fn plain(text: &str) -> Self {
+    pub(super) fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            sources: Vec::new(),
             via: None,
         }
     }
@@ -139,7 +141,7 @@ impl<'a> Turn<'a> {
         Policy {
             configured,
             network: self.parts.extensions.get::<Connection>() == Some(&Connection::Network),
-            codex: self.origin.is_some(),
+            native: self.origin.is_some(),
             scope: None,
             purpose,
         }
@@ -151,7 +153,7 @@ impl<'a> Turn<'a> {
         caller: &Caller<'_>,
         plan: external::Search,
         query: Arc<Query>,
-    ) -> Result<String> {
+    ) -> Result<Answer> {
         standalone(
             self.gw,
             caller,
@@ -220,16 +222,16 @@ impl<'a> Turn<'a> {
                     let via = plan.target().map(|target| (target, None));
                     self.external(&attempt, plan, query.clone())
                         .await
-                        .map(|text| Answer { text, via })
+                        .map(|answer| Answer { via, ..answer })
                 }
                 Backend::Model(wire, model) => wire
                     .search(self.gw, &attempt, model, &query, &mut tried)
                     .await
                     .and_then(|(found, target)| {
                         no_pages = found.pages.is_empty();
-                        found.finish(&query).map(|text| Answer {
-                            text,
+                        found.answer(&query).map(|answer| Answer {
                             via: Some((target, group)),
+                            ..answer
                         })
                     }),
             };

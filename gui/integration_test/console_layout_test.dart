@@ -868,6 +868,18 @@ void main() {
       await openPage(nav, strings.gateway);
       await tester.tap(find.text(strings.networkSettings));
       await tester.pumpAndSettle();
+      final managed = find.byKey(const ValueKey('search-all'));
+      final usePlan = width == 1200;
+      expect(tester.widget<SwitchListTile>(managed).value, !usePlan);
+      await Scrollable.ensureVisible(tester.element(managed), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(find.text(strings.managedSearchHelp), findsOneWidget);
+      await tester.tap(find.text(strings.managedSearch).hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(managed).value, usePlan);
+      if (output != null) {
+        await saveCapture('$output/managed-search-$width.png');
+      }
       final defaultSeconds = width == 1200 ? 3 : 4;
       final defaultPatience = width == 1200 ? 12 : 0;
       final classifySeconds = width == 1200 ? 8 : 60;
@@ -882,6 +894,7 @@ void main() {
         (cfg) =>
             cfg['default_group_first_content'] == defaultSeconds &&
             cfg['default_group_patience'] == defaultPatience &&
+            (cfg['search_all'] == true) == usePlan &&
             cfg['classify_timeout'] == classifySeconds,
       );
       expect(tester.takeException(), isNull);

@@ -10,9 +10,21 @@ use std::{
 
 #[path = "subscription_pool/antigravity.rs"]
 mod antigravity;
+#[path = "subscription_pool/codex.rs"]
+mod codex;
 
 fn main() -> Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("app-server") => return codex::app_server(),
+        Some("--codex-check")
+            if env::var_os("CRABFORGE_CODEX").as_deref()
+                == Some(env::current_exe()?.as_os_str()) =>
+        {
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(codex::exercise());
+        }
         Some("--adapter") => return adapter(),
         Some("--selectors") => return antigravity::plugin(),
         Some("acp") => return antigravity::adapter(),
@@ -46,6 +58,21 @@ fn main() -> Result<()> {
         _ => (),
     }
     let exe = env::current_exe()?;
+    if env::args().nth(1).as_deref() != Some("--acp-check") {
+        ensure!(
+            std::process::Command::new(&exe)
+                .arg("--codex-check")
+                .env("CRABFORGE_CODEX", &exe)
+                .env("OPENAI_API_KEY", "fixture-key-must-stay-in-parent")
+                .env("OPENAI_BASE_URL", "http://127.0.0.1:1/")
+                .status()?
+                .success(),
+            "Codex checks failed"
+        );
+        if env::args().nth(1).as_deref() == Some("--codex-check") {
+            return Ok(());
+        }
+    }
     ensure!(
         std::process::Command::new(&exe)
             .arg("--acp-check")
@@ -60,7 +87,10 @@ fn main() -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(exercise())?;
+        .block_on(async {
+            hosted_search().await?;
+            exercise().await
+        })?;
     println!("Native subscription pool checks passed");
     Ok(())
 }
@@ -183,7 +213,56 @@ fn adapter() -> Result<()> {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
-            if request.get("stream").and_then(Value::as_bool) == Some(true) {
+            if let Some(options) = request.get("web_search_options") {
+                ensure!(matches!(
+                    options["search_context_size"].as_str(),
+                    Some("low" | "medium")
+                ));
+                ensure!(request.get("tools").is_none());
+                println!("{}", json!({"version":1,"status":200}));
+                println!(
+                    "{}",
+                    json!({"choices":[{"finish_reason":"stop","message":{
+                    "role":"assistant","content":"Results","annotations":[
+                        {"type":"url_citation","url_citation":{"url":"https://docs.example.org/guide","title":"Guide","start_index":0,"end_index":7}},
+                        {"type":"url_citation","url_citation":{"url":"https://other.test/page","title":"Other","start_index":0,"end_index":7}}
+                    ]}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"credit":0.03}})
+                );
+            } else if request
+                .pointer("/tools/0/function/name")
+                .and_then(Value::as_str)
+                == Some("crabforge_web_search")
+            {
+                let last = request["messages"].as_array().unwrap().last().unwrap();
+                let (message, reason) = if last["role"] == json!("tool") {
+                    assert_eq!(last["tool_call_id"], json!("guide_lookup"));
+                    let text = last["content"].as_str().unwrap();
+                    assert!(
+                        text.contains("docs.example.org/guide")
+                            && !text.contains("other.test")
+                            && !text.contains("Results")
+                    );
+                    (
+                        json!({"role":"assistant","content":"Checked the guide"}),
+                        "stop",
+                    )
+                } else {
+                    assert_eq!(
+                        request.pointer("/tool_choice/function/name"),
+                        Some(&json!("crabforge_web_search"))
+                    );
+                    let args = json!({"query":"guide"}).to_string();
+                    (
+                        json!({"role":"assistant","tool_calls":[{"id":"guide_lookup","type":"function","function":{"name":"crabforge_web_search","arguments":args}}]}),
+                        "tool_calls",
+                    )
+                };
+                println!("{}", json!({"version":1,"status":200}));
+                println!(
+                    "{}",
+                    json!({"choices":[{"message":message,"finish_reason":reason}],"usage":{"prompt_tokens":5,"completion_tokens":3}})
+                );
+            } else if request.get("stream").and_then(Value::as_bool) == Some(true) {
                 println!(
                     "{}",
                     json!({"version":1,"status":200,"sent_model":"n-high"})
@@ -233,6 +312,153 @@ fn adapter() -> Result<()> {
         }
         _ => anyhow::bail!("unexpected operation"),
     }
+    Ok(())
+}
+
+async fn hosted_search() -> Result<()> {
+    use crabforge_core::gateway::{keys, search_providers};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let manifest = root.join("adapter.json");
+    let register = |plugin: &str, enabled: bool, text: bool| -> Result<()> {
+        fs::write(
+            &manifest,
+            json!({"version":1,"command":[env::current_exe()?.to_string_lossy(),"--adapter"],
+            "searches":enabled,"text_prompt":text,"accounts":[{"id":"full"}]})
+            .to_string(),
+        )?;
+        subscription_plugins::register(root, plugin, &manifest)
+    };
+    assert!(register("antigravity-plugin", true, false).is_err());
+    assert!(register("research", true, true).is_err());
+    register("research", true, false)?;
+    crabforge_core::catalog::refresh_provider(root, "research").await?;
+    let mut cfg = config::load(root)?;
+    assert!(cfg.providers[0].searches);
+    cfg.listen = "127.0.0.1:0".parse()?;
+    cfg.search_all = true;
+    cfg.web_search = "auto".into();
+    cfg.groups
+        .insert("references".into(), vec!["research/m".into()]);
+    let save = |cfg: &config::Config| config::save(root, &config::snapshot(root)?, &cfg.to_json()?);
+    save(&cfg)?;
+    assert_eq!(search_providers(&cfg), ["research"]);
+    let gateway = Service::start(root).await?;
+    let client = crabforge_test_support::Client::default();
+    let token = config::token(root)?;
+    let call = |key: &str, path: &str, body: Value| {
+        client
+            .post(format!("http://{}/v1/{path}", gateway.addr))
+            .bearer_auth(key)
+            .body(body.to_string())
+            .send()
+    };
+    let search = |key: &str| {
+        call(
+            key,
+            "alpha/search",
+            json!({"model":"research/n","commands":{"search_query":[{"q":"guide","domains":["docs.example.org"]}]}}),
+        )
+    };
+    let profile = root.join("subscription-accounts/research/full");
+    let count = || {
+        fs::read_to_string(profile.join("operations"))
+            .unwrap_or_default()
+            .matches("complete")
+            .count()
+    };
+    assert!(
+        search(&token)
+            .await?
+            .text()
+            .await?
+            .contains("No authorized")
+    );
+    let limited = keys::manage(
+        root,
+        "add",
+        "",
+        "Limited",
+        vec!["research/n".into()],
+        vec![],
+    )?;
+    cfg.web_search = "research/m".into();
+    save(&cfg)?;
+    assert!(
+        search(limited["key"].as_str().unwrap())
+            .await?
+            .text()
+            .await?
+            .contains("No authorized")
+    );
+    assert_eq!(count(), 0);
+    for (i, choice) in ["research/m", "provider:research", "group/references"]
+        .into_iter()
+        .enumerate()
+    {
+        cfg.web_search = choice.into();
+        save(&cfg)?;
+        let text = search(&token).await?.error_for_status()?.text().await?;
+        assert!(
+            text.contains("docs.example.org/guide")
+                && !text.contains("other.test")
+                && !text.contains("Results"),
+            "{choice}: {text}"
+        );
+        assert_eq!(count(), i + 1);
+        let attempt = &gateway.attempts().1[0];
+        assert_eq!(attempt.account.as_deref(), Some("full"));
+        assert_eq!(attempt.credits, Some(0.03));
+    }
+    // The same plugin acts as the model and as an explicitly selected backend.
+    // A managed turn needs three exchanges, including a private continuation.
+    let managed = call(&token,"responses",json!({
+        "model":"research/m", "input":"guide", "include":["web_search_call.action.sources"],
+        "tool_choice":{"type":"web_search"},
+        "tools":[{"type":"web_search","search_context_size":"low","filters":{"allowed_domains":["docs.example.org"]}}]
+    })).await?.error_for_status()?.text().await?;
+    assert!(
+        managed.contains("Checked the guide")
+            && managed.contains("docs.example.org/guide")
+            && !managed.contains("other.test")
+            && !managed.contains("crabforge_web_search"),
+        "{managed}"
+    );
+    assert_eq!(count(), 6);
+    cfg.search_all = false;
+    save(&cfg)?;
+    let direct = || {
+        call(
+            &token,
+            "responses",
+            json!({"model":"research/m","input":"guide","tools":[{"type":"web_search","search_context_size":"low"}]}),
+        )
+    };
+    let direct_text = direct().await?.error_for_status()?.text().await?;
+    assert!(
+        direct_text.contains("docs.example.org/guide") && direct_text.contains("other.test/page"),
+        "{direct_text}"
+    );
+    assert_eq!(count(), 7);
+    fs::write(profile.join("hold"), "")?;
+    let withdraw = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !profile.join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        register("research", false, false)?;
+        fs::remove_file(profile.join("hold"))?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (reply, revoked) = tokio::join!(search(&token), withdraw);
+    revoked?;
+    assert_eq!(reply?.status(), 403);
+    assert!(search_providers(&config::load(root)?).is_empty());
+    assert_eq!(direct().await?.status(), 400);
+    assert_eq!(count(), 8);
+    gateway.stop().await;
     Ok(())
 }
 

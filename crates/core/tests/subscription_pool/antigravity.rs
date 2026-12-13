@@ -228,7 +228,20 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
         owner_model.clone(),
         "group/both".into(),
         "owner-model".into(),
+        "auto/owner-model".into(),
+        "old-account/owner-model".into(),
+        "group/former-mixed".into(),
     ];
+    let owner_id = owner_model.split_once('/').unwrap().0;
+    cfg.former_providers
+        .insert("old-account".into(), owner_id.into());
+    cfg.former_groups
+        .insert("former-mixed".into(), "both".into());
+    cfg.groups
+        .insert("discovered".into(), vec!["shared/public".into()]);
+    cfg.set_member_patterns("discovered", vec!["re:.*/owner-model".into()])?;
+    cfg.groups
+        .insert("uses-discovered".into(), vec!["group/discovered".into()]);
     cfg.providers.insert(
         0,
         nextjson::from_value(
@@ -236,9 +249,17 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
         )
         .map_err(anyhow::Error::msg)?,
     );
-    for name in ["first-shared", "second-shared", "judged"] {
+    for name in ["first-shared", "second-shared", "judged", "backup-judged"] {
         cfg.groups.insert(name.into(), vec!["shared/public".into()]);
     }
+    cfg.group_classifiers.insert(
+        "backup-judged".into(),
+        config::Classifiers {
+            classifier: "shared/public".into(),
+            classifier_more: vec!["old-account/owner-model".into()],
+            ..Default::default()
+        },
+    );
     cfg.group_classifiers.insert(
         "judged".into(),
         config::Classifiers {
@@ -339,8 +360,15 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
             assert!(
                 response.contains("first-shared")
                     && !response.contains("both")
+                    && !response.contains("discovered")
                     && !response.contains("judged")
                     && !response.contains("inherited"),
+                "{response}"
+            );
+        }
+        if endpoint == "providers" {
+            assert!(
+                !response.contains("former-mixed") && !response.contains("old-account"),
                 "{response}"
             );
         }
@@ -354,7 +382,16 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
             .send()
     };
     let saved = config::snapshot(root)?;
-    for id in ["archive", "group%2Finherited", "both", "judged"] {
+    for id in [
+        "archive",
+        "group%2Finherited",
+        "both",
+        "judged",
+        "backup-judged",
+        "group%2Fformer-mixed",
+        "discovered",
+        "uses-discovered",
+    ] {
         assert_eq!(
             client
                 .get(format!("{admin}/routing-groups/{id}"))
@@ -370,6 +407,18 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
         ("provider/route", json!({"id":"shared","fallback":[]})),
         (
             "provider/route",
+            json!({"id":"second","fallback":["auto/owner-model"]}),
+        ),
+        (
+            "provider/route",
+            json!({"id":"second","fallback":["old-account/owner-model"]}),
+        ),
+        (
+            "provider/route",
+            json!({"id":"second","fallback":["group/former-mixed"]}),
+        ),
+        (
+            "provider/route",
             json!({"id":"second","fallback":["owner-model"]}),
         ),
         (
@@ -377,6 +426,19 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
             json!({"id":"second","fallback":["group/both"]}),
         ),
         ("routing-groups/share", json!({"id":"group/both"})),
+        ("routing-groups/share", json!({"id":"group/former-mixed"})),
+        (
+            "routing-groups/copy",
+            json!({"id":"uses-discovered","name":"also-private"}),
+        ),
+        (
+            "routing-groups/create",
+            json!({"id":"derived","members":["shared/public"],"match":["*/owner-model"]}),
+        ),
+        (
+            "routing-groups/update",
+            json!({"id":"second-shared","classifier":"shared/public","classifierMore":["old-account/owner-model"]}),
+        ),
         (
             "routing-groups/delete",
             json!({"ids":["first-shared","personal"]}),

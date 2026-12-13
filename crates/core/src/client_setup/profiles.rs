@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod sync;
+pub(crate) use sync::sync;
+
 /// The first model in each list is the default for clients supporting a default.
 pub type Profile = BTreeMap<String, Vec<String>>;
 type Library = BTreeMap<String, Profile>;
@@ -66,7 +69,7 @@ fn checked(data: &Path, previous: &str) -> Result<(Library, Option<String>)> {
     Ok((library, original))
 }
 
-pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -> Result<String> {
+fn validate_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name == name.trim()
@@ -74,6 +77,11 @@ pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -
             && !name.chars().any(char::is_control),
         "invalid client profile name"
     );
+    Ok(())
+}
+
+pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -> Result<String> {
+    validate_name(name)?;
     let _guard = native_settings::lock(data)?;
     let (mut library, original) = checked(data, previous)?;
     if let Some(mut profile) = profile {

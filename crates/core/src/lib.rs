@@ -41,6 +41,7 @@ mod anthropic_auth;
 pub mod antigravity_subscription;
 mod aws;
 mod backup_store;
+pub mod backup_sync;
 mod bedrock;
 pub mod catalog;
 pub mod claude_plugins;

@@ -1,19 +1,17 @@
 //! Encrypted account group transfer. Group membership can grant access, so
 //! a matching provider or login name alone is never enough to restore it.
 use super::{FILE, Groups, MAX_BYTES, accounts, config, encode, load, read, validate};
-use crate::{backup_store::Store, subscription_plugins};
+use crate::{
+    backup_sync::{Options, Transfer, named},
+    subscription_plugins,
+};
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use std::{collections::BTreeMap, io::Write, path::Path};
 use zeroize::Zeroizing;
 
 const SECTION: &str = "crabforgeAccountGroups";
-type Baseline = BTreeMap<String, String>;
 
 #[derive(NsonSerialize, NsonDeserialize)]
 #[njson(deny_unknown_fields)]
@@ -65,7 +63,7 @@ fn translate(root: &Path, groups: &Groups, salt: &str, export: bool) -> Result<G
             let p = cfg
                 .providers
                 .iter()
-                .find(|p| p.id == provider)
+                .find(|p| p.id == provider && !p.owner_only())
                 .context("missing account group provider")?;
             let translated = if let Some(plugin) = &p.subscription_plugin {
                 if !plugins.contains_key(plugin) {
@@ -155,8 +153,7 @@ fn changes(previous: &Groups, next: &Groups) -> Vec<Value> {
     let pins = |group: Option<&BTreeMap<String, String>>| {
         group.map(|members| members.keys().cloned().collect::<Vec<_>>())
     };
-    previous.keys().chain(next.keys()).collect::<BTreeSet<_>>().into_iter()
-        .filter(|name|previous.get(*name)!=next.get(*name))
+    named::changed(previous,next).into_iter()
         .map(|name|json!({"name":name,"before":pins(previous.get(name)),"after":pins(next.get(name))})).collect()
 }
 
@@ -202,45 +199,6 @@ fn import_file(
     )
 }
 
-fn fingerprint(groups: &Groups) -> Result<Baseline> {
-    groups
-        .iter()
-        .map(|(name, g)| {
-            let bytes = nextjson::to_vec(g).map_err(anyhow::Error::msg)?;
-            Ok((name.clone(), hex::encode(Sha256::digest(bytes))))
-        })
-        .collect()
-}
-
-fn baseline(path: &Path) -> Result<Baseline> {
-    match config::read_limited(path, MAX_BYTES) {
-        Ok(bytes) => nextjson::from_slice(&bytes).map_err(anyhow::Error::msg),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Baseline::new()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn merge(local: &Groups, remote: &Groups, base: &Baseline) -> Result<Groups> {
-    let left = fingerprint(local)?;
-    let right = fingerprint(remote)?;
-    let mut merged = Groups::new();
-    for name in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
-        let l = left.get(name);
-        let r = right.get(name);
-        let prev = base.get(name);
-        let chosen = if l == r || r == prev {
-            local.get(name)
-        } else {
-            ensure!(l == prev, "both copies changed account group {name}");
-            remote.get(name)
-        };
-        if let Some(group) = chosen {
-            merged.insert(name.clone(), group.clone());
-        }
-    }
-    Ok(merged)
-}
-
 fn check_references(root: &Path, groups: &Groups) -> Result<()> {
     for key in load(root)? {
         for name in key
@@ -265,11 +223,24 @@ pub fn synchronize(
     passphrase: &str,
     apply: Option<&str>,
 ) -> Result<Value> {
-    ensure!(!passphrase.is_empty(), "missing sync passphrase");
-    let store = Store::new(url, user, password)?;
-    let server = store.identity(user);
+    sync(
+        root,
+        &Transfer::new(&Options {
+            url,
+            user,
+            password,
+            passphrase,
+            revision: apply,
+        })?,
+    )
+}
+
+pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
+    let server = &transfer.identity;
+    let passphrase = transfer.passphrase;
     let path = root.join(format!("gateway-group-sync-{server}.json"));
-    let document = store.read()?;
+    let document = transfer.store.read()?;
+    transfer.check()?;
     let (format, mut bundle) = match &document {
         Some(doc) => config::decode_backup(&doc.content, passphrase)?,
         None => (
@@ -277,7 +248,7 @@ pub fn synchronize(
             BTreeMap::from([("version".into(), json!(2))]),
         ),
     };
-    let base = baseline(&path)?;
+    let base = named::baseline(&path, MAX_BYTES)?;
     let mut archive = match bundle.remove(SECTION) {
         Some(value) => Archive::decode(value)?,
         None => {
@@ -287,7 +258,7 @@ pub fn synchronize(
     };
     let local = read(root)?;
     let remote = translate(root, &archive.groups, &archive.salt, false)?;
-    let merged = merge(&local, &remote, &base)?;
+    let merged = named::merge(&local, &remote, &base, "account group")?;
     let bytes = encode(&merged)?;
     let upload = merged != remote;
     let download = merged != local;
@@ -302,22 +273,16 @@ pub fn synchronize(
         digest.update(Sha256::digest(&doc.content));
         digest.update(doc.version.as_deref().unwrap_or_default());
     }
-    let revision = hex::encode(digest.finalize());
-    let changed = |source: &Groups| {
-        source
-            .keys()
-            .chain(merged.keys())
-            .filter(|name| source.get(*name) != merged.get(*name))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-    };
-    let report = json!({"revision":revision,"applied":apply.is_some(),"upload":changed(&remote),"download":changed(&local),
+    let revision = transfer.reviewed_revision(hex::encode(digest.finalize()));
+    let report = json!({"revision":revision,"applied":transfer.applying(),"upload":named::changed(&remote,&merged),"download":named::changed(&local,&merged),
         "localChanges":changes(&local,&merged),"remoteChanges":changes(&remote,&merged)});
-    let Some(expected) = apply else {
+    if !transfer.applying() {
         return Ok(report);
-    };
+    }
     ensure!(
-        expected == revision,
+        transfer
+            .revision
+            .is_none_or(|expected| expected == revision),
         "account groups changed, preview the sync again"
     );
     // Do not hold the settings lock while the network or KDF is active.
@@ -325,11 +290,11 @@ pub fn synchronize(
         archive.groups = portable;
         bundle.insert(SECTION.into(), json!(archive));
         let encrypted = config::encode_backup(&bundle, passphrase, format)?;
-        store.write(document.as_ref(), &encrypted)?;
+        transfer.write(document.as_ref(), &encrypted)?;
     }
-    let _guard = config::settings_lock(root)?;
+    let _guard = config::settings_lock_while(root, transfer.active)?;
     ensure!(
-        read(root)? == local && baseline(&path)? == base,
+        read(root)? == local && named::baseline(&path, MAX_BYTES)? == base,
         "local account groups changed during sync"
     );
     check_references(root, &merged)?;
@@ -337,10 +302,14 @@ pub fn synchronize(
         translate(root, &archive.groups, &archive.salt, false)? == merged,
         "credential changed during sync"
     );
+    transfer.check()?;
     if download {
         config::replace_contents(&root.join(FILE), &bytes, None)?;
     }
-    let state = nextjson::to_vec(&fingerprint(&merged)?).map_err(anyhow::Error::msg)?;
-    config::replace_contents(&path, &state, None)?;
+    let next = named::fingerprint(&merged)?;
+    if next != base {
+        let state = nextjson::to_vec(&next).map_err(anyhow::Error::msg)?;
+        config::replace_contents(&path, &state, None)?;
+    }
     Ok(report)
 }

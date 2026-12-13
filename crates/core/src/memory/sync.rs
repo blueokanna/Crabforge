@@ -1,8 +1,10 @@
 use super::{
     backup::{Memory, Source, timestamp},
-    filename, lock_store, markdown_text, parse_document, source, split, tags,
+    filename, lock_store_while, markdown_text, parse_document, source, split, tags,
 };
-use crate::backup_store::{Document, Store};
+use crate::backup_store::Document;
+pub use crate::backup_sync::Options;
+use crate::backup_sync::Transfer;
 use crate::config::{self, LEGACY_FORMAT_PREFIX, MAX_BACKUP};
 use crate::skills::tree::{is_link, windows_filename};
 use anyhow::{Context, Result, ensure};
@@ -17,14 +19,6 @@ use std::{
 };
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub struct Options<'a> {
-    pub url: &'a str,
-    pub user: &'a str,
-    pub password: &'a str,
-    pub passphrase: &'a str,
-    pub revision: Option<&'a str>,
-}
-
 #[derive(NsonSerialize)]
 pub struct Report {
     revision: String,
@@ -37,6 +31,7 @@ pub struct Report {
 
 struct Local {
     path: PathBuf,
+    modified: std::time::SystemTime,
     memory: Memory,
     revision: String,
 }
@@ -48,22 +43,22 @@ struct Remote {
 
 struct WriteMemory {
     path: PathBuf,
-    before: Option<String>,
+    before: Option<(String, std::time::SystemTime)>,
     after: Option<Vec<u8>>,
 }
 
 /// Preview a two-way memory sync, or apply it while both snapshots match the preview.
 pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
-    ensure!(
-        !options.passphrase.is_empty(),
-        "enter the encrypted backup passphrase"
-    );
-    let store = Store::new(options.url, options.user, options.password)?;
+    merge(dir, &Transfer::new(&options)?)
+}
+
+pub(crate) fn merge(dir: &Path, transfer: &Transfer<'_>) -> Result<Report> {
+    let store = &transfer.store;
     let folder = dir.join("memory");
-    let _lock = options.revision.map(|_| lock_store(dir)).transpose()?;
     let document = store.read()?;
+    transfer.check()?;
     let (format, mut bundle) = match &document {
-        Some(document) => config::decode_backup(&document.content, options.passphrase)
+        Some(document) => config::decode_backup(&document.content, transfer.passphrase)
             .context("could not open the remote backup")?,
         None => {
             let format = if store.legacy() {
@@ -81,7 +76,15 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
             (format, bundle)
         }
     };
-    let locals = local_memories(&folder)?;
+    // Do not monopolize memory edits while waiting for a slow server. Read a
+    // coherent local snapshot, then check each affected file again at commit.
+    let locals = {
+        let _lock = transfer
+            .applying()
+            .then(|| lock_store_while(dir, transfer.active))
+            .transpose()?;
+        local_memories(&folder)?
+    };
     let mut section = match bundle.remove("memory") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(section)) => section,
@@ -104,14 +107,16 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
             "case-conflicting remote memory deletions"
         );
     }
-    let revision = revision(
-        &store.identity(options.user),
+    let revision = transfer.reviewed_revision(revision(
+        &transfer.identity,
         document.as_ref(),
         &locals,
         tombstones.keys(),
-    );
+    ));
     ensure!(
-        options.revision.is_none_or(|expected| expected == revision),
+        transfer
+            .revision
+            .is_none_or(|expected| expected == revision),
         "local or remote memory changed, preview the sync again"
     );
     let mut report = Report {
@@ -120,7 +125,7 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
         updated: 0,
         removed: 0,
         uploaded: 0,
-        applied: options.revision.is_some(),
+        applied: transfer.applying(),
     };
     let remotes = remote_memories(&folder, section.remove("memories"))?;
     let ids = locals.keys().chain(remotes.keys()).collect::<BTreeSet<_>>();
@@ -202,11 +207,18 @@ pub fn synchronize(dir: &Path, options: Options<'_>) -> Result<Report> {
             }
             section.insert("memories".into(), Value::Array(merged));
             bundle.insert("memory".into(), Value::Object(section));
-            let bytes = config::encode_backup(&bundle, options.passphrase, format)?;
-            store.write(document.as_ref(), &bytes)?;
+            let bytes = config::encode_backup(&bundle, transfer.passphrase, format)?;
+            transfer.write(document.as_ref(), &bytes)?;
         }
-        for write in writes {
-            write.apply()?;
+        if !writes.is_empty() {
+            let _lock = lock_store_while(dir, transfer.active)?;
+            for write in &writes {
+                write.validate()?;
+            }
+            transfer.check()?;
+            for write in writes {
+                write.apply()?;
+            }
         }
     }
     Ok(report)
@@ -288,6 +300,7 @@ fn local_memories(folder: &Path) -> Result<BTreeMap<String, Local>> {
                     key,
                     Local {
                         path: file,
+                        modified,
                         memory,
                         revision
                     }
@@ -467,19 +480,24 @@ impl Local {
     fn write(&self, after: Option<Vec<u8>>) -> WriteMemory {
         WriteMemory {
             path: self.path.clone(),
-            before: Some(self.revision.clone()),
+            before: Some((self.revision.clone(), self.modified)),
             after,
         }
     }
 }
 
 impl WriteMemory {
-    fn apply(self) -> Result<()> {
-        let current = source(&self.path)?.map(|(_, _, revision)| revision);
+    fn validate(&self) -> Result<()> {
+        let current = source(&self.path)?.map(|(_, modified, revision)| (revision, modified));
         ensure!(
             current == self.before,
             "a local memory changed; preview the sync again"
         );
+        Ok(())
+    }
+
+    fn apply(self) -> Result<()> {
+        self.validate()?;
         match (&self.before, self.after) {
             (_, None) => fs::remove_file(self.path)?,
             (Some(_), Some(bytes)) => config::replace_contents(

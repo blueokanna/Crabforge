@@ -332,7 +332,7 @@ impl<'a> Turn<'a> {
         let mut routes = Vec::new();
         let multiple = queries.len() > 1;
         for (index, query) in queries.into_iter().enumerate() {
-            let Answer { text, via } = match self.managed(&caller, own.as_ref(), query).await {
+            let Answer { text, via, .. } = match self.managed(&caller, own.as_ref(), query).await {
                 Ok(result) => result,
                 Err(_) => return keys::forbidden(),
             };
@@ -378,9 +378,9 @@ impl<'a> Turn<'a> {
                 lanes::Refusal::Revoked
             );
             return match result {
-                Ok(text) => Ok(Answer {
-                    text,
+                Ok(answer) => Ok(Answer {
                     via: Some((plan.target, None)),
+                    ..answer
                 }),
                 Err(e) if revoked(&e) => Err(e),
                 Err(_) => Ok(Answer::plain(

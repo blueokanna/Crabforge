@@ -681,18 +681,48 @@ Future<String> undoMemoryTidy() =>
 Future<String> searchMemories({required String query}) =>
     RustLib.instance.api.crateApiSearchMemories(query: query);
 
+Future<String> backupSchedule({
+  required String section,
+  required String action,
+  String? revision,
+}) => RustLib.instance.api.crateApiBackupSchedule(
+  section: section,
+  action: action,
+  revision: revision,
+);
+
 Future<String> synchronizeMemories({
   required String url,
   required String user,
   required String password,
   required String passphrase,
   String? revision,
+  int? every,
 }) => RustLib.instance.api.crateApiSynchronizeMemories(
   url: url,
   user: user,
   password: password,
   passphrase: passphrase,
   revision: revision,
+  every: every,
+);
+
+Future<String> synchronizeBackup({
+  required String section,
+  required String url,
+  required String user,
+  required String password,
+  required String passphrase,
+  String? revision,
+  int? every,
+}) => RustLib.instance.api.crateApiSynchronizeBackup(
+  section: section,
+  url: url,
+  user: user,
+  password: password,
+  passphrase: passphrase,
+  revision: revision,
+  every: every,
 );
 
 Future<String> memoryProjectKey({required String project}) =>
@@ -936,6 +966,7 @@ Future<String> transferAccountGroups({
   String? user,
   String? password,
   String? revision,
+  int? every,
 }) => RustLib.instance.api.crateApiTransferAccountGroups(
   operation: operation,
   location: location,
@@ -943,6 +974,7 @@ Future<String> transferAccountGroups({
   user: user,
   password: password,
   revision: revision,
+  every: every,
 );
 
 Future<String> gatewayKeyLimit({

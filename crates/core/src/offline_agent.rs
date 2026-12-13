@@ -363,6 +363,7 @@ impl Session {
             .as_ref()
             .context("agent gateway is unavailable")?;
         let mut request = Request::post("/v1/chat/completions")
+            .extension(crate::service::Connection::Local)
             .header(header::AUTHORIZATION, format!("Bearer {key}"))
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(session) = session {

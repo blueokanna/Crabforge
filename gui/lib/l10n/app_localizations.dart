@@ -574,6 +574,84 @@ abstract class AppLocalizations {
   /// **'Sync complete'**
   String get memorySyncComplete;
 
+  /// No description provided for @syncSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved destination'**
+  String get syncSaved;
+
+  /// No description provided for @syncSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save this destination'**
+  String get syncSave;
+
+  /// No description provided for @syncReplace.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace the saved destination'**
+  String get syncReplace;
+
+  /// No description provided for @syncSaveHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply sync to save credentials on this device. Scheduled sync runs while the gateway is active.'**
+  String get syncSaveHelp;
+
+  /// No description provided for @syncInterval.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync interval'**
+  String get syncInterval;
+
+  /// No description provided for @syncManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual only'**
+  String get syncManual;
+
+  /// No description provided for @syncNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync now'**
+  String get syncNow;
+
+  /// No description provided for @syncForget.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget destination'**
+  String get syncForget;
+
+  /// No description provided for @syncFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The last sync failed.'**
+  String get syncFailed;
+
+  /// No description provided for @syncLast.
+  ///
+  /// In en, this message translates to:
+  /// **'Last successful sync'**
+  String get syncLast;
+
+  /// No description provided for @syncNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next attempt'**
+  String get syncNext;
+
+  /// No description provided for @syncRetryAfter.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry available at'**
+  String get syncRetryAfter;
+
+  /// No description provided for @syncUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved credentials couldn’t be opened. You can still sync once or forget this destination and save it again.'**
+  String get syncUnavailable;
+
   /// No description provided for @memorySyncChanges.
   ///
   /// In en, this message translates to:
@@ -1641,17 +1719,17 @@ abstract class AppLocalizations {
   /// **'Try search APIs first'**
   String get searchApiFirst;
 
-  /// No description provided for @codexManagedSearch.
+  /// No description provided for @managedSearch.
   ///
   /// In en, this message translates to:
-  /// **'Use gateway search for Codex'**
-  String get codexManagedSearch;
+  /// **'Use gateway search in conversations'**
+  String get managedSearch;
 
-  /// No description provided for @codexManagedSearchHelp.
+  /// No description provided for @managedSearchHelp.
   ///
   /// In en, this message translates to:
-  /// **'Use this plan for live queries even when the relay supports search. Pinned accounts and cached or indexed searches keep their original route.'**
-  String get codexManagedSearchHelp;
+  /// **'Use this plan for live web searches in chats and Codex. Pinned accounts and cached or indexed searches keep their original route.'**
+  String get managedSearchHelp;
 
   /// No description provided for @codexWebRunKeep.
   ///
@@ -2702,6 +2780,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Client model profiles'**
   String get modelProfiles;
+
+  /// No description provided for @syncProfiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync model profiles'**
+  String get syncProfiles;
 
   /// No description provided for @modelProfileName.
   ///

@@ -121,17 +121,12 @@ impl<'a> Server<'a> {
     }
 
     fn message(&self, message: &Value) -> Option<Value> {
-        let id = message.get("id");
-        let method = message.get("method").and_then(Value::as_str);
-        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            || method.is_none()
-            || id.is_some_and(|id| !matches!(id, Value::String(_) | Value::Number(_)))
-        {
+        let Some(method) = crate::mcp_stdio::request_method(message) else {
             return Some(rpc_error(&Value::Null, -32600, "Invalid Request"));
-        }
-        let id = id?;
+        };
+        let id = message.get("id")?;
         let params = message.get("params");
-        let result = match method? {
+        let result = match method {
             "initialize" => {
                 let version = params
                     .and_then(|p| p.get("protocolVersion"))

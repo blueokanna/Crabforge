@@ -30,6 +30,8 @@ struct Package {
     #[njson(default)]
     text_prompt: bool,
     #[njson(default)]
+    searches: bool,
+    #[njson(default)]
     requires_runtime: bool,
     #[njson(default)]
     reset_first: bool,
@@ -226,7 +228,7 @@ pub fn install_from_registry(
     }
     let manifest = json!({
         "version":1,"command":command,
-        "text_prompt":package.text_prompt,"reset_first":package.reset_first,"session_affinity":package.session_affinity,
+        "text_prompt":package.text_prompt,"searches":package.searches,"reset_first":package.reset_first,"session_affinity":package.session_affinity,
         "accounts":[{"id":"main","env":environment}]
     });
     let manifest = nextjson::to_vec(&manifest).map_err(anyhow::Error::msg)?;

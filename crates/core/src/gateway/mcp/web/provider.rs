@@ -66,7 +66,10 @@ impl Wire {
             Self::Responses => !p.endpoints.responses.is_empty(),
             Self::Messages => !p.endpoints.anthropic.is_empty(),
             Self::Gemini => !p.endpoints.gemini.is_empty(),
-            Self::Chat => !p.endpoints.chat.is_empty(),
+            Self::Chat => {
+                !p.endpoints.chat.is_empty()
+                    || p.subscription_plugin.is_some() && p.searches && !p.account_only()
+            }
             Self::External => false,
         }
     }
@@ -84,6 +87,12 @@ impl Wire {
         // translation paths for every model in large single-protocol catalogs.
         if !explicit_route && !self.configured(p) {
             return None;
+        }
+        if p.subscription_plugin.is_some() {
+            // Plugins declare support in their local manifest. Only an explicit
+            // provider, model or group selection may spend their allowance.
+            return (self == Self::Chat && p.searches && !p.account_only())
+                .then_some(Selection::Provider);
         }
         let Destination::Upstream(url, api, None) = self.api()?.destination(p, name)? else {
             return None;
@@ -300,6 +309,16 @@ impl Findings {
         } else if raw.len() <= 8192 && Url::parse(raw).is_ok_and(|u| fetchable(&u)) {
             self.searched = true;
         }
+    }
+
+    // Keep structured URLs separate from untrusted snippets and model text.
+    pub(super) fn answer(self, q: &Query) -> Result<super::selection::Answer> {
+        let sources = self.pages.iter().map(|page| page.url.to_string()).collect();
+        Ok(super::selection::Answer {
+            text: self.finish(q)?,
+            sources,
+            via: None,
+        })
     }
 
     pub(super) fn finish(self, q: &Query) -> Result<String> {

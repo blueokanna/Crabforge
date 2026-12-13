@@ -182,7 +182,9 @@ When the active plan includes Tavily, set `CRABFORGE_TAVILY_API_KEY` and open **
 
 To enable search for one launch, run `crabforge-cli agent codex <model-id> --web-run live`. To save it in the Codex profile, use **Quick client setup → Codex → Write client configuration** or `crabforge-cli client-setup codex --web-run live`. New profiles default to `off`. Use `cached` to restrict search to a compatible relay's cache.
 
-Enable **Use gateway search for Codex** (`crabforge-cli mcp-router --search-all on`) to apply the configured plan to live queries even on a search-capable relay. Pinned accounts keep their original route.
+For the local owner's [ChatGPT subscription](docs/subscriptions.md#connect-a-chatgpt-subscription), declare a hosted search tool in the conversation request. Search is off by default. The official Codex App Server handles it within that thread, independently of `--web-run` and the gateway search plan. In Responses, set `external_web_access` to `false` on the tool for cached search.
+
+Enable **Use gateway search in conversations** (`crabforge-cli mcp-router --search-all on`) to apply the configured plan to eligible live searches in Chat, Responses, Messages, Gemini and Codex `web.run`. The conversation model can call search even if its provider has no built-in web search. Each model exchange and search can incur separate charges. Pinned accounts and cached or indexed searches retain their original route. The switch defaults to off.
 
 For [DeepSeek Flash page reading](docs/gateway-behavior.md#deepseek-flash-page-reading), enable **Let DeepSeek Flash open pages during web searches** in the provider settings. This option defaults to off. Eligible conversations use the provider's own page reader and API key.
 
@@ -248,7 +250,7 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 Run `crabforge-cli agent agy <model-id>` to use a gateway model in [Antigravity CLI](docs/antigravity.md). Omit the model ID to use the official Google account profile without starting the gateway. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
 
-`crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential to the client process. The launchers reject conflicting provider or credential overrides. Use the official Claude Code client directly for [Claude subscription access](https://code.claude.com/docs/en/legal-and-compliance). Named and temporary gateway keys cannot access the owner’s ChatGPT subscription or ChatGPT browser session, including through aliases and groups.
+`crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential through the child process environment. The launchers reject conflicting provider or credential overrides. For Claude Code, the launcher sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` to keep project settings from replacing the gateway connection. Use the official Claude Code client directly for [Claude subscription access](https://code.claude.com/docs/en/legal-and-compliance). Named and temporary gateway keys cannot access the owner’s ChatGPT subscription or ChatGPT browser session, including through aliases and groups.
 
 **Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings. The Grok and Qwen launchers set `CRABFORGE_GATEWAY_KEY` for the client process and keep their profiles under the gateway data directory.
 
@@ -266,16 +268,31 @@ You can [preview user messages](docs/gateway-behavior.md#distilling-memories-fro
 
 ### Encrypted sync
 
-`memory sync` and `gateway-key groups sync` can share one encrypted backup. Each command previews its own section and preserves the other sections. Supply the storage credential through the named environment variable and enter the backup passphrase separately. To apply the reviewed changes, repeat the same command with `--apply <revision>` using the revision from its preview.
+Memory, account groups and client model profiles can share one encrypted backup. Each command previews its own section and preserves the other sections. Supply the storage credential through the named environment variable and enter the backup passphrase separately. To apply the reviewed changes, repeat the same command with `--apply <revision>` using the revision from its preview.
 
 ```sh
 crabforge-cli memory sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli memory sync s3://team-vault/desktop --region us-east-1 --access-key-id ID --secret-key-env S3_SECRET
 crabforge-cli memory sync azure://teamstore/vault/desktop --sas-env AZURE_CONTAINER_SAS
 crabforge-cli gateway-key groups sync github://owner/private-repo/desktop --branch main --token-env GITHUB_TOKEN
+crabforge-cli profile sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 ```
 
+**Quick client setup → Client model profiles → Sync model profiles** merges saved model lists in order. If both devices changed the same profile differently, the merge stops. Review the saved lists before choosing **Apply profile** or running `crabforge-cli profile use work` to update native client files.
+
 For S3-compatible storage, use `--endpoint` and, if required, `--path-style`. WebDAV, S3 and Azure Blob updates require strong ETags and conditional writes. Azure accepts a container SAS URL, a SAS token or a storage account key. GitHub sync checks repository privacy and uses the selected branch or the default branch. [Storage requirements](docs/gateway-behavior.md#encrypted-sync)
+
+To schedule a reviewed sync, add `--every 15` to the command with `--apply <revision>`, or select **Save this destination** and choose an interval in the desktop dialog. Each section has one optional destination. The gateway runs scheduled merges every 3, 15, 30 or 60 minutes. Use `--every 0` for a saved destination with manual sync only.
+
+```sh
+crabforge-cli sync-schedule memory status
+crabforge-cli sync-schedule memory now
+crabforge-cli sync-schedule memory manual
+crabforge-cli sync-schedule memory 30
+crabforge-cli sync-schedule memory off
+```
+
+Replace `memory` with `groups` for account groups or `profiles` for model profiles. `manual` pauses automatic updates. `off` removes the saved destination and its local credentials. [Credential storage and retry behavior](docs/gateway-behavior.md#scheduled-sync)
 
 ## Privacy and storage
 

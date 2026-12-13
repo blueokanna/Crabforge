@@ -90,6 +90,7 @@ class _UsageHistoryState extends State<UsageHistory> {
               children: [
                 Expanded(
                   child: DropdownButton<int>(
+                    icon: const Icon(CrabforgeSymbols.arrowDropDown),
                     isExpanded: true,
                     value: days,
                     items: [
@@ -120,6 +121,7 @@ class _UsageHistoryState extends State<UsageHistory> {
               ],
             ),
             DropdownButton<String>(
+              icon: const Icon(CrabforgeSymbols.arrowDropDown),
               isExpanded: true,
               value: dimension,
               items: [

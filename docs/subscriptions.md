@@ -8,7 +8,7 @@ For GitHub Copilot setup, native C, Zig, assembly or Rust adapters, and the stat
 
 ### Connect a ChatGPT subscription
 
-1. Install the official Codex CLI on the desktop gateway’s `PATH`, or set `CRABFORGE_CODEX` to the executable path. The integration uses the App Server protocol in Codex `0.172.0`.
+1. Install the official Codex CLI on the desktop gateway’s `PATH`, or set `CRABFORGE_CODEX` to the executable path. The App Server integration has been tested with Codex `0.177.4`.
 2. In **Providers**, select **Connect ChatGPT** and sign in on OpenAI’s website. To sign in from another device, select **Use device code**, enable device authorization in ChatGPT security settings if allowed, and enter the one-time code on OpenAI’s verification page. Crabforge detects completion and adds the `chatgpt-subscription` provider.
 3. Copy a model ID from **Models**. The subscription route forwards each Codex final-answer delta as SSE as soon as it arrives. Client-side function calls are emitted once their arguments can be validated. **Sign out** clears the managed Codex login. The saved model configuration remains available for reconnection.
 
@@ -19,6 +19,10 @@ On Windows, the gateway passes the manual system HTTPS proxy to Codex when no HT
 The Codex route uses the model’s advertised reasoning levels. If the signed-in account advertises service tiers, `GET /v1/models` includes `service_tiers` on those model entries. Set `service_tier` to an advertised ID in a Chat Completions or Responses request to select it for that turn. Browser routes use the site’s generation settings. Both routes treat output length as a prompt instruction and support text input.
 
 The ChatGPT provider’s **Subscription usage** button uses the official Codex App Server’s `account/rateLimits/read` to read quota windows, reset times and any numeric credit balance for the managed account.
+
+Hosted search defaults to off. Declare a Chat `web_search_options` object, a Responses `web_search` or `web_search_preview` tool, a Messages web search tool or Gemini `googleSearch` to enable search for that conversation. In Responses, `{"type":"web_search","external_web_access":false}` requests cached search. The App Server receives only the supported search options. A change to the mode, domain list, context size or approximate location starts a separate thread. [Search settings and limits](gateway-behavior.md#web-search-in-translated-conversations)
+
+Peer tunnels can use shared models, including shared members of mixed groups. A peer presenting the owner key still cannot list or invoke personal ChatGPT routes.
 
 For streaming requests, Crabforge forwards Codex output when the App Server identifies it as the final answer. Thread cleanup does not wait for acknowledgment. A request queued behind another turn can wait up to two seconds. After that, the gateway can try a configured fallback or return `503`. Use the model’s advertised reasoning levels and service tiers to control latency and quota use. Generation time depends on the upstream account, network and workload.
 
@@ -142,11 +146,15 @@ GitHub Copilot 接入、Gemini CLI 支持状态，以及 C、Zig、汇编或 Rus
 
 ### 连接 ChatGPT 订阅
 
-1. 将官方 Codex CLI 加入桌面网关的 `PATH`，或用 `CRABFORGE_CODEX` 指定可执行文件。集成使用 Codex `0.172.0` 的 App Server 协议。
+1. 将官方 Codex CLI 加入桌面网关的 `PATH`，或用 `CRABFORGE_CODEX` 指定可执行文件。App Server 集成已使用 Codex `0.177.4` 测试。
 2. 在「供应商」中点击「连接 ChatGPT」，在 OpenAI 官网登录。若要在另一台设备授权，可选择「使用设备码」，在 ChatGPT 安全设置中启用组织允许的设备授权，再到 OpenAI 验证页输入一次性设备码。Crabforge 会检测授权结果并添加 `chatgpt-subscription` 供应商。
 3. 在「模型」页复制模型 ID。Codex 每发来一段最终答案文字，订阅路由就通过 SSE 转发给客户端。由客户端执行的函数调用会在参数校验完成后发送。「退出登录」会清除该 Codex 登录，已保存的模型配置可在重新连接后继续使用。
 
 Codex 使用 `CRABFORGE_HOME/codex-subscription` 下的独立状态目录，并自行在该目录或系统凭据存储中管理凭据。账号权限、设备授权和额度取决于订阅与工作区。[Codex 身份验证](https://developers.openai.com/codex/auth/)
+
+搜索默认关闭。在对话中声明 Chat `web_search_options`、Responses `web_search` 或 `web_search_preview`、Messages 网页搜索工具或 Gemini `googleSearch`，即可为当前对话开启搜索。Responses 可用 `{"type":"web_search","external_web_access":false}` 选择仅使用缓存。网关只向 App Server 传递支持的选项。更改搜索模式、允许的域名、上下文大小或大致位置时，网关会使用独立线程。[搜索设置与限制](../CRABFORGE.md#在对话中使用网关搜索)
+
+配对设备可以通过隧道使用共享模型和混合组中的共享成员。即使持有所有者密钥，配对设备也无法列出或调用个人 ChatGPT 路由。
 
 在 Windows 上，如果环境变量未设置 HTTPS 或全协议代理，网关会把手动系统 HTTPS 代理传给 Codex。每个 SSE 事件里的字数取决于 Codex 发来的增量。对于未标注消息阶段的旧模型，网关使用该轮已完成的助手消息。
 

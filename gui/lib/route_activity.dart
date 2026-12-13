@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'appearance.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'material_symbols.dart';
 import 'workspace.dart';
 import 'workspace_motion.dart';
 
@@ -188,6 +189,7 @@ class _UsageBreakdownState extends State<_UsageBreakdown> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             DropdownButton<_UsageDimension>(
+              icon: const Icon(CrabforgeSymbols.arrowDropDown),
               value: dimension,
               isExpanded: true,
               items: [

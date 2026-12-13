@@ -126,6 +126,7 @@ impl Service {
         let root = dir.to_owned();
         let memory = tokio::spawn(async move {
             tokio::join!(
+                crate::backup_sync::maintain(&root),
                 schedule::hourly(&root),
                 crate::project_instructions::publication::maintain(&root),
                 tidy::maintain(&root),

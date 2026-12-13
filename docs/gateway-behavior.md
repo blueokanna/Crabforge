@@ -140,7 +140,15 @@ With `gemini` selected, translated requests use `streamGenerateContent?alt=sse` 
 
 ### Web search in translated conversations
 
-Clients can request hosted search with Chat `web_search_options`, Responses `web_search` or `web_search_preview`, the Messages web search tool, or Gemini `googleSearch`. The gateway checks the original model ID and the [destination service](#web-search-over-mcp) for each attempt. Conversation search runs on that upstream and requires no MCP server. A client function named `web_search` remains a client function.
+Clients can request hosted search with Chat `web_search_options`, Responses `web_search` or `web_search_preview`, the Messages web search tool, or Gemini `googleSearch`. By default the gateway checks the original model ID and the [destination service](#web-search-over-mcp) for each attempt. Search runs on that upstream and requires no MCP server. A client function named `web_search` remains a client function.
+
+The local owner's ChatGPT subscription uses the official Codex App Server. `thread/start.config.web_search` defaults to `disabled`. A hosted tool enables `live` search, while `external_web_access: false` selects `cached`. Supported options include up to 100 allowed domain names, `search_context_size` and approximate location. The gateway rejects forced searches, blocked domains and per-turn `max_uses` limits before sending the turn. Thread reuse requires matching search settings and conversation history. Standalone [Codex web.run](#codex-webrun) uses a separate endpoint.
+
+Enable **Use gateway search in conversations** under **Network settings** or run `crabforge-cli mcp-router --search-all on` to use the gateway's search plan. The caller needs access to the conversation model and an eligible search backend. Keys with restricted tools need `crabforge:web-search/web_search`. The switch also applies to [Codex web.run](#codex-webrun). It defaults to off.
+
+For an eligible live request, the gateway gives the conversation model a private search function. The search service receives the model's query and applicable search options. The gateway filters the results and sends them back to the model that requested them, even when a group selected that model. A batch containing client functions returns those calls to the client and skips the private searches. Pinned accounts, offline-only search, provider-specific location settings and requests tied to stored conversations retain their original routing.
+
+One conversation request allows up to six search rounds and 16 calls within 300 seconds. A lower `max_uses` applies first. Model output and search results each have a 2 MiB aggregate limit. Each exchange uses its own admission and budget checks. A change to the active plan, relevant manual selection or access rights can interrupt the reply. The gateway does not retry a failed managed search through the original provider's hosted tool.
 
 Responses and Messages can exchange allowed-domain lists and a forced search choice. A destination that cannot enforce a domain restriction, an offline-only search or a required search is skipped before submission. If no compatible destination remains, the gateway returns HTTP 400. Search context size is a hint on protocols that support it.
 
@@ -350,7 +358,11 @@ The gateway intersects the issuer and child permissions at authentication and re
 
 ### Encrypted sync
 
-`crabforge-cli memory sync <url>` and `crabforge-cli gateway-key groups sync <url>` run on demand. The desktop provides the same destinations in the memory and account-group dialogs. Both operations can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
+`crabforge-cli memory sync <url>`, `crabforge-cli gateway-key groups sync <url>` and `crabforge-cli profile sync <url>` run on demand. The desktop provides the same destinations in the memory, account group and client model profile dialogs. All three operations can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
+
+Profile sync compares each named profile against its last agreed version at that destination. Independent additions, changes and deletions merge automatically. Conflicting changes to one name stop the merge. The preview lists client IDs, positions and model IDs. The first selection is the default where supported. Downloads update `client-profiles.json`. Applying a profile separately checks the current model catalog and native settings before editing any client files.
+
+In a Magpie backup, profile sync reads explicit, nonempty selections (`only`, `picked` and `order`) for supported clients. It preserves other clients, library assignments and unrelated profile fields. A visibility filter that overlaps a local selection blocks the merge. The local library and its comparison file each have a 1 MiB limit.
 
 | Storage | Destination | Credential and options |
 | --- | --- | --- |
@@ -364,10 +376,20 @@ The credential flags ending in `-env` name environment variables. An interactive
 For Azure Blob, grant read access for previews and create and write access for uploads. In the desktop app, paste a complete container SAS URL in the masked credential field to fill an empty destination. For a subfolder or a specific file, enter the destination first. A full SAS URL must match the selected endpoint and container. Use `--endpoint https://teamstore.blob.core.chinacloudapi.cn` for Azure China or `--endpoint http://127.0.0.1:10000/devstoreaccount1` for Azurite with the `devstoreaccount1` account. Changing the credential for the same object preserves the sync baseline.
 
 1. Run the sync command and review the reported changes. Preview does not write the remote object.
-2. Repeat the command with the same destination and `--apply <revision>`. Supply the revision from that section's preview. Updating either section changes the remote file and invalidates pending previews of the other section.
+2. Repeat the command with the same destination and `--apply <revision>`. Supply the revision from that section's preview. Any update to the shared file invalidates pending previews for that file.
 3. If the file changed, preview again. The client reads back each upload and compares its bytes with the encrypted payload before applying local changes.
 
 WebDAV, S3 and Azure Blob use `If-None-Match: *` for creation and `If-Match` with a strong ETag for replacement. S3 uses AWS Signature Version 4. The default signing region is `us-east-1`, or `auto` for Cloudflare R2 endpoints. Numeric endpoints and dotted bucket names use path-style addressing by default. GitHub stores the encrypted bytes through the Contents API. The client checks repository privacy, repository ID and default branch before writing and supplies the previous Git blob ID for updates. Each write creates a commit. The encrypted object size limit is 64 MiB.
+
+### Scheduled sync
+
+Memory, account groups and model profiles have independent schedules. The initial `--apply <revision> --every <minutes>` verifies the preview and completes the merge before saving the destination. Accepted intervals are 3, 15, 30 and 60 minutes. Zero saves the destination for manual use. A one-off preview or apply leaves any saved schedule in place. Only the local CLI and desktop app manage these settings.
+
+`crabforge-cli sync-schedule <memory|groups|profiles> status` reports the destination without URL options, the interval, the most recent attempt and successful sync, and the earliest next attempt. Times are Unix seconds. `now` merges the saved section immediately, `manual` pauses automatic runs, a numeric interval resumes them and `off` forgets the destination. The remote object and local comparison files remain available. If the device cannot decrypt a saved record, status reports `unavailable`. One-off sync remains available. Forget the damaged record before saving a replacement.
+
+Saving a destination stores the storage credential and backup passphrase on this device. Windows protects the record with user-scoped DPAPI. Other platforms use AES-256-GCM with a separate private key file in the application data directory. Protect that directory as a unit. To rotate credentials, preview and apply the destination again with the new credentials and interval. GitHub schedules bind to the reviewed repository ID and branch.
+
+The gateway checks schedules 20 seconds after startup and once per minute thereafter. One scheduled merge runs at a time per data directory. A conditional write conflict triggers one new read and merge. Ambiguous write failures and verification failures end the attempt. HTTP 429 and 503 defer saved runs according to `Retry-After`, up to six hours. Without a usable delay, the interval doubles up to 30 minutes or the configured interval, whichever is longer. The next eligible time persists across restarts. Pausing or forgetting a schedule cancels pending work at the next revision check. A write already sent to the storage service may complete.
 
 ### Budget windows
 
@@ -404,6 +426,8 @@ Counters persist independently of `usage_history`. A filesystem lock serializes 
 `sharing status` reports saved settings. `sharing on` binds the configured port on `0.0.0.0` or `::` at the next start. Local client profiles retain the loopback address. Supply `--allow` once per IP address or CIDR network to replace the allowlist. An empty list admits all source addresses. `--allow all` clears it. `sharing off` retains the list for the next time sharing is enabled. The listener provides HTTP without TLS.
 
 The listener checks the socket peer address, including IPv4-mapped IPv6 addresses. A network request requires a named key. On loopback, `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP` and `Tailscale-User-Login` remove local privileges. The gateway does not trust a forwarded address for authentication. A proxy must enforce its own client address policy. Account pins, the local directory and session routes require direct loopback. Peer tunnels use their separate peer allowlist.
+
+An allowed peer with the gateway owner key can list and use shared models. ChatGPT subscription and browser routes remain local, including through aliases, former IDs and nested groups. Mixed groups route peer requests only to eligible shared members.
 
 ## Management API
 
@@ -498,7 +522,7 @@ Codex clients that send `web.run` requests can use `POST /v1/alpha/search` or `P
 
 The gateway resolves key aliases and manual group choices before routing. By default, a preferred Responses relay with `searches` enabled receives the request with its configured model name and credentials. The gateway retains opaque fields such as `encrypted_output` and restores masked values only in the visible `output` when restoration is enabled.
 
-Enable **Use gateway search for Codex** in **Network settings** or run `crabforge-cli mcp-router --search-all on` (`search_all: true`). Live requests containing only web or image queries use the configured search plan when the caller has an eligible backend. The gateway skips the native relay for that request, even if the plan later fails. Account pins, cached or indexed searches and commands such as `open` retain the usual relay routing. Changing the switch invalidates pending Codex searches. Use `--search-all off` to restore the default.
+With [gateway search in conversations](#web-search-in-translated-conversations) enabled (`search_all: true`), live requests containing only web or image queries use the configured search plan when the caller has an eligible backend. The gateway skips the native relay for that request, even if the plan later fails. Account pins, cached or indexed searches and commands such as `open` retain the usual relay routing. Changing the switch invalidates pending Codex searches. Use `--search-all off` to restore the default.
 
 * `settings.external_web_access` set to `false` or an object restricts the request to the relay's cached or indexed mode. If the relay cannot serve it, Codex receives an explanation. The gateway never runs a live search for that request.
 * A request combining queries with `open`, `click`, `find` or another page action needs a compatible relay. If the relay cannot complete it, the gateway reports the limitation without sending a partial query to another search backend.

@@ -128,6 +128,8 @@ fn hosted_search_and_function_choices_keep_their_protocol_scope() -> Result<()> 
     assert_eq!(disabled["tools"], json!([{"type":"web_search"}]));
     assert!(disabled.get("tool_choice").is_none());
     let forced = convert(json!({"mode":"ANY","allowedFunctionNames":["lookup"]}))?;
+    assert_eq!(forced["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(forced["tools"][0]["type"], json!("function"));
     assert_eq!(
         forced["tool_choice"],
         json!({"type":"function","name":"lookup"})

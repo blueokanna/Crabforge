@@ -24,6 +24,8 @@ mod alpha;
 pub(in crate::gateway) use alpha::alpha_search;
 mod external;
 mod fetch;
+mod hosted;
+pub(in crate::gateway) use hosted::hosted_search;
 mod provider;
 mod query;
 mod refusal;
@@ -43,6 +45,18 @@ pub(super) use wire::search_reply;
 const SEARCH: &str = "web_search";
 const FETCH: &str = "web_fetch";
 const REPLY_LIMIT: usize = 2 * 1024 * 1024;
+
+// A local limit is reportable as 429 but never authorizes automatic escalation.
+#[derive(Debug)]
+pub(super) struct LocalLimit;
+
+impl std::fmt::Display for LocalLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gateway search limit reached (HTTP 429)")
+    }
+}
+
+impl std::error::Error for LocalLimit {}
 
 enum Operation {
     Fetch(
@@ -273,7 +287,7 @@ pub(super) fn select<'a>(
             let policy = Policy {
                 configured,
                 network: false,
-                codex: false,
+                native: false,
                 purpose: Purpose::Web(wire),
                 scope: None,
             };
@@ -398,12 +412,12 @@ impl Admission {
         let permit = super::search_permit(gw).await?;
         let p = &gw.config.providers[target.provider];
         if let Some(hold) = &self.hold {
-            ensure!(
-                hold.select(&caller.access, &p.id, client.model, self.bytes, || None)
-                    .await?
-                    .is_none(),
-                "Search budget exhausted"
-            );
+            if let Some(limit) = hold
+                .select(&caller.access, &p.id, client.model, self.bytes, || None)
+                .await?
+            {
+                return Err(limit.into());
+            }
         } else if caller.access.named() {
             budget::check_unlimited(&gw.key_queue, &gw.root, &caller.access).await?;
         }
@@ -485,9 +499,9 @@ async fn admit(
             .context("Gateway key budget unavailable")?
             {
                 budget::Admission::Wait => continue,
-                budget::Admission::Spent(_) => {
+                budget::Admission::Spent(limit) => {
                     ticket.status(429);
-                    anyhow::bail!("Gateway key budget exhausted (HTTP 429)");
+                    return Err(limit.into());
                 }
                 budget::Admission::Allowed(hold) => break hold,
             }
@@ -511,7 +525,7 @@ async fn standalone(
     headers: &http::HeaderMap,
     operation: Operation,
     deadline: tokio::time::Instant,
-) -> Result<String> {
+) -> Result<selection::Answer> {
     let (tool, bytes, target) = match &operation {
         Operation::Fetch(page, ..) => (FETCH, page.url.as_str().len(), None),
         Operation::Search(query, plan) => (SEARCH, query.text.len(), plan.target()),
@@ -530,7 +544,7 @@ async fn standalone(
             let attempt = run.exchange("direct", "", false);
             let result = page.read(gw, caller, slot, cancel).await;
             attempt.finish(if result.is_ok() { 200 } else { 502 }, result.is_ok());
-            result
+            result.map(selection::Answer::plain)
         }
         Operation::Search(query, plan) => plan.search(gw, caller, query, &admission, &run).await,
     };
@@ -596,7 +610,8 @@ pub(super) async fn serve(
                 Operation::Fetch(page, slot, pending.cancellation()),
                 deadline,
             )
-            .await;
+            .await
+            .map(|answer| answer.text);
         }
         let query = Query::parse(args, count)?;
         turn.search(&caller, Arc::new(query), choices)

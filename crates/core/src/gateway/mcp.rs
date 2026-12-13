@@ -1,7 +1,7 @@
 //! Authenticated, stateless MCP endpoint for the local server library. Only
 //! tool operations cross the boundary. Never proxy arbitrary JSON-RPC methods.
 use super::{
-    Gateway, credential, failure, json_response,
+    Gateway, failure, json_response,
     keys::{self, Access},
 };
 use crate::project_mcp::library::{self, Config};
@@ -34,7 +34,7 @@ mod web;
 pub(super) use model::Policy;
 pub(super) use session::Sessions;
 pub(super) use web::{Page, bearer, echoes, validate_headers};
-pub(super) use web::{SearchRoutes, alpha_search, search_refusal};
+pub(super) use web::{SearchRoutes, alpha_search, hosted_search, search_refusal};
 
 pub(super) async fn search_permit(gw: &Gateway) -> Result<tokio::sync::OwnedSemaphorePermit> {
     gw.mcp.searches.acquire().await
@@ -81,13 +81,13 @@ fn saved_settings(root: &Path) -> Option<Settings> {
     nextjson::from_slice::<Settings>(&bytes).ok()
 }
 
-// Codex web.run is a native gateway endpoint, independent of MCP discovery.
+// Native search requests are independent of MCP discovery.
 // A gateway started with an in-memory configuration may have no settings file.
-async fn tool_settings(gw: &Gateway, codex: bool) -> Option<Settings> {
+async fn tool_settings(gw: &Gateway, native: bool) -> Option<Settings> {
     let root = gw.root.clone();
     let cfg = gw.config.clone();
     tokio::task::spawn_blocking(move || {
-        if !codex {
+        if !native {
             return settings(&root);
         }
         if root.join("settings.json").try_exists().ok()? {
@@ -321,23 +321,17 @@ pub(super) async fn serve(
             Ok(v) => v,
             Err((code, message)) => return failure(code, message),
         };
-        let builtin = matches!(
-            route,
-            Route::Vision(_) | Route::Web(_) | Route::Memory(_) | Route::Sessions(_)
-        );
-        let input = if builtin && bytes.len() > 128 * 1024 {
+        let input = if bytes.len() > 128 * 1024 {
             let held = large_frame.clone();
             tokio::task::spawn_blocking(move || {
                 let _held = (held, _permit);
-                crate::json::bounded_value(&bytes)
+                crate::json::unique_object(&bytes)
             })
             .await
             .ok()
             .flatten()
-        } else if builtin {
-            crate::json::bounded_value(&bytes)
         } else {
-            nextjson::from_slice(&bytes).ok()
+            crate::json::unique_object(&bytes)
         };
         let Some(input) = input else {
             return error(&Value::Null, -32700, "Parse error");
@@ -345,9 +339,7 @@ pub(super) async fn serve(
         Some(input)
     };
     // Recheck after body upload, including cancellation notifications.
-    let Some(current) =
-        keys::authenticate(gw, credential(&parts.headers).unwrap_or_default()).await
-    else {
+    let Some(current) = keys::authenticate_request(gw, parts).await else {
         return denied();
     };
     if current.id != access.id || current.policy_id() != access.policy_id() {
@@ -355,18 +347,21 @@ pub(super) async fn serve(
     }
     let mut rpc = None;
     if let Some(input) = &parsed {
-        let Some(method) = input
-            .get("method")
-            .and_then(Value::as_str)
-            .filter(|_| input.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))
-        else {
+        let Some(method) = crate::mcp_stdio::request_method(input) else {
             return error(&Value::Null, -32600, "Invalid request");
         };
+        if transport::session_id(&parts.headers).is_err() {
+            return error(
+                input.get("id").unwrap_or(&Value::Null),
+                -32602,
+                "Invalid session ID",
+            );
+        }
         let params = input.get("params").unwrap_or(&Value::Null);
         let Some(id) = input.get("id") else {
             if method == "notifications/cancelled"
                 && let Some(id) = params.get("requestId")
-                && (id.is_string() || id.as_number().is_some())
+                && crate::mcp_stdio::valid_id(id)
             {
                 gw.mcp.cancel(request_key(access, parts, id));
             }
@@ -376,9 +371,6 @@ pub(super) async fn serve(
                 error(&Value::Null, -32600, "Missing request ID")
             };
         };
-        if !id.is_string() && id.as_number().is_none() {
-            return error(&Value::Null, -32600, "Invalid request ID");
-        }
         rpc = Some((method, params, id));
     }
     let Ok(slot) = gw.mcp.capacity.dispatches.clone().try_acquire_owned() else {
@@ -389,9 +381,6 @@ pub(super) async fn serve(
         let Some((method, _, id)) = rpc else {
             return denied();
         };
-        if method.len() > 128 || id.as_str().is_some_and(|id| id.len() > 1024) {
-            return error(&Value::Null, -32600, "Invalid request");
-        }
         let (method, id) = (method.to_owned(), id.clone());
         let params = parsed
             .take()

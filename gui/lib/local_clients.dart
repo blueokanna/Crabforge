@@ -658,6 +658,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
                       key: const ValueKey('codex-web-run'),
+                      icon: const Icon(CrabforgeSymbols.arrowDropDown),
                       initialValue: webRun,
                       isExpanded: true,
                       decoration: InputDecoration(
@@ -843,6 +844,12 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     'CLAUDE_CODE_OAUTH_TOKEN',
     'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
     'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+    'CLAUDE_CODE_USE_MANTLE',
+    'CLAUDE_CODE_USE_AWS',
   };
   static Map<String, String> get _accountEnvironment {
     final result = Map.of(Platform.environment);

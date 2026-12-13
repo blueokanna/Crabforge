@@ -936,6 +936,13 @@ impl Gateway {
             .or_else(|| choice.and_then(|choice| choice.effort));
         limits.automatic_effort = limits.automatic_effort.or(effort);
         let classify = facts
+            // A search continuation already has a destination. Classifying it
+            // again would send tool results to an unrelated model.
+            .filter(|_| {
+                !request
+                    .tool_policy
+                    .is_some_and(super::mcp::Policy::continuing)
+            })
             .filter(|_| request.pin.is_none() && choice.is_none() && held.is_none())
             .zip(settings)
             .and_then(|(facts, settings)| {

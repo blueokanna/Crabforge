@@ -19,44 +19,42 @@ class AppLocalizationsKo extends AppLocalizations {
   String get connectCopilot => 'GitHub Copilot 연결';
 
   @override
-  String get copilotAdapterFile => 'Select the Crabforge Copilot adapter';
+  String get copilotAdapterFile => 'Crabforge Copilot 어댑터 선택';
 
   @override
-  String get copilotRuntimeFile =>
-      'Select the official Copilot runtime executable';
+  String get copilotRuntimeFile => '공식 Copilot 런타임 실행 파일 선택';
 
   @override
-  String get subscriptionPluginTrust =>
-      'Register only a local executable you trust.';
+  String get subscriptionPluginTrust => '신뢰할 수 있는 로컬 실행 파일만 등록하세요.';
 
   @override
-  String get subscriptionPluginBrowser => 'Complete sign-in in your browser.';
+  String get subscriptionPluginBrowser => '브라우저에서 로그인을 완료하세요.';
 
   @override
-  String get subscriptionQuotaUnknown => 'Remaining quota unavailable';
+  String get subscriptionQuotaUnknown => '남은 사용량을 확인할 수 없음';
 
   @override
-  String get subscriptionAccountUnavailable => 'Account status unavailable';
+  String get subscriptionAccountUnavailable => '계정 상태를 확인할 수 없음';
 
   @override
-  String get providerAdvanced => 'Advanced settings';
+  String get providerAdvanced => '고급 설정';
 
   @override
-  String get providerProtocol => 'API protocol';
+  String get providerProtocol => 'API 프로토콜';
 
   @override
-  String get providerApiKey => 'API key (optional)';
+  String get providerApiKey => 'API 키(선택 사항)';
 
   @override
   String get invalidProviderApiKey =>
-      'Enter up to 4096 printable ASCII characters without spaces.';
+      '공백 없이 인쇄 가능한 ASCII 문자를 최대 4096자까지 입력하세요.';
 
   @override
-  String get customProvider => 'Custom provider';
+  String get customProvider => '사용자 지정 제공업체';
 
   @override
   String get providerApiKeyHelp =>
-      'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
+      'Crabforge 로컬 데이터 폴더에 저장됩니다. 현재 키를 유지하려면 비워 두세요.';
 
   @override
   String get quickClientSetup => '클라이언트 빠른 설정';
@@ -82,58 +80,57 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String configureProvider(String name) {
-    return 'Configure $name';
+    return '$name 설정';
   }
 
   @override
   String get copyLaunchCommand => '실행 명령 복사';
 
   @override
-  String get clientLaunchHelp =>
-      'Start the gateway, then run the copied command in your project.';
+  String get clientLaunchHelp => '게이트웨이를 시작한 후 프로젝트에서 복사한 명령을 실행하세요.';
 
   @override
   String get clientFixedPort =>
-      'Set a fixed listen port in Gateway to configure clients or copy launch commands.';
+      '클라이언트를 설정하거나 실행 명령을 복사하려면 게이트웨이에서 고정 수신 포트를 설정하세요.';
 
   @override
-  String get configureClient => 'Write client configuration';
+  String get configureClient => '클라이언트 설정 저장';
 
   @override
   String get configureClientHelp =>
-      'Add the gateway address and model catalog to the client’s configuration. You can use the default location or choose an existing file.';
+      '클라이언트 설정에 게이트웨이 주소와 모델 목록을 추가합니다. 기본 위치를 사용하거나 기존 파일을 선택하세요.';
 
   @override
-  String get chooseClientConfig => 'Choose file';
+  String get chooseClientConfig => '파일 선택';
 
   @override
   String get openCodeConfigured =>
-      'In OpenCode, run /reload, then use /connect to enter the gateway key and /models to select a Crabforge model.';
+      'OpenCode에서 /reload를 실행한 후 /connect로 게이트웨이 키를 입력하고 /models로 Crabforge 모델을 선택하세요.';
 
   @override
   String get harnessConfigured =>
-      'Set the gateway key in CRABFORGE_API_KEY for settings.yaml or CRABFORGE_GATEWAY_KEY for a Cordis patch, then reopen DeepSeek Harness.';
+      'settings.yaml을 사용하는 경우 CRABFORGE_API_KEY에, Cordis 패치를 사용하는 경우 CRABFORGE_GATEWAY_KEY에 게이트웨이 키를 설정하고 DeepSeek Harness를 다시 여세요.';
 
   @override
   String get shellClientConfigured =>
-      'Run the copied command in your terminal to open this configuration with the gateway key.';
+      '터미널에서 복사한 명령을 실행하면 게이트웨이 키로 이 설정을 열 수 있습니다.';
 
   @override
   String get clientCommandCopied => '실행 명령을 복사했습니다';
 
   @override
-  String get clientConnectionSettings => 'Connection settings';
+  String get clientConnectionSettings => '연결 설정';
 
   @override
   String get harnessSetupHelp =>
-      'In DeepSeek Harness, open Settings, Models, then Add a custom provider. Use the provider ID, base URL, protocol and model ID below, then paste the Crabforge client key.';
+      'DeepSeek Harness의 설정 → 모델에서 사용자 지정 제공업체를 추가하세요. 아래 제공업체 ID, 기본 URL, 프로토콜과 모델 ID를 입력한 후 Crabforge 클라이언트 키를 붙여넣으세요.';
 
   @override
   String get workBuddySetupHelp =>
-      'In WorkBuddy, open Settings, Models, then Add Model and choose Custom. Enable Custom Protocol in Advanced Settings, then paste the endpoint, exact model ID and Crabforge client key. Enable tool calling for agent tasks.';
+      'WorkBuddy의 설정 → 모델 → 모델 추가에서 사용자 지정을 선택하세요. 고급 설정에서 사용자 지정 프로토콜을 켜고 엔드포인트, 정확한 모델 ID와 Crabforge 클라이언트 키를 붙여넣으세요. 에이전트 작업에는 도구 호출을 켜세요.';
 
   @override
-  String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
+  String get harnessGatewayHelp => '클라이언트 키를 복사하려면 게이트웨이를 시작하세요.';
 
   @override
   String get accountUsage => '계정 및 잔액';
@@ -150,35 +147,33 @@ class AppLocalizationsKo extends AppLocalizations {
       '터미널을 열 수 없습니다. 터미널에서 agy를 실행한 다음 /usage를 입력하세요.';
 
   @override
-  String get usageRefresh => 'Refresh usage';
+  String get usageRefresh => '사용량 새로고침';
 
   @override
-  String get usageApiBlocked =>
-      'The provider reported insufficient balance for API requests.';
+  String get usageApiBlocked => '제공업체에 따르면 API 요청에 필요한 잔액이 부족합니다.';
 
   @override
-  String get usageApiBalance => 'API balance';
+  String get usageApiBalance => 'API 잔액';
 
   @override
-  String get extensions => 'Extensions';
+  String get extensions => '확장 기능';
 
   @override
-  String get privacyGuard => 'Rust privacy hook';
+  String get privacyGuard => 'Rust 개인정보 보호 훅';
 
   @override
   String get privacyGuardHelp =>
-      'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
+      '프롬프트에서 감지된 비밀 정보와 이메일 주소를 차단합니다. 클라이언트의 PATH에 crabforge-cli가 있어야 합니다.';
 
   @override
   String get requestRedaction => '보내는 요청의 민감한 정보 가리기';
 
   @override
   String get requestRedactionHelp =>
-      'Mask common API keys, bearer tokens, private keys and email addresses in JSON before forwarding. Multipart uploads are disabled while redaction is on.';
+      '전달하기 전에 JSON의 일반적인 API 키, Bearer 토큰, 개인 키와 이메일 주소를 가립니다. 이 기능을 켜면 멀티파트 업로드가 비활성화됩니다.';
 
   @override
-  String get requestRedactionRunning =>
-      'Stop the gateway to change redaction settings.';
+  String get requestRedactionRunning => '마스킹 설정을 변경하려면 게이트웨이를 중지하세요.';
 
   @override
   String get noSubscriptionUsage => '이 키에 대한 사용 기간이 보고되지 않았습니다.';
@@ -287,6 +282,47 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get memorySyncComplete => '동기화 완료';
+
+  @override
+  String get syncSaved => '저장된 동기화 대상';
+
+  @override
+  String get syncSave => '이 동기화 대상 저장';
+
+  @override
+  String get syncReplace => '저장된 동기화 대상 바꾸기';
+
+  @override
+  String get syncSaveHelp =>
+      '동기화를 적용하면 이 기기에 인증 정보가 저장됩니다. 예약 동기화는 게이트웨이가 실행 중일 때만 작동합니다.';
+
+  @override
+  String get syncInterval => '동기화 간격';
+
+  @override
+  String get syncManual => '수동으로만 동기화';
+
+  @override
+  String get syncNow => '지금 동기화';
+
+  @override
+  String get syncForget => '대상 삭제';
+
+  @override
+  String get syncFailed => '마지막 동기화에 실패했습니다.';
+
+  @override
+  String get syncLast => '마지막 동기화 성공';
+
+  @override
+  String get syncNext => '다음 시도';
+
+  @override
+  String get syncRetryAfter => '다시 시도할 수 있는 시간';
+
+  @override
+  String get syncUnavailable =>
+      '저장된 인증 정보를 읽을 수 없습니다. 한 번만 동기화하거나 동기화 대상을 삭제한 후 다시 저장할 수 있습니다.';
 
   @override
   String memorySyncChanges(
@@ -883,11 +919,11 @@ class AppLocalizationsKo extends AppLocalizations {
   String get searchApiFirst => '검색 API 먼저 사용';
 
   @override
-  String get codexManagedSearch => 'Codex에 게이트웨이 검색 사용';
+  String get managedSearch => '대화에서 게이트웨이 검색 사용';
 
   @override
-  String get codexManagedSearchHelp =>
-      '릴레이가 검색을 지원해도 실시간 검색에는 이 계획을 우선 사용합니다. 고정 계정과 캐시 또는 인덱스 검색은 기존 경로를 유지합니다.';
+  String get managedSearchHelp =>
+      '대화와 Codex의 실시간 웹 검색에 이 계획을 사용합니다. 고정 계정과 캐시 또는 인덱스 검색은 기존 경로를 유지합니다.';
 
   @override
   String get codexWebRunKeep => '프로필 설정 유지';
@@ -1122,26 +1158,26 @@ class AppLocalizationsKo extends AppLocalizations {
   String get nativePluginRegistry => '네이티브 플러그인 목록';
 
   @override
-  String get nativePluginOpenIndex => 'Open registry file';
+  String get nativePluginOpenIndex => '레지스트리 파일 열기';
 
   @override
-  String get nativePluginSearch => 'Search plugins';
+  String get nativePluginSearch => '플러그인 검색';
 
   @override
-  String get nativePluginNoResults => 'No matching plugins';
+  String get nativePluginNoResults => '일치하는 플러그인 없음';
 
   @override
-  String get nativePluginUnavailable => 'No executable for this platform';
+  String get nativePluginUnavailable => '이 플랫폼용 실행 파일 없음';
 
   @override
-  String get nativePluginDigest => 'SHA-256 from the publisher’s release';
+  String get nativePluginDigest => '게시자가 배포한 버전의 SHA-256';
 
   @override
-  String get nativePluginRuntime => 'Select the local runtime';
+  String get nativePluginRuntime => '로컬 런타임 선택';
 
   @override
   String get nativePluginTrust =>
-      'This executable will run with your user permissions. Verify the publisher before installing.';
+      '이 실행 파일은 사용자의 권한으로 실행됩니다. 설치하기 전에 게시자를 확인하세요.';
 
   @override
   String get updatePlugin => '플러그인 업데이트';
@@ -1440,6 +1476,9 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get modelProfiles => '클라이언트 모델 프로필';
+
+  @override
+  String get syncProfiles => '모델 프로필 동기화';
 
   @override
   String get modelProfileName => '프로필 이름';
@@ -1985,7 +2024,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get agyDisconnectProfile => '이전 프로필에서 로그아웃';
 
   @override
-  String get planConsole => 'Open subscription console';
+  String get planConsole => '구독 관리 콘솔 열기';
 
   @override
   String get chatgptCopyUrl => '인증 주소 복사';
@@ -1997,7 +2036,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get chatgptDisconnect => '로그아웃';
 
   @override
-  String get mcpAddExecutable => 'Add native executable';
+  String get mcpAddExecutable => '네이티브 실행 파일 추가';
 
   @override
   String get duplicateGroup => '이미 사용 중인 그룹 ID입니다.';
@@ -2108,64 +2147,62 @@ class AppLocalizationsKo extends AppLocalizations {
   String get copyWebApiBase => '브라우저 프록시 기본 URL 복사';
 
   @override
-  String get importOfflineModel => 'Import GGUF model';
+  String get importOfflineModel => 'GGUF 모델 가져오기';
 
   @override
-  String get localAgent => 'Local agent';
+  String get localAgent => '로컬 에이전트';
 
   @override
-  String get localAgentSetup =>
-      'Choose any skills or a folder the agent may read in this session.';
+  String get localAgentSetup => '이번 세션에서 에이전트가 읽을 수 있는 스킬이나 폴더를 선택하세요.';
 
   @override
-  String get localAgentFolder => 'Choose read-only folder';
+  String get localAgentFolder => '읽기 전용 폴더 선택';
 
   @override
-  String get localAgentSkillLabel => 'Skills';
+  String get localAgentSkillLabel => '스킬';
 
   @override
-  String get localAgentBegin => 'Start session';
+  String get localAgentBegin => '세션 시작';
 
   @override
-  String get localAgentReset => 'New session';
+  String get localAgentReset => '새 세션';
 
   @override
-  String get localAgentPrompt => 'Message the local agent';
+  String get localAgentPrompt => '로컬 에이전트에 메시지 보내기';
 
   @override
-  String get localAgentWebModel => 'Web consultation model';
+  String get localAgentWebModel => '웹 문의용 모델';
 
   @override
   String get localAgentWebPrimaryHelp =>
-      'This website can receive the conversation and results from the files and skills you allow below.';
+      '이 웹사이트는 대화 내용과 아래에서 허용한 파일 및 스킬의 결과를 받을 수 있습니다.';
 
   @override
-  String get localAgentWebOff => 'Off';
+  String get localAgentWebOff => '끔';
 
   @override
-  String get localAgentWebHelp =>
-      'Start a message with /web to send only that question to the selected website.';
+  String get localAgentWebHelp => '메시지를 /web으로 시작하면 해당 질문만 선택한 웹사이트로 보냅니다.';
 
   @override
-  String get localAgentWebHint => '/web your question';
+  String get localAgentWebHint => '/web 질문 내용';
 
   @override
-  String get localAgentSend => 'Send';
+  String get localAgentSend => '보내기';
 
   @override
-  String get localAgentStop => 'Stop response';
+  String get localAgentStop => '응답 중지';
 
   @override
-  String get localAgentOutputLimit => 'The model reached its output limit.';
+  String get localAgentOutputLimit => '모델이 출력 한도에 도달했습니다.';
 
   @override
-  String get localAgentYou => 'You';
+  String get localAgentYou => '나';
 
   @override
-  String get localAgentClose => 'Close session';
+  String get localAgentClose => '세션 닫기';
 
   @override
-  String get offlineModelId => 'Model ID';
+  String get offlineModelId => '모델 ID';
 
   @override
   String webSite(String value) {
@@ -2190,17 +2227,17 @@ class AppLocalizationsKo extends AppLocalizations {
   String get historyLimit => '현재 게이트웨이 프로세스 · 최근 128회';
 
   @override
-  String get routeAwaiting => 'Awaiting upstream';
+  String get routeAwaiting => '제공업체 응답 대기 중';
 
   @override
-  String get routeCancelled => 'Cancelled before response';
+  String get routeCancelled => '응답 전에 취소됨';
 
   @override
-  String get routeUnknownClient => 'Unknown client';
+  String get routeUnknownClient => '알 수 없는 클라이언트';
 
   @override
   String routeElapsed(int milliseconds) {
-    return '$milliseconds ms';
+    return '$milliseconds밀리초';
   }
 
   @override

@@ -19,7 +19,7 @@ async fn call(
     ))
 }
 
-async fn raw_call(
+pub(super) async fn raw_call(
     gw: &Arc<Gateway>,
     path: &str,
     key: &str,

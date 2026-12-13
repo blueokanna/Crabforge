@@ -20,44 +20,47 @@ class AppLocalizationsEs extends AppLocalizations {
   String get connectCopilot => 'Conectar GitHub Copilot';
 
   @override
-  String get copilotAdapterFile => 'Select the Crabforge Copilot adapter';
+  String get copilotAdapterFile =>
+      'Seleccionar el adaptador de Crabforge para Copilot';
 
   @override
   String get copilotRuntimeFile =>
-      'Select the official Copilot runtime executable';
+      'Seleccionar el ejecutable oficial de Copilot';
 
   @override
   String get subscriptionPluginTrust =>
-      'Register only a local executable you trust.';
+      'Registra solo ejecutables locales de confianza.';
 
   @override
-  String get subscriptionPluginBrowser => 'Complete sign-in in your browser.';
+  String get subscriptionPluginBrowser =>
+      'Completa el inicio de sesión en el navegador.';
 
   @override
-  String get subscriptionQuotaUnknown => 'Remaining quota unavailable';
+  String get subscriptionQuotaUnknown => 'Cuota restante no disponible';
 
   @override
-  String get subscriptionAccountUnavailable => 'Account status unavailable';
+  String get subscriptionAccountUnavailable =>
+      'Estado de la cuenta no disponible';
 
   @override
-  String get providerAdvanced => 'Advanced settings';
+  String get providerAdvanced => 'Ajustes avanzados';
 
   @override
-  String get providerProtocol => 'API protocol';
+  String get providerProtocol => 'Protocolo de API';
 
   @override
-  String get providerApiKey => 'API key (optional)';
+  String get providerApiKey => 'Clave de API (opcional)';
 
   @override
   String get invalidProviderApiKey =>
-      'Enter up to 4096 printable ASCII characters without spaces.';
+      'Introduce hasta 4096 caracteres ASCII imprimibles sin espacios.';
 
   @override
-  String get customProvider => 'Custom provider';
+  String get customProvider => 'Proveedor personalizado';
 
   @override
   String get providerApiKeyHelp =>
-      'Stored in Crabforge’s local data folder. Leave blank to keep the current credential.';
+      'Se guarda en la carpeta de datos local de Crabforge. Deja el campo vacío para conservar la clave actual.';
 
   @override
   String get quickClientSetup => 'Configuración rápida de clientes';
@@ -83,7 +86,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String configureProvider(String name) {
-    return 'Configure $name';
+    return 'Configurar $name';
   }
 
   @override
@@ -91,50 +94,51 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get clientLaunchHelp =>
-      'Start the gateway, then run the copied command in your project.';
+      'Inicia la puerta de enlace y ejecuta el comando copiado en tu proyecto.';
 
   @override
   String get clientFixedPort =>
-      'Set a fixed listen port in Gateway to configure clients or copy launch commands.';
+      'Configura un puerto de escucha fijo en Puerta de enlace para configurar clientes o copiar comandos de inicio.';
 
   @override
-  String get configureClient => 'Write client configuration';
+  String get configureClient => 'Guardar configuración del cliente';
 
   @override
   String get configureClientHelp =>
-      'Add the gateway address and model catalog to the client’s configuration. You can use the default location or choose an existing file.';
+      'Añade la dirección de la puerta de enlace y el catálogo de modelos a la configuración del cliente. Usa la ubicación predeterminada o elige un archivo existente.';
 
   @override
-  String get chooseClientConfig => 'Choose file';
+  String get chooseClientConfig => 'Elegir archivo';
 
   @override
   String get openCodeConfigured =>
-      'In OpenCode, run /reload, then use /connect to enter the gateway key and /models to select a Crabforge model.';
+      'En OpenCode, ejecuta /reload. Usa /connect para introducir la clave de la puerta de enlace y /models para seleccionar un modelo de Crabforge.';
 
   @override
   String get harnessConfigured =>
-      'Set the gateway key in CRABFORGE_API_KEY for settings.yaml or CRABFORGE_GATEWAY_KEY for a Cordis patch, then reopen DeepSeek Harness.';
+      'Guarda la clave de la puerta de enlace en CRABFORGE_API_KEY para settings.yaml o en CRABFORGE_GATEWAY_KEY para un parche de Cordis. Vuelve a abrir DeepSeek Harness.';
 
   @override
   String get shellClientConfigured =>
-      'Run the copied command in your terminal to open this configuration with the gateway key.';
+      'Ejecuta el comando copiado en tu terminal para abrir esta configuración con la clave de la puerta de enlace.';
 
   @override
   String get clientCommandCopied => 'Comando de inicio copiado';
 
   @override
-  String get clientConnectionSettings => 'Connection settings';
+  String get clientConnectionSettings => 'Ajustes de conexión';
 
   @override
   String get harnessSetupHelp =>
-      'In DeepSeek Harness, open Settings, Models, then Add a custom provider. Use the provider ID, base URL, protocol and model ID below, then paste the Crabforge client key.';
+      'En DeepSeek Harness, abre Ajustes → Modelos y añade un proveedor personalizado. Usa el ID del proveedor, la URL base, el protocolo y el ID del modelo que aparecen abajo. Pega la clave de cliente de Crabforge.';
 
   @override
   String get workBuddySetupHelp =>
-      'In WorkBuddy, open Settings, Models, then Add Model and choose Custom. Enable Custom Protocol in Advanced Settings, then paste the endpoint, exact model ID and Crabforge client key. Enable tool calling for agent tasks.';
+      'En WorkBuddy, abre Ajustes → Modelos → Añadir modelo y elige Personalizado. Activa Protocolo personalizado en Ajustes avanzados. Pega el punto de conexión, el ID exacto del modelo y la clave de cliente de Crabforge. Activa las llamadas a herramientas para tareas del agente.';
 
   @override
-  String get harnessGatewayHelp => 'Start the gateway to copy its client key.';
+  String get harnessGatewayHelp =>
+      'Inicia la puerta de enlace para copiar la clave de cliente.';
 
   @override
   String get accountUsage => 'Cuentas y saldos';
@@ -151,35 +155,35 @@ class AppLocalizationsEs extends AppLocalizations {
       'No se pudo abrir el terminal. Ejecuta agy en tu terminal y escribe /usage.';
 
   @override
-  String get usageRefresh => 'Refresh usage';
+  String get usageRefresh => 'Actualizar consumo';
 
   @override
   String get usageApiBlocked =>
-      'The provider reported insufficient balance for API requests.';
+      'El proveedor indicó que el saldo es insuficiente para las solicitudes de API.';
 
   @override
-  String get usageApiBalance => 'API balance';
+  String get usageApiBalance => 'Saldo de API';
 
   @override
-  String get extensions => 'Extensions';
+  String get extensions => 'Extensiones';
 
   @override
-  String get privacyGuard => 'Rust privacy hook';
+  String get privacyGuard => 'Hook de privacidad en Rust';
 
   @override
   String get privacyGuardHelp =>
-      'Blocks recognized secrets and email addresses in prompts. Requires crabforge-cli on the client’s PATH.';
+      'Bloquea los secretos y las direcciones de correo que detecta en los mensajes. Requiere crabforge-cli en el PATH del cliente.';
 
   @override
   String get requestRedaction => 'Ocultar datos en solicitudes salientes';
 
   @override
   String get requestRedactionHelp =>
-      'Mask common API keys, bearer tokens, private keys and email addresses in JSON before forwarding. Multipart uploads are disabled while redaction is on.';
+      'Oculta claves de API comunes, tokens Bearer, claves privadas y direcciones de correo en el JSON antes de reenviarlo. Desactiva las cargas multipart mientras esté activo.';
 
   @override
   String get requestRedactionRunning =>
-      'Stop the gateway to change redaction settings.';
+      'Detén la puerta de enlace para cambiar los ajustes de ocultación.';
 
   @override
   String get noSubscriptionUsage =>
@@ -293,6 +297,47 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get memorySyncComplete => 'Sincronización completada';
+
+  @override
+  String get syncSaved => 'Destino guardado';
+
+  @override
+  String get syncSave => 'Guardar este destino';
+
+  @override
+  String get syncReplace => 'Reemplazar el destino guardado';
+
+  @override
+  String get syncSaveHelp =>
+      'Al aplicar la sincronización se guardan las credenciales en este dispositivo. La sincronización programada requiere que la puerta de enlace esté activa.';
+
+  @override
+  String get syncInterval => 'Intervalo de sincronización';
+
+  @override
+  String get syncManual => 'Solo manual';
+
+  @override
+  String get syncNow => 'Sincronizar ahora';
+
+  @override
+  String get syncForget => 'Olvidar destino';
+
+  @override
+  String get syncFailed => 'La última sincronización falló.';
+
+  @override
+  String get syncLast => 'Última sincronización correcta';
+
+  @override
+  String get syncNext => 'Próximo intento';
+
+  @override
+  String get syncRetryAfter => 'Se puede reintentar a partir de';
+
+  @override
+  String get syncUnavailable =>
+      'No se pudieron leer las credenciales guardadas. Puedes sincronizar una sola vez u olvidar este destino y volver a guardarlo.';
 
   @override
   String memorySyncChanges(
@@ -900,12 +945,12 @@ class AppLocalizationsEs extends AppLocalizations {
   String get searchApiFirst => 'Probar primero las API de búsqueda';
 
   @override
-  String get codexManagedSearch =>
-      'Usar la búsqueda de la puerta de enlace para Codex';
+  String get managedSearch =>
+      'Usar la búsqueda de la puerta de enlace en los chats';
 
   @override
-  String get codexManagedSearchHelp =>
-      'Usa este plan para consultas en directo aunque el intermediario admita búsquedas. Las cuentas fijadas y las búsquedas en caché o en el índice conservan su ruta original.';
+  String get managedSearchHelp =>
+      'Usa este plan para búsquedas web en tiempo real en los chats y Codex. Las cuentas fijadas y las búsquedas en caché o en el índice conservan su ruta original.';
 
   @override
   String get codexWebRunKeep => 'Conservar la opción del perfil';
@@ -1143,26 +1188,28 @@ class AppLocalizationsEs extends AppLocalizations {
   String get nativePluginRegistry => 'Registro de complementos nativos';
 
   @override
-  String get nativePluginOpenIndex => 'Open registry file';
+  String get nativePluginOpenIndex => 'Abrir archivo de registro';
 
   @override
-  String get nativePluginSearch => 'Search plugins';
+  String get nativePluginSearch => 'Buscar complementos';
 
   @override
-  String get nativePluginNoResults => 'No matching plugins';
+  String get nativePluginNoResults => 'No hay complementos que coincidan';
 
   @override
-  String get nativePluginUnavailable => 'No executable for this platform';
+  String get nativePluginUnavailable =>
+      'No hay un ejecutable para esta plataforma';
 
   @override
-  String get nativePluginDigest => 'SHA-256 from the publisher’s release';
+  String get nativePluginDigest =>
+      'SHA-256 de la versión publicada por el autor';
 
   @override
-  String get nativePluginRuntime => 'Select the local runtime';
+  String get nativePluginRuntime => 'Seleccionar el entorno de ejecución local';
 
   @override
   String get nativePluginTrust =>
-      'This executable will run with your user permissions. Verify the publisher before installing.';
+      'Este ejecutable se iniciará con tus permisos de usuario. Verifica al editor antes de instalarlo.';
 
   @override
   String get updatePlugin => 'Actualizar complemento';
@@ -1478,6 +1525,9 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get modelProfiles => 'Perfiles de modelos de clientes';
+
+  @override
+  String get syncProfiles => 'Sincronizar perfiles de modelos';
 
   @override
   String get modelProfileName => 'Nombre del perfil';
@@ -2032,7 +2082,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get agyDisconnectProfile => 'Cerrar la sesión del perfil anterior';
 
   @override
-  String get planConsole => 'Open subscription console';
+  String get planConsole => 'Abrir consola de suscripción';
 
   @override
   String get chatgptCopyUrl => 'Copiar dirección de verificación';
@@ -2044,7 +2094,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get chatgptDisconnect => 'Cerrar sesión';
 
   @override
-  String get mcpAddExecutable => 'Add native executable';
+  String get mcpAddExecutable => 'Añadir ejecutable nativo';
 
   @override
   String get duplicateGroup => 'Este ID de grupo ya existe.';
@@ -2160,64 +2210,64 @@ class AppLocalizationsEs extends AppLocalizations {
   String get copyWebApiBase => 'Copiar la URL base del proxy del navegador';
 
   @override
-  String get importOfflineModel => 'Import GGUF model';
+  String get importOfflineModel => 'Importar modelo GGUF';
 
   @override
-  String get localAgent => 'Local agent';
+  String get localAgent => 'Agente local';
 
   @override
   String get localAgentSetup =>
-      'Choose any skills or a folder the agent may read in this session.';
+      'Elige las habilidades o una carpeta que el agente pueda leer durante esta sesión.';
 
   @override
-  String get localAgentFolder => 'Choose read-only folder';
+  String get localAgentFolder => 'Elegir carpeta de solo lectura';
 
   @override
-  String get localAgentSkillLabel => 'Skills';
+  String get localAgentSkillLabel => 'Habilidades';
 
   @override
-  String get localAgentBegin => 'Start session';
+  String get localAgentBegin => 'Iniciar sesión';
 
   @override
-  String get localAgentReset => 'New session';
+  String get localAgentReset => 'Nueva sesión';
 
   @override
-  String get localAgentPrompt => 'Message the local agent';
+  String get localAgentPrompt => 'Enviar un mensaje al agente local';
 
   @override
-  String get localAgentWebModel => 'Web consultation model';
+  String get localAgentWebModel => 'Modelo de consulta web';
 
   @override
   String get localAgentWebPrimaryHelp =>
-      'This website can receive the conversation and results from the files and skills you allow below.';
+      'Este sitio puede recibir la conversación y los resultados de los archivos y habilidades que autorices a continuación.';
 
   @override
-  String get localAgentWebOff => 'Off';
+  String get localAgentWebOff => 'Desactivado';
 
   @override
   String get localAgentWebHelp =>
-      'Start a message with /web to send only that question to the selected website.';
+      'Empieza el mensaje con /web para enviar solo esa pregunta al sitio seleccionado.';
 
   @override
-  String get localAgentWebHint => '/web your question';
+  String get localAgentWebHint => '/web tu pregunta';
 
   @override
-  String get localAgentSend => 'Send';
+  String get localAgentSend => 'Enviar';
 
   @override
-  String get localAgentStop => 'Stop response';
+  String get localAgentStop => 'Detener respuesta';
 
   @override
-  String get localAgentOutputLimit => 'The model reached its output limit.';
+  String get localAgentOutputLimit => 'El modelo alcanzó su límite de salida.';
 
   @override
-  String get localAgentYou => 'You';
+  String get localAgentYou => 'Tú';
 
   @override
-  String get localAgentClose => 'Close session';
+  String get localAgentClose => 'Cerrar sesión';
 
   @override
-  String get offlineModelId => 'Model ID';
+  String get offlineModelId => 'ID del modelo';
 
   @override
   String webSite(String value) {
@@ -2244,13 +2294,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get historyLimit => 'Proceso actual · últimos 128 intentos';
 
   @override
-  String get routeAwaiting => 'Awaiting upstream';
+  String get routeAwaiting => 'Esperando al proveedor';
 
   @override
-  String get routeCancelled => 'Cancelled before response';
+  String get routeCancelled => 'Cancelada antes de recibir respuesta';
 
   @override
-  String get routeUnknownClient => 'Unknown client';
+  String get routeUnknownClient => 'Cliente desconocido';
 
   @override
   String routeElapsed(int milliseconds) {

@@ -48,7 +48,7 @@ async fn invoke(gw: &Gateway, addr: std::net::SocketAddr, text: &str) -> Result<
     caller.tool_policy = Some(Policy {
         configured: MODEL,
         network: false,
-        codex: false,
+        native: false,
         purpose: Purpose::Web(Wire::External),
         scope: None,
     });
@@ -74,6 +74,7 @@ async fn invoke(gw: &Gateway, addr: std::net::SocketAddr, text: &str) -> Result<
         ),
     )
     .await?
+    .map(|answer| answer.text)
 }
 
 fn init() -> Response {
@@ -340,6 +341,7 @@ async fn successful_session_close_cannot_hide_glm_errors_or_echoes() -> Result<(
             "rpc-limit" => return Json(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"data":{"type":"rate_limit_error"},"message":SECRET}})).into_response(),
             "wrong-limit" => return Json(json!({"jsonrpc":"2.0","id":3,"error":{"code":"insufficient_quota"}})).into_response(),
             "ambiguous" => return r#"{"jsonrpc":"2.0","id":3,"i\u0064":2,"error":{"code":"quota_exceeded"}}"#.into_response(),
+            "ambiguous-result" => return r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true,"is\u0045rror":false,"content":[{"type":"text","text":"[]"}]}}"#.into_response(),
             "http-rpc" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"data":{"status":"RESOURCE_EXHAUSTED"}}}))).into_response(),
             "http-wrong" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","id":1,"error":{"code":"quota_exceeded"}}))).into_response(),
             "http-notify" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","method":"notifications/progress","error":{"code":"quota_exceeded"}}))).into_response(),
@@ -365,6 +367,7 @@ async fn successful_session_close_cannot_hide_glm_errors_or_echoes() -> Result<(
         "rpc-limit",
         "wrong-limit",
         "ambiguous",
+        "ambiguous-result",
         "http-rpc",
         "http-wrong",
         "http-notify",

@@ -14,9 +14,12 @@ use nextjson::{Map, Value, json};
 use std::collections::HashMap;
 
 pub use reply::convert_reply;
+pub(crate) use reply::hosted;
 pub use request::{ReplyOptions, RequestOptions, convert_request};
 pub use search::Search;
-pub(crate) use search::{ResponseSearches, ServerAction, ServerCalls, ServerInput};
+pub(crate) use search::{
+    CodexSearch, ResponseSearches, ServerAction, ServerCalls, ServerInput, may_search,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -56,6 +59,10 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     field(v, key)
         .as_str()
         .with_context(|| format!("expected string {key}"))
+}
+
+fn function_arguments(raw: &str) -> Result<Value> {
+    crate::json::unique_object(raw.as_bytes()).context("invalid or ambiguous function arguments")
 }
 
 fn responses_finish(v: &Value) -> Result<&str> {
@@ -229,8 +236,7 @@ fn read_turn(format: Format, m: &Value) -> Result<Turn> {
                     parts: vec![Part::Call {
                         id: text(m, "call_id")?.into(),
                         name: text(m, "name")?.into(),
-                        args: nextjson::from_str(text(m, "arguments")?)
-                            .map_err(anyhow::Error::msg)?,
+                        args: function_arguments(text(m, "arguments")?)?,
                     }],
                 });
             }
@@ -299,7 +305,7 @@ fn read_turn(format: Format, m: &Value) -> Result<Turn> {
             parts.push(Part::Call {
                 id: text(call, "id")?.into(),
                 name: text(f, "name")?.into(),
-                args: nextjson::from_str(text(f, "arguments")?).map_err(anyhow::Error::msg)?,
+                args: function_arguments(text(f, "arguments")?)?,
             });
         }
     }

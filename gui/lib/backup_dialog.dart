@@ -1,13 +1,21 @@
-import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
-enum BackupAction { memories, syncGroups, exportGroups, importGroups }
+enum BackupAction {
+  memories,
+  syncGroups,
+  syncProfiles,
+  exportGroups,
+  importGroups,
+}
 
 enum _Storage {
   webDav('WebDAV'),
@@ -39,15 +47,100 @@ class _BackupDialogState extends State<BackupDialog> {
   _Storage storage = _Storage.webDav;
   bool pathStyle = false;
   Map<String, dynamic>? report;
+  Map<String, dynamic>? schedule;
+  Timer? cooldown;
+  int? every;
+  bool loadingSchedule = false;
+  String? scheduleError;
   String? error;
   bool busy = false;
   bool applied = false;
-  bool get remote =>
-      widget.action == BackupAction.memories ||
-      widget.action == BackupAction.syncGroups;
+  bool get remote => section.isNotEmpty;
+
+  String get section => switch (widget.action) {
+    BackupAction.memories => 'memory',
+    BackupAction.syncGroups => 'groups',
+    BackupAction.syncProfiles => 'profiles',
+    BackupAction.exportGroups || BackupAction.importGroups => '',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    if (remote) manage('status');
+  }
+
+  void updateSchedule(Map<String, dynamic>? value) {
+    cooldown?.cancel();
+    final saved = value?['configured'] == true ? value : null;
+    if (schedule?['revision'] != saved?['revision']) {
+      if (report?['applied'] == false) report = null;
+      every = null;
+    }
+    schedule = saved;
+    if (saved?['limited_until'] case final int seconds) {
+      final remaining = DateTime.fromMillisecondsSinceEpoch(seconds * 1000)
+          .difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        cooldown = Timer(remaining + const Duration(milliseconds: 1), () {
+          if (mounted) setState(() => updateSchedule(schedule));
+        });
+      }
+    }
+  }
+
+  Future<void> manage(String action) async {
+    if (busy || loadingSchedule) return;
+    setState(() {
+      loadingSchedule = true;
+      scheduleError = null;
+      if (action == 'now') {
+        report = null;
+        error = null;
+      }
+    });
+    try {
+      final result = await decodeLibraryResult(
+        await api.backupSchedule(
+          section: section,
+          action: action,
+          revision: action == 'status'
+              ? null
+              : schedule?['revision'] as String?,
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        updateSchedule(result);
+        if (action == 'now') {
+          applied = true;
+          report = result.remove('report') as Map<String, dynamic>?;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (action != 'status') {
+        // A failed attempt can set a new server cooldown or invalidate the
+        // displayed revision. Read it back before accepting another action.
+        try {
+          final fresh = await decodeLibraryResult(
+            await api.backupSchedule(section: section, action: 'status'),
+          );
+          if (!mounted) return;
+          updateSchedule(fresh);
+        } catch (_) {
+          if (mounted) updateSchedule(null);
+        }
+      }
+      if (mounted) setState(() => scheduleError = backendError(e));
+    } finally {
+      if (mounted) setState(() => loadingSchedule = false);
+    }
+  }
 
   @override
   void dispose() {
+    cooldown?.cancel();
     url.dispose();
     user.dispose();
     password.dispose();
@@ -66,6 +159,7 @@ class _BackupDialogState extends State<BackupDialog> {
   void changeStore(_Storage? value) {
     if (value == null || value == storage) return;
     storage = value;
+    every = null;
     url.clear();
     user.clear();
     password.clear();
@@ -163,31 +257,26 @@ class _BackupDialogState extends State<BackupDialog> {
       report = null;
     });
     try {
-      final result = jsonDecode(
-        widget.action == BackupAction.memories
-            ? await api.synchronizeMemories(
+      final result = await decodeLibraryResult(
+        remote
+            ? await api.synchronizeBackup(
+                section: section,
                 url: location,
                 user: user.text,
                 password: password.text,
                 passphrase: passphrase.text,
                 revision: revision,
+                every: revision == null ? null : every,
               )
             : await api.transferAccountGroups(
-                operation: switch (widget.action) {
-                  BackupAction.importGroups => 'import',
-                  BackupAction.exportGroups => 'export',
-                  BackupAction.syncGroups => 'sync',
-                  BackupAction.memories => throw StateError(
-                    'Unexpected backup operation',
-                  ),
-                },
+                operation: widget.action == BackupAction.importGroups
+                    ? 'import'
+                    : 'export',
                 location: location,
-                user: remote ? user.text : null,
-                password: remote ? password.text : null,
                 passphrase: passphrase.text,
                 revision: revision,
               ),
-      ) as Map<String, dynamic>;
+      );
       if (!mounted) return;
       if (!remote &&
           (result['applied'] == true || result['exported'] != null)) {
@@ -196,6 +285,10 @@ class _BackupDialogState extends State<BackupDialog> {
       }
       setState(() {
         report = result;
+        if (result['schedule'] case final Map<String, dynamic> saved) {
+          updateSchedule(saved);
+          scheduleError = null;
+        }
         applied |= result['applied'] == true;
       });
     } catch (e) {
@@ -218,6 +311,7 @@ class _BackupDialogState extends State<BackupDialog> {
     onChanged: (value) {
       if (controller == url || controller == endpoint || controller == user) {
         password.clear();
+        every = null;
       } else if (controller == password && storage == _Storage.azure) {
         fillAzureDestination(value);
       }
@@ -229,6 +323,143 @@ class _BackupDialogState extends State<BackupDialog> {
     keyboardType: keyboard,
     decoration: InputDecoration(labelText: label, hintText: hint),
   );
+
+  Widget frequency(int value, {required bool saved}) {
+    final strings = context.strings;
+    final local = MaterialLocalizations.of(context);
+    return DropdownButtonFormField<int>(
+      key: ValueKey('sync-interval-$saved-$value'),
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: strings.syncInterval),
+      icon: const Icon(CrabforgeSymbols.arrowDropDown),
+      items: [
+        DropdownMenuItem(value: 0, child: Text(strings.syncManual)),
+        for (final minutes in const [3, 15, 30, 60])
+          DropdownMenuItem(
+            value: minutes,
+            child: Text(
+              strings.quotaDuration('minutes', local.formatDecimal(minutes)),
+            ),
+          ),
+      ],
+      onChanged: busy || loadingSchedule
+          ? null
+          : (minutes) {
+              if (minutes == null || minutes == value) return;
+              if (saved) {
+                manage(minutes == 0 ? 'manual' : '$minutes');
+              } else {
+                setState(() => every = minutes);
+              }
+            },
+    );
+  }
+
+  Widget savedSchedule(Map<String, dynamic> saved) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final strings = context.strings;
+    final local = MaterialLocalizations.of(context);
+    final unavailable = saved['unavailable'] == true;
+    final until = saved['limited_until'] as int? ?? 0;
+    final waiting = until * 1000 > DateTime.now().millisecondsSinceEpoch;
+    String stamp(int seconds) {
+      final date = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+      return '${local.formatMediumDate(date)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+    }
+
+    return Card.filled(
+      margin: const EdgeInsets.only(bottom: MaterialSpacing.large),
+      color: colors.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.all(MaterialSpacing.large),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: MaterialSpacing.small,
+          children: [
+            Row(
+              children: [
+                Icon(CrabforgeSymbols.update, color: colors.primary),
+                const SizedBox(width: MaterialSpacing.small),
+                Expanded(
+                  child: Text(
+                    strings.syncSaved,
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('sync-refresh'),
+                  onPressed: busy || loadingSchedule
+                      ? null
+                      : () => manage('status'),
+                  tooltip: local.refreshIndicatorSemanticLabel,
+                  icon: const Icon(CrabforgeSymbols.sync),
+                ),
+              ],
+            ),
+            if (unavailable)
+              Text(
+                strings.syncUnavailable,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.error,
+                ),
+              )
+            else ...[
+              SelectableText(
+                saved['destination'] as String,
+                style: theme.textTheme.bodyMedium,
+              ),
+              frequency(saved['minutes'] as int, saved: true),
+              if (saved['failed'] == true)
+                Text(
+                  strings.syncFailed,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.error,
+                  ),
+                ),
+              Text(
+                '${strings.syncLast} · ${stamp(saved['succeeded'] as int)}',
+                style: theme.textTheme.bodySmall,
+              ),
+              if (waiting)
+                Text(
+                  '${strings.syncRetryAfter} · ${stamp(until)}',
+                  style: theme.textTheme.bodySmall,
+                )
+              else if (saved['next'] case final int next)
+                Text(
+                  '${strings.syncNext} · ${stamp(next)}',
+                  style: theme.textTheme.bodySmall,
+                ),
+            ],
+            Wrap(
+              spacing: MaterialSpacing.small,
+              runSpacing: MaterialSpacing.compact,
+              children: [
+                if (!unavailable)
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('sync-now'),
+                    icon: const Icon(CrabforgeSymbols.sync),
+                    onPressed: busy || loadingSchedule || waiting
+                        ? null
+                        : () => manage('now'),
+                    label: Text(strings.syncNow),
+                  ),
+                TextButton(
+                  key: const ValueKey('sync-off'),
+                  onPressed: busy || loadingSchedule
+                      ? null
+                      : () => manage('off'),
+                  child: Text(strings.syncForget),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget changes(String label, List items) {
     if (items.isEmpty) {
@@ -245,8 +476,8 @@ class _BackupDialogState extends State<BackupDialog> {
             itemCount: items.length,
             itemBuilder: (_, index) {
               final change = items[index] as Map;
-              final before = List<String>.from(change['before'] ?? const []);
-              final after = List<String>.from(change['after'] ?? const []);
+              final before = Set<String>.from(change['before'] ?? const []);
+              final after = Set<String>.from(change['after'] ?? const []);
               final lines = [
                 for (final id in before)
                   if (!after.contains(id)) '− $id',
@@ -273,15 +504,19 @@ class _BackupDialogState extends State<BackupDialog> {
     final revision = result?['revision'] as String?;
     final exporting = widget.action == BackupAction.exportGroups;
     final ready =
-        !busy && passphrase.text.isNotEmpty && (!remote || destination != null);
+        !busy &&
+        !loadingSchedule &&
+        passphrase.text.isNotEmpty &&
+        (!remote || destination != null);
     final title = switch (widget.action) {
       BackupAction.memories => strings.memorySync,
+      BackupAction.syncProfiles => strings.syncProfiles,
       BackupAction.syncGroups => strings.keyGroupSync,
       BackupAction.importGroups => strings.keyGroupImport,
       BackupAction.exportGroups => strings.keyGroupExport,
     };
     return PopScope(
-      canPop: !busy,
+      canPop: !busy && !loadingSchedule,
       child: AlertDialog(
         title: Text(title),
         scrollable: true,
@@ -292,6 +527,15 @@ class _BackupDialogState extends State<BackupDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (remote) ...[
+                if (loadingSchedule) const LinearProgressIndicator(),
+                if (schedule case final saved?) savedSchedule(saved),
+                if (scheduleError case final message?)
+                  SelectableText(
+                    message,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 DropdownButtonFormField<_Storage>(
                   key: const ValueKey('backup-storage'),
                   initialValue: storage,
@@ -302,7 +546,7 @@ class _BackupDialogState extends State<BackupDialog> {
                   ],
                   onChanged: busy ? null : changeStore,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: MaterialSpacing.medium),
                 if (storage == _Storage.webDav) ...[
                   field(
                     url,
@@ -365,7 +609,22 @@ class _BackupDialogState extends State<BackupDialog> {
               ] else
                 SelectableText(widget.path!),
               field(passphrase, strings.memorySyncPassphrase, secret: true),
-              const SizedBox(height: 12),
+              if (remote && schedule?['unavailable'] != true) ...[
+                SwitchListTile(
+                  key: const ValueKey('sync-save'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    schedule == null ? strings.syncSave : strings.syncReplace,
+                  ),
+                  subtitle: Text(strings.syncSaveHelp),
+                  value: every != null,
+                  onChanged: busy || loadingSchedule
+                      ? null
+                      : (on) => setState(() => every = on ? 3 : null),
+                ),
+                if (every case final minutes?) frequency(minutes, saved: false),
+              ],
+              const SizedBox(height: MaterialSpacing.medium),
               if (busy) const LinearProgressIndicator(),
               if (result != null && widget.action == BackupAction.memories)
                 Text(
@@ -387,7 +646,9 @@ class _BackupDialogState extends State<BackupDialog> {
         ),
         actions: [
           TextButton(
-            onPressed: busy ? null : () => Navigator.pop(context, applied),
+            onPressed: busy || loadingSchedule
+                ? null
+                : () => Navigator.pop(context, applied),
             child: Text(local.closeButtonLabel),
           ),
           if (!exporting)

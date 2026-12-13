@@ -328,7 +328,7 @@ mod tests {
         caller.tool_policy = Some(Policy {
             configured: model,
             network: false,
-            codex: false,
+            native: false,
             purpose: Purpose::Web(Wire::External),
             scope: None,
         });
@@ -364,6 +364,11 @@ mod tests {
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         let answer = web::standalone(&gw, &caller, &headers, operation()?, deadline).await?;
+        assert_eq!(
+            answer.sources,
+            ["https://docs.example.org/page", "https://example.org/news"]
+        );
+        let answer = answer.text;
         for field in ["Found", "2026-04-03", "reader@example.org", "second"] {
             assert!(answer.contains(field), "{answer}");
         }
@@ -390,7 +395,7 @@ mod tests {
                 }
             };
             tokio::select! {
-                result=&mut queued => anyhow::bail!("unexpected early result {result:?}"),
+                result=&mut queued => anyhow::bail!("unexpected early result {:?}", result.err()),
                 result=tokio::time::timeout(Duration::from_secs(5),wait) => result?,
             }
             assert!(limits()?["limits"][0]["reservedTokens"].as_u64().unwrap() > 0);

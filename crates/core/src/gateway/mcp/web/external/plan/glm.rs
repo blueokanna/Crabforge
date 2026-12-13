@@ -168,7 +168,7 @@ async fn rpc(response: Response, step: Step, permit: &Arc<OwnedSemaphorePermit>)
 async fn decode(bytes: Bytes, permit: &Arc<OwnedSemaphorePermit>) -> Result<Value> {
     let small = bytes.len() <= 64 * 1024;
     let parse = move || {
-        search_reply(&bytes)
+        crate::json::unique_object(&bytes)
             .filter(|msg| field(msg, "jsonrpc") == "2.0")
             .context("Invalid GLM search reply")
     };

@@ -57,7 +57,7 @@ pub(super) fn model<'a>(
     let policy = Policy {
         configured,
         network: false,
-        codex: false,
+        native: false,
         purpose: Purpose::Vision,
         scope: None,
     };
@@ -342,7 +342,7 @@ pub(super) async fn serve(
     let policy = Policy {
         configured: &cfg.vision,
         network,
-        codex: false,
+        native: false,
         purpose: Purpose::Vision,
         scope: None,
     }

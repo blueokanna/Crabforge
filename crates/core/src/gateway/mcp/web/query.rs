@@ -99,6 +99,14 @@ impl Query {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .context("Expected a query up to 64 KiB")?;
+        let mut query = Self::scope(args, default)?;
+        query.text = text.to_owned();
+        Ok(query)
+    }
+
+    // Hosted functions supply only the query text. The caller controls the
+    // source filters and result settings for the entire conversation.
+    pub(super) fn scope(args: &Value, default: u8) -> Result<Self> {
         let count = args
             .get("count")
             .and_then(number)
@@ -123,7 +131,7 @@ impl Query {
             _ => "medium",
         };
         Ok(Self {
-            text: text.to_owned(),
+            text: String::new(),
             count,
             allowed: sites(args.get("allowed_domains"))?,
             blocked: sites(args.get("blocked_domains"))?,

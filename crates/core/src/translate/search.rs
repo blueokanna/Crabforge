@@ -4,6 +4,8 @@ use super::{Format, Map, Value, field, json, keys, text};
 use anyhow::{Context, Result, bail, ensure};
 
 pub(super) mod citations;
+mod codex;
+pub(crate) use codex::CodexSearch;
 #[cfg(test)]
 mod tests;
 
@@ -315,8 +317,44 @@ fn search_tool(from: Format, tool: &Value) -> bool {
     }
 }
 
+pub(crate) fn may_search(format: Format, bytes: &[u8]) -> bool {
+    let has = |needle: &[u8]| memchr::memmem::find(bytes, needle).is_some();
+    if format == Format::Gemini {
+        has(b"googleSearch") || has(b"google_search") || has(b"\\u")
+    } else {
+        has(b"web_search") || has(b"\\u")
+    }
+}
+
+pub(super) fn domain_filter(options: &mut Map) -> Result<()> {
+    if let Some(mut filters) = options.remove("filters") {
+        keys(&filters, &["allowed_domains"])?;
+        let domains = filters
+            .as_object_mut()
+            .and_then(|m| m.remove("allowed_domains"))
+            .context("missing allowed domains")?;
+        ensure!(
+            options.insert("allowed_domains".into(), domains).is_none(),
+            "conflicting domain filters"
+        );
+    }
+    Ok(())
+}
+
 impl Search {
     pub(super) fn extract(self, from: Format, request: &mut Value) -> Result<Option<WebTool>> {
+        let Some((mut options, required)) = self.take(from, request)? else {
+            return Ok(None);
+        };
+        self.adapt_options(from, &mut options)?;
+        Ok(Some(WebTool {
+            target: self,
+            options,
+            required,
+        }))
+    }
+
+    pub(super) fn take(self, from: Format, request: &mut Value) -> Result<Option<(Map, bool)>> {
         let fields = request.as_object_mut().context("expected a JSON object")?;
         let mut options = if from == Format::Chat {
             fields.remove("web_search_options").filter(|v| !v.is_null())
@@ -326,6 +364,12 @@ impl Search {
         if let Some(tools) = fields.get_mut("tools").and_then(Value::as_array_mut)
             && let Some(index) = tools.iter().position(|t| search_tool(from, t))
         {
+            ensure!(
+                !tools[index + 1..]
+                    .iter()
+                    .any(|tool| search_tool(from, tool)),
+                "multiple hosted search tools"
+            );
             let mut tool = tools.remove(index);
             if from == Format::Gemini {
                 let map = tool.as_object_mut().context("invalid Google Search tool")?;
@@ -357,7 +401,7 @@ impl Search {
                 fields.remove("tools");
             }
         }
-        let Some(Value::Object(mut options)) = options else {
+        let Some(Value::Object(options)) = options else {
             ensure!(options.is_none(), "expected web search options object");
             return Ok(None);
         };
@@ -411,6 +455,9 @@ impl Search {
                         matches == 1,
                         "Google Search requires an unambiguous declared client function"
                     );
+                    // Keep the named function choice for translation. A hosted
+                    // tool cannot participate in this turn, including on Codex.
+                    return Ok(None);
                 }
                 _ => bail!("unsupported Google Search function configuration"),
             }
@@ -448,12 +495,7 @@ impl Search {
         if !functions && !matches!(self, Self::Messages | Self::Responses | Self::Ark) {
             fields.remove("parallel_tool_calls");
         }
-        self.adapt_options(from, &mut options)?;
-        Ok(Some(WebTool {
-            target: self,
-            options,
-            required,
-        }))
+        Ok(Some((options, required)))
     }
 
     fn adapt_options(self, from: Format, options: &mut Map) -> Result<()> {
@@ -472,18 +514,11 @@ impl Search {
                 options.remove("search_context_size");
             }
         }
-        if let Some(mut filters) = options.remove("filters") {
-            keys(&filters, &["allowed_domains"])?;
-            ensure!(
-                self == Self::Messages && !options.contains_key("allowed_domains"),
-                "destination cannot restrict web search domains"
-            );
-            let domains = filters
-                .as_object_mut()
-                .and_then(|map| map.remove("allowed_domains"))
-                .context("expected allowed domains")?;
-            options.insert("allowed_domains".into(), domains);
-        }
+        ensure!(
+            self == Self::Messages || !options.contains_key("filters"),
+            "destination cannot restrict web search domains"
+        );
+        domain_filter(options)?;
         if let Some(domains) = options.get("allowed_domains") {
             ensure!(domains.is_array(), "expected allowed domains");
             if self == Self::Responses {
@@ -510,7 +545,10 @@ impl Search {
                 else {
                     bail!("invalid approximate location")
                 };
-                approx.insert("type".into(), "approximate".into());
+                ensure!(
+                    approx.insert("type".into(), "approximate".into()).is_none(),
+                    "conflicting search location type"
+                );
                 *location = Value::Object(approx);
             }
             keys(location, &["type", "city", "country", "region", "timezone"])?;

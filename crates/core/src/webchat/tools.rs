@@ -153,7 +153,8 @@ impl ToolTurn {
         let instructions = format!(
             "You can request the client functions defined below. The client executes them and returns their results. {policy} {limit}\n\
              Allowed function names: {allowed:?}\n\
-             To request a function, reply with only a fenced code block. Its first line must be exactly {marker}. On the next line write a JSON object in this form: \
+             To request a function, reply with only a fenced code block. Copy this marker on its own line, followed by a JSON object in this form:\n\
+             {marker}\n\
              {{\"calls\":[{{\"name\":\"function_name\",\"arguments\":{{}}}}]}}. Arguments must be a JSON object matching the function schema.\n\
              Client functions:\n{definitions}"
         );

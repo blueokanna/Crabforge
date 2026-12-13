@@ -4,6 +4,7 @@ use super::{
     Admission, Credentials, Query, REPLY_LIMIT as MAX_REPLY, Wire,
     provider::{Findings, Source, field, list},
     refusal, search_reply,
+    selection::Answer,
 };
 use crate::{
     config::{SearchKeyPick, SearchService as Service},
@@ -639,7 +640,7 @@ impl Search {
         mut query: Arc<Query>,
         admission: &Admission,
         run: &WebRun<'_>,
-    ) -> Result<String> {
+    ) -> Result<Answer> {
         let mut restore = Replacements::default();
         if caller.access.masks(gw) {
             let mut value = json!({"query":query.text});
@@ -665,7 +666,11 @@ impl Search {
             Self::Services(stages) => stages,
             Self::Plan(plan) => {
                 let pages = plan.ask(gw, caller, admission, query.clone(), run).await?;
-                return restore.tool_text(merge(vec![pages], query.count).finish(&query)?);
+                let answer = merge(vec![pages], query.count).answer(&query)?;
+                return Ok(Answer {
+                    text: restore.tool_text(answer.text)?,
+                    ..answer
+                });
             }
         };
         let mut failure = None;
@@ -688,11 +693,15 @@ impl Search {
                 }
             }
             if lists.iter().any(|list| !list.is_empty()) {
-                return restore.tool_text(merge(lists, query.count).finish(&query)?);
+                let answer = merge(lists, query.count).answer(&query)?;
+                return Ok(Answer {
+                    text: restore.tool_text(answer.text)?,
+                    ..answer
+                });
             }
         }
         if searched {
-            Ok("No matching sources found.".into())
+            Ok(Answer::plain("No matching sources found."))
         } else {
             Err(failure.unwrap_or_else(|| anyhow::anyhow!("Search API unavailable")))
         }

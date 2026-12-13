@@ -9,6 +9,10 @@ use std::{
 const MAX_CONFIG: usize = 1024 * 1024;
 
 pub(crate) fn lock(dir: &Path) -> Result<File> {
+    lock_while(dir, None)
+}
+
+pub(crate) fn lock_while(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(dir)?;
     let guard = File::options()
         .create(true)
@@ -16,7 +20,7 @@ pub(crate) fn lock(dir: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(dir.join("native-settings.lock"))?;
-    guard.lock()?;
+    crate::config::acquire_lock(&guard, active)?;
     Ok(guard)
 }
 

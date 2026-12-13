@@ -264,11 +264,7 @@ impl Access {
         }
         // Apply the same restriction when authorizing aliases, child keys
         // and requests, including keys without explicit account filters.
-        for (index, p) in cfg.providers.iter().enumerate() {
-            if p.owner_only() {
-                self.owner_only.insert(index);
-            }
-        }
+        self.exclude_personal(cfg);
         if entry.accounts.is_empty() {
             return Ok(());
         }
@@ -303,6 +299,9 @@ impl Access {
         let mut resolved = BTreeMap::new();
         self.only_selected = !included.is_empty();
         for (index, p) in cfg.providers.iter().enumerate() {
+            if p.owner_only() {
+                continue;
+            }
             let positives = included.get(p.id.as_str());
             let negatives = excluded.get(p.id.as_str());
             let explicit = entry.models.iter().any(|m| {

@@ -761,6 +761,7 @@ pub(super) struct Access {
     pub id: String,
     pub name: String,
     policy: [u8; 32],
+    peer_owner: bool,
     renamed: Option<Arc<config::Config>>,
     limits: Vec<budget::Limit>,
     models: BTreeSet<String>,
@@ -788,6 +789,32 @@ pub(super) struct Access {
 }
 
 impl Access {
+    // The gateway key may also arrive over an authenticated peer tunnel.
+    // Scope that key to shared providers and keep its MCP sessions, routing
+    // state and cancellation IDs separate from the local owner's.
+    fn peer(cfg: &config::Config) -> Self {
+        let mut access = Self {
+            peer_owner: true,
+            policy: Sha256::digest(b"crabforge/peer-owner").into(),
+            ..Self::default()
+        };
+        access.exclude_personal(cfg);
+        access
+    }
+
+    fn exclude_personal(&mut self, cfg: &config::Config) {
+        self.owner_only.extend(
+            cfg.providers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.owner_only().then_some(i)),
+        );
+    }
+
+    pub(super) fn local_owner(&self) -> bool {
+        !self.named() && !self.peer_owner
+    }
+
     pub(super) fn may_observe_routes(&self) -> bool {
         self.limits.is_empty()
             && self.models.is_empty()
@@ -1028,8 +1055,8 @@ impl Access {
             .map(budget::Limit::view);
         let mut status = json!({
             "limited":!limits.is_empty(),"limit":limit,"limits":limits,"heldTo":held,"models":models,
-            "quotas":!self.named()||(self.quotas && !self.no_models()),"full":!self.named(),
-            "memory":!self.named()||self.memory,
+            "quotas":self.local_owner()||(self.quotas && !self.no_models()),"full":self.local_owner(),
+            "memory":self.local_owner()||self.memory,
             "kinds":if self.chat_only{"chat"}else{"all"},"expires":self.expires.map(issue::timestamp),
             "readOnly":self.read_only,"issues":self.issues,"redact":self.redact,"masking":self.masks(gw),
             "serviceTier":self.service_tier,"routing":self.routing,
@@ -1054,6 +1081,23 @@ impl Access {
         }
         Ok(status)
     }
+}
+
+pub(super) async fn authenticate_request(
+    gw: &Arc<Gateway>,
+    parts: &http::request::Parts,
+) -> Option<Arc<Access>> {
+    let access = authenticate(gw, super::credential(&parts.headers)?).await?;
+    if !access.named()
+        && parts.extensions.get::<super::Connection>() != Some(&super::Connection::Local)
+    {
+        return Some(
+            gw.peer_access
+                .get_or_init(|| Arc::new(Access::peer(&gw.config)))
+                .clone(),
+        );
+    }
+    Some(access)
 }
 
 pub(super) async fn authenticate(gw: &Arc<Gateway>, value: &[u8]) -> Option<Arc<Access>> {
