@@ -1,10 +1,11 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 
-import 'material_symbols.dart';
+import 'appearance.dart';
+import 'backup_dialog.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
+import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 typedef _Json = Map<String, dynamic>;
@@ -35,7 +36,7 @@ class _AgentEnvironmentState extends State<AgentEnvironment> {
       _error = null;
     });
     try {
-      final view = jsonDecode(await work()) as _Json;
+      final view = await decodeLibraryResult(await work());
       if (mounted) setState(() => _view = view);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -50,9 +51,15 @@ class _AgentEnvironmentState extends State<AgentEnvironment> {
       barrierDismissible: false,
       builder: (_) => _VariableEditor(entry: entry),
     );
-    if (mounted && result != null) {
-      setState(() => _view = jsonDecode(result) as _Json);
-    }
+    if (mounted && result != null) await _load(() async => result);
+  }
+
+  Future<void> _syncNames() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => const BackupDialog(action: BackupAction.syncEnvironment),
+    );
+    if (mounted) await _load(api.agentEnvironment);
   }
 
   Future<void> _remove(_Json entry) async {
@@ -120,7 +127,7 @@ class _AgentEnvironmentState extends State<AgentEnvironment> {
         width: 760,
         height: 550,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(MaterialSpacing.inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -129,6 +136,7 @@ class _AgentEnvironmentState extends State<AgentEnvironment> {
                 child: EditorHeading(strings.agentEnvironment),
               ),
               Wrap(
+                spacing: MaterialSpacing.small,
                 children: [
                   TextButton.icon(
                     onPressed: _busy ? null : () => _edit(null),
@@ -136,10 +144,16 @@ class _AgentEnvironmentState extends State<AgentEnvironment> {
                     label: Text(strings.addVariable),
                   ),
                   TextButton.icon(
+                    key: const ValueKey('resource-sync-definitions'),
+                    onPressed: _busy ? null : _syncNames,
+                    icon: const Icon(CrabforgeSymbols.sync),
+                    label: Text(strings.syncEnvironment),
+                  ),
+                  TextButton.icon(
                     onPressed: _busy
                         ? null
                         : () => _load(api.syncAgentEnvironment),
-                    icon: const Icon(CrabforgeSymbols.sync),
+                    icon: const Icon(CrabforgeSymbols.checkCircle),
                     label: Text(strings.syncMcpLibrary),
                   ),
                   IconButton(
@@ -302,7 +316,7 @@ class _VariableEditorState extends State<_VariableEditor> {
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(labelText: strings.variableName),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               TextField(
                 controller: _value,
                 enabled: !_busy,
@@ -325,9 +339,10 @@ class _VariableEditorState extends State<_VariableEditor> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               Wrap(
-                spacing: 6,
+                spacing: MaterialSpacing.small,
+                runSpacing: MaterialSpacing.small,
                 children: [
                   for (final agent in _agents.entries)
                     FilterChip(

@@ -147,6 +147,16 @@ void main() {
       }
     }
 
+    Future<void> waitForDismissal(Finder target) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
+      while (target.evaluate().isNotEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      expect(target, findsNothing);
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
     await waitFor(find.text(strings.addProvider));
     final limits = find.byKey(const ValueKey('provider-limits-deepseek'));
     await tester.ensureVisible(limits);
@@ -178,8 +188,7 @@ void main() {
     tester.view.physicalSize = const Size(1280, 880);
     await tester.pumpAndSettle();
     await tester.tap(find.text(strings.save));
-    await tester.pumpAndSettle();
-    expect(concurrency, findsNothing);
+    await waitForDismissal(concurrency);
     final savedProvider = jsonDecode(
       await File('${home.path}/settings.json').readAsString(),
     )['providers'][1];
@@ -187,21 +196,24 @@ void main() {
     expect(savedProvider['queue_wait'], 15);
     Future<void> gatewayAction(String label) async {
       await tester.tap(find.byKey(const ValueKey('gateway-menu')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(MenuItemButton, label));
-      await tester.pumpAndSettle();
+      final item = find.widgetWithText(MenuItemButton, label);
+      await waitFor(item);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(item);
+      await waitForDismissal(item);
     }
 
     await gatewayAction(strings.models);
     await waitFor(find.text('deepseek/review-model'));
     await tester.enterText(find.byType(TextField), 'deepseek/review-model');
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.byTooltip(strings.modelLimits));
-    await tester.pumpAndSettle();
+    await waitFor(find.text(strings.modelLimits));
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.text(strings.modelLimits).first);
     final wire = find.byKey(const ValueKey('model-wire'));
     await waitFor(wire);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('${strings.creditRate} 0.29 → 0.03'), findsOneWidget);
     expect(
       tester.widget<TextField>(wire).decoration?.hintText,
@@ -239,8 +251,7 @@ void main() {
     await screenshot('model-settings-narrow');
     expect(tester.takeException(), isNull);
     await tester.tap(find.text(strings.save));
-    await tester.pumpAndSettle();
-    expect(wire, findsNothing);
+    await waitForDismissal(wire);
     final renamed = jsonDecode(await native.configuration());
     expect(renamed['providers'][1]['fast_offered'], ['review-local']);
     expect(renamed['model_tiers']['deepseek/review-local'], 'priority');
@@ -579,15 +590,22 @@ void main() {
       findsNWidgets(2),
     );
     final now = DateTime.now().toUtc();
+    // Exercise the largest supported window, including one mid-series refill,
+    // so chart inspection and the background decoder run on a full history.
+    const count = 6000;
     await File('${home.path}/usage/quota-history.json').writeAsString(
       jsonEncode({
         'deepseek|cf-0123456789abcdef0123456789abcdef': {
           'weekly': [
-            {
-              'at': now.subtract(const Duration(hours: 2)).toIso8601String(),
-              'left': 90,
-            },
-            {'at': now.toIso8601String(), 'left': 61.5},
+            for (var i = 0; i < count; i++)
+              {
+                'at': now
+                    .subtract(Duration(minutes: (count - 1 - i) * 2))
+                    .toIso8601String(),
+                'left': i < count ~/ 2
+                    ? 90 - 60 * i / (count ~/ 2)
+                    : 61.5 + 35 * (count - 1 - i) / (count ~/ 2 - 1),
+              },
           ],
         },
       }),
@@ -598,6 +616,7 @@ void main() {
     await waitFor(find.text(strings.quotaBalance('61.50%')));
     await tester.pumpAndSettle();
     final slider = find.descendant(of: chart, matching: find.byType(Slider));
+    expect(tester.widget<Slider>(slider).divisions, count - 1);
     await tester.drag(slider, const Offset(-650, 0));
     await tester.pumpAndSettle();
     expect(find.text(strings.quotaBalance('90.00%')), findsOneWidget);
@@ -674,6 +693,10 @@ void main() {
     await screenshot('usage-by-device-zh-narrow');
     await tester.tap(find.text(zh.quotaHistory));
     await waitFor(find.text(zh.quotaBalance('61.50%')));
+    expect(
+      find.text('deepseek · ${zh.quotaDuration('days', '7')} · abcdef'),
+      findsOneWidget,
+    );
     await tester.pumpAndSettle();
     await screenshot('quota-history-zh-narrow');
     await tester.tap(

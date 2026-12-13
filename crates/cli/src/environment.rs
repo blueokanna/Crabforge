@@ -41,6 +41,8 @@ pub(super) enum Command {
     },
     /// Retry publishing the current assignments to native configuration.
     Sync,
+    /// Merge variable names with an encrypted backup. Values and assignments stay on this device.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
 }
 
 pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
@@ -83,6 +85,9 @@ pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
         }
         Command::Remove { name, revision } => (Edit::Remove { name, revision }, false),
         Command::Sync => (Edit::Sync, false),
+        Command::SyncDefinitions(sync) => {
+            return sync.execute(dir, crabforge_core::backup_sync::Section::Environment);
+        }
     };
     println!("{}", environment::edit(dir, edit, reveal)?);
     Ok(())

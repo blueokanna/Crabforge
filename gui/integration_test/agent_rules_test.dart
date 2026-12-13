@@ -41,13 +41,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await waitFor(find.byType(NavigationBar));
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Client connections'),
-      ),
-    );
+    await openClientConnections(tester);
     await waitFor(find.text('Rules'));
     await tester.ensureVisible(find.text('Rules'));
     await tester.tap(find.text('Rules'));

@@ -137,6 +137,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agyOpenCli => '打开 Antigravity CLI';
 
   @override
+  String get agySignInRequired => '请先打开 Antigravity CLI 登录，再回到这里刷新用量。';
+
+  @override
   String get agyLaunchFailed => '无法打开终端。请在你的终端运行 agy，再输入 /usage。';
 
   @override
@@ -452,6 +455,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentHooks => '钩子';
 
   @override
+  String get syncHooks => '同步钩子定义';
+
+  @override
+  String get syncHooksHelp =>
+      '同步命令、触发事件、匹配条件和超时时间。客户端和项目分配仅保存在本机。请先核对下载的命令，再分配钩子。';
+
+  @override
   String get addHook => '添加钩子';
 
   @override
@@ -536,6 +546,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentEnvironment => '环境变量';
 
   @override
+  String get syncEnvironment => '同步变量名';
+
+  @override
+  String get syncEnvironmentHelp =>
+      '仅同步变量名。变量值和客户端分配保留在本机。请先在本机填写下载的变量，再分配给客户端。';
+
+  @override
   String get noEnvironmentVariables => '尚未保存环境变量';
 
   @override
@@ -570,6 +587,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agentSkills => '技能';
+
+  @override
+  String get skillGroups => '技能分组';
+
+  @override
+  String get editSkillGroup => '编辑技能分组';
+
+  @override
+  String get skillGroupHelp => '已在其他组的技能会移入本组。客户端分配保持不变。';
+
+  @override
+  String get ungroupSkills => '解散分组';
+
+  @override
+  String get ungroupedSkills => '未分组';
+
+  @override
+  String get noMatchingSkills => '没有匹配的技能';
+
+  @override
+  String get skillGroupsSkipped => '已跳过分组变更。请确认组内技能均可用，并核对新增或不兼容的分组。';
 
   @override
   String get importSkill => '导入技能';
@@ -715,6 +753,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get syncRuleDefinitions => '同步规则';
 
   @override
+  String get syncSkills => '同步技能';
+
+  @override
+  String get syncSkillsHelp =>
+      '同步分组、SKILL.md 及配套文件，包括脚本。来源路径和客户端分配仅保存在本机。请核对下载的文件后再分配技能。';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       '同步 Markdown 正文和文件匹配模式。下载后默认不分配，请核对正文和适用范围后再选择客户端。没有匹配模式的规则适用于所有对话。';
 
@@ -785,6 +830,48 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agentInstructions => '用户指令';
+
+  @override
+  String get instructionSets => '指令集';
+
+  @override
+  String get instructionSetIdHelp =>
+      '请输入唯一的 ID，最多 128 个字符。以英文字母或数字开头，也可使用英文句点、连字符和下划线。';
+
+  @override
+  String get addInstructionSet => '新建指令集';
+
+  @override
+  String get editInstructionSet => '编辑指令集';
+
+  @override
+  String get instructionSetHelp => '已启用的指令集会按顺序合并给所选客户端。预览后可替换当前客户端的托管指令。';
+
+  @override
+  String get instructionExtra => '客户端专属补充';
+
+  @override
+  String get publishInstructions => '发布指令';
+
+  @override
+  String get noInstructions => '尚未为此客户端选择指令';
+
+  @override
+  String get syncInstructions => '同步指令集';
+
+  @override
+  String get syncInstructionsHelp =>
+      '同步名称和 Markdown 正文。下载的指令集默认关闭。客户端分配、专属补充和发布操作仅在本机生效。';
+
+  @override
+  String get moveEarlier => '上移';
+
+  @override
+  String get moveLater => '下移';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity 和 agy 共用此文件。发布记忆后，两个客户端都能读取全局记忆和 agy 专属记忆的摘要。';
 
   @override
   String get agentMemoryDigest => '用户记忆';

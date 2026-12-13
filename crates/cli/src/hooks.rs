@@ -42,6 +42,8 @@ pub(super) enum Command {
     },
     /// Retry the native assignments.
     Sync,
+    /// Merge saved command hooks with an encrypted backup. Downloads start unassigned.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
     /// Block a prompt containing recognized sensitive text in a native prompt hook.
     PrivacyGuard,
     /// Assign a shared hook to project clients. Omit --agent to withdraw it.
@@ -89,6 +91,10 @@ pub(super) fn run(dir: &Path, project: Option<&Path>, command: Command) -> Resul
         Command::Restore { id } => Edit::Restore { id },
         Command::Remove { name, revision } => Edit::Remove { name, revision },
         Command::Sync => Edit::Sync,
+        Command::SyncDefinitions(sync) => {
+            ensure!(project.is_none(), "sync hooks from the user library");
+            return sync.execute(dir, crabforge_core::backup_sync::Section::Hooks);
+        }
         Command::PrivacyGuard => return privacy_guard(),
         Command::Assign {
             name,

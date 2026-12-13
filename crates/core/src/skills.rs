@@ -16,9 +16,13 @@ use std::{
 
 mod backup;
 mod catalog;
+mod groups;
 mod remote;
+pub(crate) mod sync;
 pub(crate) mod tree;
 pub use backup::import_backup;
+use groups::Group;
+pub use groups::GroupEdit;
 pub(crate) use remote::{
     is_repository_url, load_repository_document, load_repository_tree, read_plugin_archive,
     visit_repository_documents,
@@ -37,6 +41,9 @@ struct Skill {
     source: String,
     content: String,
     agents: Vec<String>,
+    // Preserve Unix mode information on filesystems without executable bits.
+    #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
+    exec: BTreeSet<String>,
 }
 
 fn encode(value: &impl NsonSerialize) -> Result<String> {
@@ -53,6 +60,7 @@ impl Skill {
 struct Entry<'a> {
     skill: &'a Skill,
     revision: String,
+    snapshot: String,
 }
 
 #[derive(NsonSerialize)]
@@ -68,6 +76,8 @@ struct Placement {
 struct View<'a> {
     skills: Vec<Entry<'a>>,
     placements: Vec<Placement>,
+    groups: &'a [Group],
+    group_revision: String,
 }
 
 #[derive(Clone, PartialEq, Eq, NsonDeserialize, NsonSerialize)]
@@ -98,10 +108,20 @@ struct Store {
     pending: Option<Pending>,
     #[njson(skip_serializing_if = "Option::is_none")]
     dismissed: Option<Vec<String>>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
+    #[njson(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Group>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    group_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 pub enum Edit {
     Read,
+    Group {
+        edit: GroupEdit,
+        expected: Option<String>,
+    },
     Import {
         source: PathBuf,
         agents: Vec<String>,
@@ -299,6 +319,8 @@ impl Store {
         match read_limited(path, MAX_LIBRARY) {
             Ok(bytes) => {
                 let mut store: Self = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
+                groups::validate(&store.groups)?;
+                store.prune_groups();
                 for skill in store.skills.values_mut() {
                     skill.agents.retain(|agent| agent != "gemini");
                 }
@@ -688,6 +710,10 @@ fn load_source(source: &Path) -> Result<(String, Tree)> {
 }
 
 fn lock_library(library: &Path) -> Result<File> {
+    lock_library_while(library, None)
+}
+
+fn lock_library_while(library: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(library)?;
     let lock = File::options()
         .create(true)
@@ -695,7 +721,7 @@ fn lock_library(library: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(library.join("library.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
     Ok(lock)
 }
 
@@ -735,13 +761,17 @@ fn library_with_source(
     let _lock = lock_library(&library)?;
     let path = library.join("library.json");
     let mut store = Store::load(&path)?;
-    let sync = !matches!(edit, Edit::Read);
+    // Organizing the library must not publish unrelated pending assignments.
+    let sync = !matches!(edit, Edit::Read | Edit::Group { .. });
     if sync {
         store.recover(&path)?;
     }
     let mut changed = true;
     match edit {
         Edit::Read | Edit::Sync => changed = false,
+        Edit::Group { edit, expected } => {
+            store.edit_group(edit, expected.as_deref())?;
+        }
         Edit::Import {
             agents, expected, ..
         } => {
@@ -766,6 +796,7 @@ fn library_with_source(
                     source,
                     content,
                     agents,
+                    exec: BTreeSet::new(),
                 },
             );
         }
@@ -813,6 +844,7 @@ fn library_with_source(
                     source: native.path.clone(),
                     content: content.clone(),
                     agents: vec![agent],
+                    exec: BTreeSet::new(),
                 },
             );
             store.applied.push(Applied {
@@ -830,6 +862,7 @@ fn library_with_source(
         Edit::Remove { name, expected } => {
             store.skill_mut(&name, expected.as_deref())?;
             store.skills.remove(&name);
+            store.prune_groups();
         }
     }
     if changed {
@@ -897,10 +930,18 @@ fn library_with_source(
             Ok(Entry {
                 skill,
                 revision: skill.revision()?,
+                snapshot: snapshot_path(&library, &skill.content)?
+                    .display()
+                    .to_string(),
             })
         })
         .collect::<Result<_>>()?;
-    encode(&View { skills, placements })
+    encode(&View {
+        skills,
+        placements,
+        groups: &store.groups,
+        group_revision: store.group_revision()?,
+    })
 }
 
 #[cfg(test)]
@@ -1107,6 +1148,22 @@ mod tests {
         store.save(&store_path)?;
         fs::rename(dest, staging.join("previous"))?;
 
+        let grouped = report(
+            &dir,
+            &homes,
+            Edit::Group {
+                edit: GroupEdit::Set {
+                    name: "Support".into(),
+                    old: None,
+                    skills: vec!["diagnose".into()],
+                },
+                expected: Some(store.group_revision()?),
+            },
+        )?;
+        assert_eq!(grouped["groups"][0]["name"].as_str(), Some("Support"));
+        assert!(!dest.exists());
+        assert!(Store::load(&store_path)?.pending.is_some());
+        assert_eq!(current(&staging.join("previous"))?, before);
         let recovered = report(&dir, &homes, Edit::Sync)?;
         assert_eq!(statuses(&recovered), ["applied"]);
         assert_eq!(current(dest)?, before);
@@ -1120,6 +1177,7 @@ mod tests {
             },
         )?;
         assert_eq!(statuses(&removed), ["removed"]);
+        assert!(removed["groups"].as_array().unwrap().is_empty());
         assert!(!dest.exists());
         Ok(())
     }

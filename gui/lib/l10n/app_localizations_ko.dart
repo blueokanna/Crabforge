@@ -143,6 +143,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI 열기';
 
   @override
+  String get agySignInRequired =>
+      'Antigravity CLI를 열어 로그인한 다음 여기에서 사용량을 새로고침하세요.';
+
+  @override
   String get agyLaunchFailed =>
       '터미널을 열 수 없습니다. 터미널에서 agy를 실행한 다음 /usage를 입력하세요.';
 
@@ -462,6 +466,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get agentHooks => '훅';
 
   @override
+  String get syncHooks => '훅 정의 동기화';
+
+  @override
+  String get syncHooksHelp =>
+      '명령어, 이벤트, 일치 조건 및 제한 시간을 동기화합니다. 클라이언트와 프로젝트 할당은 이 기기에만 저장됩니다. 다운로드한 각 명령어를 확인한 후 할당하세요.';
+
+  @override
   String get addHook => '훅 추가';
 
   @override
@@ -546,6 +557,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get agentEnvironment => '환경 변수';
 
   @override
+  String get syncEnvironment => '변수 이름 동기화';
+
+  @override
+  String get syncEnvironmentHelp =>
+      '이름만 공유합니다. 값과 클라이언트 할당은 이 기기에 보관됩니다. 다운로드한 변수를 할당하기 전에 이 기기에서 값을 입력하세요.';
+
+  @override
   String get noEnvironmentVariables => '저장된 변수가 없습니다';
 
   @override
@@ -580,6 +598,28 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get agentSkills => '스킬';
+
+  @override
+  String get skillGroups => '스킬 그룹';
+
+  @override
+  String get editSkillGroup => '스킬 그룹 편집';
+
+  @override
+  String get skillGroupHelp => '선택한 스킬이 이전 그룹에서 이 그룹으로 이동합니다. 클라이언트 할당은 유지됩니다.';
+
+  @override
+  String get ungroupSkills => '그룹 해제';
+
+  @override
+  String get ungroupedSkills => '그룹 없음';
+
+  @override
+  String get noMatchingSkills => '일치하는 스킬이 없습니다';
+
+  @override
+  String get skillGroupsSkipped =>
+      '그룹 변경 사항을 건너뛰었습니다. 모든 스킬을 사용할 수 있는지 확인하고 새 그룹이나 호환되지 않는 그룹을 검토하세요.';
 
   @override
   String get importSkill => '스킬 가져오기';
@@ -729,6 +769,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get syncRuleDefinitions => '규칙 동기화';
 
   @override
+  String get syncSkills => '스킬 동기화';
+
+  @override
+  String get syncSkillsHelp =>
+      '그룹, SKILL.md 및 스크립트를 포함한 관련 파일을 동기화합니다. 원본 경로와 클라이언트 할당은 이 기기에만 저장됩니다. 다운로드한 파일을 확인한 후 스킬을 할당하세요.';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       'Markdown 본문과 파일 패턴을 동기화합니다. 다운로드한 규칙은 할당되지 않습니다. 본문과 적용 범위를 검토한 후 클라이언트를 선택하세요. 패턴이 없는 규칙은 모든 대화에 적용됩니다.';
 
@@ -800,6 +847,49 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get agentInstructions => '사용자 지침';
+
+  @override
+  String get instructionSets => '지침 세트';
+
+  @override
+  String get instructionSetIdHelp =>
+      '128자 이내의 고유 ID를 입력하세요. 영문자 또는 숫자로 시작하며 마침표, 하이픈, 밑줄도 사용할 수 있습니다.';
+
+  @override
+  String get addInstructionSet => '새 지침 세트';
+
+  @override
+  String get editInstructionSet => '지침 세트 편집';
+
+  @override
+  String get instructionSetHelp =>
+      '선택한 클라이언트별로 활성 세트를 순서대로 결합합니다. 이 클라이언트의 관리 지침을 바꾸기 전에 미리보기를 확인하세요.';
+
+  @override
+  String get instructionExtra => '클라이언트별 추가 지침';
+
+  @override
+  String get publishInstructions => '지침 게시';
+
+  @override
+  String get noInstructions => '이 클라이언트에 선택된 지침이 없습니다';
+
+  @override
+  String get syncInstructions => '지침 세트 동기화';
+
+  @override
+  String get syncInstructionsHelp =>
+      '이름과 Markdown을 동기화합니다. 다운로드한 세트는 기본적으로 비활성화됩니다. 할당, 추가 지침 및 게시 작업은 이 기기에만 적용됩니다.';
+
+  @override
+  String get moveEarlier => '위로 이동';
+
+  @override
+  String get moveLater => '아래로 이동';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity와 agy는 이 파일을 공유합니다. 여기에 메모리를 게시하면 두 클라이언트 모두 전역 메모와 agy 전용 메모를 읽을 수 있습니다.';
 
   @override
   String get agentMemoryDigest => '사용자 메모리';

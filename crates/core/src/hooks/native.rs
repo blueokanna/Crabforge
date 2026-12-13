@@ -172,10 +172,15 @@ pub(super) fn native_events(agent: Agent) -> Vec<&'static str> {
 
 pub(super) fn validate_event(key: &str, matcher: &str) -> Result<()> {
     if let Some((agent, event)) = key.split_once(':') {
-        let spec = events(Agent::parse(agent)?);
+        let agent = Agent::parse(agent)?;
+        let spec = events(agent);
         ensure!(
             !event.is_empty() && (spec.mapped.contains(&event) || spec.additional.contains(&event)),
             "unsupported native hook event"
+        );
+        ensure!(
+            agent != Agent::Antigravity || matcher.is_empty() || antigravity::tool_event(event),
+            "Antigravity only supports hook matchers on tool events"
         );
         return Ok(());
     }

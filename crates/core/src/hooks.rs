@@ -18,6 +18,7 @@ mod dsh;
 mod grok;
 mod native;
 mod project;
+pub(crate) mod sync;
 pub use backup_import::import_backup;
 pub use project::Assignment as ProjectAssignment;
 
@@ -62,14 +63,16 @@ struct Hook {
 }
 
 impl Hook {
+    fn valid_name(name: &str) -> bool {
+        (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.name.is_empty()
-                && self.name.len() <= 64
-                && self
-                    .name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
+            Self::valid_name(&self.name),
             "use 1–64 letters, digits, underscores or hyphens for the hook name"
         );
         ensure!(
@@ -136,6 +139,8 @@ struct Store {
     pending: Option<Pending>,
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     projects: BTreeMap<String, project::Assignments>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 #[derive(NsonSerialize)]

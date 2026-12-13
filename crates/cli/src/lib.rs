@@ -11,6 +11,7 @@ mod environment;
 mod gateway_keys;
 mod groups;
 mod hooks;
+mod instructions;
 mod memory;
 #[cfg(not(target_os = "android"))]
 mod offline_agent;
@@ -60,7 +61,7 @@ enum Command {
     },
     /// Inspect, run, pause or remove a saved encrypted sync destination.
     SyncSchedule {
-        #[arg(value_parser=["memory","groups","profiles","settings","agents","mcp","providers","commands","subagents","rules","usage"])]
+        #[arg(value_parser=["memory","groups","profiles","settings","agents","mcp","providers","commands","subagents","rules","skills","hooks","environment","env","instructions","usage"])]
         section: String,
         #[arg(default_value="status",value_parser=["status","now","manual","3","15","30","60","off"])]
         action: String,
@@ -97,25 +98,23 @@ enum Command {
     /// Read the managed block in an agent's project file, edit it or undo the last edit.
     ProjectInstructions {
         project: PathBuf,
-        agent: String,
-        /// UTF-8 Markdown to put inside the managed block.
-        #[arg(long, group = "change")]
-        from: Option<PathBuf>,
-        #[arg(long, group = "change")]
-        clear: bool,
-        #[arg(long, group = "change")]
-        restore: bool,
-        /// Reject the edit if the file has changed since this revision was read.
-        #[arg(long)]
-        revision: Option<String>,
+        #[command(flatten)]
+        edit: instructions::Edit,
     },
-    /// Preview or import a backup instruction set into a Claude Code or Codex user profile.
+    /// Read, edit or restore user instructions for Claude Code, Codex or Antigravity.
+    UserInstructions(instructions::Edit),
+    /// Manage reusable Markdown sets and publish reviewed client instructions.
+    InstructionSets {
+        #[command(subcommand)]
+        command: instructions::Command,
+    },
+    /// Preview or import backup instructions into a Claude Code, Codex or Antigravity user profile.
     ImportBackupInstructions {
         file: PathBuf,
         /// Target client and source of the agent-specific additions.
         #[arg(long)]
         agent: String,
-        /// Select a set by ID. Defaults to the set active in the backup.
+        /// Select one set by ID. Defaults to all sets enabled for this agent in backup order.
         #[arg(long)]
         set: Option<String>,
         /// Require this revision when replacing an existing managed block.
@@ -2258,36 +2257,9 @@ async fn dispatch(args: Args) -> Result<()> {
             );
         }
         Command::Catalog => println!("{}", crabforge_core::catalog::presets()?),
-        Command::ProjectInstructions {
-            project,
-            agent,
-            from,
-            clear,
-            restore,
-            revision,
-        } => {
-            use crabforge_core::project_instructions::{edit, read, read_markdown};
-            let mut view = read(&dir, &project, &agent)?;
-            if from.is_some() || clear || restore {
-                let text = from
-                    .as_deref()
-                    .map(read_markdown)
-                    .transpose()?
-                    .unwrap_or_default();
-                edit(
-                    &dir,
-                    &project,
-                    &agent,
-                    revision.as_deref().unwrap_or(&view.revision),
-                    (!restore).then_some(text.as_str()),
-                )?;
-                view = read(&dir, &project, &agent)?;
-            }
-            println!(
-                "{}",
-                nextjson::to_string(&view).map_err(anyhow::Error::msg)?
-            );
-        }
+        Command::ProjectInstructions { project, edit } => edit.run(&dir, Some(&project))?,
+        Command::UserInstructions(edit) => edit.run(&dir, None)?,
+        Command::InstructionSets { command } => command.run(&dir)?,
         Command::ImportBackupInstructions {
             file,
             agent,

@@ -58,13 +58,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await waitFor(find.byType(NavigationBar));
-    await tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Client connections'),
-      ),
-    );
+    await openClientConnections(tester);
     await waitFor(find.text('Skills'));
     await tap(find.text('Skills'));
     final page = find.byType(AgentSkills);
@@ -83,6 +77,27 @@ void main() {
     expect(File('${installed.path}/SKILL.md').readAsStringSync(), doc);
     expect(attachment.readAsBytesSync(), [0, 125, 255]);
 
+    await tap(find.descendant(of: page, matching: find.text('New group')));
+    final groupName = find.byKey(const ValueKey('skill-group-name'));
+    final member = find.byKey(const ValueKey('skill-group-member-diagnostics'));
+    final filter = find.byKey(const ValueKey('skill-group-filter'));
+    await waitFor(groupName);
+    await tester.enterText(groupName, 'Review');
+    await tap(member);
+    await tester.enterText(filter, 'not-present');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching skills'), findsOneWidget);
+    await tester.enterText(filter, 'diag');
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(member).value, isTrue);
+    await tap(find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(action('Edit skill group'));
+    expect(
+      find.descendant(of: page, matching: find.text('Review')),
+      findsOneWidget,
+    );
+    expect(attachment.readAsBytesSync(), [0, 125, 255]);
+
     await tap(action('Grid view'));
     expect(
       find.descendant(of: page, matching: find.byType(SliverGrid)),
@@ -90,9 +105,50 @@ void main() {
     );
     tester.view.physicalSize = const Size(1280, 900);
     await tester.pumpAndSettle();
+    await tap(find.descendant(of: page, matching: find.text('New group')));
+    await waitFor(groupName);
+    await tester.enterText(groupName, 'Verification');
+    await tester.enterText(filter, 'REVIEW');
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(member).value, isFalse);
+    await tap(member);
+    await tap(find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(
+      find.descendant(of: page, matching: find.text('Verification')),
+    );
+    expect(
+      find.descendant(of: page, matching: find.text('Review')),
+      findsNothing,
+    );
+    expect(attachment.readAsBytesSync(), [0, 125, 255]);
+    await tap(action('Edit skill group'));
+    await tester.enterText(groupName, 'Quality');
+    await tester.pumpAndSettle();
+    await tap(find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(find.descendant(of: page, matching: find.text('Quality')));
+    await tap(action('Edit skill group'));
+    await tap(find.widgetWithText(TextButton, 'Dissolve group'));
+    await tap(find.widgetWithText(FilledButton, 'Dissolve group'));
+    await waitFor(action('Edit skill assignments'));
+    expect(action('Edit skill group'), findsNothing);
+    expect(find.text('Claude Code · Applied'), findsOneWidget);
     await tap(action('Edit skill assignments'));
     await waitFor(find.byType(AlertDialog));
+    final snapshot = tester
+        .widget<SelectableText>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(SelectableText),
+          ),
+        )
+        .data!;
+    expect(File('$snapshot/SKILL.md').readAsStringSync(), doc);
     File('${references.path}/units.bin').writeAsBytesSync([1, 2, 3]);
+    expect(File('$snapshot/references/units.bin').readAsBytesSync(), [
+      0,
+      125,
+      255,
+    ]);
     await tap(find.text('Reimport files'));
     await waitFor(find.text('Claude Code · Applied'));
     expect(attachment.readAsBytesSync(), [1, 2, 3]);

@@ -4,10 +4,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import 'material_symbols.dart';
 import 'appearance.dart';
+import 'backup_dialog.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
+import 'material_symbols.dart';
 import 'project_picker.dart';
 import 'src/rust/api.dart' as api;
 
@@ -69,6 +71,14 @@ class _AgentHooksState extends State<AgentHooks> {
   Future<String> _sync() =>
       _project == null ? api.syncAgentHooks() : _projectRequest('sync');
 
+  Future<void> _syncDefinitions() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => const BackupDialog(action: BackupAction.syncHooks),
+    );
+    if (mounted) await _load(_read);
+  }
+
   void _scope(String? project) {
     setState(() {
       _project = project;
@@ -88,7 +98,7 @@ class _AgentHooksState extends State<AgentHooks> {
       _error = null;
     });
     try {
-      final view = jsonDecode(await run()) as _Json;
+      final view = await decodeLibraryResult(await run());
       if (mounted) setState(() => _view = view);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -108,12 +118,7 @@ class _AgentHooksState extends State<AgentHooks> {
         template: template,
       ),
     );
-    if (mounted && result != null) {
-      setState(() {
-        _view = jsonDecode(result) as _Json;
-        _error = null;
-      });
-    }
+    if (mounted && result != null) await _load(() async => result);
   }
 
   Future<void> _remove(String name, String revision) async {
@@ -154,12 +159,12 @@ class _AgentHooksState extends State<AgentHooks> {
             width: 450,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 12,
+              spacing: MaterialSpacing.medium,
               children: [
                 Text(_eventName(context, event)),
                 SelectableText(hook['command'] as String),
                 Wrap(
-                  spacing: 8,
+                  spacing: MaterialSpacing.small,
                   children: [
                     for (final agent in agents)
                       FilterChip(
@@ -284,7 +289,7 @@ class _AgentHooksState extends State<AgentHooks> {
         width: 800,
         height: 580,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(MaterialSpacing.inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -293,7 +298,7 @@ class _AgentHooksState extends State<AgentHooks> {
                 child: EditorHeading(strings.agentHooks),
               ),
               Wrap(
-                spacing: 8,
+                spacing: MaterialSpacing.small,
                 children: [
                   ChoiceChip(
                     label: Text(strings.resourceUserScope),
@@ -339,9 +344,16 @@ class _AgentHooksState extends State<AgentHooks> {
                       icon: const Icon(CrabforgeSymbols.lock),
                       label: Text(strings.privacyGuard),
                     ),
+                  if (project == null)
+                    TextButton.icon(
+                      key: const ValueKey('resource-sync-definitions'),
+                      onPressed: _busy ? null : _syncDefinitions,
+                      icon: const Icon(CrabforgeSymbols.sync),
+                      label: Text(strings.syncHooks),
+                    ),
                   TextButton.icon(
                     onPressed: _busy ? null : () => _load(_sync),
-                    icon: const Icon(CrabforgeSymbols.sync),
+                    icon: const Icon(CrabforgeSymbols.checkCircle),
                     label: Text(strings.syncMcpLibrary),
                   ),
                   IconButton(
@@ -446,7 +458,9 @@ class _AgentHooksState extends State<AgentHooks> {
                     if (installed.isNotEmpty) ...[
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: MaterialSpacing.medium,
+                          ),
                           child: Text(
                             strings.installedHooks,
                             style: Theme.of(context).textTheme.titleMedium,
@@ -510,7 +524,9 @@ class _AgentHooksState extends State<AgentHooks> {
                     if (backups.isNotEmpty) ...[
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: MaterialSpacing.medium,
+                          ),
                           child: Text(
                             strings.hookBackups,
                             style: Theme.of(context).textTheme.titleMedium,
@@ -651,9 +667,23 @@ class _HookEditorState extends State<_HookEditor> {
           (_nativeAgent != 'agy' ||
               _event == 'agy:PreToolUse' ||
               _event == 'agy:PostToolUse'));
-  bool get _antigravitySupported =>
-      _event != 'prompt' &&
-      (_event != 'session-start' || _matcher.text.trim().isEmpty);
+  // Match the portable session sources that the native encoders can represent.
+  // A partially typed filter must never silently withdraw an existing client.
+  bool _supports(String agent, String matcher) {
+    if (_nativeAgent != null) return _nativeAgent == agent;
+    if (_event == 'prompt' && agent == 'agy') return false;
+    if (_event != 'session-start' || matcher.isEmpty) return true;
+    final starts = matcher.split('|');
+    final startup = starts.contains('startup');
+    return switch (agent) {
+      'agy' => startup,
+      'cursor' => false,
+      'grok' =>
+        startup == starts.contains('clear') &&
+            (startup || starts.contains('resume')),
+      _ => true,
+    };
+  }
 
   @override
   void dispose() {
@@ -738,7 +768,7 @@ class _HookEditorState extends State<_HookEditor> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
+            spacing: MaterialSpacing.medium,
             children: [
               TextField(
                 controller: _name,
@@ -808,11 +838,9 @@ class _HookEditorState extends State<_HookEditor> {
                 )
               else if (_matcherVisible)
                 TextField(
+                  key: const ValueKey('hook-matcher'),
                   controller: _matcher,
                   enabled: editable,
-                  onChanged: (_) => setState(() {
-                    if (!_antigravitySupported) _agentsSelected.remove('agy');
-                  }),
                   decoration: InputDecoration(
                     labelText: strings.hookMatcher,
                     hintText: _event == 'session-start'
@@ -835,27 +863,31 @@ class _HookEditorState extends State<_HookEditor> {
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(labelText: strings.hookTimeout),
               ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final agent in _agents.entries)
-                    if ((_nativeAgent == null || _nativeAgent == agent.key) &&
-                        (agent.key != 'agy' || _antigravitySupported))
-                      FilterChip(
-                        label: Text(agent.value),
-                        selected: _agentsSelected.contains(agent.key),
-                        onSelected: !editable
-                            ? null
-                            : (selected) => setState(() {
-                                if (selected) {
-                                  _agentsSelected.add(agent.key);
-                                } else {
-                                  _agentsSelected.remove(agent.key);
-                                }
-                              }),
-                      ),
-                ],
+              ValueListenableBuilder(
+                valueListenable: _matcher,
+                builder: (context, value, _) => Wrap(
+                  spacing: MaterialSpacing.small,
+                  runSpacing: MaterialSpacing.small,
+                  children: [
+                    for (final agent in _agents.entries)
+                      if (_supports(agent.key, value.text.trim()) ||
+                          _agentsSelected.contains(agent.key))
+                        FilterChip(
+                          key: ValueKey('hook-client-${agent.key}'),
+                          label: Text(agent.value),
+                          selected: _agentsSelected.contains(agent.key),
+                          onSelected: !editable
+                              ? null
+                              : (selected) => setState(() {
+                                  if (selected) {
+                                    _agentsSelected.add(agent.key);
+                                  } else {
+                                    _agentsSelected.remove(agent.key);
+                                  }
+                                }),
+                        ),
+                  ],
+                ),
               ),
               if (_error != null) SelectableText('$_error'),
               if (_busy) const LinearProgressIndicator(),

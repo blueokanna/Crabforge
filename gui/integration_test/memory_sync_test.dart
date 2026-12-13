@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
+import 'package:crabforge/src/rust/api.dart' as api;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -493,48 +494,108 @@ void main() {
         ('commands', strings.agentCommands, 560.0),
         ('subagents', strings.agentSubagents, 1200.0),
         ('rules', strings.agentRules, 560.0),
+        ('skills', strings.agentSkills, 560.0),
+        ('hooks', strings.agentHooks, 560.0),
+        ('environment', strings.agentEnvironment, 560.0),
+        ('instructions', strings.agentInstructions, 1200.0),
       ]) {
         tester.view.physicalSize = Size(width, 800);
         await tester.pumpAndSettle();
-        final path = File('${home.path}/$section/library.json');
-        path.parent.createSync(recursive: true);
-        final name = 'review-$section';
-        final rules = section == 'rules';
-        final collection = rules ? 'rules' : 'entries';
-        path.writeAsStringSync(
-          jsonEncode({
-            collection: {
-              name: {
-                'name': name,
-                if (rules) ...{
-                  'paths': ['src/**'],
-                  'body': 'Read the fixture.',
-                } else ...{
-                  'description': 'Review',
-                  'prompt': 'Read the fixture.',
-                },
-                'agents': [],
-              },
-            },
-            'applied': rules ? [] : {},
-            'pending': null,
-          }),
+        final instructions = section == 'instructions';
+        final path = File(
+          instructions
+              ? '${home.path}/project-instructions/sets.json'
+              : '${home.path}/$section/library.json',
         );
+        path.parent.createSync(recursive: true);
+        final environment = section == 'environment';
+        final name = environment ? 'FIXTURE_MODE' : 'review-$section';
+        final rules = section == 'rules';
+        final skills = section == 'skills';
+        final hooks = section == 'hooks';
+        final collection = environment
+            ? 'variables'
+            : rules || skills || hooks
+            ? section
+            : 'entries';
+        if (instructions) {
+          final initial = jsonDecode(await api.instructionSets());
+          await api.saveInstructionSet(
+            id: name,
+            name: 'Review instructions',
+            text: 'Read the fixture.',
+            enabled: true,
+            agents: ['claude'],
+            revision: initial['revision'],
+          );
+        } else if (skills) {
+          final source = Directory('${home.path}/skill-source')..createSync();
+          File('${source.path}/SKILL.md').writeAsStringSync(
+            '---\nname: $name\ndescription: Review\n---\nRead the fixture.\n',
+          );
+          File('${source.path}/data.bin').writeAsBytesSync([0, 255, 128]);
+          final library = jsonDecode(
+            await api.importAgentSkill(source: source.path, agents: []),
+          );
+          await api.saveSkillGroup(
+            name: 'Quality checks',
+            skills: [name],
+            revision: library['group_revision'],
+          );
+        } else if (environment) {
+          await api.saveAgentVariable(
+            name: name,
+            value: 'Read the fixture.',
+            agents: [],
+          );
+        } else if (hooks) {
+          await api.saveAgentHook(
+            source: jsonEncode({
+              'name': name,
+              'event': 'after-tool',
+              'matcher': 'edit',
+              'command': 'echo Read the fixture.',
+              'timeout': 10,
+              'agents': [],
+            }),
+          );
+        } else {
+          path.writeAsStringSync(
+            jsonEncode({
+              collection: {
+                name: {
+                  'name': name,
+                  if (rules) ...{
+                    'paths': ['src/**'],
+                    'body': 'Read the fixture.',
+                  } else ...{
+                    'description': 'Review',
+                    'prompt': 'Read the fixture.',
+                  },
+                  'agents': [],
+                },
+              },
+              'applied': rules ? [] : {},
+              'pending': null,
+            }),
+          );
+        }
         // A narrow layout can restore the scroll position below the whole
         // resources panel when the window expands. Reveal it before tapping.
-        final action = find.widgetWithText(
-          TextButton,
-          title,
-          skipOffstage: false,
-        );
-        await tester.ensureVisible(action);
+        await tester.ensureVisible(find.text(title, skipOffstage: false));
         await tester.pumpAndSettle();
-        await tap(find.widgetWithText(TextButton, title));
+        await tap(find.text(title));
+        if (instructions) await tap(find.text(strings.instructionSets));
         await tap(find.byKey(const ValueKey('resource-sync-definitions')));
         await waitFor(
-          find.text(
-            rules ? strings.syncRuleDefinitionsHelp : strings.syncResourcesHelp,
-          ),
+          find.text(switch (section) {
+            'skills' => strings.syncSkillsHelp,
+            'rules' => strings.syncRuleDefinitionsHelp,
+            'hooks' => strings.syncHooksHelp,
+            'environment' => strings.syncEnvironmentHelp,
+            'instructions' => strings.syncInstructionsHelp,
+            _ => strings.syncResourcesHelp,
+          }),
         );
         await enter(
           strings.memorySyncUrl,
@@ -566,17 +627,46 @@ void main() {
             findsOneWidget,
           );
         }
+        if (skills) {
+          expect(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('Quality checks'),
+            ),
+            findsOneWidget,
+          );
+        }
         await tap(apply);
         await waitFor(find.text(strings.memorySyncComplete));
         expect(utf8.decode(encrypted!), isNot(contains(name)));
         final saved = jsonDecode(path.readAsStringSync());
+        if (instructions) {
+          expect(saved['sets'].single['agents'], ['claude']);
+          expect(saved['baselines'], isNotEmpty);
+          expect(
+            jsonDecode(await api.agentInstructions(agent: 'claude'))['text'],
+            isEmpty,
+          );
+          await tap(close);
+          await tap(close);
+          await tap(close);
+          continue;
+        }
+        if (skills) {
+          expect(saved['groups'].single['skills'], [name]);
+          expect(saved['group_baselines'], isNotEmpty);
+          expect(utf8.decode(encrypted!), isNot(contains('Quality checks')));
+        }
         expect(saved[collection][name]['agents'], isEmpty);
-        expect(saved['applied'], isEmpty);
+        if (environment) {
+          expect(saved[collection][name]['value'], 'Read the fixture.');
+        }
+        expect(saved[hooks ? 'publications' : 'applied'], isEmpty);
         expect(saved['sync_baselines'], isNotEmpty);
         await tap(close);
         await tap(close);
       }
-      expect(writes, 11);
+      expect(writes, 15);
       expect(tester.takeException(), isNull);
     },
   );

@@ -96,9 +96,7 @@ void main() {
       await settle();
     }
 
-    await tap(
-      below(find.byType(NavigationBar), find.text('Client connections')),
-    );
+    await openClientConnections(tester);
     await tap(find.text('Shared plugin library'));
     final page = find.byKey(const ValueKey('plugin-bundles'));
     await waitFor(below(page, find.text('No plugin bundles saved.')));

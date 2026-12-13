@@ -1,13 +1,18 @@
 //! History is observational. Only fresh provider readings create local points.
 //! A downloaded series can never supply the gateway's allowance or reset time.
-use super::{FOLDER, cached, hash, load, lock, read, wire::label};
-use crate::{config, usage::Report};
+use super::{FOLDER, cached, hash, lock, read, report_index, wire::label};
+use crate::{
+    config,
+    usage::{HOUR, MONTH, Report, WEEK},
+};
 use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
 use nextjson::{NsonDeserialize, NsonSerialize, Value};
+use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::LazyLock,
 };
 
 const LIMIT: usize = 8 * 1024 * 1024;
@@ -37,6 +42,54 @@ fn time(at: i64) -> String {
     Timestamp::from_second(at)
         .expect("validated timestamp")
         .to_string()
+}
+
+fn window_span(name: &str, duration: Option<u64>) -> Option<u64> {
+    if let Some(seconds) = duration.filter(|v| *v > 0) {
+        return Some(seconds);
+    }
+    static DURATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b([0-9]+)\s*-?\s*(min|minute|h|hr|hour|d|day|w|wk|week|month)s?\b").unwrap()
+    });
+    let name = name.to_ascii_lowercase();
+    if let Some(m) = DURATION.captures(&name) {
+        let unit = match &m[2] {
+            "min" | "minute" => 60,
+            "h" | "hr" | "hour" => HOUR,
+            "d" | "day" => 24 * HOUR,
+            "w" | "wk" | "week" => WEEK,
+            _ => MONTH,
+        };
+        return m[1]
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(unit)
+            .filter(|v| *v > 0);
+    }
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .find_map(|word| match word {
+            "hourly" | "hour" => Some(HOUR),
+            "daily" | "day" => Some(24 * HOUR),
+            "weekly" | "week" => Some(WEEK),
+            "monthly" | "month" => Some(MONTH),
+            _ => None,
+        })
+}
+
+fn cycle_start(reset: i64, span: u64) -> Option<String> {
+    let at = Timestamp::from_second(reset).ok()?;
+    let start = if span == MONTH {
+        // A monthly renewal on the 31st clamps to the previous month's last day.
+        let utc = jiff::tz::TimeZone::UTC;
+        let date = utc
+            .to_datetime(at)
+            .checked_sub(jiff::Span::new().months(1))
+            .ok()?;
+        utc.to_timestamp(date).ok()?
+    } else {
+        Timestamp::from_second(reset.checked_sub(span.try_into().ok()?)?).ok()?
+    };
+    Some(start.to_string())
 }
 
 impl Point {
@@ -73,6 +126,11 @@ fn compact(points: &mut Vec<Point>, now: i64, local: bool) -> Result<()> {
         point.at = time(at);
         for date in [&mut point.start, &mut point.reset].into_iter().flatten() {
             *date = time(seconds(date)?);
+        }
+        if let (Some(start), Some(reset)) = (&point.start, &point.reset)
+            && seconds(reset)? - seconds(start)? == MONTH as i64
+        {
+            point.start = cycle_start(seconds(reset)?, MONTH);
         }
         ordered.push((at, point));
     }
@@ -225,21 +283,8 @@ impl Sample {
             if reset.is_some_and(|at| at <= now) {
                 continue;
             }
-            let start = reset.zip(window.duration_seconds).and_then(|(at, span)| {
-                let at = Timestamp::from_second(at).ok()?;
-                if span == 30 * 86400 {
-                    let zone = jiff::tz::TimeZone::UTC;
-                    let start = zone
-                        .to_datetime(at)
-                        .checked_sub(jiff::Span::new().months(1))
-                        .ok()?;
-                    return Some(zone.to_timestamp(start).ok()?.to_string());
-                }
-                Some(
-                    Timestamp::from_second(at.as_second().checked_sub(span.try_into().ok()?)?)
-                        .ok()?
-                        .to_string(),
-                )
+            let start = reset.and_then(|at| {
+                cycle_start(at, window_span(&window.name, window.duration_seconds)?)
             });
             windows.insert(
                 window.name.clone(),
@@ -278,7 +323,7 @@ pub fn quota_history(root: &Path, shared: bool) -> Result<Value> {
     if shared && root.join(FOLDER).try_exists()? {
         let folder = config::private_subdirectories(root, &[FOLDER])?;
         let _guard = lock(&folder)?;
-        for (name, entry) in load(&folder)?.entries {
+        for (name, entry) in report_index(root, &folder)?.entries {
             if name.ends_with(".magpie-quotas") && entry.source.is_none() {
                 merge(
                     &mut history,
@@ -317,6 +362,66 @@ pub fn quota_history(root: &Path, shared: bool) -> Result<Value> {
 mod tests {
     use super::*;
     use nextjson::json;
+
+    #[test]
+    fn quota_months_clamp_at_leap_days_and_duration_metadata_takes_precedence() -> Result<()> {
+        for (name, expected) in [
+            ("Monthly", MONTH),
+            ("API · Month", MONTH),
+            ("7d", WEEK),
+            ("Weekly quota", WEEK),
+            ("5-hour", 5 * HOUR),
+            ("15 minutes", 900),
+        ] {
+            assert_eq!(window_span(name, None), Some(expected));
+        }
+        assert_eq!(window_span("Weekly", Some(HOUR)), Some(HOUR));
+        assert_eq!(window_span("Unknown", None), None);
+        assert_eq!(window_span("18446744073709551615 weeks", None), None);
+        for (year, last) in [(2024, 29), (2025, 28)] {
+            let reset = seconds(&format!("{year}-03-31T12:15:00Z"))?;
+            let expected = format!("{year}-02-{last}T12:15:00Z");
+            assert_eq!(cycle_start(reset, MONTH), Some(expected.clone()));
+            let mut line = vec![Point {
+                at: time(reset - 1),
+                left: 3.,
+                start: Some(time(reset - MONTH as i64)),
+                reset: Some(time(reset)),
+                limit: None,
+            }];
+            compact(&mut line, reset, false)?;
+            assert_eq!(line[0].start, Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn quota_sampling_preserves_exact_thresholds_and_separate_refills() -> Result<()> {
+        let now = Timestamp::now().as_second();
+        let sample = |at, left| Point {
+            at: time(now - 600 + at),
+            left,
+            start: None,
+            reset: None,
+            limit: None,
+        };
+        for (gap, count) in [(29, 1), (30, 2)] {
+            let mut points = vec![sample(0, 85.), sample(gap, 81.)];
+            compact(&mut points, now, false)?;
+            assert_eq!(points.len(), count);
+        }
+        for (gap, count) in [(299, 2), (300, 3)] {
+            let mut points = vec![sample(0, 85.), sample(60, 81.), sample(gap, 65.)];
+            compact(&mut points, now, true)?;
+            assert_eq!(points.len(), count);
+        }
+        let mut points = vec![sample(0, 10.), sample(10, 99.), sample(11, 95.)];
+        compact(&mut points, now, true)?;
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[1].left, 95.);
+        Ok(())
+    }
+
     #[test]
     fn quota_series_keep_refill_and_reset_boundaries_and_discard_expired_points() -> Result<()> {
         let now = Timestamp::now().as_second();

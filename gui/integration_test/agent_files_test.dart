@@ -75,9 +75,7 @@ void main() {
       );
     }
 
-    await tap(
-      below(find.byType(NavigationBar), find.text('Client connections')),
-    );
+    await openClientConnections(tester);
     await tap(find.text('Slash commands'));
     final commands = find.byKey(const ValueKey('agent-commands'));
     await tap(below(commands, find.text('Add slash command')));
@@ -150,7 +148,7 @@ void main() {
 
     final drawer = find.byType(NavigationDrawer);
     await tap(below(drawer, find.text('Providers')));
-    await tap(below(drawer, find.text('Client connections')));
+    await openClientConnections(tester);
     final clientPage = find.byKey(const PageStorageKey(5));
     await waitFor(clientPage);
     final scrollable = tester.state<ScrollableState>(

@@ -1,8 +1,10 @@
-import 'dart:convert';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
+import 'backend_error.dart';
+import 'instruction_sets.dart';
+import 'library_query.dart';
 import 'material_symbols.dart';
 import 'language.dart';
 import 'src/rust/api.dart' as api;
@@ -60,14 +62,14 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
     try {
       await action();
     } catch (failure) {
-      if (mounted) setState(() => error = '$failure');
+      if (mounted) setState(() => error = backendError(failure));
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> load(String path) async {
-    final result = jsonDecode(
+    final result = await decodeLibraryResult(
       widget.userInstructions
           ? await api.agentInstructions(agent: widget.agent)
           : await api.projectInstructions(project: path, agent: widget.agent),
@@ -163,9 +165,9 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
                     ? strings.agentMemoryDigestHelp
                     : strings.projectMemoryHelp,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               SelectableText(current.path),
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               SelectableText(
                 preview.isNotEmpty
                     ? preview
@@ -206,6 +208,15 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
       }
       if (mounted) await load(current.folder);
     });
+  }
+
+  Future<void> openSets() async {
+    final published = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => InstructionSets(agent: widget.agent),
+    );
+    if (mounted && published == true) await perform(() => load(''));
   }
 
   @override
@@ -254,26 +265,47 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
               ),
             if (busy) const LinearProgressIndicator(),
             if (current != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: MaterialSpacing.medium),
               SelectableText(
                 current.path,
                 style: TextStyle(color: colors.onSurfaceVariant),
               ),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: ValueListenableBuilder(
-                  valueListenable: markdown,
-                  builder: (context, value, _) => TextButton.icon(
-                    onPressed: busy || current.text != value.text
-                        ? null
-                        : previewMemory,
-                    icon: const Icon(CrabforgeSymbols.psychology),
-                    label: Text(
-                      widget.userInstructions
-                          ? strings.agentMemoryDigest
-                          : strings.projectMemory,
-                    ),
+              if (widget.userInstructions &&
+                  (widget.agent == 'agy' || widget.agent == 'antigravity'))
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: MaterialSpacing.small,
                   ),
+                  child: Text(
+                    strings.antigravitySharedInstructions,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+              ValueListenableBuilder(
+                valueListenable: markdown,
+                builder: (context, value, _) => Wrap(
+                  spacing: MaterialSpacing.small,
+                  children: [
+                    if (widget.userInstructions)
+                      FilledButton.tonalIcon(
+                        onPressed: busy || current.text != value.text
+                            ? null
+                            : openSets,
+                        icon: const Icon(CrabforgeSymbols.bookmarks),
+                        label: Text(strings.instructionSets),
+                      ),
+                    TextButton.icon(
+                      onPressed: busy || current.text != value.text
+                          ? null
+                          : previewMemory,
+                      icon: const Icon(CrabforgeSymbols.psychology),
+                      label: Text(
+                        widget.userInstructions
+                            ? strings.agentMemoryDigest
+                            : strings.projectMemory,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               if (widget.userInstructions)
@@ -296,7 +328,7 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
                           }),
                   ),
                 ),
-              const SizedBox(height: 14),
+              const SizedBox(height: MaterialSpacing.large),
               TextField(
                 controller: markdown,
                 enabled: !busy,
@@ -307,7 +339,7 @@ class _ProjectInstructionsEditorState extends State<ProjectInstructionsEditor> {
             ],
             if (error case final String message)
               Padding(
-                padding: const EdgeInsets.only(top: 12),
+                padding: const EdgeInsets.only(top: MaterialSpacing.medium),
                 child: SelectableText(
                   message,
                   style: TextStyle(color: colors.error),

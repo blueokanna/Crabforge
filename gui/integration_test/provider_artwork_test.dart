@@ -188,6 +188,18 @@ void main() {
       await tester.tap(quota);
       await waitFor(find.text(strings.agyUsageHelp));
       expect(find.text('agy usage --json'), findsOneWidget);
+      if (Platform.environment['CRABFORGE_TEST_AGY_SIGNED_OUT'] == '1') {
+        expect(Platform.environment['USERPROFILE'], home.path);
+        expect(Platform.environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1');
+        final refresh = find.widgetWithText(FilledButton, strings.usageRefresh);
+        await waitFor(refresh);
+        expect(find.text(strings.agySignInRequired), findsNothing);
+        await tester.tap(refresh);
+        await waitFor(find.text(strings.agySignInRequired));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Error: Please sign in'), findsNothing);
+        expect(File('${home.path}/agy-gateway.json').existsSync(), isFalse);
+      }
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
 

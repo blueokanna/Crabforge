@@ -34,6 +34,7 @@ const INDEX: &str = "index.json";
 const INDEX_LIMIT: usize = 4 * 1024 * 1024;
 const TOTAL_LIMIT: usize = 512 * 1024 * 1024;
 const RETENTION: i64 = 90;
+const MAX_IDENTIFIERS: usize = 65_536;
 
 #[derive(NsonSerialize, NsonDeserialize, Default)]
 struct Index {
@@ -41,6 +42,34 @@ struct Index {
     device: String,
     saved_revision: Option<String>,
     entries: BTreeMap<String, Entry>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    proof: Option<String>,
+}
+
+impl Index {
+    fn encode(&self) -> Result<Vec<u8>> {
+        let bytes = nextjson::to_vec(self).map_err(anyhow::Error::msg)?;
+        ensure!(
+            self.entries.len() <= 4096 && bytes.len() <= INDEX_LIMIT,
+            "usage index too large"
+        );
+        Ok(bytes)
+    }
+
+    // The downloaded file hash alone cannot authenticate its association with
+    // a particular destination, revision, object name and remote version.
+    fn authenticated(&mut self, publisher: &Publisher) -> Result<bool> {
+        let Some(proof) = self.proof.take() else {
+            return Ok(false);
+        };
+        Ok(publisher.proof("crabforge/usage-index/v1", &self.encode()?) == proof)
+    }
+
+    fn signed(&mut self, publisher: &Publisher) -> Result<Vec<u8>> {
+        self.proof = None;
+        self.proof = Some(publisher.proof("crabforge/usage-index/v1", &self.encode()?));
+        self.encode()
+    }
 }
 
 #[derive(NsonSerialize, NsonDeserialize, Clone)]
@@ -113,6 +142,19 @@ fn load(folder: &Path) -> Result<Index> {
             total += entry.size;
             ensure!(total <= TOTAL_LIMIT, "shared usage exceeds size limit");
         }
+    }
+    Ok(index)
+}
+
+fn report_index(root: &Path, folder: &Path) -> Result<Index> {
+    let mut index = load(folder)?;
+    // A missing proof cannot distinguish an older cache from one whose
+    // signature was removed. A sync can reauthenticate both from storage.
+    if !index.entries.is_empty() {
+        ensure!(
+            index.authenticated(&Publisher::load(root)?)?,
+            "shared usage index is unverified, sync usage again"
+        );
     }
     Ok(index)
 }
@@ -275,7 +317,8 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     let publisher = Publisher::load(root)?;
     let folder = config::private_subdirectories(root, &[FOLDER])?;
     config::private_subdirectories(root, &["usage"])?;
-    let previous = load(&folder)?;
+    let mut previous = load(&folder)?;
+    let authenticated = previous.authenticated(&publisher)?;
     let mut next = Index {
         destination: transfer.identity.clone(),
         device: id.clone(),
@@ -311,7 +354,9 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         .chain_update(&id)
         .chain_update(&transfer.identity)
         .chain_update(&settings);
-    let reuse = transfer.revision.is_none()
+    let reuse = authenticated
+        && same_destination
+        && transfer.revision.is_none()
         && next.saved_revision.is_some()
         && previous.saved_revision == next.saved_revision
         && listed.iter().any(|(file, version)| {
@@ -345,6 +390,8 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     {
         fetch(listed.first_key_value().unwrap().0)?;
     }
+    let mut observed = BTreeMap::new();
+    let mut downloaded = false;
     for (file, version) in listed.extract_if(.., |file, _| file.device != id) {
         if file.date.is_some_and(|date| date < first || date > end) {
             continue;
@@ -361,7 +408,13 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         {
             entry.clone()
         } else {
+            downloaded = true;
             let (plain, tag) = fetch(&file)?;
+            if let Some(tag) = &tag
+                && version.starts_with('"')
+            {
+                ensure!(*tag == version, crate::backup_store::Changed);
+            }
             let data = match file.date {
                 Some(date) => wire::normalize(&plain, &file.device, date)?,
                 None => quotas::normalize(&plain)?,
@@ -378,6 +431,7 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
             }
             entry
         };
+        observed.insert(file, version);
         assembled += entry.size;
         ensure!(assembled <= TOTAL_LIMIT, "shared usage exceeds size limit");
         if prior.as_ref().is_none_or(|e| e.digest != entry.digest) {
@@ -501,18 +555,10 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
             remove,
         });
     }
-    let encode = |index: &Index| -> Result<Vec<u8>> {
-        let bytes = nextjson::to_vec(index).map_err(anyhow::Error::msg)?;
-        ensure!(
-            index.entries.len() <= 4096 && bytes.len() <= INDEX_LIMIT,
-            "usage index too large"
-        );
-        Ok(bytes)
-    };
     // A new schedule revision is generated only at apply. The previous
     // schedule is already bound by Transfer::reviewed_revision.
     let saved_revision = next.saved_revision.take();
-    digest.update(encode(&next)?);
+    digest.update(next.encode()?);
     next.saved_revision = saved_revision;
     digest.update(json!([local, remote]).to_string());
     let revision = transfer.reviewed_revision(hex::encode(digest.finalize()));
@@ -537,6 +583,7 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         files.create()?;
     }
     let mut sent = 0;
+    let check_listing = downloaded || !uploads.is_empty() && !observed.is_empty();
     for Upload {
         file,
         version,
@@ -578,6 +625,15 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
                 version.context("usage storage did not return a strong ETag after writing")?;
         }
     }
+    if check_listing {
+        // A second device may have replaced a file while we were transferring
+        // the remaining days. Preserve the last snapshot if the set changed.
+        let mut latest = files.list()?.context("shared usage folder disappeared")?;
+        latest.retain(|file, _| {
+            file.device != id && file.date.is_none_or(|date| (first..=end).contains(&date))
+        });
+        ensure!(latest == observed, "shared usage changed during transfer");
+    }
     let _guard = lock(&folder)?;
     check()?;
     for entry in next.entries.values().filter(|entry| entry.source.is_none()) {
@@ -587,7 +643,8 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         }
     }
     transfer.check()?;
-    config::replace_contents(&folder.join(INDEX), &encode(&next)?, None)?;
+    let bytes = next.signed(&publisher)?;
+    config::replace_contents(&folder.join(INDEX), &bytes, None)?;
     clean(&folder, &next)?;
     Ok(report)
 }
@@ -603,9 +660,10 @@ pub(super) fn visit(
     }
     let folder = config::private_subdirectories(root, &[FOLDER])?;
     let _guard = lock(&folder)?;
-    let index = load(&folder)?;
-    let mut served = BTreeSet::new();
-    let mut reported = BTreeMap::<String, (Date, String, wire::Call)>::new();
+    let index = report_index(root, &folder)?;
+    // A served ID replaces any reported candidate. Keep one fixed-size key per
+    // distinct request even when several clients report the same operation.
+    let mut requests = BTreeMap::<[u8; 32], Option<Box<(Date, String, wire::Call)>>>::new();
     for (name, entry) in index.entries {
         let file = Object::parse(&name).context("invalid usage filename")?;
         let Some(day) = file.date.filter(|date| (first..=end).contains(date)) else {
@@ -617,32 +675,35 @@ pub(super) fn visit(
         let plain = cached(&folder, &entry)?;
         for line in plain.split(|&c| c == b'\n').filter(|line| !line.is_empty()) {
             if let Some(id) = line.strip_prefix(b"-") {
-                served.insert(std::str::from_utf8(id)?.to_owned());
+                let mut key = [0; 32];
+                hex::decode_to_slice(id, &mut key)?;
+                requests.insert(key, None);
             } else {
-                let call: wire::Call = nextjson::from_slice(line)
+                let mut call: wire::Call = nextjson::from_slice(line)
                     .map_err(|_| anyhow::anyhow!("invalid cached usage record"))?;
                 if call.rid.is_empty() {
                     count(day, &file.device, call.into_row());
                     continue;
                 }
                 // Ordered file names give exact ties to the smaller device ID.
-                if reported
-                    .get(&call.rid)
-                    .is_none_or(|(_, _, old)| call.rank() > old.rank())
-                {
-                    reported.insert(call.rid.clone(), (day, file.device.clone(), call));
+                let mut key = [0; 32];
+                hex::decode_to_slice(std::mem::take(&mut call.rid), &mut key)?;
+                if requests.get(&key).is_none_or(|old| {
+                    old.as_ref()
+                        .is_some_and(|entry| call.rank() > entry.2.rank())
+                }) {
+                    requests.insert(key, Some(Box::new((day, file.device.clone(), call))));
                 }
             }
             ensure!(
-                served.len() + reported.len() <= 65536,
+                requests.len() <= MAX_IDENTIFIERS,
                 "too many shared request identifiers"
             );
         }
     }
-    for (rid, (date, id, call)) in reported {
-        if !served.contains(&rid) {
-            count(date, &id, call.into_row());
-        }
+    for item in requests.into_values().flatten() {
+        let (date, id, call) = *item;
+        count(date, &id, call.into_row());
     }
     Ok(())
 }

@@ -69,17 +69,42 @@ pub(crate) fn windows_filename(name: &str) -> bool {
 }
 
 impl Tree {
+    pub(crate) fn executable_paths(value: Option<&nextjson::Value>) -> Result<BTreeSet<String>> {
+        let mut paths = BTreeSet::new();
+        if let Some(value) = value.filter(|v| !v.is_null()) {
+            let modes = value.as_array().context("invalid executable list")?;
+            ensure!(modes.len() <= MAX_ENTRIES, "too many executable files");
+            for path in modes {
+                let name = path.as_str().context("invalid executable path")?;
+                ensure!(
+                    name.len() <= 1024 && paths.insert(name.to_owned()),
+                    "ambiguous executable path"
+                );
+            }
+        }
+        Ok(paths)
+    }
+
     pub(crate) fn from_backup(
         files: BTreeMap<String, String>,
         executable: &BTreeSet<String>,
     ) -> Result<Self> {
-        ensure!(
-            executable.iter().all(|name| files.contains_key(name)),
-            "a backup skill marks a missing file executable"
-        );
+        Self::from_encoded(
+            files
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+            executable,
+        )
+    }
+
+    pub(super) fn from_encoded<'a>(
+        files: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+        executable: &BTreeSet<String>,
+    ) -> Result<Self> {
         ensure!(files.len() <= MAX_ENTRIES, "too many skill files");
         let mut tree = Self::default();
         let mut remaining = MAX_BYTES;
+        let mut marked = 0;
         let mut spellings = BTreeSet::new();
         for (name, encoded) in files {
             let mut components = name.split('/');
@@ -116,18 +141,24 @@ impl Tree {
                 "skill exceeds {MAX_BYTES} bytes"
             );
             let bytes = STANDARD
-                .decode(&encoded)
+                .decode(encoded)
                 .with_context(|| format!("invalid base64 for skill file {name:?}"))?;
             ensure!(bytes.len() <= remaining, "skill exceeds {MAX_BYTES} bytes");
             remaining -= bytes.len();
+            let flagged = executable.contains(name);
+            marked += usize::from(flagged);
             tree.0.insert(
                 path,
                 Entry::File {
                     bytes,
-                    executable: cfg!(unix) && executable.contains(&name),
+                    executable: cfg!(unix) && flagged,
                 },
             );
         }
+        ensure!(
+            marked == executable.len(),
+            "a backup skill marks a missing file executable"
+        );
         Ok(tree)
     }
 
@@ -237,6 +268,23 @@ impl Tree {
         })
     }
 
+    pub(super) fn portable_files(&self) -> impl Iterator<Item = (String, &[u8], bool)> {
+        self.0.iter().filter_map(|(path, entry)| match entry {
+            Entry::Directory => None,
+            Entry::File { bytes, executable } => Some((
+                path.to_str()
+                    .expect("validated filename")
+                    .replace('\\', "/"),
+                bytes.as_slice(),
+                *executable,
+            )),
+        })
+    }
+
+    pub(super) fn entry_count(&self) -> usize {
+        self.0.len()
+    }
+
     pub(crate) fn subtree(&self, path: &Path) -> Self {
         Self(
             self.0
@@ -334,6 +382,13 @@ mod tests {
 
     #[test]
     fn backup_paths_must_be_portable_and_unambiguous() -> Result<()> {
+        for invalid in [
+            nextjson::json!(["run", "run"]),
+            nextjson::json!([true]),
+            nextjson::json!(["a".repeat(1025)]),
+        ] {
+            assert!(Tree::executable_paths(Some(&invalid)).is_err());
+        }
         let empty = BTreeSet::new();
         for names in [
             vec!["../escape"],

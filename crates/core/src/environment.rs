@@ -16,6 +16,7 @@ use std::{
 
 mod backup;
 mod native;
+pub(crate) mod sync;
 pub use backup::import_backup;
 
 const AGENTS: &[&str] = &["claude", "codex", "pi"];
@@ -31,15 +32,17 @@ struct Variable {
 }
 
 impl Variable {
+    fn valid_name(name: &str) -> bool {
+        (1..=128).contains(&name.len())
+            && !name.as_bytes()[0].is_ascii_digit()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.name.is_empty()
-                && self.name.len() <= 128
-                && self
-                    .name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                && !self.name.as_bytes()[0].is_ascii_digit(),
+            Self::valid_name(&self.name),
             "use up to 128 letters, digits or underscores, starting with a letter or underscore"
         );
         ensure!(
@@ -81,6 +84,8 @@ struct Store {
     variables: BTreeMap<String, Variable>,
     applied: Vec<Applied>,
     pending: Option<Pending>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 #[derive(NsonSerialize)]
@@ -456,6 +461,7 @@ mod tests {
         let store = Store {
             variables: BTreeMap::from([(variable.name.clone(), variable)]),
             applied: Vec::new(),
+            sync_baselines: BTreeMap::new(),
             pending: Some(Pending {
                 after: Some(hash(native)),
                 applied: Applied {

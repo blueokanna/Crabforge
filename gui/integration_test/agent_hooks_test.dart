@@ -71,9 +71,7 @@ void main() {
 
     Finder below(Finder parent, Finder child) =>
         find.descendant(of: parent, matching: child);
-    await tap(
-      below(find.byType(NavigationBar), find.text('Client connections')),
-    );
+    await openClientConnections(tester);
     await tap(find.text('Hooks'));
     final page = find.byKey(const ValueKey('agent-hooks'));
     await tap(below(page, find.byTooltip('Adopt hook')));
@@ -200,6 +198,29 @@ void main() {
     );
     await tap(below(find.byType(AlertDialog), find.text('End of turn')));
     await tap(find.text('Session start').last);
+    final matcher = find.byKey(const ValueKey('hook-matcher'));
+    final agyChip = find.byKey(const ValueKey('hook-client-agy'));
+    final grokChip = find.byKey(const ValueKey('hook-client-grok'));
+    Future<void> setMatcher(String text) async {
+      await tap(matcher);
+      await tester.enterText(matcher, text);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(matcher).controller!.text, text);
+    }
+
+    await setMatcher('resume');
+    expect(agyChip, findsNothing);
+    expect(grokChip, findsOneWidget);
+    await setMatcher('startup');
+    expect(grokChip, findsNothing);
+    await tap(agyChip);
+    await setMatcher('sta');
+    expect(tester.widget<FilterChip>(agyChip).selected, isTrue);
+    await setMatcher('startup|clear');
+    expect(tester.widget<FilterChip>(agyChip).selected, isTrue);
+    expect(grokChip, findsOneWidget);
+    expect(find.widgetWithText(FilterChip, 'Cursor'), findsNothing);
+    await tap(agyChip);
     await tap(find.widgetWithText(FilledButton, 'Save'));
     await tap(below(page, find.text('Open project')));
     await tester.enterText(
@@ -216,6 +237,8 @@ void main() {
     await waitFor(below(startup, find.text('Grok Build · Applied')));
     final agy = jsonDecode(antigravityHooks.readAsStringSync());
     final grok = jsonDecode(grokHooks.readAsStringSync());
+    expect(agy['crabforge']['SessionStart'][0], isNot(contains('matcher')));
+    expect(grok['hooks']['SessionStart'][0]['matcher'], 'new');
     expect(
       agy['crabforge']['SessionStart'][0]['command'],
       'echo project startup',

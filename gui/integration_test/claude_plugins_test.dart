@@ -80,9 +80,7 @@ void main() {
 
     Finder below(Finder parent, Finder child) =>
         find.descendant(of: parent, matching: child);
-    await tap(
-      below(find.byType(NavigationBar), find.text('Client connections')),
-    );
+    await openClientConnections(tester);
     await tap(find.text('Claude Code plugins'));
     final page = find.byKey(const ValueKey('claude-plugins'));
     await waitFor(

@@ -20,6 +20,15 @@ pub(crate) fn library_section(
     passphrase: &str,
     section: &str,
 ) -> Result<(Vec<Value>, Vec<String>)> {
+    let (entries, library) = library_entries(file, passphrase, section)?;
+    Ok((entries, library.into_keys().collect()))
+}
+
+pub(crate) fn library_entries(
+    file: &Path,
+    passphrase: &str,
+    section: &str,
+) -> Result<(Vec<Value>, BTreeMap<String, Value>)> {
     let mut backup = open_backup(file, passphrase)?;
     let mut library: BTreeMap<String, Value> = nextjson::from_value(
         backup
@@ -33,7 +42,7 @@ pub(crate) fn library_section(
         None | Some(Value::Null) => anyhow::bail!("backup library has no {section} list"),
         Some(_) => anyhow::bail!("invalid backup library {section} list"),
     };
-    Ok((entries, library.into_keys().collect()))
+    Ok((entries, library))
 }
 
 #[derive(NsonDeserialize, NsonSerialize)]
@@ -1657,6 +1666,58 @@ mod tests {
         assert_eq!(preview["resources"][1]["action"], json!("conflict"));
         assert!(import_backup(&store, Kind::Command, &file, PASSPHRASE, &selected, true).is_err());
         assert_eq!(std::fs::read(&library)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn skill_backup_filters_groups_to_selected_folders_and_rejects_duplicate_executables()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("skills.magpie-backup");
+        let store = dir.path().join("crabforge");
+        let skill = |name: &str, exec: Value| {
+            json!({"name":name,"agents":[],"exec":exec,"files":{
+                "SKILL.md":STANDARD.encode(format!("---\nname: {name}\ndescription: Inspect\n---\nInspect\n")),
+                "run.sh":STANDARD.encode("echo fixture\n")
+            }})
+        };
+        let save = |exec| {
+            seal(
+                &file,
+                json!({"version":2,"library":{
+                    "skills":[skill("first",json!(["run.sh"])),skill("second",exec)],
+                    "skillGroups":[{"name":"Review","skills":["second","first"]}],"hooks":[]
+                }}),
+            )
+        };
+        let import = |names: &[String], apply| -> Result<Value> {
+            let report = crate::skills::import_backup(&store, &file, PASSPHRASE, names, apply)?;
+            nextjson::to_value(&report).map_err(anyhow::Error::msg)
+        };
+        save(json!(["run.sh", "run.sh"]));
+        assert!(import(&[], true).is_err());
+        assert!(!store.exists());
+        let selection = ["first".to_owned()];
+        let preview = import(&selection, false)?;
+        assert_eq!(
+            preview["groups"],
+            json!([{"name":"Review","skills":["first"]}])
+        );
+        assert_eq!(preview["other_library_sections"], json!(["hooks"]));
+        assert!(!store.exists());
+        import(&selection, true)?;
+        save(json!(["run.sh"]));
+        import(&[], true)?;
+        let library = store.join("skills/library.json");
+        let document: Value = nextjson::from_slice(&std::fs::read(&library)?).unwrap();
+        assert_eq!(
+            document["groups"],
+            json!([{"name":"Review","skills":["first","second"]}])
+        );
+        assert_eq!(document["applied"], json!([]));
+        #[cfg(windows)]
+        assert_eq!(document["skills"]["second"]["exec"], json!(["run.sh"]));
+        assert_eq!(import(&[], true)?["groups"], json!([]));
         Ok(())
     }
 

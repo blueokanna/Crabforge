@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'agy_usage.dart';
 import 'appearance.dart';
 import 'backend_error.dart';
 import 'backup_dialog.dart';
@@ -898,7 +899,7 @@ class AntigravityQuota extends StatefulWidget {
 }
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
-  static const _accountSettings = '{"modelProvider":""}';
+  static const _accountSettings = AgyUsage.accountSettings;
   static const _overrides = {
     'AGY_ADC_AUTH',
     'AGY_LLM_GATEWAY_API_KEY',
@@ -916,6 +917,8 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     'CRABFORGE_API_KEY',
     'OPENAI_API_KEY',
     'OPENAI_BASE_URL',
+    'OPENAI_ORG_ID',
+    'OPENAI_PROJECT_ID',
     'CODEX_API_KEY',
     'CODEX_ACCESS_TOKEN',
     'CODEX_AUTH_TOKEN',
@@ -948,11 +951,37 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
   late final _executable = _nativeExecutable('agy');
   bool _launching = false;
   bool _failed = false;
+  AgyUsage? _reading;
+  AgyReport? _usage;
+
+  @override
+  void dispose() {
+    _reading?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh(String executable) async {
+    if (_reading != null || _launching) return;
+    final reading = AgyUsage();
+    setState(() {
+      _reading = reading;
+      _failed = false;
+      _usage = null;
+    });
+    final result = await reading.read(executable, Platform.environment);
+    if (mounted) {
+      setState(() {
+        _reading = null;
+        _usage = result;
+      });
+    }
+  }
 
   Future<void> _launch(String executable) async {
     setState(() {
       _launching = true;
       _failed = false;
+      _usage = null;
     });
     try {
       final system = Platform.environment['SystemRoot'];
@@ -1046,41 +1075,62 @@ end run
       icon: const IntegrationIcon.client('agy', size: 32),
       title: Text('Antigravity CLI · ${context.strings.subscriptionUsage}'),
       scrollable: true,
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (snapshot.connectionState != ConnectionState.done)
-            const LinearProgressIndicator(),
-          if (snapshot.connectionState == ConnectionState.done &&
-              !snapshot.hasData)
-            Text(context.strings.clientNotDetected),
-          Text(context.strings.agyUsageHelp),
-          if (_failed) Text(context.strings.agyLaunchFailed),
-          const SizedBox(height: 12),
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerLowest,
-              borderRadius: MaterialShape.medium,
-            ),
-            padding: const EdgeInsets.all(MaterialSpacing.medium),
-            child: Row(
-              children: [
-                const Icon(CrabforgeSymbols.terminal),
-                const SizedBox(width: MaterialSpacing.medium),
-                const Expanded(child: SelectableText('agy usage --json')),
-                IconButton(
-                  tooltip: context.strings.copyLaunchCommand,
-                  icon: const Icon(CrabforgeSymbols.contentCopy),
-                  onPressed: () => _copy(
-                    context,
-                    'agy usage --json',
-                    context.strings.clientCommandCopied,
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          spacing: MaterialSpacing.medium,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (snapshot.connectionState != ConnectionState.done ||
+                _reading != null)
+              const LinearProgressIndicator(),
+            if (snapshot.connectionState == ConnectionState.done &&
+                !snapshot.hasData)
+              Text(context.strings.clientNotDetected),
+            Text(context.strings.agyUsageHelp),
+            if (_failed) Text(context.strings.agyLaunchFailed),
+            if (_usage case final result?)
+              Card.filled(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                child: Padding(
+                  padding: const EdgeInsets.all(MaterialSpacing.large),
+                  child: SelectableText(
+                    result.signedOut
+                        ? context.strings.agySignInRequired
+                        : result.text.isEmpty
+                        ? context.strings.subscriptionQuotaUnknown
+                        : result.text,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSecondaryContainer,
+                    ),
                   ),
                 ),
-              ],
+              ),
+            Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerLowest,
+                borderRadius: MaterialShape.medium,
+              ),
+              padding: const EdgeInsets.all(MaterialSpacing.medium),
+              child: Row(
+                children: [
+                  const Icon(CrabforgeSymbols.terminal),
+                  const SizedBox(width: MaterialSpacing.medium),
+                  const Expanded(child: SelectableText('agy usage --json')),
+                  IconButton(
+                    tooltip: context.strings.copyLaunchCommand,
+                    icon: const Icon(CrabforgeSymbols.contentCopy),
+                    onPressed: () => _copy(
+                      context,
+                      'agy usage --json',
+                      context.strings.clientCommandCopied,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
       actions: [
         TextButton(
@@ -1103,11 +1153,21 @@ end run
             },
             child: Text(context.strings.clientInstallGuide),
           ),
-        if (snapshot.data case final executable?)
+        if (snapshot.data case final executable?) ...[
+          FilledButton.tonalIcon(
+            onPressed: _reading != null || _launching
+                ? null
+                : () => _refresh(executable),
+            icon: const Icon(CrabforgeSymbols.refresh),
+            label: Text(context.strings.usageRefresh),
+          ),
           FilledButton(
-            onPressed: _launching ? null : () => _launch(executable),
+            onPressed: _reading != null || _launching
+                ? null
+                : () => _launch(executable),
             child: Text(context.strings.agyOpenCli),
           ),
+        ],
       ],
     ),
   );

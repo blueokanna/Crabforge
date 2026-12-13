@@ -12,6 +12,33 @@ import 'src/rust/api.dart' as api;
 
 typedef _Row = Map<String, dynamic>;
 
+typedef _Report = ({
+  _Row total,
+  int skipped,
+  List<MapEntry<String, dynamic>> groups,
+  _Row? other,
+});
+
+_Report _report(_Row data) {
+  final rows = (data['groups'] as _Row).entries.toList(growable: false);
+  if (data['by'] == 'day') {
+    rows.sort((a, b) => b.key.compareTo(a.key));
+  } else {
+    rows.sort((a, b) {
+      final attempts = (b.value['attempts'] as int).compareTo(
+        a.value['attempts'] as int,
+      );
+      return attempts == 0 ? a.key.compareTo(b.key) : attempts;
+    });
+  }
+  return (
+    total: data['total'] as _Row,
+    skipped: data['invalid_rows'] as int,
+    groups: rows,
+    other: data['other']['attempts'] == 0 ? null : data['other'] as _Row,
+  );
+}
+
 class UsageHistory extends StatefulWidget {
   const UsageHistory({super.key, required this.failedWrites});
   final int failedWrites;
@@ -48,22 +75,13 @@ class _UsageHistoryState extends State<UsageHistory> {
         by: dimension,
         shared: shared,
       );
-      final data = await decodeLibraryResult(raw);
       if (!mounted) return;
-      final rows = (data['groups'] as _Row).entries.toList(growable: false);
-      if (dimension == 'day') {
-        rows.sort((a, b) => b.key.compareTo(a.key));
-      } else {
-        rows.sort(
-          (a, b) => (b.value['attempts'] as int).compareTo(
-            a.value['attempts'] as int,
-          ),
-        );
-      }
-      total = data['total'] as _Row;
-      skipped = data['invalid_rows'] as int;
-      groups = rows;
-      other = data['other']['attempts'] == 0 ? null : data['other'] as _Row;
+      final data = await decodeLibraryView(raw, _report);
+      if (!mounted) return;
+      total = data.total;
+      skipped = data.skipped;
+      groups = data.groups;
+      other = data.other;
     } catch (e) {
       error = backendError(e);
     } finally {
@@ -219,7 +237,7 @@ class _UsageHistoryState extends State<UsageHistory> {
                       itemBuilder: (context, index) {
                         if (index == 0) {
                           return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               if (missing > 0)
                                 Text(

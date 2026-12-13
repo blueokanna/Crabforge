@@ -3,8 +3,22 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/material.dart' show MenuItemButton, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:win32/win32.dart';
+
+Future<void> openClientConnections(WidgetTester tester) async {
+  final menu = find.byKey(const ValueKey('gateway-menu'));
+  final deadline = DateTime.now().add(const Duration(seconds: 30));
+  while (menu.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(menu, findsOneWidget);
+  await tester.tap(menu.hitTestable());
+  await tester.pumpAndSettle();
+  await tester.tap(find.widgetWithText(MenuItemButton, 'Client connections'));
+  await tester.pumpAndSettle();
+}
 
 void testDesktopWidgets(String description, WidgetTesterCallback callback) {
   // Request the native accessibility tree before the first test frame. A late

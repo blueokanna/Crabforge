@@ -64,9 +64,7 @@ void main() {
 
     Finder below(Finder parent, Finder child) =>
         find.descendant(of: parent, matching: child);
-    await tap(
-      below(find.byType(NavigationBar), find.text('Client connections')),
-    );
+    await openClientConnections(tester);
     await tap(find.text('Environment variables'));
     final page = find.byType(AgentEnvironment);
     await waitFor(find.text('No variables saved'));

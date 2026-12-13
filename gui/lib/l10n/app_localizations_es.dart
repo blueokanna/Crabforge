@@ -151,6 +151,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get agyOpenCli => 'Abrir Antigravity CLI';
 
   @override
+  String get agySignInRequired =>
+      'Abre Antigravity CLI e inicia sesión. Después, actualiza el uso aquí.';
+
+  @override
   String get agyLaunchFailed =>
       'No se pudo abrir el terminal. Ejecuta agy en tu terminal y escribe /usage.';
 
@@ -480,6 +484,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get agentHooks => 'Hooks';
 
   @override
+  String get syncHooks => 'Sincronizar definiciones de hooks';
+
+  @override
+  String get syncHooksHelp =>
+      'Sincroniza comandos, eventos, filtros y tiempos de espera. Las asignaciones a clientes y proyectos se guardan en este dispositivo. Revisa cada comando descargado antes de asignarlo.';
+
+  @override
   String get addHook => 'Añadir hook';
 
   @override
@@ -564,6 +575,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get agentEnvironment => 'Variables de entorno';
 
   @override
+  String get syncEnvironment => 'Sincronizar nombres de variables';
+
+  @override
+  String get syncEnvironmentHelp =>
+      'Solo se comparten los nombres. Los valores y las asignaciones a clientes permanecen en este dispositivo. Introduce un valor local antes de asignar una variable descargada.';
+
+  @override
   String get noEnvironmentVariables => 'No hay variables guardadas';
 
   @override
@@ -598,6 +616,29 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get agentSkills => 'Habilidades';
+
+  @override
+  String get skillGroups => 'Grupos de habilidades';
+
+  @override
+  String get editSkillGroup => 'Editar grupo de habilidades';
+
+  @override
+  String get skillGroupHelp =>
+      'Las habilidades seleccionadas se moverán de su grupo anterior a este. Se mantienen las asignaciones a clientes.';
+
+  @override
+  String get ungroupSkills => 'Disolver grupo';
+
+  @override
+  String get ungroupedSkills => 'Sin grupo';
+
+  @override
+  String get noMatchingSkills => 'No se encontraron habilidades';
+
+  @override
+  String get skillGroupsSkipped =>
+      'Se omitieron los cambios de grupos. Comprueba que todas las habilidades estén disponibles y revisa los grupos nuevos o incompatibles.';
 
   @override
   String get importSkill => 'Importar habilidad';
@@ -753,6 +794,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get syncRuleDefinitions => 'Sincronizar reglas';
 
   @override
+  String get syncSkills => 'Sincronizar habilidades';
+
+  @override
+  String get syncSkillsHelp =>
+      'Sincroniza grupos, SKILL.md y archivos auxiliares, incluidos los scripts. Las rutas de origen y las asignaciones de clientes se guardan en este dispositivo. Revisa los archivos descargados antes de asignar una habilidad.';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       'Sincroniza el texto Markdown y los patrones de archivo. Las reglas descargadas quedan sin asignar. Revisa su contenido y alcance antes de elegir clientes. Las reglas sin patrones se aplican a todas las conversaciones.';
 
@@ -824,6 +872,50 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get agentInstructions => 'Instrucciones del usuario';
+
+  @override
+  String get instructionSets => 'Conjuntos de instrucciones';
+
+  @override
+  String get instructionSetIdHelp =>
+      'Usa un ID único de hasta 128 caracteres. Empieza por A–Z, a–z o 0–9. También se permiten puntos, guiones y guiones bajos.';
+
+  @override
+  String get addInstructionSet => 'Nuevo conjunto de instrucciones';
+
+  @override
+  String get editInstructionSet => 'Editar conjunto de instrucciones';
+
+  @override
+  String get instructionSetHelp =>
+      'Los conjuntos activos se combinan en orden para los clientes elegidos. Revisa el resultado antes de sustituir las instrucciones administradas de este cliente.';
+
+  @override
+  String get instructionExtra => 'Instrucciones adicionales del cliente';
+
+  @override
+  String get publishInstructions => 'Publicar instrucciones';
+
+  @override
+  String get noInstructions =>
+      'No hay instrucciones seleccionadas para este cliente';
+
+  @override
+  String get syncInstructions => 'Sincronizar conjuntos de instrucciones';
+
+  @override
+  String get syncInstructionsHelp =>
+      'Sincroniza nombres y Markdown. Los conjuntos descargados se desactivan por defecto. Las asignaciones, los añadidos y la publicación son locales.';
+
+  @override
+  String get moveEarlier => 'Subir';
+
+  @override
+  String get moveLater => 'Bajar';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity y agy comparten este archivo. Al publicar la memoria aquí, ambos clientes podrán leer las notas globales y las de agy.';
 
   @override
   String get agentMemoryDigest => 'Memoria del usuario';

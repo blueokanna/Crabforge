@@ -3,6 +3,147 @@ use nextjson::{Value, json};
 use std::{fs, process::Command};
 
 #[test]
+fn user_instructions_keep_shared_revisions_and_publication_in_one_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let run = |args: &[&str]| -> Result<Value> {
+        let result = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"))
+            .current_dir(root)
+            .arg("--data-dir")
+            .arg(root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .args(args)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        nextjson::from_slice(&result.stdout).map_err(anyhow::Error::msg)
+    };
+    fs::write(root.join("instructions.md"), "\u{feff}Shared text\n")?;
+    for (agent, file) in [
+        ("claude", "claude/CLAUDE.md"),
+        ("codex", "codex/AGENTS.md"),
+        ("agy", ".gemini/config/GEMINI.md"),
+    ] {
+        let path = root.join(file);
+        let view = run(&["user-instructions", agent])?;
+        let old = view["revision"].as_str().unwrap();
+        assert!(!path.parent().unwrap().exists());
+        let saved = run(&[
+            "user-instructions",
+            agent,
+            "--from",
+            "instructions.md",
+            "--revision",
+            old,
+        ])?;
+        assert_eq!(saved["text"], json!("Shared text"));
+        assert!(run(&["user-instructions", agent, "--clear", "--revision", old]).is_err());
+        assert!(fs::read_to_string(&path)?.contains("Shared text"));
+        if agent == "agy" {
+            assert_eq!(run(&["user-instructions", "antigravity"])?, saved);
+            run(&[
+                "memory",
+                "agent-instructions",
+                "antigravity",
+                "--auto-publish",
+            ])?;
+            assert_eq!(
+                run(&["user-instructions", "agy"])?["auto_publish"],
+                json!(true)
+            );
+            run(&["memory", "agent-instructions", "agy", "--stop-auto-publish"])?;
+            assert_eq!(run(&["user-instructions", "antigravity"])?, saved);
+        }
+        run(&["user-instructions", agent, "--restore"])?;
+        assert!(!path.exists());
+    }
+    let shared = root.join(".gemini/config/GEMINI.md");
+    let original = "\u{feff}# Existing\r\n";
+    fs::write(&shared, original)?;
+    let mut revision = run(&["instruction-sets", "list"])?["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in ["review", "default", "tests"] {
+        fs::write(root.join("part.md"), format!(" {id}\n"))?;
+        let next = run(&[
+            "instruction-sets",
+            "save",
+            id,
+            "--name",
+            id,
+            "--from",
+            "part.md",
+            "--agent",
+            "antigravity",
+            "--agent",
+            "agy",
+            "--enable",
+            "--revision",
+            &revision,
+        ])?;
+        assert!(run(&["instruction-sets", "remove", id, "--revision", &revision]).is_err());
+        revision = next["revision"].as_str().unwrap().to_owned();
+    }
+    let moved = run(&[
+        "instruction-sets",
+        "move",
+        "tests",
+        "up",
+        "--revision",
+        &revision,
+    ])?;
+    let before = run(&["instruction-sets", "publish", "agy"])?;
+    assert_eq!(before["text"], json!("default\n\ntests\n\nreview"));
+    assert_eq!(
+        run(&["instruction-sets", "publish", "claude"])?["text"],
+        json!("")
+    );
+    let state = run(&[
+        "instruction-sets",
+        "extra",
+        "agy",
+        "--from",
+        "instructions.md",
+        "--revision",
+        moved["revision"].as_str().unwrap(),
+    ])?;
+    assert_eq!(state["sets"][0]["agents"], json!(["agy"]));
+    let apply = |preview: &Value| {
+        run(&[
+            "instruction-sets",
+            "publish",
+            "antigravity",
+            "--apply",
+            "--revision",
+            preview["revision"].as_str().unwrap(),
+        ])
+    };
+    assert!(apply(&before).is_err());
+    assert_eq!(fs::read_to_string(&shared)?, original);
+    let preview = run(&["instruction-sets", "publish", "agy"])?;
+    assert_eq!(
+        preview["text"],
+        json!("default\n\ntests\n\nreview\n\nShared text")
+    );
+    fs::write(&shared, "# Concurrent edit\n")?;
+    assert!(apply(&preview).is_err());
+    assert_eq!(fs::read_to_string(&shared)?, "# Concurrent edit\n");
+    fs::write(&shared, original)?;
+    assert_eq!(apply(&preview)?["applied"], json!(true));
+    assert_eq!(run(&["user-instructions", "agy"])?["text"], preview["text"]);
+    run(&["user-instructions", "antigravity", "--restore"])?;
+    assert_eq!(fs::read_to_string(&shared)?, original);
+    Ok(())
+}
+
+#[test]
 fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Result<()> {
     use std::{io::Write, process::Stdio};
     let dir = tempfile::tempdir()?;

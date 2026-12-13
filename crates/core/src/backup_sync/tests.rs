@@ -314,6 +314,14 @@ async fn mcp_definitions_sync_disabled_without_logins_or_placements() -> Result<
         );
         assert_eq!(fs::read(a.join(".mcp.json"))?, project);
         assert_eq!(writes.load(Ordering::SeqCst), 3);
+        let before = fs::read(&path)?;
+        bundle.insert("library".into(), json!({"mcp":[],"without":["mcp"]}));
+        *remote.lock().unwrap() =
+            config::encode_backup(&bundle, PASSPHRASE, "magpie-backup".into())?;
+        let error = mcp.manage(a, "now", None).unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "remote backup excludes mcp");
+        assert_eq!(fs::read(&path)?, before);
+        assert_eq!(writes.load(Ordering::SeqCst), 3);
         Ok(())
     };
     tokio::task::spawn_blocking(exercise).await??;

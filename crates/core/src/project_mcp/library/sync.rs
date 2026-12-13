@@ -42,7 +42,7 @@ impl library::Schema for Servers {
         name(id).is_ok()
     }
 
-    fn decode(&self, row: &Value) -> Result<(Value, bool)> {
+    fn decode(&mut self, row: &Value) -> Result<(Value, bool)> {
         ensure!(
             crate::json::encoded_len(row).map_err(anyhow::Error::msg)? <= super::super::MAX_SERVER,
             "remote MCP definition exceeds its size limit"
@@ -54,11 +54,10 @@ impl library::Schema for Servers {
             );
         }
         let mut fields = row.as_object().context("invalid MCP definition")?.clone();
-        let protected = row.get("hidden").and_then(Value::as_bool) != Some(true)
+        let protected = library::assigned(row)?
+            || row.get("hidden").and_then(Value::as_bool) != Some(true)
             || row.get("note").is_some()
-            || row
-                .get("agents")
-                .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty));
+            || row.get("agents").is_some_and(Value::is_null);
         for field in ["name", "agents", "note"] {
             fields.remove(field);
         }
@@ -135,7 +134,7 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
             .chain(store.pending.iter().map(|p| p.name.clone())),
     );
     let mut plan = library::prepare(
-        &Servers,
+        &mut Servers,
         transfer,
         &mut bundle,
         &original,

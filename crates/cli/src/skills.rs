@@ -1,12 +1,30 @@
 use anyhow::Result;
 use clap::Subcommand;
-use crabforge_core::skills::{self, Edit};
+use crabforge_core::skills::{self, Edit, GroupEdit};
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
 pub(super) enum Command {
     /// List skills, revisions and native folder statuses as JSON.
     List,
+    /// Move skills into a group or rename a group without changing assignments.
+    Group {
+        name: String,
+        #[arg(required_unless_present = "rename_from")]
+        skills: Vec<String>,
+        #[arg(long)]
+        rename_from: Option<String>,
+        /// Require the group_revision from skills list.
+        #[arg(long)]
+        revision: Option<String>,
+    },
+    /// Take skills out of a group. Omit skill names to dissolve the group.
+    Ungroup {
+        name: String,
+        skills: Vec<String>,
+        #[arg(long)]
+        revision: Option<String>,
+    },
     /// Find unmanaged skills in supported agent profiles and list their content hashes.
     Discover,
     /// Manage an installed skill in place after checking its discovered content hash.
@@ -20,7 +38,7 @@ pub(super) enum Command {
     /// Import a local folder or a Git source for a skill and its supporting files.
     Import {
         source: PathBuf,
-        /// Assign to claude, codex, opencode or pi. Repeat for each agent.
+        /// Assign to agy, claude, codex, opencode or pi. Repeat for each agent.
         #[arg(long = "agent")]
         agents: Vec<String>,
         /// Require the revision from list when updating an existing skill.
@@ -63,6 +81,8 @@ pub(super) enum Command {
     },
     /// Retry pending changes for the current agent profiles.
     Sync,
+    /// Merge complete skill folders with an encrypted backup. Downloads start unassigned.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
 }
 
 pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
@@ -104,6 +124,27 @@ pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
             content,
         },
         Command::List => Edit::Read,
+        Command::Group {
+            name,
+            skills,
+            rename_from,
+            revision,
+        } => Edit::Group {
+            edit: GroupEdit::Add {
+                name,
+                old: rename_from,
+                skills,
+            },
+            expected: revision,
+        },
+        Command::Ungroup {
+            name,
+            skills,
+            revision,
+        } => Edit::Group {
+            edit: GroupEdit::Remove { name, skills },
+            expected: revision,
+        },
         Command::Import {
             source,
             agents,
@@ -127,6 +168,9 @@ pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
             expected: revision,
         },
         Command::Sync => Edit::Sync,
+        Command::SyncDefinitions(sync) => {
+            return sync.execute(dir, crabforge_core::backup_sync::Section::Skills);
+        }
     };
     println!("{}", skills::library(dir, edit)?);
     Ok(())

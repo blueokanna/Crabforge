@@ -733,6 +733,36 @@ pub fn agent_skills() -> Result<String> {
     crabforge_core::skills::library(&config::data_dir()?, crabforge_core::skills::Edit::Read)
 }
 
+pub fn save_skill_group(
+    name: String,
+    old: Option<String>,
+    skills: Vec<String>,
+    revision: String,
+) -> Result<String> {
+    use crabforge_core::skills::{Edit, GroupEdit, library};
+    library(
+        &config::data_dir()?,
+        Edit::Group {
+            edit: GroupEdit::Set { name, old, skills },
+            expected: Some(revision),
+        },
+    )
+}
+
+pub fn remove_skill_group(name: String, revision: String) -> Result<String> {
+    use crabforge_core::skills::{Edit, GroupEdit, library};
+    library(
+        &config::data_dir()?,
+        Edit::Group {
+            edit: GroupEdit::Remove {
+                name,
+                skills: Vec::new(),
+            },
+            expected: Some(revision),
+        },
+    )
+}
+
 pub fn discover_agent_skills() -> Result<String> {
     crabforge_core::skills::discover(&config::data_dir()?)
 }
@@ -1644,6 +1674,58 @@ pub fn publish_project_memory(
     )
 }
 
+pub fn instruction_sets() -> Result<String> {
+    crabforge_core::project_instructions::sets::library(&config::data_dir()?, None)
+}
+
+pub fn save_instruction_set(
+    id: String,
+    name: String,
+    text: String,
+    enabled: bool,
+    agents: Vec<String>,
+    revision: String,
+) -> Result<String> {
+    use crabforge_core::project_instructions::sets::{self, Edit, Set};
+    let change = Edit::Save(Set {
+        id,
+        name,
+        text,
+        on: enabled,
+        agents,
+    });
+    sets::library(&config::data_dir()?, Some((change, &revision)))
+}
+
+pub fn move_instruction_set(id: String, up: bool, revision: String) -> Result<String> {
+    use crabforge_core::project_instructions::sets::{self, Edit};
+    sets::library(
+        &config::data_dir()?,
+        Some((Edit::Move { id, up }, &revision)),
+    )
+}
+
+pub fn remove_instruction_set(id: String, revision: String) -> Result<String> {
+    use crabforge_core::project_instructions::sets::{self, Edit};
+    sets::library(&config::data_dir()?, Some((Edit::Remove(id), &revision)))
+}
+
+pub fn save_instruction_extra(agent: String, text: String, revision: String) -> Result<String> {
+    use crabforge_core::project_instructions::sets::{self, Edit};
+    sets::library(
+        &config::data_dir()?,
+        Some((Edit::Extra { agent, text }, &revision)),
+    )
+}
+
+pub fn compose_instructions(agent: String, revision: Option<String>) -> Result<String> {
+    encode(&crabforge_core::project_instructions::sets::preview(
+        &config::data_dir()?,
+        &agent,
+        revision.as_deref(),
+    )?)
+}
+
 pub fn agent_instructions(agent: String) -> Result<String> {
     encode(&crabforge_core::project_instructions::read_agent(
         &config::data_dir()?,
@@ -1665,7 +1747,8 @@ pub fn edit_agent_instructions(
 }
 
 pub fn agent_memory_digest(agent: String) -> Result<String> {
-    crabforge_core::memory::agent_digest(&config::data_dir()?, Some(&agent))
+    let owner = crabforge_core::project_instructions::instruction_owner(&agent);
+    crabforge_core::memory::agent_digest(&config::data_dir()?, Some(owner))
 }
 
 pub fn publish_agent_memory(agent: String, revision: String, preview: String) -> Result<()> {

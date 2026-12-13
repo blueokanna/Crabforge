@@ -30,6 +30,15 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
     for (client, args, expected) in [
         ("agy", vec!["--settings={}"], "conflicts"),
         ("agy", vec!["--remote-agent"], "conflicts"),
+        ("agy", vec!["remote-control", "status"], "conflicts"),
+        (
+            "agy",
+            vec!["--mode", "plan", "usage", "--json"],
+            "conflicts",
+        ),
+        ("agy", vec!["login"], "conflicts"),
+        ("agy", vec!["logout"], "conflicts"),
+        ("agy", vec!["--print", "--", "--settings={}"], "conflicts"),
         (
             "claude",
             vec!["--environment", "ccpool_fixture"],
@@ -495,6 +504,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             async move {
             let prompt = String::from_utf8_lossy(&body);
             assert!(prompt.contains("CRABFORGE_PROJECT_INSTRUCTIONS"));
+            assert!(prompt.contains("CRABFORGE_USER_INSTRUCTIONS"));
             let request:Value=nextjson::from_slice(&body).unwrap();
             if request.pointer("/generationConfig/thinkingConfig/thinkingLevel").and_then(Value::as_str).is_some_and(|s|s.eq_ignore_ascii_case("high")) {
                 observed.store(true,Ordering::Relaxed);
@@ -543,6 +553,20 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     fs::create_dir_all(native_settings.parent().unwrap())?;
     let original = "{\n  \"modelProvider\": \"antigravity\"\n}\n";
     fs::write(&native_settings, original)?;
+    let user_instructions = root.join(".gemini/config/GEMINI.md");
+    let source = root.join("user.md");
+    fs::write(&source, "CRABFORGE_USER_INSTRUCTIONS\n")?;
+    let result = isolated_cli(root)
+        .args(["user-instructions", "agy", "--from"])
+        .arg(&source)
+        .output()
+        .await?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved_instructions = fs::read(&user_instructions)?;
     fs::write(root.join("AGENTS.md"), "CRABFORGE_PROJECT_INSTRUCTIONS\n")?;
     fs::create_dir(root.join(".agents"))?;
     let mcp = root.join(".agents/mcp_config.json");
@@ -586,12 +610,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             "CRABFORGE_FIXTURE_REJECTION",
             false,
         ),
-        (
-            "--saved",
-            "Please say hello again.",
-            "CRABFORGE_FIXTURE_REPLY",
-            true,
-        ),
+        ("--saved", "usage", "CRABFORGE_FIXTURE_REPLY", true),
     ] {
         high.store(false, Ordering::Relaxed);
         let out = timeout(
@@ -631,6 +650,17 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     assert!(flags.1.load(Ordering::Relaxed));
     assert!(flags.2.load(Ordering::Relaxed));
     assert_eq!(fs::read_to_string(native_settings)?, original);
+    assert_eq!(fs::read(&user_instructions)?, saved_instructions);
+    let restored = isolated_cli(root)
+        .args(["user-instructions", "antigravity", "--restore"])
+        .output()
+        .await?;
+    ensure!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert!(!user_instructions.exists());
     assert_eq!(fs::read_to_string(mcp)?, mcp_body);
     assert_eq!(
         fs::read_to_string(root.join("AGENTS.md"))?,

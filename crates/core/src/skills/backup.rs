@@ -1,5 +1,5 @@
-use super::{Skill, Store, Tree, details, lock_library, normalize_agents, snapshot};
-use crate::config::backup_library_section;
+use super::{Group, Skill, Store, Tree, details, groups, lock_library, normalize_agents, snapshot};
+use crate::config::backup_library_entries;
 use anyhow::{Context, Result, bail, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value};
 use std::{
@@ -12,7 +12,7 @@ struct BackupSkill {
     name: String,
     agents: Option<Vec<String>>,
     files: BTreeMap<String, String>,
-    exec: Option<BTreeSet<String>>,
+    exec: Option<Value>,
     left: Option<Vec<String>>,
     fetch: Option<bool>,
     bundle: Option<String>,
@@ -23,6 +23,7 @@ struct BackupSkill {
 #[derive(NsonSerialize)]
 pub struct ImportReport {
     skills: Vec<PlannedSkill>,
+    groups: Vec<Group>,
     other_library_sections: Vec<String>,
     applied: bool,
 }
@@ -45,7 +46,13 @@ pub fn import_backup(
     selected: &[String],
     apply: bool,
 ) -> Result<ImportReport> {
-    let (entries, other_library_sections) = backup_library_section(file, passphrase, "skills")?;
+    let (entries, mut other) = backup_library_entries(file, passphrase, "skills")?;
+    let mut groups: Vec<Group> = match other.remove("skillGroups") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => nextjson::from_value(value)
+            .map_err(|_| anyhow::anyhow!("invalid backup skill groups"))?,
+    };
+    let other_library_sections = other.into_keys().collect();
     let selected: BTreeSet<_> = selected.iter().map(String::as_str).collect();
     let mut skills = BTreeMap::new();
     for entry in entries {
@@ -68,12 +75,8 @@ pub fn import_backup(
             "backup skill {:?} belongs to a plugin",
             imported.name
         );
-        let mut skipped_fields: Vec<_> = imported.other.into_keys().collect();
-        let executable = imported.exec.unwrap_or_default();
-        if !cfg!(unix) && !executable.is_empty() {
-            skipped_fields.push("exec".into());
-            skipped_fields.sort_unstable();
-        }
+        let skipped_fields: Vec<_> = imported.other.into_keys().collect();
+        let executable = Tree::executable_paths(imported.exec.as_ref())?;
         let tree = Tree::from_backup(imported.files, &executable)
             .with_context(|| format!("read backup skill {:?}", imported.name))?;
         let (name, description) =
@@ -94,6 +97,11 @@ pub fn import_backup(
             source: file.to_str().context("backup path must be UTF-8")?.into(),
             content,
             agents,
+            exec: if cfg!(unix) {
+                BTreeSet::new()
+            } else {
+                executable
+            },
         };
         slot.insert((skill, tree, skipped_fields));
     }
@@ -112,6 +120,30 @@ pub fn import_backup(
     };
     let path = library.join("library.json");
     let mut store = Store::load(&path)?;
+    // Imported groups can only organize newly added skills. Existing local
+    // memberships and the positions of existing groups take precedence.
+    groups.retain_mut(|group| {
+        group
+            .skills
+            .retain(|id| skills.contains_key(id) && !store.skills.contains_key(id));
+        !group.skills.is_empty()
+    });
+    groups::validate(&groups)?;
+    let positions: BTreeMap<_, _> = store
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.name.clone(), i))
+        .collect();
+    for group in &groups {
+        if let Some(&index) = positions.get(&group.name) {
+            store.groups[index]
+                .skills
+                .extend(group.skills.iter().cloned());
+        } else {
+            store.groups.push(group.clone());
+        }
+    }
     let mut planned = Vec::new();
     let mut staged = Vec::new();
     for (name, (skill, tree, skipped_fields)) in skills {
@@ -120,7 +152,9 @@ pub fn import_backup(
         let files = tree.files().count();
         let action = match store.skills.entry(name.clone()) {
             Entry::Occupied(slot)
-                if slot.get().content == skill.content && slot.get().agents == skill.agents =>
+                if slot.get().content == skill.content
+                    && slot.get().agents == skill.agents
+                    && slot.get().exec == skill.exec =>
             {
                 "identical"
             }
@@ -152,6 +186,7 @@ pub fn import_backup(
     }
     Ok(ImportReport {
         skills: planned,
+        groups,
         other_library_sections,
         applied: apply,
     })

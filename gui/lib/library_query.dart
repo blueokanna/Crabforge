@@ -6,8 +6,20 @@ typedef LibraryResult = Map<String, dynamic>;
 
 LibraryResult _decode(String raw) => jsonDecode(raw) as LibraryResult;
 
-Future<LibraryResult> decodeLibraryResult(String raw) async =>
-    raw.length > 65536 ? compute(_decode, raw) : _decode(raw);
+/// Keep sorting and conversion of large reports in the decoding isolate too.
+/// Use a top-level or static function to avoid capturing widget state.
+Future<T> decodeLibraryView<T>(
+  String raw,
+  T Function(LibraryResult) project,
+) async {
+  T decode(String text) => project(_decode(text));
+  return raw.length > 65536 ? compute(decode, raw) : decode(raw);
+}
+
+Future<LibraryResult> decodeLibraryResult(String raw) =>
+    decodeLibraryView(raw, _identity);
+
+LibraryResult _identity(LibraryResult data) => data;
 
 /// Each dialog runs one native scan at a time. Changes while it runs replace
 /// the queued request, including changes during background JSON decoding.

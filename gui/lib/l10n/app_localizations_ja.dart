@@ -143,6 +143,10 @@ class AppLocalizationsJa extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI を開く';
 
   @override
+  String get agySignInRequired =>
+      'Antigravity CLI を開いてログインしてから、ここで使用量を更新してください。';
+
+  @override
   String get agyLaunchFailed =>
       'ターミナルを開けませんでした。ターミナルで agy を実行し、/usage と入力してください。';
 
@@ -462,6 +466,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get agentHooks => 'フック';
 
   @override
+  String get syncHooks => 'フックの定義を同期';
+
+  @override
+  String get syncHooksHelp =>
+      'コマンド、イベント、マッチ条件、タイムアウトを同期します。クライアントとプロジェクトへの割り当てはこの端末にのみ保存されます。ダウンロードしたコマンドを確認してから割り当ててください。';
+
+  @override
   String get addHook => 'フックを追加';
 
   @override
@@ -546,6 +557,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get agentEnvironment => '環境変数';
 
   @override
+  String get syncEnvironment => '変数名を同期';
+
+  @override
+  String get syncEnvironmentHelp =>
+      '共有するのは名前だけです。値とクライアントへの割り当てはこの端末に保存されます。ダウンロードした変数は、この端末で値を入力してから割り当ててください。';
+
+  @override
   String get noEnvironmentVariables => '保存済みの変数がありません';
 
   @override
@@ -580,6 +598,29 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get agentSkills => 'スキル';
+
+  @override
+  String get skillGroups => 'スキルグループ';
+
+  @override
+  String get editSkillGroup => 'スキルグループを編集';
+
+  @override
+  String get skillGroupHelp =>
+      '選択したスキルは以前のグループからこのグループに移動します。クライアントへの割り当ては変わりません。';
+
+  @override
+  String get ungroupSkills => 'グループを解除';
+
+  @override
+  String get ungroupedSkills => '未分類';
+
+  @override
+  String get noMatchingSkills => '一致するスキルがありません';
+
+  @override
+  String get skillGroupsSkipped =>
+      'グループの変更をスキップしました。すべてのスキルが利用可能か確認し、新規または互換性のないグループを見直してください。';
 
   @override
   String get importSkill => 'スキルをインポート';
@@ -728,6 +769,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get syncRuleDefinitions => 'ルールを同期';
 
   @override
+  String get syncSkills => 'スキルを同期';
+
+  @override
+  String get syncSkillsHelp =>
+      'グループ、SKILL.md とスクリプトを含む関連ファイルを同期します。元のパスとクライアントへの割り当てはこの端末にのみ保存されます。ダウンロードしたファイルを確認してからスキルを割り当ててください。';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       'Markdown とファイルパターンを同期します。ダウンロードしたルールは未割り当てです。本文と適用範囲を確認してからクライアントを選択してください。パターンのないルールはすべての会話に適用されます。';
 
@@ -799,6 +847,49 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get agentInstructions => 'ユーザー指示';
+
+  @override
+  String get instructionSets => '指示セット';
+
+  @override
+  String get instructionSetIdHelp =>
+      '128 文字以内で一意の ID を入力してください。先頭は半角英数字で、以降はピリオド、ハイフン、アンダースコアも使えます。';
+
+  @override
+  String get addInstructionSet => '指示セットを作成';
+
+  @override
+  String get editInstructionSet => '指示セットを編集';
+
+  @override
+  String get instructionSetHelp =>
+      '有効なセットを選択したクライアントごとに順番に結合します。このクライアントの管理対象の指示を置き換える前にプレビューを確認してください。';
+
+  @override
+  String get instructionExtra => 'クライアント固有の追加指示';
+
+  @override
+  String get publishInstructions => '指示を公開';
+
+  @override
+  String get noInstructions => 'このクライアントには指示が選択されていません';
+
+  @override
+  String get syncInstructions => '指示セットを同期';
+
+  @override
+  String get syncInstructionsHelp =>
+      '名前と Markdown を同期します。ダウンロードしたセットは初期状態では無効です。割り当て、追加指示、公開はこのデバイスに限られます。';
+
+  @override
+  String get moveEarlier => '上へ移動';
+
+  @override
+  String get moveLater => '下へ移動';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity と agy はこのファイルを共有します。ここにメモリを公開すると、両方のクライアントがグローバルメモと agy 用のメモを読めるようになります。';
 
   @override
   String get agentMemoryDigest => 'ユーザーメモリ';

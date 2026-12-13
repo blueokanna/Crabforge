@@ -8,7 +8,9 @@ Install `agy` using [Google’s instructions](https://antigravity.google/docs/ge
 
 Run `crabforge-cli agent agy` in your project or open **Providers → Antigravity CLI → Accounts and balances** and launch the CLI. Sign in through Google when prompted. This mode uses the official client’s own profile and requires neither a running gateway nor a gateway key. The launcher clears inherited Gemini API keys, gateway overrides and Google application credentials for the child process. The `modelProvider` override applies only to this session.
 
-Run `crabforge-cli agent agy -- usage --json` to check the account from a terminal. In the interactive client, `/usage` shows reported quotas and reset times and `/credits` shows AI credits. Availability depends on the account and region.
+Run `login`, `logout`, `usage` and `remote-control` in account mode. For example, `crabforge-cli agent agy -- remote-control status` checks the connection. A gateway launch with a model ID or `--saved` rejects these commands before passing a key to the client.
+
+Select **Refresh usage** in the desktop account dialog to run the official `agy usage` command once. The dialog shows the client’s report and prompts you to open the CLI if sign-in is required. Closing the dialog stops a pending check. The result stays out of usage history and sync. Run `crabforge-cli agent agy -- usage --json` to check the account from a terminal. In the interactive client, `/usage` shows reported quotas and reset times and `/credits` shows AI credits. Availability depends on the account and region.
 
 Google restricts personal Antigravity entitlements to permitted client use. Crabforge excludes these profiles from gateway inference, model aliases, routing groups and client catalogs. An older `antigravity-subscription` or `antigravity-plugin` profile can be inspected or signed out separately. Signing out of that isolated profile does not sign out of your normal CLI session. [Profile adapter](subscription-plugins.md#google-antigravity) · [Google FAQ](https://antigravity.google/docs/faq/) · [Terms](https://antigravity.google/terms)
 
@@ -31,6 +33,8 @@ crabforge-cli agent agy --saved
 
 The launcher passes a temporary, credential-free menu of `gemini-api://` entries to `agy --settings`. Each supported effort is a separate option with a `thinkingLevel`. The child receives `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` in its environment. The gateway URL ends in `/agent/agy`. Extra CLI flags follow `--`. Options that change the selected model, settings or remote agent conflict with this mode. `antigravity` is an alias for `agy` in the `agent` command.
 
+Antigravity and `agy` share `~/.gemini/config/GEMINI.md`. Open **Client connections → User instructions** for either client or run `crabforge-cli user-instructions agy --from instructions.md`. `--restore` restores the previous matching version. Publishing memory to this file makes global and `agy` notes available to both clients. [User instructions and backup imports](gateway-behavior.md#user-instructions)
+
 Project instructions use `AGENTS.md`. Project MCP servers, hooks and subagents use `.agents`. Global hooks, skills and subagents use `~/.gemini/config`. Use stdio or Streamable HTTP with `serverUrl` for new MCP entries. [Configuration discovery](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 
 Windows tests with the official `agy` 1.5.30 and a local Gemini-compatible endpoint covered streaming, upstream rejection, recovery in a new session and project HTTP MCP discovery. The tests checked that native settings, project instructions and MCP files retained their original contents. The account-mode check used a fresh, signed-out profile.
@@ -51,7 +55,9 @@ Set `AGY_LLM_GATEWAY_API_KEY` in the desktop process environment and restart Ant
 
 在项目目录运行 `crabforge-cli agent agy`，或从「供应商 → Antigravity CLI → 账号与余额」打开官方客户端，按提示完成 Google 登录。此模式使用官方 CLI 自己的账号配置，无需启动网关或配置网关密钥。启动器会为子进程清除继承的 Gemini API 密钥、网关覆盖项和 Google 应用凭据。`modelProvider` 设置仅在本次会话生效。
 
-可在终端运行 `crabforge-cli agent agy -- usage --json` 查询账号用量。交互会话中，`/usage` 显示可用额度和重置时间，`/credits` 显示 AI 积分。可用功能取决于账号和地区。
+请在账号模式下使用 `login`、`logout`、`usage` 和 `remote-control`。例如，可用 `crabforge-cli agent agy -- remote-control status` 查看连接状态。指定模型 ID 或 `--saved` 时，启动器会在传递网关密钥前拒绝这些命令。
+
+在桌面端账号窗口点击「刷新用量」，Crabforge 会调用一次官方 `agy usage` 并展示报告。尚未登录时，窗口会提示你打开 CLI 登录。关闭窗口会停止正在进行的查询。查询结果不写入用量历史，也不参与同步。终端中可运行 `crabforge-cli agent agy -- usage --json`。交互会话中，`/usage` 显示可用额度和重置时间，`/credits` 显示 AI 积分。可用功能取决于账号和地区。
 
 Google 对个人权益的使用范围有限制。Crabforge 将此类账号排除在网关推理、模型别名、路由组和客户端模型目录之外。已有的 `antigravity-subscription` 和 `antigravity-plugin` 独立配置仍可检查和退出登录。退出旧配置中的账号不会退出日常使用的 CLI 会话。[账号适配器](subscription-plugins.md#google-antigravity-1) · [Google 常见问题](https://antigravity.google/docs/faq/) · [服务条款](https://antigravity.google/terms)
 
@@ -69,6 +75,8 @@ crabforge-cli agent agy --saved
 Crabforge 将选择保存到数据目录的 `agy-gateway.json`。应用命名方案会固定模型列表，单独设置则跟随网关目录。启动时会重新校验选择。真实模型 ID 以 `:high` 结尾时，优先保留其原义。只有 `--saved` 会使用已保存的选择。直接运行 `crabforge-cli agent agy` 仍会打开 Google 账号模式。
 
 启动器通过 `agy --settings` 传入不含凭据的临时 `gemini-api://` 模型菜单，每个支持的推理档位都有对应的 `thinkingLevel`。子进程通过 `GEMINI_API_KEY` 和 `GOOGLE_GEMINI_BASE_URL` 接收网关密钥与以 `/agent/agy` 结尾的地址。可在 `--` 后追加 CLI 参数。覆盖所选模型、设置或远程代理的参数会导致启动失败。在 `agent` 命令中，`antigravity` 是 `agy` 的别名。
+
+Antigravity 和 `agy` 共用 `~/.gemini/config/GEMINI.md`。在「客户端连接」中任选一个客户端，打开「用户指令」编辑，或运行 `crabforge-cli user-instructions agy --from instructions.md`。使用 `--restore` 可恢复与当前修订匹配的上一版文件。发布到这里的全局记忆和 `agy` 专属记忆摘要对两个客户端都可见。[用户指令和备份导入](../CRABFORGE.md#用户指令)
 
 项目指令使用 `AGENTS.md`，项目 MCP、钩子和子代理使用 `.agents`，全局钩子、技能和子代理使用 `~/.gemini/config`。新建 MCP 条目可选 stdio 或使用 `serverUrl` 的 Streamable HTTP。[配置发现规则](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 

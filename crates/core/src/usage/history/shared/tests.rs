@@ -19,6 +19,7 @@ struct Storage {
     weak: bool,
     conflict: bool,
     on_write: Option<Box<dyn FnOnce() + Send>>,
+    remove_after_read: Option<String>,
 }
 
 impl Storage {
@@ -84,6 +85,11 @@ impl Storage {
         assert!(Object::parse(name).is_some());
         if body.is_empty() && !headers.contains_key("if-match") {
             self.reads += 1;
+            if self.remove_after_read.as_deref() == Some(name) {
+                self.remove_after_read = None;
+                let bytes = self.files.remove(name).unwrap();
+                return ([("etag", tag(&bytes))], bytes).into_response();
+            }
             return match self.files.get(name) {
                 Some(bytes) if self.fail_readback => {
                     self.fail_readback = false;
@@ -282,6 +288,33 @@ async fn round_trip(s3: bool) -> Result<()> {
             );
             assert!(wrong.is_err());
             let folder = second.join(FOLDER);
+            let snapshot = fs::read(folder.join(INDEX))?;
+            let mut tampered = load(&folder)?;
+            tampered.entries.get_mut(&name).unwrap().size += 1;
+            fs::write(folder.join(INDEX), tampered.encode()?)?;
+            assert!(history::report_with_shared(second, 1, "device", true).is_err());
+            tampered.proof = None;
+            fs::write(folder.join(INDEX), tampered.encode()?)?;
+            assert!(history::quota_history(second, true).is_err());
+            assert!(history::report_with_shared(second, 1, "device", true).is_err());
+            let previous = storage.lock().unwrap().reads;
+            section.manage(second, "now", None)?;
+            assert_eq!(storage.lock().unwrap().reads, previous + 2);
+            assert_eq!(fs::read(folder.join(INDEX))?, snapshot);
+            // Simulate a remote deletion after GET, before the new snapshot
+            // can replace the previous, complete local report.
+            let preview = run(second, None)?;
+            let original = storage.lock().unwrap().files[&name].clone();
+            storage.lock().unwrap().remove_after_read = Some(name.clone());
+            assert!(run(second, Some(&preview)).is_err());
+            assert_eq!(fs::read(folder.join(INDEX))?, snapshot);
+            assert_eq!(
+                history::report_with_shared(second, 1, "device", true)?
+                    .total
+                    .attempts,
+                2
+            );
+            storage.lock().unwrap().files.insert(name.clone(), original);
             let path = folder.join(&load(&folder)?.entries[&name].digest);
             for damaged in [false, true] {
                 if damaged {
@@ -413,12 +446,59 @@ fn shared_usage_rejects_ambiguous_records_and_trailing_compressed_data() -> Resu
         data.replace("[]", r#"[],"c\u0061lls":[]"#),
         data.replace("[]", r#"[{"in":1,"in":2}]"#),
         format!("{data}{{}}"),
+        data.replace(
+            "[]",
+            &format!(
+                r#"[{{"t":"{day}T00:00:00Z","source":"reported","rid":"{}"}}]"#,
+                "z".repeat(1025)
+            ),
+        ),
     ] {
         assert!(wire::normalize(bad.as_bytes(), "abcde123", day).is_err());
     }
     let zipped = compress(data.as_bytes())?;
     assert!(decompress(&zipped, 10).is_err());
     assert!(decompress(&[zipped.clone(), zipped].concat(), 4096).is_err());
+    Ok(())
+}
+
+#[test]
+fn request_limit_counts_distinct_ids_after_local_service() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let folder = config::private_subdirectories(root, &[FOLDER])?;
+    let day = today();
+    let mut data = Vec::new();
+    writeln!(data, r#"{{"rid":"{:064x}"}}"#, 0)?;
+    for i in 0..MAX_IDENTIFIERS {
+        writeln!(data, "-{i:064x}")?;
+    }
+    let publish = |data: &[u8]| -> Result<()> {
+        let mut index = Index {
+            device: "00000000".into(),
+            ..Default::default()
+        };
+        let bytes = compress(data)?;
+        let digest = hash(&bytes);
+        fs::write(folder.join(&digest), bytes)?;
+        index.entries.insert(
+            format!("aaaaaaaa-{day}.magpie-usage"),
+            Entry {
+                version: String::new(),
+                digest,
+                size: data.len(),
+                source: None,
+            },
+        );
+        fs::write(folder.join(INDEX), index.signed(&Publisher::load(root)?)?)?;
+        Ok(())
+    };
+    publish(&data)?;
+    visit(root, day, day, |_, _, _| panic!("served twice"))?;
+    writeln!(data, "-{MAX_IDENTIFIERS:064x}")?;
+    publish(&data)?;
+    assert!(visit(root, day, day, |_, _, _| {}).is_err());
     Ok(())
 }
 
@@ -505,7 +585,7 @@ fn reported_calls_settle_by_served_id_cost_tokens_and_device() -> Result<()> {
             },
         );
     }
-    fs::write(folder.join(INDEX), nextjson::to_vec(&index).unwrap())?;
+    fs::write(folder.join(INDEX), index.signed(&Publisher::load(root)?)?)?;
     let report = history::report_with_shared(root, 1, "device", true)?;
     assert_eq!(report.total.requests, 3);
     assert_eq!(report.total.tokens.estimated_usd, Some(4.));

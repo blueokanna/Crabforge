@@ -9,7 +9,23 @@ use std::{
     path::Path,
 };
 
-type Entries = BTreeMap<String, Value>;
+pub(crate) type Entries = BTreeMap<String, Value>;
+
+/// Foreign client IDs are opaque. Malformed assignments must not turn an
+/// active row into an unassigned definition that we can overwrite.
+pub(crate) fn assigned(row: &Value) -> Result<bool> {
+    let Some(value) = row.get("agents").filter(|v| !v.is_null()) else {
+        return Ok(false);
+    };
+    let agents = value.as_array().context("invalid client assignments")?;
+    ensure!(
+        agents
+            .iter()
+            .all(|id| id.as_str().is_some_and(|s| !s.trim().is_empty())),
+        "invalid client assignment"
+    );
+    Ok(!agents.is_empty())
+}
 
 #[derive(Default)]
 pub(crate) struct Local {
@@ -18,12 +34,52 @@ pub(crate) struct Local {
     pub skipped: BTreeSet<String>,
 }
 
+/// Additional fields carried in the same library transaction as the rows.
+#[derive(Default)]
+pub(crate) struct Related {
+    pub save: bool,
+    pub upload: bool,
+    pub report: Option<(&'static str, Value)>,
+}
+
 pub(crate) trait Schema {
     fn section(&self) -> &'static str;
+    /// Most collections store one array. Instructions split metadata and text
+    /// across two fields, with IDs independent of editable display names.
+    fn take_rows(&mut self, library: &mut Map) -> Result<Option<Vec<Value>>> {
+        match library.remove(self.section()) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(rows)) => Ok(Some(rows)),
+            _ => bail!("invalid remote {} library", self.section()),
+        }
+    }
+    fn put_rows(&mut self, library: &mut Map, rows: Vec<Value>) -> Result<()> {
+        library.insert(self.section().into(), Value::Array(rows));
+        Ok(())
+    }
     fn limit(&self) -> usize;
     fn valid_name(&self, name: &str) -> bool;
     /// Return the portable definition and whether the original row is protected.
-    fn decode(&self, row: &Value) -> Result<(Value, bool)>;
+    fn decode(&mut self, row: &Value) -> Result<(Value, bool)>;
+    /// Validate the projected remote collection, including retained foreign
+    /// rows, before encoding large attachments or accepting a preview.
+    fn check_upload(
+        &self,
+        _rows: &[Value],
+        _changed: &BTreeSet<String>,
+        _library: &Map,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn related(
+        &mut self,
+        _library: &mut Map,
+        _agreed: &Entries,
+        _removed: &BTreeSet<&String>,
+        _scheduled: bool,
+    ) -> Result<Related> {
+        Ok(Related::default())
+    }
     fn encode(&self, name: &str, definition: Value) -> Value;
     fn label(&self, definition: &Value) -> Vec<String>;
 }
@@ -75,7 +131,7 @@ fn changes(schema: &impl Schema, before: &Entries, after: &Entries) -> Vec<Value
 }
 
 pub(crate) fn prepare(
-    schema: &impl Schema,
+    schema: &mut impl Schema,
     transfer: &Transfer<'_>,
     bundle: &mut Bundle,
     original: &[u8],
@@ -90,17 +146,29 @@ pub(crate) fn prepare(
         Some(Value::Object(map)) => map,
         _ => bail!("invalid remote library"),
     };
-    let mut rows = match library.remove(section) {
-        None | Some(Value::Null) if base.is_empty() => Vec::new(),
-        Some(Value::Array(entries)) => entries,
-        _ => bail!("missing or invalid remote {section} library"),
+    // Magpie represents an explicitly omitted collection as an empty array.
+    // Treating that as a deletion would erase every previously agreed row.
+    if let Some(parts) = library.get("without").filter(|v| !v.is_null()) {
+        let parts = parts.as_array().context("invalid library exclusions")?;
+        ensure!(
+            parts
+                .iter()
+                .all(|part| part.as_str().is_some_and(|name| name != section)),
+            "remote backup excludes {section}"
+        );
+    }
+    let mut rows = match schema.take_rows(&mut library)? {
+        None if base.is_empty() => Vec::new(),
+        Some(rows) => rows,
+        None => bail!("missing remote {section} library"),
     };
     let Local {
         mut entries,
         protected,
         mut skipped,
     } = local;
-    if transfer.active.is_some() && transfer.revision.is_none() {
+    let scheduled = transfer.active.is_some() && transfer.revision.is_none();
+    if scheduled {
         skipped.extend(entries.keys().filter(|id| !base.contains_key(*id)).cloned());
     }
     skipped.extend(
@@ -179,16 +247,29 @@ pub(crate) fn prepare(
         .cloned()
         .collect::<BTreeSet<_>>();
     let download = named::changed(&entries, &merged);
+    let removed = download
+        .iter()
+        .copied()
+        .chain(upload.iter())
+        .filter(|id| !merged.contains_key(*id))
+        .collect();
+    let related = schema.related(&mut library, &merged, &removed, scheduled)?;
+    if related.upload || !upload.is_empty() {
+        schema.check_upload(&rows, &upload, &library)?;
+    }
     let skipped: Vec<_> = skipped
         .iter()
         .map(|id| crate::redaction::masked_text(id).into_owned())
         .collect();
-    let report = json!({
+    let mut report = json!({
         "revision":revision, "applied":transfer.applying(), "upload":upload,
         "download":download, "skipped":skipped,
         "localChanges":changes(schema, &entries, &merged), "remoteChanges":changes(schema, &remote, &merged)
     });
-    let save = !download.is_empty() || baseline != previous;
+    if let Some((field, value)) = related.report {
+        report.as_object_mut().unwrap().insert(field.into(), value);
+    }
+    let save = related.save || !download.is_empty() || baseline != previous;
     if !baseline.is_empty() {
         baselines.insert(transfer.identity.clone(), baseline);
     }
@@ -196,7 +277,7 @@ pub(crate) fn prepare(
         .into_iter()
         .map(|id| (id.clone(), merged.get(id).cloned()))
         .collect();
-    let upload = if transfer.applying() && !upload.is_empty() {
+    let upload = if transfer.applying() && (related.upload || !upload.is_empty()) {
         // Keep foreign rows in place and in order. Only a changed definition
         // can be removed, replaced, or added to the end of the array.
         let mut add = upload;
@@ -219,7 +300,7 @@ pub(crate) fn prepare(
                 rows.push(schema.encode(&id, value));
             }
         }
-        library.insert(section.into(), Value::Array(rows));
+        schema.put_rows(&mut library, rows)?;
         Some(Value::Object(library))
     } else {
         None

@@ -97,7 +97,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:NO_PROXY = 'localhost,127.0.0.1'
-          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy') {
+          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agy_instructions') {
             $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP "crabforge-gui-test-$case"
             $env:CLAUDE_CONFIG_DIR = "$env:CRABFORGE_HOME/claude"
             $env:CODEX_HOME = "$env:CRABFORGE_HOME/codex"
@@ -106,6 +106,16 @@ jobs:
             $env:PI_CODING_AGENT_DIR = "$env:CRABFORGE_HOME/pi"
             $env:PI_CODING_AGENT_SESSION_DIR = $null
             $env:CRABFORGE_RESTART_CHECK = $null
+            if ($case -eq 'agy_instructions') {
+              if (!$env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
+              if (!$env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
+              if (!$env:PUB_CACHE) { $env:PUB_CACHE = Join-Path $env:LOCALAPPDATA 'Pub\Cache' }
+              $env:HOME = $env:CRABFORGE_HOME
+              $env:USERPROFILE = $env:CRABFORGE_HOME
+              foreach ($folder in 'INetCache', 'INetCookies', 'History') {
+                New-Item -Force -ItemType Directory -Path "$env:USERPROFILE\AppData\Local\Microsoft\Windows\$folder" | Out-Null
+              }
+            }
             flutter test -d windows "integration_test/${case}_test.dart" --no-pub
             if ($case -eq 'memory_publication') {
               $env:CRABFORGE_RESTART_CHECK = '1'

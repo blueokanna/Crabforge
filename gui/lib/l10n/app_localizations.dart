@@ -352,6 +352,12 @@ abstract class AppLocalizations {
   /// **'Open Antigravity CLI'**
   String get agyOpenCli;
 
+  /// No description provided for @agySignInRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Antigravity CLI and sign in, then refresh usage here.'**
+  String get agySignInRequired;
+
   /// No description provided for @agyLaunchFailed.
   ///
   /// In en, this message translates to:
@@ -885,6 +891,18 @@ abstract class AppLocalizations {
   /// **'Hooks'**
   String get agentHooks;
 
+  /// No description provided for @syncHooks.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync hook definitions'**
+  String get syncHooks;
+
+  /// No description provided for @syncHooksHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync commands, events, matchers and timeouts. Client and project assignments stay on this device. Review each downloaded command before assigning it.'**
+  String get syncHooksHelp;
+
   /// No description provided for @addHook.
   ///
   /// In en, this message translates to:
@@ -1053,6 +1071,18 @@ abstract class AppLocalizations {
   /// **'Environment variables'**
   String get agentEnvironment;
 
+  /// No description provided for @syncEnvironment.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync variable names'**
+  String get syncEnvironment;
+
+  /// No description provided for @syncEnvironmentHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Only names are shared. Values and client assignments stay on this device. Enter a value locally before assigning a downloaded name.'**
+  String get syncEnvironmentHelp;
+
   /// No description provided for @noEnvironmentVariables.
   ///
   /// In en, this message translates to:
@@ -1124,6 +1154,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Skills'**
   String get agentSkills;
+
+  /// No description provided for @skillGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Skill groups'**
+  String get skillGroups;
+
+  /// No description provided for @editSkillGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit skill group'**
+  String get editSkillGroup;
+
+  /// No description provided for @skillGroupHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Selecting a skill moves it from its previous group. Client assignments stay the same.'**
+  String get skillGroupHelp;
+
+  /// No description provided for @ungroupSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Dissolve group'**
+  String get ungroupSkills;
+
+  /// No description provided for @ungroupedSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Ungrouped'**
+  String get ungroupedSkills;
+
+  /// No description provided for @noMatchingSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching skills'**
+  String get noMatchingSkills;
+
+  /// No description provided for @skillGroupsSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Group changes were skipped. Check that all members are available and review any new or incompatible groups.'**
+  String get skillGroupsSkipped;
 
   /// No description provided for @importSkill.
   ///
@@ -1407,6 +1479,18 @@ abstract class AppLocalizations {
   /// **'Sync rules'**
   String get syncRuleDefinitions;
 
+  /// No description provided for @syncSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync skills'**
+  String get syncSkills;
+
+  /// No description provided for @syncSkillsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync groups, SKILL.md and supporting files, including scripts. Source paths and client assignments stay on this device. Review downloaded files before assigning a skill.'**
+  String get syncSkillsHelp;
+
   /// No description provided for @syncRuleDefinitionsHelp.
   ///
   /// In en, this message translates to:
@@ -1526,6 +1610,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'User instructions'**
   String get agentInstructions;
+
+  /// No description provided for @instructionSets.
+  ///
+  /// In en, this message translates to:
+  /// **'Instruction sets'**
+  String get instructionSets;
+
+  /// No description provided for @instructionSetIdHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a unique ID of up to 128 characters. Start with A–Z, a–z or 0–9. You can also use dots, hyphens and underscores.'**
+  String get instructionSetIdHelp;
+
+  /// No description provided for @addInstructionSet.
+  ///
+  /// In en, this message translates to:
+  /// **'New instruction set'**
+  String get addInstructionSet;
+
+  /// No description provided for @editInstructionSet.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit instruction set'**
+  String get editInstructionSet;
+
+  /// No description provided for @instructionSetHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled sets are combined in order for the selected clients. Preview the result before replacing the managed instructions for this client.'**
+  String get instructionSetHelp;
+
+  /// No description provided for @instructionExtra.
+  ///
+  /// In en, this message translates to:
+  /// **'Client additions'**
+  String get instructionExtra;
+
+  /// No description provided for @publishInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish instructions'**
+  String get publishInstructions;
+
+  /// No description provided for @noInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'No instructions selected for this client'**
+  String get noInstructions;
+
+  /// No description provided for @syncInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync instruction sets'**
+  String get syncInstructions;
+
+  /// No description provided for @syncInstructionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync names and Markdown. Downloaded sets start disabled. Assignments, client additions and publication stay on this device.'**
+  String get syncInstructionsHelp;
+
+  /// No description provided for @moveEarlier.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up'**
+  String get moveEarlier;
+
+  /// No description provided for @moveLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down'**
+  String get moveLater;
+
+  /// No description provided for @antigravitySharedInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity and agy share this file. Publishing memory here makes global and agy notes available to both clients.'**
+  String get antigravitySharedInstructions;
 
   /// No description provided for @agentMemoryDigest.
   ///

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use zeroize::Zeroizing;
 
+pub(crate) mod credentials;
 mod restore;
 
 const MASK: &str = "[REDACTED]";
@@ -65,6 +66,25 @@ fn mask_field(key: &str, value: &mut Value, substitute: &mut impl FnMut(&str) ->
 
 pub fn contains_sensitive_text(text: &str) -> bool {
     SENSITIVE_TEXT.is_match(text)
+}
+
+/// Attachments can contain arbitrary binary data. Scan them in place without
+/// allocating a lossy UTF-8 copy or missing tokens adjacent to non-UTF-8 bytes.
+pub(crate) fn contains_sensitive_bytes(data: &[u8]) -> bool {
+    static SENSITIVE_BYTES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        // Include literal assignments in scripts, JSON and configuration
+        // files even when the credential has no recognizable vendor prefix.
+        let assignments = concat!(
+            r#"(?i:(?:\b|[_-])(?:api[_-]?key|(?:access|refresh)[_-]?token|token|client[_-]?secret|password|passwd|secret[_-]?access[_-]?key)"#,
+            r#"["']?\s*[:=]\s*["']?[^\s"'$%{}<>;,]{3,})"#,
+            r#"|(?i:\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@]+:[^\s/@]+@)"#,
+        );
+        regex::bytes::RegexBuilder::new(&format!("{}|{assignments}", SENSITIVE_TEXT.as_str()))
+            .unicode(false)
+            .build()
+            .expect("attachment redaction regex")
+    });
+    SENSITIVE_BYTES.is_match(data)
 }
 
 pub(crate) fn masked_text(text: &str) -> std::borrow::Cow<'_, str> {

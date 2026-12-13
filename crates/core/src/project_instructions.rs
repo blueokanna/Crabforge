@@ -14,6 +14,7 @@ use std::{
 mod backup;
 pub use backup::{BackupInstructions, import_backup};
 pub mod publication;
+pub mod sets;
 
 const BEGIN: &str = "<!-- crabforge:instructions:begin -->";
 const END: &str = "<!-- crabforge:instructions:end -->";
@@ -193,24 +194,36 @@ fn existing_in(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
+/// Both Antigravity clients read the same user document. Keep one memory
+/// publication record so independent schedules cannot overwrite one another.
+pub fn instruction_owner(agent: &str) -> &str {
+    if agent == "antigravity" { "agy" } else { agent }
+}
+
 fn agent_target(agent: &str) -> Result<PathBuf> {
     use crate::agents::NativeAgent;
 
-    let agent =
-        NativeAgent::by_id(agent).context("user instructions support Claude Code and Codex")?;
-    let names: &[&str] = match agent {
-        NativeAgent::Claude => &["CLAUDE.md"],
-        NativeAgent::Codex => &["AGENTS.override.md", "AGENTS.md"],
-        NativeAgent::Grok | NativeAgent::Omp | NativeAgent::Pi => {
-            anyhow::bail!("user instructions support Claude Code and Codex")
+    let (folder, names): (_, &[&str]) = match instruction_owner(agent) {
+        "claude" => (NativeAgent::Claude.home(), &["CLAUDE.md"]),
+        "codex" => (
+            NativeAgent::Codex.home(),
+            &["AGENTS.override.md", "AGENTS.md"],
+        ),
+        "agy" => {
+            let home = env::home_dir()
+                .context("missing home directory")?
+                .canonicalize()?;
+            let config = home.join(".gemini/config");
+            ensure!(
+                crate::rules::resolved_folder(&config)? == config,
+                "Antigravity configuration directory was redirected"
+            );
+            (Some(config), &["GEMINI.md"])
         }
+        _ => bail!("user instructions support Claude Code, Codex and Antigravity"),
     };
-    let root = agent
-        .home()
-        .context("cannot locate the agent's configuration folder")?
-        .canonicalize()
-        .context("cannot open the agent's configuration folder")?;
-    ensure!(root.is_dir(), "expected an agent configuration folder");
+    let folder = folder.context("cannot locate the agent's configuration folder")?;
+    let root = crate::rules::resolved_folder(&std::path::absolute(folder)?)?;
     for name in names {
         if let Some(path) = existing_in(&root, &root.join(name))? {
             return Ok(path);
@@ -402,6 +415,7 @@ pub fn read(dir: &Path, project: &Path, agent: &str) -> Result<View> {
 }
 
 pub fn read_agent(dir: &Path, agent: &str) -> Result<View> {
+    let agent = instruction_owner(agent);
     let mut view = read_path(dir, agent_target(agent)?, Section::AgentMemory)?;
     view.auto_publish = publication::enabled(dir, agent)?;
     Ok(view)
@@ -503,8 +517,7 @@ fn write(
 }
 
 fn library_lock(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<fs::File> {
-    let store = dir.join("project-instructions");
-    fs::create_dir_all(&store)?;
+    let store = crate::config::private_subdirectories(dir, &["project-instructions"])?;
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -524,22 +537,34 @@ fn write_locked(
 ) -> Result<()> {
     let path = resolve()?;
     let before = optional(&path, MAX_DOCUMENT)?;
+    // The file revision uses the caller's target. The no-clobber writer also
+    // needs the resolved parent, including the extended Windows path prefix.
+    let new_path = before
+        .is_none()
+        .then(|| crate::native_settings::path(&path))
+        .transpose()?;
     let version = revision(&path, before.as_deref());
-    ensure!(
-        version == previous,
-        "instructions changed; reload the project file"
-    );
+    ensure!(version == previous, "instructions changed; reload the file");
     let (record, mut entries) = history(dir, &path)?;
     let index = entries.iter().rposition(|e| e.after == version);
     let write_document = |contents: Option<&str>| -> Result<()> {
         ensure!(
             resolve()? == path
                 && revision(&path, optional(&path, MAX_DOCUMENT)?.as_deref()) == version,
-            "instructions changed; reload the project file"
+            "instructions changed; reload the file"
         );
-        match contents {
-            Some(contents) => replace(&path, contents),
-            None => Ok(fs::remove_file(&path)?),
+        match (contents, new_path.as_deref()) {
+            (Some(contents), Some(native)) => {
+                // A fresh profile may not have its configuration folder yet.
+                // Never replace a file created since the final revision check.
+                ensure!(
+                    crate::native_settings::path(&path)? == native,
+                    "instruction folder changed"
+                );
+                crate::native_settings::write(native, None, Some(contents))
+            }
+            (Some(contents), None) => replace(&path, contents),
+            (None, _) => Ok(fs::remove_file(&path)?),
         }
     };
     let after = match text {

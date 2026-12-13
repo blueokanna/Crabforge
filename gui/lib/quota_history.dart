@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import 'appearance.dart';
 import 'backend_error.dart';
@@ -6,9 +7,34 @@ import 'language.dart';
 import 'library_query.dart';
 import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
+import 'subscription_usage.dart' show quotaWindowTitle;
 
-typedef _Series = ({String name, List<dynamic> points});
+typedef _Series = ({
+  String provider,
+  String window,
+  String account,
+  List<_Point> points,
+});
 typedef _Point = ({DateTime at, double left, bool newCycle});
+
+List<_Series> _series(LibraryResult rows) => [
+  for (final account in rows.entries)
+    for (final window in (account.value as Map).entries)
+      if ((window.value as List).isNotEmpty)
+        (
+          provider: account.key.split('|').first,
+          window: window.key as String,
+          account: account.key.substring(account.key.length - 6),
+          points: [
+            for (final point in window.value as List)
+              (
+                at: DateTime.parse(point['at']).toLocal(),
+                left: (point['left'] as num).toDouble(),
+                newCycle: point['newCycle'] == true,
+              ),
+          ],
+        ),
+];
 
 class QuotaHistory extends StatefulWidget {
   const QuotaHistory({super.key, required this.shared});
@@ -21,19 +47,9 @@ class _QuotaHistoryState extends State<QuotaHistory> {
   late final Future<List<_Series>> series = load();
 
   Future<List<_Series>> load() async {
-    final rows = await decodeLibraryResult(
-      await api.quotaHistory(shared: widget.shared),
-    );
-    return [
-      for (final account in rows.entries)
-        for (final window in (account.value as Map).entries)
-          if ((window.value as List).isNotEmpty)
-            (
-              name:
-                  '${account.key.split('|').first} · ${window.key} · ${account.key.substring((account.key.length - 6).clamp(0, account.key.length))}',
-              points: window.value as List<dynamic>,
-            ),
-    ];
+    final raw = await api.quotaHistory(shared: widget.shared);
+    if (!mounted) return const [];
+    return decodeLibraryView(raw, _series);
   }
 
   @override
@@ -107,15 +123,7 @@ class _Window extends StatefulWidget {
 }
 
 class _WindowState extends State<_Window> {
-  late final points = widget.series.points
-      .map(
-        (p) => (
-          at: DateTime.parse(p['at']).toLocal(),
-          left: (p['left'] as num).toDouble(),
-          newCycle: p['newCycle'] == true,
-        ),
-      )
-      .toList(growable: false);
+  List<_Point> get points => widget.series.points;
   late int selected = points.length - 1;
 
   void select(int index) {
@@ -154,10 +162,19 @@ class _WindowState extends State<_Window> {
         ? material.formatTimeOfDay(TimeOfDay.fromDateTime(time))
         : material.formatShortDate(time);
     final colors = theme.colorScheme;
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final window = quotaWindowTitle(
+      context,
+      widget.series.window,
+      NumberFormat.decimalPattern(locale),
+    );
+    final percent = NumberFormat.percentPattern(locale)
+      ..minimumFractionDigits = 2
+      ..maximumFractionDigits = 2;
     final label =
         '${material.formatShortDate(point.at)} · ${material.formatTimeOfDay(TimeOfDay.fromDateTime(point.at))}';
     final balance = context.strings.quotaBalance(
-      '${point.left.toStringAsFixed(2)}%',
+      percent.format(point.left / 100),
     );
     return Card.filled(
       color: colors.surfaceContainerLowest,
@@ -166,7 +183,10 @@ class _WindowState extends State<_Window> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(widget.series.name, style: theme.textTheme.titleMedium),
+            Text(
+              '${widget.series.provider} · $window · ${widget.series.account}',
+              style: theme.textTheme.titleMedium,
+            ),
             const SizedBox(height: MaterialSpacing.small),
             Wrap(
               alignment: WrapAlignment.spaceBetween,
@@ -218,10 +238,19 @@ class _WindowState extends State<_Window> {
                             onHorizontalDragUpdate: (e) =>
                                 scrub(e.localPosition),
                             child: CustomPaint(
-                              painter: _Curve(points, selected, colors),
-                              child: const SizedBox(
-                                width: double.infinity,
-                                height: 128,
+                              foregroundPainter: _Selection(
+                                points,
+                                selected,
+                                colors,
+                              ),
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _Curve(points, colors),
+                                  child: const SizedBox(
+                                    width: double.infinity,
+                                    height: 128,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -257,24 +286,23 @@ class _WindowState extends State<_Window> {
   }
 }
 
+Offset _position(List<_Point> points, Size size, int index) {
+  final start = points.first.at.millisecondsSinceEpoch;
+  final duration = points.last.at.millisecondsSinceEpoch - start;
+  final elapsed = points[index].at.millisecondsSinceEpoch - start;
+  return Offset(
+    5 + (size.width - 10) * (duration > 0 ? elapsed / duration : 0),
+    5 + (size.height - 10) * (1 - points[index].left / 100),
+  );
+}
+
 class _Curve extends CustomPainter {
-  _Curve(this.points, this.selected, this.colors);
+  _Curve(this.points, this.colors);
   final List<_Point> points;
-  final int selected;
   final ColorScheme colors;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final origin = points.first.at;
-    final duration = points.last.at.difference(origin).inMilliseconds;
-    if (duration <= 0) return;
-    Offset position(int i) => Offset(
-      5 +
-          (size.width - 10) *
-              points[i].at.difference(origin).inMilliseconds /
-              duration,
-      5 + (size.height - 10) * (1 - points[i].left / 100),
-    );
     final guide = Paint()
       ..color = colors.outlineVariant
       ..strokeWidth = 1;
@@ -285,7 +313,7 @@ class _Curve extends CustomPainter {
     final fill = Path();
     final dot = Paint()..color = colors.primary;
     for (var i = 0; i < points.length; i++) {
-      final p = position(i);
+      final p = _position(points, size, i);
       final start = i == 0 || points[i].newCycle;
       final end = i == points.length - 1 || points[i + 1].newCycle;
       if (start) {
@@ -305,12 +333,6 @@ class _Curve extends CustomPainter {
       fill,
       Paint()..color = colors.primary.withValues(alpha: 0.1),
     );
-    final mark = position(selected);
-    canvas.drawLine(
-      Offset(mark.dx, 5),
-      Offset(mark.dx, size.height - 5),
-      guide..color = colors.secondary,
-    );
     canvas.drawPath(
       line,
       Paint()
@@ -319,11 +341,35 @@ class _Curve extends CustomPainter {
         ..strokeJoin = StrokeJoin.round
         ..color = colors.primary,
     );
+  }
+
+  @override
+  bool shouldRepaint(_Curve old) =>
+      old.points != points || old.colors != colors;
+}
+
+// Pointer movement only changes the marker, even on a 6,000-point window.
+class _Selection extends CustomPainter {
+  _Selection(this.points, this.selected, this.colors);
+  final List<_Point> points;
+  final int selected;
+  final ColorScheme colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final mark = _position(points, size, selected);
+    canvas.drawLine(
+      Offset(mark.dx, 5),
+      Offset(mark.dx, size.height - 5),
+      Paint()
+        ..color = colors.secondary
+        ..strokeWidth = 1,
+    );
     canvas.drawCircle(mark, 5, Paint()..color = colors.primary);
     canvas.drawCircle(mark, 2, Paint()..color = colors.onPrimary);
   }
 
   @override
-  bool shouldRepaint(_Curve old) =>
+  bool shouldRepaint(_Selection old) =>
       old.selected != selected || old.points != points || old.colors != colors;
 }

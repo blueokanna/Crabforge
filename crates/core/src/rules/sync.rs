@@ -40,7 +40,7 @@ impl library::Schema for Rules {
         validate_name(name).is_ok()
     }
 
-    fn decode(&self, row: &Value) -> Result<(Value, bool)> {
+    fn decode(&mut self, row: &Value) -> Result<(Value, bool)> {
         ensure!(
             crate::json::encoded_len(row).map_err(anyhow::Error::msg)? <= MAX_RULE_FILE,
             "remote rule exceeds its size limit"
@@ -53,9 +53,8 @@ impl library::Schema for Rules {
             "unsupported rule fields"
         );
         let mut fields = fields.clone();
-        let assigned = fields
-            .insert("agents".into(), json!([]))
-            .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
+        let assigned = library::assigned(row)?;
+        fields.insert("agents".into(), json!([]));
         if !fields.contains_key("paths") {
             fields.insert("paths".into(), json!([]));
         }
@@ -113,7 +112,7 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
             .chain(store.pending.iter().map(|p| p.target.name.clone())),
     );
     let mut plan = library::prepare(
-        &Rules,
+        &mut Rules,
         transfer,
         &mut bundle,
         &original,

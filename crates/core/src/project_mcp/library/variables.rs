@@ -1,6 +1,7 @@
 //! Expand library references only in the gateway process. Project files
 //! receive references in the client's own syntax, never expanded values.
 use super::Config;
+use crate::redaction::credentials::{credential, inline_argument, inline_value};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use toml_edit::{Array, DocumentMut, InlineTable, value};
@@ -66,94 +67,6 @@ pub(crate) fn expand(
     Ok(())
 }
 
-fn credential(key: &str) -> bool {
-    let name = key.trim().to_ascii_lowercase();
-    name.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| {
-            matches!(
-                part,
-                "key"
-                    | "token"
-                    | "auth"
-                    | "authorization"
-                    | "password"
-                    | "passwd"
-                    | "pwd"
-                    | "secret"
-                    | "credential"
-                    | "credentials"
-                    | "cookie"
-                    | "signature"
-                    | "sig"
-                    | "bearer"
-                    | "passphrase"
-                    | "apikey"
-                    | "accesskey"
-                    | "clientsecret"
-                    | "accesstoken"
-                    | "refreshtoken"
-            )
-        })
-        || [
-            "key",
-            "token",
-            "password",
-            "secret",
-            "credential",
-            "signature",
-            "cookie",
-        ]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-}
-
-fn inline_value(value: &str) -> bool {
-    if crate::redaction::contains_sensitive_text(value) {
-        return true;
-    }
-    let value = value.trim();
-    if value.contains("://")
-        && let Ok(url) = url::Url::parse(value)
-    {
-        return url.password().is_some()
-            || !url.username().is_empty()
-            || [url.query(), url.fragment()]
-                .into_iter()
-                .flatten()
-                .any(|pairs| {
-                    url::form_urlencoded::parse(pairs.as_bytes()).any(|(key, v)| {
-                        !v.is_empty()
-                            && (credential(&key) || crate::redaction::contains_sensitive_text(&v))
-                    })
-                });
-    }
-    value.split(';').any(|field| {
-        field
-            .split_once(['=', ':'])
-            .is_some_and(|(k, v)| !v.trim().is_empty() && credential(k))
-    }) || value
-        .split_whitespace()
-        .next()
-        .is_some_and(|s| s.eq_ignore_ascii_case("basic") || s.eq_ignore_ascii_case("bearer"))
-}
-
-fn inline_argument(arg: &str) -> bool {
-    let arg = arg.trim();
-    if inline_value(arg) {
-        return true;
-    }
-    if !arg.starts_with('-') {
-        return false;
-    }
-    let (flag, value) = arg.split_once(['=', ':', ' ']).unwrap_or((arg, ""));
-    credential(flag)
-        || matches!(
-            flag,
-            "-H" | "--header" | "--headers" | "--http-header" | "--http-headers"
-        )
-        || inline_value(value)
-}
-
 impl Config {
     pub(super) fn portable(&self) -> bool {
         self.opencode_protocol.is_none()
@@ -166,7 +79,7 @@ impl Config {
             && self
                 .command
                 .as_deref()
-                .is_none_or(|command| !inline_value(command))
+                .is_none_or(|command| !crate::redaction::credentials::command(command))
             && self
                 .url
                 .as_deref()
@@ -288,6 +201,7 @@ mod tests {
         for source in [
             r#"{"transport":"stdio","command":"tool","args":["--header","X-Custom: private"]}"#,
             r#"{"transport":"stdio","command":"tool","args":["--endpoint=https://example.org/?%74oken=private"]}"#,
+            r#"{"transport":"stdio","command":"tool","args":["--endpoint=\"https://example.org/?%74oken=private\""]}"#,
             r#"{"transport":"stdio","command":"tool","args":["Authorization: Basic private"]}"#,
             r#"{"transport":"stdio","command":"tool","env":{"DATABASE_URL":"postgres://user:private@example.org/db"}}"#,
             r#"{"transport":"stdio","command":"tool","env":{"SERVICE_TOKEN_VALUE":"private"}}"#,

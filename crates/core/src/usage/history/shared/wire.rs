@@ -227,6 +227,7 @@ pub(super) fn normalize(bytes: &[u8], device: &str, date: Date) -> Result<Vec<u8
                             call.crabforge_error = Some(BodyError::Failed);
                         }
                         if call.source == "reported" && !call.rid.is_empty() {
+                            ensure!(call.rid.len() <= 1024, "invalid reported identifier");
                             call.rid = hex::encode(Sha256::digest(&call.rid));
                         } else {
                             call.rid.clear();

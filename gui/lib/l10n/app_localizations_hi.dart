@@ -149,6 +149,10 @@ class AppLocalizationsHi extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI खोलें';
 
   @override
+  String get agySignInRequired =>
+      'Antigravity CLI खोलकर साइन इन करें, फिर यहाँ इस्तेमाल की जानकारी रीफ़्रेश करें।';
+
+  @override
   String get agyLaunchFailed =>
       'टर्मिनल नहीं खुला। अपने टर्मिनल में agy चलाएँ और फिर /usage लिखें।';
 
@@ -476,6 +480,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get agentHooks => 'हुक';
 
   @override
+  String get syncHooks => 'हुक की परिभाषाएँ सिंक करें';
+
+  @override
+  String get syncHooksHelp =>
+      'कमांड, इवेंट, मिलान की शर्तें और टाइमआउट सिंक करें। क्लाइंट और प्रोजेक्ट के असाइनमेंट इसी डिवाइस पर रहते हैं। डाउनलोड की गई हर कमांड को असाइन करने से पहले जाँचें।';
+
+  @override
   String get addHook => 'हुक जोड़ें';
 
   @override
@@ -560,6 +571,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get agentEnvironment => 'एनवायरनमेंट वैरिएबल';
 
   @override
+  String get syncEnvironment => 'वैरिएबल के नाम सिंक करें';
+
+  @override
+  String get syncEnvironmentHelp =>
+      'केवल नाम साझा किए जाते हैं। मान और क्लाइंट असाइनमेंट इसी डिवाइस पर रहते हैं। डाउनलोड किए गए वैरिएबल को असाइन करने से पहले इस डिवाइस पर उसका मान दर्ज करें।';
+
+  @override
   String get noEnvironmentVariables => 'कोई वैरिएबल सेव नहीं है';
 
   @override
@@ -594,6 +612,29 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get agentSkills => 'कौशल';
+
+  @override
+  String get skillGroups => 'कौशल समूह';
+
+  @override
+  String get editSkillGroup => 'कौशल समूह संपादित करें';
+
+  @override
+  String get skillGroupHelp =>
+      'चुने गए कौशल पिछले समूह से इस समूह में आ जाएँगे। क्लाइंट असाइनमेंट वैसे ही रहेंगे।';
+
+  @override
+  String get ungroupSkills => 'समूह भंग करें';
+
+  @override
+  String get ungroupedSkills => 'बिना समूह के';
+
+  @override
+  String get noMatchingSkills => 'कोई मेल खाता कौशल नहीं मिला';
+
+  @override
+  String get skillGroupsSkipped =>
+      'समूह के बदलाव छोड़ दिए गए। सभी कौशल उपलब्ध हैं या नहीं, इसकी जाँच करें और नए या असंगत समूहों की समीक्षा करें।';
 
   @override
   String get importSkill => 'कौशल आयात करें';
@@ -747,6 +788,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get syncRuleDefinitions => 'नियम सिंक करें';
 
   @override
+  String get syncSkills => 'कौशल सिंक करें';
+
+  @override
+  String get syncSkillsHelp =>
+      'समूह, SKILL.md और स्क्रिप्ट सहित उससे जुड़ी फ़ाइलें सिंक करें। स्रोत पथ और क्लाइंट असाइनमेंट इसी डिवाइस पर रहते हैं। कौशल असाइन करने से पहले डाउनलोड की गई फ़ाइलें जाँचें।';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       'Markdown और फ़ाइल पैटर्न सिंक करें। डाउनलोड किए गए नियम अपने आप असाइन नहीं होते। क्लाइंट चुनने से पहले सामग्री और दायरा जाँचें। बिना पैटर्न वाले नियम हर बातचीत पर लागू होते हैं।';
 
@@ -818,6 +866,49 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get agentInstructions => 'उपयोगकर्ता निर्देश';
+
+  @override
+  String get instructionSets => 'निर्देश सेट';
+
+  @override
+  String get instructionSetIdHelp =>
+      'अधिकतम 128 वर्णों की विशिष्ट आईडी दें। शुरुआत A–Z, a–z या 0–9 से करें। बिंदु, हाइफ़न और अंडरस्कोर भी मान्य हैं।';
+
+  @override
+  String get addInstructionSet => 'नया निर्देश सेट';
+
+  @override
+  String get editInstructionSet => 'निर्देश सेट संपादित करें';
+
+  @override
+  String get instructionSetHelp =>
+      'चुने गए क्लाइंट के लिए सक्रिय सेट क्रम से जोड़े जाते हैं। इस क्लाइंट के प्रबंधित निर्देश बदलने से पहले पूर्वावलोकन देखें।';
+
+  @override
+  String get instructionExtra => 'क्लाइंट के अतिरिक्त निर्देश';
+
+  @override
+  String get publishInstructions => 'निर्देश प्रकाशित करें';
+
+  @override
+  String get noInstructions => 'इस क्लाइंट के लिए कोई निर्देश नहीं चुना गया है';
+
+  @override
+  String get syncInstructions => 'निर्देश सेट सिंक करें';
+
+  @override
+  String get syncInstructionsHelp =>
+      'नाम और Markdown सिंक करें। डाउनलोड किए गए सेट शुरू में बंद रहते हैं। क्लाइंट चयन, अतिरिक्त निर्देश और प्रकाशन इस डिवाइस पर ही रहते हैं।';
+
+  @override
+  String get moveEarlier => 'ऊपर ले जाएँ';
+
+  @override
+  String get moveLater => 'नीचे ले जाएँ';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity और agy एक ही फ़ाइल का उपयोग करते हैं। यहाँ मेमोरी प्रकाशित करने पर दोनों क्लाइंट वैश्विक और agy के नोट पढ़ सकेंगे।';
 
   @override
   String get agentMemoryDigest => 'उपयोगकर्ता की स्मृति';

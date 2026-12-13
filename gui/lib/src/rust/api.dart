@@ -255,6 +255,26 @@ Future<String> removeProjectMcpServer({
 
 Future<String> agentSkills() => RustLib.instance.api.crateApiAgentSkills();
 
+Future<String> saveSkillGroup({
+  required String name,
+  String? old,
+  required List<String> skills,
+  required String revision,
+}) => RustLib.instance.api.crateApiSaveSkillGroup(
+  name: name,
+  old: old,
+  skills: skills,
+  revision: revision,
+);
+
+Future<String> removeSkillGroup({
+  required String name,
+  required String revision,
+}) => RustLib.instance.api.crateApiRemoveSkillGroup(
+  name: name,
+  revision: revision,
+);
+
 Future<String> discoverAgentSkills() =>
     RustLib.instance.api.crateApiDiscoverAgentSkills();
 
@@ -813,6 +833,59 @@ Future<void> publishProjectMemory({
   revision: revision,
   preview: preview,
 );
+
+Future<String> instructionSets() =>
+    RustLib.instance.api.crateApiInstructionSets();
+
+Future<String> saveInstructionSet({
+  required String id,
+  required String name,
+  required String text,
+  required bool enabled,
+  required List<String> agents,
+  required String revision,
+}) => RustLib.instance.api.crateApiSaveInstructionSet(
+  id: id,
+  name: name,
+  text: text,
+  enabled: enabled,
+  agents: agents,
+  revision: revision,
+);
+
+Future<String> moveInstructionSet({
+  required String id,
+  required bool up,
+  required String revision,
+}) => RustLib.instance.api.crateApiMoveInstructionSet(
+  id: id,
+  up: up,
+  revision: revision,
+);
+
+Future<String> removeInstructionSet({
+  required String id,
+  required String revision,
+}) => RustLib.instance.api.crateApiRemoveInstructionSet(
+  id: id,
+  revision: revision,
+);
+
+Future<String> saveInstructionExtra({
+  required String agent,
+  required String text,
+  required String revision,
+}) => RustLib.instance.api.crateApiSaveInstructionExtra(
+  agent: agent,
+  text: text,
+  revision: revision,
+);
+
+Future<String> composeInstructions({required String agent, String? revision}) =>
+    RustLib.instance.api.crateApiComposeInstructions(
+      agent: agent,
+      revision: revision,
+    );
 
 Future<String> agentInstructions({required String agent}) =>
     RustLib.instance.api.crateApiAgentInstructions(agent: agent);

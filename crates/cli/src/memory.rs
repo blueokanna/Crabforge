@@ -92,7 +92,7 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: Tidy,
     },
-    /// Inspect, publish or restore memory in Claude Code or Codex user instructions.
+    /// Inspect, publish or restore memory in Claude Code, Codex or Antigravity user instructions.
     AgentInstructions {
         agent: String,
         #[arg(long, group = "change")]

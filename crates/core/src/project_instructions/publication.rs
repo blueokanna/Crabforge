@@ -61,6 +61,7 @@ pub(super) fn enabled(dir: &Path, agent: &str) -> Result<bool> {
 }
 
 pub fn configure(dir: &Path, agent: &str, enabled: bool, revision: &str) -> Result<()> {
+    let agent = super::instruction_owner(agent);
     // Resolve the native target before storing an opt-in or accepting an agent ID.
     let target = agent_target(agent)?;
     configure_target(
@@ -106,6 +107,7 @@ pub(super) fn publish(
     previous: &str,
     preview: Option<&str>,
 ) -> Result<()> {
+    let agent = super::instruction_owner(agent);
     let _guard = lock(dir, None)?;
     let (_folder, _memory) = memory::lock_store(dir)?;
     let digest = memory::agent_digest(dir, Some(agent))?;

@@ -15,7 +15,7 @@ struct CarriedPlugin {
     taken: Option<Vec<String>>,
     left: Option<Vec<String>>,
     files: Option<BTreeMap<String, String>>,
-    exec: Option<BTreeSet<String>>,
+    exec: Option<Value>,
 }
 
 #[derive(NsonSerialize)]
@@ -81,7 +81,7 @@ pub fn import_backup(
             "backup plugin {:?} contains Git metadata",
             entry.name
         );
-        let executable = entry.exec.unwrap_or_default();
+        let executable = Tree::executable_paths(entry.exec.as_ref())?;
         let tree = Tree::from_backup(files, &executable)
             .with_context(|| format!("read backup plugin {:?}", entry.name))?;
         let source = file

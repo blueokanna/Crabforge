@@ -448,13 +448,33 @@ Claude Code 只提取所选会话的用户消息。Codex 日志中存在冲突�
 
 自动提炼在首次加载模型网关或等待其他进程释放计划文件后，会在记入尝试次数前重新核对会话。查重结束后，保存候选记忆前还会再次核对来源。发现更新的会话副本时，即使用户原文相同，也要等新副本满 30 分钟未更新后再处理。两项任务在等待记忆库时都可以关闭。即使立即用同一路由重新启用，旧计划尚未保存的结果也会丢弃。
 
+### 用户指令
+
+执行 `crabforge-cli user-instructions <客户端>` 可查看文件路径、托管正文、记忆摘要和修订号。`claude` 使用 `CLAUDE.md`，`codex` 优先使用已有的 `AGENTS.override.md`，否则使用 `AGENTS.md`。这两个客户端分别遵循 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME`。`agy` 和 `antigravity` 共用 `~/.gemini/config/GEMINI.md`。
+
+使用 `--from instructions.md` 更新托管正文，`--clear` 移除该区块，`--restore` 恢复匹配的上一版文件。指定 `--revision <修订号>` 可防止覆盖读取后的修改。每个文件最多保留 16 个历史版本。用户手写内容、托管指令和记忆摘要分开保存。
+
+在「用户指令 → 指令集」中新建或编辑 Markdown，选择接收客户端，启用后调整阅读顺序。`default` 始终排在最前。「客户端专属补充」会追加到当前客户端的合成正文末尾。点击「预览 → 发布指令」替换当前客户端的托管正文。预览为空时保留原文件。
+
+```sh
+crabforge-cli instruction-sets list
+crabforge-cli instruction-sets save review --name Review --from review.md --enable --agent agy --agent codex --revision <指令库修订号>
+crabforge-cli instruction-sets extra agy --from local.md --revision <最新指令库修订号>
+crabforge-cli instruction-sets publish agy
+crabforge-cli instruction-sets publish agy --apply --revision <发布预览修订号>
+```
+
+每次编辑都会返回新的 `revision`。`save` 需要指定完整的客户端列表和启用状态。用 `move <ID> up|down` 调整顺序，`remove <ID>` 移除指令集，两者都需带上最新的 `--revision`。用空文件可清空默认指令集或专属补充。发布预览同时校验指令库和目标文件，任一处发生修改后都需重新预览。完整的原生文件上限为 256 KiB。
+
+用 `crabforge-cli import-backup-instructions backup.bin --agent agy` 预览加密备份中的指令。对于支持独立开关的 Magpie 备份，先读取为该客户端启用的默认指令集，再按保存顺序合并其他启用的指令集，最后追加该客户端的专属内容。没有适用的指令集和专属内容时，保留本机指令。旧备份沿用原先激活的指令集。用 `--set <ID>` 可单独选择一组。核对 `selected_sets` 和 `text` 后加 `--apply` 写入，替换已有托管正文时还需提供 `--revision`。
+
 ### 将记忆发布到客户端指令
 
 执行 `crabforge-cli memory context --agent codex` 预览全局摘要和 Codex 专属记忆。预览 Claude Code 时将 `codex` 换成 `claude`。摘要仅包含已生效的记忆，全局部分最多 4,000 个字符，每个客户端另有 1,000 个字符。`crabforge-cli memory digest <目录>` 单独预览项目摘要，最多 1,500 个字符。固定条目优先。单条记忆无法完整放入时，网关会继续尝试较短的条目。
 
 在「用户指令」中开启「每日发布记忆」，或执行 `crabforge-cli memory agent-instructions codex --auto-publish`，可为指定客户端启用每日更新。网关每小时检查一次，距上次更新满 24 小时后刷新摘要。将参数换成 `--publish` 可立即发布，换成 `--stop-auto-publish` 可停止每日更新。
 
-两个客户端同时到期时，网关只扫描一次记忆库，分别生成各自的摘要。托管区块之外的手动修改会保留。若目标文件路径改变或有人编辑了摘要区块，请核对该客户端的指令后重新发布。另一个客户端仍可正常更新。
+Antigravity 和 `agy` 共用一个发布计划。执行 `crabforge-cli memory context --agent agy` 可预览将写入共用文件的全局记忆和 `agy` 专属记忆摘要。发布后两个客户端都能读取。多个目标同时到期时，网关只扫描一次记忆库，分别生成各自的摘要。托管区块之外的手动修改会保留。若目标文件路径改变或有人编辑了摘要区块，请核对该客户端的指令后重新发布。其他目标仍可正常更新。
 
 ### 客户端模型目录
 
@@ -620,17 +640,29 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 
 ### 同步用户资源库
 
-在「客户端连接」中打开「斜杠命令」「子代理」或「规则」，选择对应的同步操作。命令行使用 `crabforge-cli commands sync-definitions <地址>`、`crabforge-cli subagents sync-definitions <地址>` 或 `crabforge-cli rules sync-definitions <地址>`。三类资源分别预览和应用，可单独设定同步计划。首次上传新增的本机定义需要核对预览并添加 `--apply <版本号>`。
+在「客户端连接」中打开「斜杠命令」「子代理」「规则」「技能」「钩子」「环境变量」或「用户指令 → 指令集」，选择对应的同步操作。命令行使用 `crabforge-cli <commands|subagents|rules|skills|hooks|environment|instruction-sets> sync-definitions <地址>`。每类资源都能独立预览、应用和设定计划。首次上传新增的本机定义需要核对预览并添加 `--apply <版本号>`。
 
 下载的资源保存在用户资源库中，默认不分配。预览显示名称、正文大小和内容指纹，还会列出子代理模型或规则的路径模式。请在本机编辑器中核对正文、技能和 MCP 引用，再分配给客户端或项目。没有路径模式的规则适用于所有对话。`commands sync`、`subagents sync` 和 `rules sync` 用于重新发布本机分配。
 
 远端修改和删除会跳过已分配、已发布、等待发布或关联导入来源的本机定义。同步不会上传项目路径、分配记录和原生文件备份。插件附带的子代理、无法保留的工具限制、涉及个人账号的模型和检测到敏感信息的定义会跳过。
 
+技能按目录整体同步，包括 `SKILL.md`、脚本、模板、二进制附件和 Unix 可执行标记。每个技能最多 16 MiB、1,024 个文件和目录，合并后的技能库最多 32 MiB、32,768 个文件和目录。上传时，远端保留的插件附件也计入总量。同步会跳过文件不完整、需要另行下载、路径不安全或检测到敏感信息的技能。Magpie 备份明确排除技能或 MCP 时，对应的同步会停止，保留本机内容。
+
+在「技能 → 新建组」中搜索并选择成员。每个技能最多属于一组。点击组名旁的编辑按钮可以改名、移动成员或解散分组，技能文件和客户端分配保持不变。命令行使用 `crabforge-cli skills group <组名> <技能名>...` 添加成员，`skills group <新组名> --rename-from <原组名>` 改名，`skills ungroup <组名>` 解散分组。分组与技能一起同步，首次上传新组时需核对预览。遇到缺失成员或不兼容的分组时，两端保留各自的分组，仍可同步符合条件的技能文件。
+
+打开技能编辑器，或运行 `crabforge-cli skills list` 查看 `snapshot` 路径。核对快照中的文件后，使用 `crabforge-cli skills assign <名称> --agent agy` 分配给 Antigravity CLI。`crabforge-cli skills sync` 重试本机分配，`crabforge-cli sync-schedule skills status` 查看加密同步计划。
+
+「钩子 → 同步钩子定义」按名称合并用户钩子。预览显示触发事件和内容指纹。同步会跳过插件附带的钩子、无法识别的事件或匹配条件，以及检测到凭据的定义。同步过程不会运行命令或写入客户端配置。请在编辑器中核对下载的命令、匹配条件和超时时间，再分配给客户端或项目。`crabforge-cli hooks sync` 重试本机分配，`crabforge-cli sync-schedule hooks status` 查看加密同步计划。
+
+「环境变量 → 同步变量名」只交换用户资源库中的名称。新条目的值和客户端列表均为空。已有值、分配和发布记录保留在原设备上。两端出现仅大小写不同的变量名时，同步会停止，以免在 Windows 上混淆。请统一名称后重新预览。`crabforge-cli sync-schedule environment status` 查看计划，`crabforge-cli environment sync` 重试本机分配。
+
+「指令集 → 同步指令集」按 ID 合并名称与 Markdown。下载的指令集按来源顺序追加，默认关闭且不分配客户端。已启用或已分配的指令集受保护，关联外部文件或含有已识别敏感内容的条目会跳过。已有顺序、客户端分配、专属补充和记忆计划保留在本机。指令库最多 1,024 组，含比较记录共 4 MiB。通过 `crabforge-cli sync-schedule instructions status` 查看计划，在[用户指令](#用户指令)中预览并发布。
+
 ### 同步网关设置
 
 在「网关 → 同步网关设置」中预览变更，或运行 `crabforge-cli settings sync <地址> --user <用户名> --password-env DAV_PASSWORD`。核对上传、下载和重置的字段后，在原命令末尾加上 `--apply <版本号>`。添加 `--every 0` 保存为手动同步，或选用 3、15、30、60 分钟的自动同步间隔。
 
-记忆、账号组、模型方案、当前模型、MCP 服务器定义和网关设置可以共用一份加密备份，各自保存同步位置、比较记录和计划。网关设置按字段合并路由超时、媒体模型和搜索偏好。搜索备用项按有序列表整体比较。两台设备对同一字段做了不同修改，或接收设备缺少选定的模型时，合并会停止。凭据、局域网访问、MCP 授权、对话托管搜索、脱敏和用量历史开关均保留本机设置。
+供应商目录、记忆、账号组、模型方案、当前模型、MCP 服务器定义、斜杠命令、子代理、规则、技能、钩子、环境变量名、指令集和网关设置可以共用一份加密备份，各自保存同步位置、比较记录和计划。网关设置按字段合并路由超时、媒体模型和搜索偏好。搜索备用项按有序列表整体比较。两台设备对同一字段做了不同修改，或接收设备缺少选定的模型时，合并会停止。凭据、局域网访问、MCP 授权、对话托管搜索、脱敏和用量历史开关均保留本机设置。
 
 执行 `crabforge-cli sync-schedule settings status` 查看计划。将 `status` 换成 `now` 可立即同步，`manual` 暂停自动同步，`off` 移除本机保存的同步位置和凭据。Magpie 的搜索 API 方案独立保存，设置同步会保留该方案。Magpie 不支持单独停用视频生成，尝试写入 `videoGen=off` 时，预览会提示不兼容。
 
@@ -640,7 +672,9 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 
 `crabforge-cli usage 30d --shared --by device` 按设备汇总，`this` 代表本机。也可按 `model`、`client` 或 `day` 分组。只有请求发生时和导出时均符合条件的 API 用量可以上传。个人订阅、旧版未标记记录、插件账号、网页服务、转发网关和离线模型的记录保留在本机。下载数据不参与路由、限额结算、CSV 导出或后续上传。
 
-设备标识保存在 `usage-computer.json`，发布校验密钥保存在 `usage-publisher.key`。这两个文件随本机保留。每台设备在成功同步时清理自己发布的超过 90 天的日文件。`crabforge-cli quota-history --shared` 展示最近 45 天的额度读数，读取历史不会额外请求供应商。
+设备标识保存在 `usage-computer.json`，发布校验密钥保存在 `usage-publisher.key`。这两个文件随本机保留。每台设备在成功同步时清理自己发布的超过 90 天的日文件。下载期间远端文件列表或版本发生变化时，保留上一次完整的报表。旧版缓存索引没有签名或签名校验失败时，重新同步用量即可从远端重建索引。
+
+`crabforge-cli quota-history --shared` 展示最近 45 天的额度读数，每个窗口最多保留 6,000 个点。优先使用供应商返回的周期长度，缺失时从 `5-hour`、`Weekly` 等名称推断。月度周期从重置日期向前推算一个自然月。图表在重置处断开，读取历史不会额外请求供应商。
 
 ## 构建与验证
 

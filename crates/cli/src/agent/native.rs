@@ -54,16 +54,66 @@ fn clear_auth(command: &mut Command) {
     }
 }
 
-fn agy_account(command: &mut Command, args: &[OsString]) -> Result<()> {
-    for arg in args.iter().take_while(|arg| *arg != "--") {
+fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
+    // The first positional argument can be an account subcommand. A prompt,
+    // project or other option value with the same spelling is just data.
+    let mut args = args.iter();
+    let mut positional = false;
+    while let Some(arg) = args.next() {
         let arg = arg.to_string_lossy();
+        if arg == "--" {
+            break;
+        }
+        if !arg.starts_with('-') {
+            ensure!(
+                !gateway
+                    || positional
+                    || !matches!(
+                        arg.as_ref(),
+                        "remote-control" | "login" | "logout" | "usage"
+                    ),
+                "account command conflicts with a gateway launch. Run crabforge-cli agent agy -- <command> without a model or --saved."
+            );
+            positional = true;
+            continue;
+        }
+        let flag = arg.split('=').next().unwrap_or_default();
+        let name = flag.trim_start_matches('-');
         ensure!(
-            !matches!(arg.split('=').next(), Some("--settings" | "-settings")),
-            "--settings conflicts with an Antigravity account launch. Run agy directly to supply custom settings."
+            name != "settings",
+            "--settings conflicts with an Antigravity launch. Run agy directly to supply custom settings."
         );
+        ensure!(
+            !gateway || !matches!(name, "model" | "remote-agent" | "remote-control"),
+            "{flag} conflicts with a gateway launch. Run agy directly for native account options."
+        );
+        if !arg.contains('=')
+            && matches!(
+                name,
+                "add-dir"
+                    | "agent"
+                    | "conversation"
+                    | "effort"
+                    | "i"
+                    | "input-format"
+                    | "json-schema"
+                    | "log-file"
+                    | "mode"
+                    | "model"
+                    | "output-format"
+                    | "p"
+                    | "print"
+                    | "print-timeout"
+                    | "project"
+                    | "prompt"
+                    | "prompt-interactive"
+                    | "r"
+                    | "resume"
+            )
+        {
+            args.next();
+        }
     }
-    clear_auth(command);
-    command.args(["--settings", r#"{"modelProvider":""}"#]);
     Ok(())
 }
 
@@ -221,30 +271,15 @@ pub(super) fn agy(
     saved: bool,
     args: &[OsString],
 ) -> Result<()> {
+    let gateway = saved || model.is_some();
+    check_agy(args, gateway)?;
     let mut command = DesktopClient::Antigravity.command()?;
-    if !saved && model.is_none() {
-        agy_account(&mut command, args)?;
+    if !gateway {
+        clear_auth(&mut command);
+        command.args(["--settings", r#"{"modelProvider":""}"#]);
         let status = command.args(args).status().context("start agy")?;
         ensure!(status.success(), "agy exited with {status}");
         return Ok(());
-    }
-    for arg in args.iter().take_while(|arg| *arg != "--") {
-        let arg = arg.to_string_lossy();
-        let name = arg.split('=').next().unwrap_or_default();
-        ensure!(
-            !matches!(
-                name,
-                "--settings"
-                    | "-settings"
-                    | "--model"
-                    | "-model"
-                    | "--remote-agent"
-                    | "--remote-control"
-                    | "-remote-agent"
-                    | "-remote-control"
-            ),
-            "{name} conflicts with a gateway launch. Run agy directly for native account options."
-        );
     }
     let cfg = config::load(dir)?;
     ensure!(

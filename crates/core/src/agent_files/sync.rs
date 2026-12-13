@@ -60,7 +60,7 @@ impl library::Schema for Resources<'_> {
         validate_name(self.kind, name).is_ok()
     }
 
-    fn decode(&self, row: &Value) -> Result<(Value, bool)> {
+    fn decode(&mut self, row: &Value) -> Result<(Value, bool)> {
         ensure!(
             crate::json::encoded_len(row).map_err(anyhow::Error::msg)? <= MAX_DOCUMENT,
             "resource too large"
@@ -77,9 +77,8 @@ impl library::Schema for Resources<'_> {
             "unsupported resource"
         );
         let mut fields = fields.clone();
-        let agents = fields.insert("agents".into(), json!([]));
-        let assigned =
-            agents.is_some_and(|a| !a.is_null() && !a.as_array().is_some_and(Vec::is_empty));
+        let assigned = library::assigned(row)?;
+        fields.insert("agents".into(), json!([]));
         let entry = nextjson::from_value(Value::Object(fields)).map_err(anyhow::Error::msg)?;
         Ok((self.portable(entry)?, assigned))
     }
@@ -120,7 +119,7 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>, kind: Kind) -> Result<
     };
     let original = digest(&store, &cfg)?;
     let groups = cfg.resolved_groups();
-    let resources = Resources {
+    let mut resources = Resources {
         kind,
         private: PrivateRoutes::new(&cfg, &groups),
     };
@@ -150,7 +149,7 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>, kind: Kind) -> Result<
             .cloned(),
     );
     let mut plan = library::prepare(
-        &resources,
+        &mut resources,
         transfer,
         &mut bundle,
         &original,

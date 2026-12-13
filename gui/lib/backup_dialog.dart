@@ -19,6 +19,10 @@ enum BackupAction {
   syncCommands,
   syncSubagents,
   syncRuleDefinitions,
+  syncSkills,
+  syncHooks,
+  syncEnvironment,
+  syncInstructions,
   syncUsage,
   syncSettings,
   exportGroups,
@@ -75,6 +79,10 @@ class _BackupDialogState extends State<BackupDialog> {
     BackupAction.syncCommands => 'commands',
     BackupAction.syncSubagents => 'subagents',
     BackupAction.syncRuleDefinitions => 'rules',
+    BackupAction.syncSkills => 'skills',
+    BackupAction.syncHooks => 'hooks',
+    BackupAction.syncEnvironment => 'environment',
+    BackupAction.syncInstructions => 'instructions',
     BackupAction.syncUsage => 'usage',
     BackupAction.syncSettings => 'settings',
     BackupAction.exportGroups || BackupAction.importGroups => '',
@@ -534,7 +542,16 @@ class _BackupDialogState extends State<BackupDialog> {
               return ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(changeName(change['name'])),
-                subtitle: SelectableText(lines.join('\n')),
+                leading: widget.action == BackupAction.syncEnvironment
+                    ? Icon(
+                        after.isEmpty
+                            ? CrabforgeSymbols.delete
+                            : CrabforgeSymbols.add,
+                      )
+                    : null,
+                subtitle: widget.action == BackupAction.syncEnvironment
+                    ? null
+                    : SelectableText(lines.join('\n')),
               );
             },
           ),
@@ -564,6 +581,10 @@ class _BackupDialogState extends State<BackupDialog> {
       BackupAction.syncCommands => strings.syncCommands,
       BackupAction.syncSubagents => strings.syncSubagents,
       BackupAction.syncRuleDefinitions => strings.syncRuleDefinitions,
+      BackupAction.syncSkills => strings.syncSkills,
+      BackupAction.syncHooks => strings.syncHooks,
+      BackupAction.syncEnvironment => strings.syncEnvironment,
+      BackupAction.syncInstructions => strings.syncInstructions,
       BackupAction.syncUsage => strings.syncUsage,
       BackupAction.syncSettings => strings.syncSettings,
       BackupAction.syncGroups => strings.keyGroupSync,
@@ -576,6 +597,10 @@ class _BackupDialogState extends State<BackupDialog> {
       BackupAction.syncCommands ||
       BackupAction.syncSubagents => strings.syncResourcesHelp,
       BackupAction.syncRuleDefinitions => strings.syncRuleDefinitionsHelp,
+      BackupAction.syncSkills => strings.syncSkillsHelp,
+      BackupAction.syncHooks => strings.syncHooksHelp,
+      BackupAction.syncEnvironment => strings.syncEnvironmentHelp,
+      BackupAction.syncInstructions => strings.syncInstructionsHelp,
       BackupAction.syncUsage => strings.syncUsageHelp,
       BackupAction.syncAgents => strings.syncAgentsHelp,
       BackupAction.syncSettings => strings.syncSettingsHelp,
@@ -721,6 +746,20 @@ class _BackupDialogState extends State<BackupDialog> {
                 changes(strings.keyGroupLocal, localChanges),
               if (result?['remoteChanges'] case final List remoteChanges)
                 changes(strings.keyGroupRemote, remoteChanges),
+              if (result?['skillGroups'] case final Map groups) ...[
+                const SizedBox(height: MaterialSpacing.medium),
+                Text(
+                  strings.skillGroups,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (groups['skipped'] == true) Text(strings.skillGroupsSkipped),
+                if (groups['localChanges'] case final List edits
+                    when edits.isNotEmpty)
+                  changes(strings.keyGroupLocal, edits),
+                if (groups['remoteChanges'] case final List edits
+                    when edits.isNotEmpty)
+                  changes(strings.keyGroupRemote, edits),
+              ],
               if (result?['skipped'] case final List skipped
                   when skipped.isNotEmpty) ...[
                 const SizedBox(height: MaterialSpacing.small),
@@ -729,6 +768,10 @@ class _BackupDialogState extends State<BackupDialog> {
                   BackupAction.syncProviders => strings.syncProvidersSkipped,
                   BackupAction.syncCommands ||
                   BackupAction.syncRuleDefinitions ||
+                  BackupAction.syncSkills ||
+                  BackupAction.syncHooks ||
+                  BackupAction.syncEnvironment ||
+                  BackupAction.syncInstructions ||
                   BackupAction.syncSubagents => strings.syncResourcesSkipped,
                   _ => strings.syncAgentsSkipped,
                 }, style: Theme.of(context).textTheme.titleSmall),

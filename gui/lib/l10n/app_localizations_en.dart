@@ -146,6 +146,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agyOpenCli => 'Open Antigravity CLI';
 
   @override
+  String get agySignInRequired =>
+      'Open Antigravity CLI and sign in, then refresh usage here.';
+
+  @override
   String get agyLaunchFailed =>
       'Could not open a terminal. Run agy in your terminal, then enter /usage.';
 
@@ -471,6 +475,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentHooks => 'Hooks';
 
   @override
+  String get syncHooks => 'Sync hook definitions';
+
+  @override
+  String get syncHooksHelp =>
+      'Sync commands, events, matchers and timeouts. Client and project assignments stay on this device. Review each downloaded command before assigning it.';
+
+  @override
   String get addHook => 'Add hook';
 
   @override
@@ -555,6 +566,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentEnvironment => 'Environment variables';
 
   @override
+  String get syncEnvironment => 'Sync variable names';
+
+  @override
+  String get syncEnvironmentHelp =>
+      'Only names are shared. Values and client assignments stay on this device. Enter a value locally before assigning a downloaded name.';
+
+  @override
   String get noEnvironmentVariables => 'No variables saved';
 
   @override
@@ -589,6 +607,29 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentSkills => 'Skills';
+
+  @override
+  String get skillGroups => 'Skill groups';
+
+  @override
+  String get editSkillGroup => 'Edit skill group';
+
+  @override
+  String get skillGroupHelp =>
+      'Selecting a skill moves it from its previous group. Client assignments stay the same.';
+
+  @override
+  String get ungroupSkills => 'Dissolve group';
+
+  @override
+  String get ungroupedSkills => 'Ungrouped';
+
+  @override
+  String get noMatchingSkills => 'No matching skills';
+
+  @override
+  String get skillGroupsSkipped =>
+      'Group changes were skipped. Check that all members are available and review any new or incompatible groups.';
 
   @override
   String get importSkill => 'Import skill';
@@ -742,6 +783,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncRuleDefinitions => 'Sync rules';
 
   @override
+  String get syncSkills => 'Sync skills';
+
+  @override
+  String get syncSkillsHelp =>
+      'Sync groups, SKILL.md and supporting files, including scripts. Source paths and client assignments stay on this device. Review downloaded files before assigning a skill.';
+
+  @override
   String get syncRuleDefinitionsHelp =>
       'Sync Markdown and file patterns. Downloaded rules are unassigned. Review the text and file scope before choosing clients. Rules without patterns apply to every conversation.';
 
@@ -813,6 +861,49 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentInstructions => 'User instructions';
+
+  @override
+  String get instructionSets => 'Instruction sets';
+
+  @override
+  String get instructionSetIdHelp =>
+      'Use a unique ID of up to 128 characters. Start with A–Z, a–z or 0–9. You can also use dots, hyphens and underscores.';
+
+  @override
+  String get addInstructionSet => 'New instruction set';
+
+  @override
+  String get editInstructionSet => 'Edit instruction set';
+
+  @override
+  String get instructionSetHelp =>
+      'Enabled sets are combined in order for the selected clients. Preview the result before replacing the managed instructions for this client.';
+
+  @override
+  String get instructionExtra => 'Client additions';
+
+  @override
+  String get publishInstructions => 'Publish instructions';
+
+  @override
+  String get noInstructions => 'No instructions selected for this client';
+
+  @override
+  String get syncInstructions => 'Sync instruction sets';
+
+  @override
+  String get syncInstructionsHelp =>
+      'Sync names and Markdown. Downloaded sets start disabled. Assignments, client additions and publication stay on this device.';
+
+  @override
+  String get moveEarlier => 'Move up';
+
+  @override
+  String get moveLater => 'Move down';
+
+  @override
+  String get antigravitySharedInstructions =>
+      'Antigravity and agy share this file. Publishing memory here makes global and agy notes available to both clients.';
 
   @override
   String get agentMemoryDigest => 'User memory';

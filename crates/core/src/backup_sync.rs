@@ -41,10 +41,14 @@ pub enum Section {
     Commands,
     Subagents,
     Rules,
+    Skills,
+    Hooks,
+    Environment,
+    Instructions,
     Usage,
 }
 
-const SECTIONS: [Section; 11] = [
+const SECTIONS: [Section; 15] = [
     Section::Providers,
     Section::Memory,
     Section::Groups,
@@ -55,6 +59,10 @@ const SECTIONS: [Section; 11] = [
     Section::Commands,
     Section::Subagents,
     Section::Rules,
+    Section::Skills,
+    Section::Hooks,
+    Section::Environment,
+    Section::Instructions,
     Section::Usage,
 ];
 
@@ -314,6 +322,10 @@ impl Section {
             "commands" => Ok(Self::Commands),
             "subagents" => Ok(Self::Subagents),
             "rules" => Ok(Self::Rules),
+            "skills" => Ok(Self::Skills),
+            "hooks" => Ok(Self::Hooks),
+            "environment" | "env" => Ok(Self::Environment),
+            "instructions" => Ok(Self::Instructions),
             "usage" => Ok(Self::Usage),
             _ => anyhow::bail!("unknown sync section"),
         }
@@ -331,6 +343,10 @@ impl Section {
             Self::Commands => "backup-sync-commands.bin",
             Self::Subagents => "backup-sync-subagents.bin",
             Self::Rules => "backup-sync-rules.bin",
+            Self::Skills => "backup-sync-skills.bin",
+            Self::Hooks => "backup-sync-hooks.bin",
+            Self::Environment => "backup-sync-environment.bin",
+            Self::Instructions => "backup-sync-instructions.bin",
             Self::Usage => "backup-sync-usage.bin",
         }
     }
@@ -385,6 +401,10 @@ impl Section {
             Self::Commands => sync::merge(root, transfer, Kind::Command),
             Self::Subagents => sync::merge(root, transfer, Kind::Subagent),
             Self::Rules => crate::rules::sync::merge(root, transfer),
+            Self::Skills => crate::skills::sync::merge(root, transfer),
+            Self::Hooks => crate::hooks::sync::merge(root, transfer),
+            Self::Environment => crate::environment::sync::merge(root, transfer),
+            Self::Instructions => crate::project_instructions::sets::sync::merge(root, transfer),
             Self::Usage => crate::usage::history::shared::sync(root, transfer),
         }
     }

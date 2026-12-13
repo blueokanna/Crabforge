@@ -106,6 +106,10 @@ fn storage_specific_flags_are_checked_before_using_credentials_or_opening_a_conn
         &["commands", "sync-definitions"],
         &["subagents", "sync-definitions"],
         &["rules", "sync-definitions"],
+        &["skills", "sync-definitions"],
+        &["hooks", "sync-definitions"],
+        &["environment", "sync-definitions"],
+        &["instruction-sets", "sync-definitions"],
     ] {
         for (options, reason) in [
             (
@@ -247,7 +251,7 @@ async fn desktop_sync_resolves_an_implicit_effort_against_the_installed_menu() -
 }
 
 #[tokio::test]
-async fn two_clients_merge_nine_sections_in_one_encrypted_s3_object() -> Result<()> {
+async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result<()> {
     let a = tempfile::tempdir()?;
     let b = tempfile::tempdir()?;
     let pin = prepare(a.path()).await?;
@@ -290,6 +294,11 @@ async fn two_clients_merge_nine_sections_in_one_encrypted_s3_object() -> Result<
                     "FixtureMcpServer",
                     "review-commands",
                     "review-subagents",
+                    "review-skills",
+                    "review-rules",
+                    "review-hooks",
+                    "review-instructions",
+                    "FIXTURE_MODE",
                     "Inspect the fixture",
                     "api.example.org",
                     "groupPatience",
@@ -782,6 +791,89 @@ async fn two_clients_merge_nine_sections_in_one_encrypted_s3_object() -> Result<
             assert_eq!(read(&file(a))?["entries"][name.as_str()]["prompt"], json!("Inspect the fixture"));
             assert_eq!(schedule(section, "off")?["configured"], json!(false));
         }
+        let input = a.join("sources");
+        fs::create_dir_all(input.join("templates"))?;
+        fs::write(input.join("SKILL.md"), "---\nname: review-skills\ndescription: Review\n---\nInspect the fixture\n")?;
+        fs::write(input.join("templates/table.bin"), [0, 255, 33])?;
+        let source = input.to_str().context("fixture path")?;
+        run(a, &["skills", "import", source])?;
+        let grouped = run(a, &["skills", "group", "Inspect", "review-skills"])?;
+        let revision = grouped["group_revision"].as_str().unwrap();
+        run(a, &["skills", "group", "Quality checks", "--rename-from", "Inspect", "--revision", revision])?;
+        let rule = a.join("review.md");
+        fs::write(&rule, "Inspect the fixture\n")?;
+        run(a, &["rules", "save", "review-rules", "--from", rule.to_str().unwrap(), "--path", "src/**"])?;
+        fs::create_dir_all(a.join("hooks"))?;
+        fs::write(a.join("hooks/library.json"), json!({"hooks":{"review-hooks":{
+            "name":"review-hooks", "event":"after-tool", "matcher":"edit", "command":"echo Inspect the fixture", "timeout":5, "agents":["claude"]
+        }},"publications":[],"pending":null}).to_string())?;
+        for section in ["rules", "skills", "hooks"] {
+            let command = &[section, "sync-definitions"];
+            let name = format!("review-{section}");
+            let preview = sync(a, command, None)?;
+            assert_eq!(preview["upload"], json!([name]));
+            sync(a, command, Some(&preview))?;
+            let download = sync(b, command, None)?;
+            assert_eq!(download["download"], json!([name]));
+            assert!(!download.to_string().contains("Inspect the fixture"));
+            sync(b, command, Some(&download))?;
+            let library = read(&b.join(section).join("library.json"))?;
+            let entry = &library[section][name.as_str()];
+            assert_eq!(entry["agents"], json!([]));
+            if section == "skills" {
+                let list = run(b, &["skills", "list"])?;
+                assert_eq!(list["groups"],json!([{"name":"Quality checks","skills":["review-skills"]}]));
+                let snapshot = Path::new(list["skills"][0]["snapshot"].as_str().unwrap());
+                assert!(snapshot.starts_with(b));
+                assert_eq!(fs::read(snapshot.join("templates/table.bin"))?, [0, 255, 33]);
+                assert_eq!(entry["source"], json!(""));
+                run(b, &["skills", "assign", &name, "--agent", "codex"])?;
+                let ungrouped = run(b, &["skills", "ungroup", "Quality checks"])?;
+                assert_eq!(ungrouped["groups"],json!([]));
+                assert_eq!(fs::read(b.join("codex/skills/review-skills/templates/table.bin"))?, [0, 255, 33]);
+            } else if section == "hooks" {
+                assert_eq!(entry["command"], json!("echo Inspect the fixture"));
+                assert_eq!(entry["matcher"], json!("edit"));
+                assert_eq!(entry["timeout"], json!(5));
+                assert_eq!(library["publications"], json!([]));
+            } else {
+                assert_eq!(entry["paths"], json!(["src/**"]));
+            }
+            assert_eq!(schedule(section, "now")?["report"]["upload"], json!([]));
+            assert_eq!(schedule(section, "off")?["configured"], json!(false));
+        }
+        fs::create_dir_all(a.join("environment"))?;
+        fs::write(a.join("environment/library.json"), json!({"variables":{"FIXTURE_MODE":{
+            "name":"FIXTURE_MODE", "value":UPSTREAM, "agents":["codex"]
+        }},"applied":[],"pending":null}).to_string())?;
+        let names = &["environment", "sync-definitions"];
+        let preview = sync(a, names, None)?;
+        assert_eq!(preview["upload"], json!(["FIXTURE_MODE"]));
+        sync(a, names, Some(&preview))?;
+        sync(b, names, Some(&sync(b, names, None)?))?;
+        let variables = read(&b.join("environment/library.json"))?;
+        assert_eq!(variables["variables"]["FIXTURE_MODE"]["value"], json!(""));
+        assert_eq!(variables["variables"]["FIXTURE_MODE"]["agents"], json!([]));
+        assert_eq!(variables["applied"], json!([]));
+        assert_eq!(schedule("env", "now")?["report"]["upload"], json!([]));
+        assert_eq!(schedule("environment", "off")?["configured"], json!(false));
+        let library = run(a, &["instruction-sets", "list"])?;
+        run(a, &["instruction-sets", "save", "review-instructions", "--name", "Review", "--from", rule.to_str().unwrap(), "--agent", "agy", "--enable", "--revision", library["revision"].as_str().unwrap()])?;
+        let sets = &["instruction-sets", "sync-definitions"];
+        let preview = sync(a, sets, None)?;
+        assert_eq!(preview["upload"], json!(["review-instructions"]));
+        sync(a, sets, Some(&preview))?;
+        let incoming = sync(b, sets, None)?;
+        assert_eq!(incoming["download"], json!(["review-instructions"]));
+        assert!(!incoming.to_string().contains("Inspect the fixture"));
+        sync(b, sets, Some(&incoming))?;
+        let copied = run(b, &["instruction-sets", "list"])?;
+        assert_eq!(copied["sets"][0]["text"],json!("Inspect the fixture"));
+        assert_eq!(copied["sets"][0]["agents"],json!([]));
+        assert_eq!(copied["sets"][0]["on"],json!(false));
+        assert!(!b.join(".gemini/config/GEMINI.md").exists());
+        assert_eq!(schedule("instructions", "now")?["report"]["upload"], json!([]));
+        assert_eq!(schedule("instructions", "off")?["configured"], json!(false));
         assert_eq!(schedule("mcp", "now")?["report"]["upload"], json!([]));
         assert_eq!(schedule("mcp", "off")?["configured"], json!(false));
         assert_eq!(schedule("groups", "now")?["report"]["download"], json!([]));
@@ -789,7 +881,7 @@ async fn two_clients_merge_nine_sections_in_one_encrypted_s3_object() -> Result<
         assert_eq!(schedule("profiles", "off")?["configured"], json!(false));
         assert_eq!(schedule("groups", "off")?["configured"], json!(false));
         assert_eq!(schedule("memory", "off")?["configured"], json!(false));
-        assert_eq!(object.lock().unwrap().1, 23);
+        assert_eq!(object.lock().unwrap().1, 28);
         Ok(())
     })
     .await??;

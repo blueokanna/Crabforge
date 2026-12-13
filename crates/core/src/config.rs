@@ -39,7 +39,8 @@ pub use backup::{
 };
 pub(crate) use backup::{
     DataCipher, MAX_BACKUP, decode_backup, encode_backup,
-    library_section as backup_library_section, open_backup as open_import_backup, provider_catalog,
+    library_entries as backup_library_entries, library_section as backup_library_section,
+    open_backup as open_import_backup, provider_catalog,
 };
 pub use groups::{ImportedGroup, MemberPattern, ResolvedGroups};
 pub use rename::rename_provider;

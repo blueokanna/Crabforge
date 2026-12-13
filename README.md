@@ -283,7 +283,9 @@ crabforge-cli agent opencode group/review
 
 ### Manage client resources
 
-The client library manages project instructions, skills, hooks, MCP servers, subagents and plugin bundles. To preview a backup section, run `crabforge-cli memory import-backup backup.bin`, `crabforge-cli commands import-backup backup.bin` or `crabforge-cli subagents import-backup backup.bin`. Append `--apply` to save the selected section. Commands and subagents support repeated `--name` selectors. Use `commands sync` or `subagents sync` to publish their assignments.
+The client library manages user and project instructions, skills, hooks, MCP servers, subagents and plugin bundles. Open **Client connections → User instructions** for Claude Code, Codex or Antigravity. Run `crabforge-cli user-instructions agy` to inspect the file shared by Antigravity and its CLI. [Edit and restore user instructions](docs/gateway-behavior.md#user-instructions)
+
+To preview a backup section, run `crabforge-cli memory import-backup backup.bin`, `crabforge-cli commands import-backup backup.bin` or `crabforge-cli subagents import-backup backup.bin`. Append `--apply` to save the selected section. Commands and subagents support repeated `--name` selectors. Use `commands sync` or `subagents sync` to publish their assignments.
 
 You can [preview user messages](docs/gateway-behavior.md#distilling-memories-from-a-local-session), [schedule distillation and cleanup](docs/gateway-behavior.md#automatic-distillation-and-nightly-cleanup) and [publish approved memories to client instructions](docs/gateway-behavior.md#publishing-memory-to-client-instructions). Run `crabforge-cli memory --help` for the available commands. [Operator guide in Chinese](CRABFORGE.md)
 
@@ -303,6 +305,10 @@ crabforge-cli project-mcp library sync-definitions https://dav.example.org/backu
 crabforge-cli commands sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli subagents sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli rules sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli skills sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli hooks sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli environment sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli instruction-sets sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli settings sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 ```
 
@@ -315,6 +321,14 @@ crabforge-cli settings sync https://dav.example.org/backups/ --user team --passw
 **Project MCP → MCP library → Sync server definitions** downloads servers in a disabled state. Review the command or endpoint before enabling a server and assigning it to a project. OAuth sign-ins and project assignments stay local. Use environment references such as `${TOKEN}` for credentials. The [sync rules](docs/gateway-behavior.md#encrypted-sync) describe which entries are skipped.
 
 **Client connections → Slash commands, Subagents or Rules** syncs user definitions by name. Downloads start unassigned. Review prompts, model choices, tool references and file patterns before assigning a definition. A rule with no file patterns applies to every conversation. Client assignments, project paths and source receipts stay local.
+
+**Client connections → Skills → Sync skills** exchanges skill groups and complete folders, including scripts and binary attachments. Use **New group** to organize skills without changing client assignments. Open the skill editor or run `crabforge-cli skills list` to find the local snapshot. Review the files before assigning clients. Source paths and assignments stay local. [Skill sync limits](docs/gateway-behavior.md#encrypted-sync)
+
+**Client connections → Hooks → Sync hook definitions** shares saved commands, events, matchers and timeouts. Downloads start unassigned. Review each command in the hook editor before assigning a client or project. Existing assignments stay local. `crabforge-cli hooks sync` retries local publication.
+
+**Client connections → Environment variables → Sync variable names** shares names from the user library. Values and assignments stay on each device. Enter a local value before assigning a downloaded variable to Claude Code, Codex or Pi.
+
+**User instructions → Instruction sets** lets you combine reusable Markdown in a chosen order and add client-specific text. **Sync instruction sets** shares names and Markdown by ID. Downloads start disabled. Review the combined text in **Preview** and select **Publish instructions** to update the current client. Antigravity and `agy` share one target.
 
 **Gateway → Sync gateway settings** merges routing timeouts, image recognition and generation models, video models and search preferences by field. The destination device checks incoming model choices against its catalog. Credentials, network access, MCP permissions and privacy controls stay local.
 
@@ -330,7 +344,7 @@ crabforge-cli sync-schedule memory 30
 crabforge-cli sync-schedule memory off
 ```
 
-Replace `memory` with `providers` for provider catalogs, `groups` for account groups, `profiles` for model profiles, `agents` for current models, `mcp` for server definitions or `settings` for gateway preferences. `manual` pauses automatic updates. `off` removes the saved destination and its local credentials. [Credential storage and retry behavior](docs/gateway-behavior.md#scheduled-sync)
+Replace `memory` with `providers`, `groups`, `profiles`, `agents`, `mcp`, `commands`, `subagents`, `rules`, `skills`, `hooks`, `environment`, `instructions` or `settings` to manage another section. Usage sharing has its own `usage` schedule. `manual` pauses automatic updates. `off` removes the saved destination and its local credentials. [Credential storage and retry behavior](docs/gateway-behavior.md#scheduled-sync)
 
 ## Privacy and storage
 

@@ -285,7 +285,9 @@ crabforge-cli agent opencode group/review
 
 ### 管理客户端资源
 
-客户端资源库统一管理项目指令、技能、钩子、MCP 服务、子智能体及插件包。执行 `crabforge-cli memory import-backup backup.bin`、`crabforge-cli commands import-backup backup.bin` 或 `crabforge-cli subagents import-backup backup.bin` 可分别预览备份中的记忆、命令或子智能体。加上 `--apply` 保存所选内容。命令和子智能体支持重复指定 `--name`，通过 `commands sync` 或 `subagents sync` 发布到已分配的客户端。
+客户端资源库统一管理用户指令、项目指令、技能、钩子、MCP 服务、子智能体及插件包。在「客户端连接」中选择 Claude Code、Codex 或 Antigravity，打开「用户指令」即可编辑。运行 `crabforge-cli user-instructions agy` 可查看 Antigravity 与其 CLI 共用的文件。[编辑和恢复用户指令](CRABFORGE.md#用户指令)
+
+执行 `crabforge-cli memory import-backup backup.bin`、`crabforge-cli commands import-backup backup.bin` 或 `crabforge-cli subagents import-backup backup.bin` 可分别预览备份中的记忆、命令或子智能体。加上 `--apply` 保存所选内容。命令和子智能体支持重复指定 `--name`，通过 `commands sync` 或 `subagents sync` 发布到已分配的客户端。
 
 记忆功能支持[预览会话原文](CRABFORGE.md#从会话提炼记忆)、[自动提炼与夜间整理](CRABFORGE.md#自动提炼与夜间整理)，也可[将已审核的记忆发布到客户端指令](CRABFORGE.md#将记忆发布到客户端指令)。命令行选项见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
 
@@ -305,6 +307,10 @@ crabforge-cli project-mcp library sync-definitions https://dav.example.org/backu
 crabforge-cli commands sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli subagents sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli rules sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli skills sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli hooks sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli environment sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli instruction-sets sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli settings sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 ```
 
@@ -317,6 +323,14 @@ crabforge-cli settings sync https://dav.example.org/backups/ --user team --passw
 在**项目 MCP → MCP 资源库 → 同步服务器定义**中下载的服务器默认停用。核对命令或服务地址后，可在本机启用并分配给项目。OAuth 登录信息和项目分配保留在本机。凭据请使用 `${TOKEN}` 等环境变量引用。详见[同步规则](CRABFORGE.md#同步-mcp-服务器定义)。
 
 在**客户端连接**中打开**斜杠命令**、**子代理**或**规则**，可按名称同步用户资源库。下载后默认不分配。请先核对提示词、模型、工具引用和文件匹配模式。没有匹配模式的规则适用于所有对话。客户端分配、项目路径和来源记录保留在本机。详见[同步用户资源库](CRABFORGE.md#同步用户资源库)。
+
+在**客户端连接 → 技能 → 同步技能**中同步分组和完整的技能目录，包括脚本和二进制附件。点击**新建组**整理技能，客户端分配保持不变。在技能编辑器中或运行 `crabforge-cli skills list` 可查看本机快照路径。请核对文件后再分配给客户端。来源路径和分配记录留在本机。[技能同步限制](docs/gateway-behavior.md#encrypted-sync)
+
+在**客户端连接 → 钩子 → 同步钩子定义**中同步命令、触发事件、匹配条件和超时时间。下载后默认不分配。请在编辑器中核对命令，再分配给客户端或项目。已有分配保留在本机。`crabforge-cli hooks sync` 用于重试本机分配。
+
+在**客户端连接 → 环境变量 → 同步变量名**中共享用户资源库里的变量名。变量值和分配记录保留在各自的设备上。下载后先在本机填写变量值，再分配给 Claude Code、Codex 或 Pi。
+
+在**用户指令 → 指令集**中可按顺序组合多份 Markdown 并追加客户端专属内容。**同步指令集**按 ID 合并名称和正文，下载的指令集默认关闭。通过**预览**核对合成结果后，选择**发布指令**即可更新当前客户端。Antigravity 和 `agy` 共用一份文件。
 
 在**网关 → 同步网关设置**中按字段合并路由超时、图像识别与生成模型、视频模型和搜索偏好。接收设备会根据本机目录校验传入的模型选择。凭据、网络访问权限、MCP 授权和隐私开关保留在本机。
 
@@ -332,7 +346,7 @@ crabforge-cli sync-schedule memory 30
 crabforge-cli sync-schedule memory off
 ```
 
-将 `memory` 换成 `providers`、`groups`、`profiles`、`agents`、`mcp` 或 `settings`，可分别管理供应商目录、账号组、模型方案、当前模型、MCP 服务器定义或网关设置的同步。`manual` 暂停自动同步，`off` 移除已保存的位置和本机对应凭据。[凭据存储与重试机制](docs/gateway-behavior.md#scheduled-sync)
+将 `memory` 换成 `providers`、`groups`、`profiles`、`agents`、`mcp`、`commands`、`subagents`、`rules`、`skills`、`hooks`、`environment`、`instructions` 或 `settings` 可管理其他同步计划。用量共享使用独立的 `usage` 计划。`manual` 暂停自动同步，`off` 移除已保存的位置和本机对应凭据。[凭据存储与重试机制](docs/gateway-behavior.md#scheduled-sync)
 
 ## 隐私与存储
 

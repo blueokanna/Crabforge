@@ -108,51 +108,81 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
   );
 }
 
+// History stores the portable window name. The live report can also supply
+// an exact duration, which takes precedence over a duration in the name.
+String quotaWindowTitle(
+  BuildContext context,
+  String name,
+  NumberFormat decimal, {
+  int? seconds,
+}) {
+  final parts = name.split(' · ');
+  if (parts.last == 'API balance') return context.strings.usageApiBalance;
+  if (parts.last == 'Unavailable') {
+    parts.last = context.strings.subscriptionQuotaUnknown;
+    return parts.join(' · ');
+  }
+  final window = parts.last.toLowerCase();
+  final kind = switch (window) {
+    'allowance' => 'allowance',
+    'month' || 'monthly' => 'month',
+    'session limit' => 'session',
+    'extra usage' => 'extra',
+    'monthly credits' => 'monthly',
+    'purchased credits' => 'purchased',
+    'free credits' => 'free',
+    _ => null,
+  };
+  final duration =
+      seconds ??
+      switch (window) {
+        'week' || 'weekly' => 7 * 86400,
+        'day' || 'daily' => 86400,
+        'hour' || 'hourly' => 3600,
+        _ => _namedDuration(window),
+      };
+  parts[parts.length - 1] = switch ((kind, duration)) {
+    (final kind?, _) => context.strings.quotaWindow(kind),
+    (_, final seconds?) => switch (seconds) {
+      _ when seconds % 86400 == 0 => context.strings.quotaDuration(
+        'days',
+        decimal.format(seconds ~/ 86400),
+      ),
+      _ when seconds % 3600 == 0 => context.strings.quotaDuration(
+        'hours',
+        decimal.format(seconds ~/ 3600),
+      ),
+      _ => context.strings.quotaDuration(
+        'minutes',
+        decimal.format(seconds ~/ 60),
+      ),
+    },
+    _ => parts.last,
+  };
+  return parts.join(' · ');
+}
+
+final _durationName = RegExp(
+  r'^(\d{1,6})\s*-?\s*(min|minute|h|hr|hour|d|day|w|wk|week)s?$',
+);
+
+int? _namedDuration(String name) {
+  final match = _durationName.firstMatch(name);
+  if (match == null) return null;
+  final scale = switch (match[2]) {
+    'w' || 'wk' || 'week' => 7 * 86400,
+    'd' || 'day' => 86400,
+    'h' || 'hr' || 'hour' => 3600,
+    _ => 60,
+  };
+  final amount = int.parse(match[1]!);
+  return amount > 0 ? amount * scale : null;
+}
+
 class _QuotaWindow extends StatelessWidget {
   const _QuotaWindow(this.data);
 
   final JsonMap data;
-
-  String title(BuildContext context, NumberFormat decimal) {
-    final parts = (data['name'] as String).split(' · ');
-    if (parts.last == 'API balance') return context.strings.usageApiBalance;
-    if (parts.last == 'Unavailable') {
-      parts.last = context.strings.subscriptionQuotaUnknown;
-      return parts.join(' · ');
-    }
-    final kind = switch (parts.last) {
-      'Allowance' => 'allowance',
-      'Month' => 'month',
-      'Session limit' => 'session',
-      'Extra usage' => 'extra',
-      'Monthly credits' => 'monthly',
-      'Purchased credits' => 'purchased',
-      'Free credits' => 'free',
-      _ => null,
-    };
-    final duration = data['duration_seconds'] as int?;
-    final name = switch ((kind, duration)) {
-      (final kind?, _) => context.strings.quotaWindow(kind),
-      (_, final seconds?) => switch (seconds) {
-        _ when seconds % 86400 == 0 => context.strings.quotaDuration(
-          'days',
-          decimal.format(seconds ~/ 86400),
-        ),
-        _ when seconds % 3600 == 0 => context.strings.quotaDuration(
-          'hours',
-          decimal.format(seconds ~/ 3600),
-        ),
-        _ => context.strings.quotaDuration(
-          'minutes',
-          decimal.format(seconds ~/ 60),
-        ),
-      },
-      _ => parts.last,
-    };
-    parts[parts.length - 1] = name;
-    return parts.join(' · ');
-  }
-
   @override
   Widget build(BuildContext context) {
     final locale = Localizations.localeOf(context).toLanguageTag();
@@ -172,7 +202,14 @@ class _QuotaWindow extends StatelessWidget {
     String amount(String text) => [text, ?unit].join(' ');
     return CollectionTile(
       grid: CollectionLayout.of(context).grid,
-      title: Text(title(context, decimal)),
+      title: Text(
+        quotaWindowTitle(
+          context,
+          data['name'] as String,
+          decimal,
+          seconds: data['duration_seconds'] as int?,
+        ),
+      ),
       detail: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
