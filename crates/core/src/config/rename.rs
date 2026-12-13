@@ -195,12 +195,14 @@ impl Config {
             provider.catalog = super::groups::default_catalog(from).to_owned();
         }
         provider.id = to.to_owned();
-        if super::search_provider(&self.web_search) == Some(from) {
-            self.web_search = if self.web_search == from && super::search_provider(to).is_some() {
-                to.to_owned()
-            } else {
-                format!("provider:{to}")
-            };
+        for entry in std::iter::once(&mut self.web_search).chain(&mut self.searcher_then) {
+            if super::search_provider(entry) == Some(from) {
+                *entry = if entry == from && super::search_provider(to).is_some() {
+                    to.to_owned()
+                } else {
+                    format!("provider:{to}")
+                };
+            }
         }
         if self.disabled_providers.remove(from) {
             self.disabled_providers.insert(to.to_owned());
@@ -234,7 +236,10 @@ impl Config {
         pattern: impl Fn(&str) -> Option<String>,
     ) -> Result<()> {
         self.rename_client_limits(rename)?;
-        for current in [&mut self.vision, &mut self.web_search] {
+        for current in [&mut self.vision, &mut self.web_search]
+            .into_iter()
+            .chain(&mut self.searcher_then)
+        {
             if let Some(id) = rename(current) {
                 *current = id;
             }
@@ -359,12 +364,17 @@ mod tests {
     #[test]
     fn provider_search_renames_do_not_switch_to_external_services() -> Result<()> {
         let mut cfg = Config::parse(
-            r#"{"web_search":"daily","providers":[{"id":"daily","models":["m"],"endpoints":{"chat":"http://localhost/v1"}}]}"#,
+            r#"{"web_search":"daily","searcher_then":["daily","daily/m","group/research"],"groups":{"research":["daily/m"]},"providers":[{"id":"daily","models":["m"],"endpoints":{"chat":"http://localhost/v1"}}]}"#,
         )?;
         cfg.rename_provider("daily", "deepseek")?;
         assert_eq!(cfg.web_search, "provider:deepseek");
         cfg.rename_provider("deepseek", "brave")?;
         assert_eq!(cfg.web_search, "provider:brave");
+        cfg = cfg.renamed_group("research", "docs")?;
+        assert_eq!(
+            cfg.searcher_then,
+            ["provider:brave", "brave/m", "group/docs"]
+        );
         cfg.web_search = "brave".into();
         cfg.rename_provider("brave", "daily")?;
         assert_eq!(cfg.web_search, "brave");

@@ -1602,8 +1602,14 @@ abstract class AppLocalizations {
   /// No description provided for @mcpWebSearch.
   ///
   /// In en, this message translates to:
-  /// **'MCP web search and page reading'**
+  /// **'Web search and page reading'**
   String get mcpWebSearch;
+
+  /// No description provided for @mcpWebSearchHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Codex can search with the MCP router off. Enable the router to expose both tools over MCP.'**
+  String get mcpWebSearchHelp;
 
   /// No description provided for @mcpSearchCount.
   ///
@@ -1622,6 +1628,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Add fallback…'**
   String get mcpFallbackSearch;
+
+  /// No description provided for @searchFallbackHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Fallbacks run in order. If the primary hits a quota, credit or rate limit and all fallbacks fail, the gateway can try up to two other authorized providers.'**
+  String get searchFallbackHelp;
+
+  /// No description provided for @searchApiPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional search APIs'**
+  String get searchApiPlan;
+
+  /// No description provided for @searchApiFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Try search APIs first'**
+  String get searchApiFirst;
+
+  /// No description provided for @codexManagedSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Use gateway search for Codex'**
+  String get codexManagedSearch;
+
+  /// No description provided for @codexManagedSearchHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this plan for live queries even when the relay supports search. Pinned accounts and cached or indexed searches keep their original route.'**
+  String get codexManagedSearchHelp;
+
+  /// No description provided for @codexWebRunKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep profile setting'**
+  String get codexWebRunKeep;
+
+  /// No description provided for @codexWebRunLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live search'**
+  String get codexWebRunLive;
+
+  /// No description provided for @codexWebRunCached.
+  ///
+  /// In en, this message translates to:
+  /// **'Cached only'**
+  String get codexWebRunCached;
+
+  /// No description provided for @codexWebRunHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'New profiles start with search disabled. Live search uses the gateway. Cached search requires a compatible relay.'**
+  String get codexWebRunHelp;
+
+  /// No description provided for @searchApiOrderHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'If the first option fails, the gateway sends the query to the other. A completed search with no matches ends the query.'**
+  String get searchApiOrderHelp;
 
   /// No description provided for @mcpOptionalKey.
   ///
@@ -1802,6 +1868,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Read now'**
   String get distillationRun;
+
+  /// No description provided for @distillationStarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Last run started {date} at {time}'**
+  String distillationStarted(String date, String time);
+
+  /// No description provided for @distillationSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempts {attempted} · Sessions read {read} · New candidates {proposed}'**
+  String distillationSummary(String attempted, String read, String proposed);
+
+  /// No description provided for @reviewMemoryCandidates.
+  ///
+  /// In en, this message translates to:
+  /// **'Review candidate memories'**
+  String get reviewMemoryCandidates;
 
   /// No description provided for @pluginBundles.
   ///

@@ -159,6 +159,18 @@ pub(super) struct View {
 }
 
 impl Lanes {
+    // The HTTP lease ends at EOF. A batched tool can still be processing
+    // other queries when a previously used route is removed or rotated.
+    pub(super) fn tool_current(&self, config: &Arc<Config>, target: Target) -> bool {
+        let old = &config.providers[target.provider];
+        let state = self.lock();
+        state.policies.contains_key(&old.id)
+            && state.current.as_ref().is_some_and(|current| {
+                Arc::ptr_eq(current, config)
+                    || compatible_model(current, old, Some(&old.models[target.model]), true)
+            })
+    }
+
     pub(super) fn observe_limit(
         &self,
         limits: &RateLimits,
@@ -639,7 +651,7 @@ impl Lease {
     pub(super) fn current(&self, model: &str) -> bool {
         let state = self.pool.lock();
         state.turns.get(&self.id).is_some_and(|turn| {
-            state.policy(&turn.lane).is_some() && self.compatible(&state,&turn.lane,Some(model))
+            state.policy(&turn.lane).is_some() && self.compatible(&state, &turn.lane, Some(model))
         })
     }
 
@@ -664,39 +676,50 @@ impl Lease {
         let Some(old) = self.config.providers.iter().find(|p| p.id == name) else {
             return false;
         };
-        current.providers.iter().any(|p| {
-            p.id == name
-                && p.key_env == old.key_env
-                && p.endpoints == old.endpoints
-                && p.subscription_plugin == old.subscription_plugin
-                && p.subscription() == old.subscription()
-                && p.web_site == old.web_site
-                && p.offline_gguf == old.offline_gguf
-                && p.remote_gateway == old.remote_gateway
-                && (!old.native_fetch || p.native_fetch)
-                && (!old.searches || p.searches)
-                && model.is_none_or(|m| {
-                    p.models.iter().any(|name| name == m)
-                        && !p.delisted(m)
-                        && p.original_id(m) == old.original_id(m)
-                        && p.same_submission(old, m)
-                        && (!self.check_modalities
-                            || p.catalog_specs.get(m).and_then(|s| s.modalities.as_ref())
-                                == old.catalog_specs.get(m).and_then(|s| s.modalities.as_ref()))
-                        && p.model_apis.get(m) == old.model_apis.get(m)
-                        && p.fast_offered.contains(m) == old.fast_offered.contains(m)
-                        && p.model_directory
+        compatible_model(current, old, model, self.check_modalities)
+    }
+}
+
+fn compatible_model(
+    current: &Config,
+    old: &Provider,
+    model: Option<&str>,
+    check_modalities: bool,
+) -> bool {
+    current.providers.iter().any(|p| {
+        p.id == old.id
+            && p.key_env == old.key_env
+            && p.endpoints == old.endpoints
+            && p.subscription_plugin == old.subscription_plugin
+            && p.subscription() == old.subscription()
+            && p.web_site == old.web_site
+            && p.offline_gguf == old.offline_gguf
+            && p.remote_gateway == old.remote_gateway
+            && (!old.native_fetch || p.native_fetch)
+            && (!old.searches || p.searches)
+            && model.is_none_or(|m| {
+                p.models.iter().any(|name| name == m)
+                    && !p.delisted(m)
+                    && p.original_id(m) == old.original_id(m)
+                    && p.same_submission(old, m)
+                    && (!check_modalities
+                        || p.catalog_specs.get(m).and_then(|s| s.modalities.as_ref())
+                            == old.catalog_specs.get(m).and_then(|s| s.modalities.as_ref()))
+                    && p.model_apis.get(m) == old.model_apis.get(m)
+                    && p.fast_offered.contains(m) == old.fast_offered.contains(m)
+                    && p.model_directory
+                        .as_ref()
+                        .and_then(|d| d.service_tiers.get(m))
+                        == old
+                            .model_directory
                             .as_ref()
                             .and_then(|d| d.service_tiers.get(m))
-                            == old
-                                .model_directory
-                                .as_ref()
-                                .and_then(|d| d.service_tiers.get(m))
-                        && p.model_protocols.get(m) == old.model_protocols.get(m)
-                })
-        })
-    }
+                    && p.model_protocols.get(m) == old.model_protocols.get(m)
+            })
+    })
+}
 
+impl Lease {
     // An unsent reservation blocks other admissions but consumes no RPM.
     // Multiple HTTP exchanges in one attempt share its concurrency permit.
     fn send_at(&self, model: &str, start: Instant) -> Result<Option<Instant>, Refusal> {

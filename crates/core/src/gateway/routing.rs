@@ -382,6 +382,33 @@ impl Gateway {
         &self,
         index: usize,
         picks: Option<&BTreeMap<String, String>>,
+        eligible: impl FnMut(Target) -> bool,
+    ) -> bool {
+        self.any_in_group(index, picks, |_| false, eligible)
+    }
+
+    // Ignore edits outside the selected subtree, including a manual branch
+    // hidden by another pick. A pending tool must keep its original scope.
+    pub(super) fn picks_changed(
+        &self,
+        index: usize,
+        before: &BTreeMap<String, String>,
+        after: &BTreeMap<String, String>,
+    ) -> bool {
+        before != after
+            && self.any_in_group(
+                index,
+                Some(before),
+                |name| before.get(name) != after.get(name),
+                |_| false,
+            )
+    }
+
+    fn any_in_group(
+        &self,
+        index: usize,
+        picks: Option<&BTreeMap<String, String>>,
+        mut group: impl FnMut(&str) -> bool,
         mut eligible: impl FnMut(Target) -> bool,
     ) -> bool {
         let mut seen = std::collections::BTreeSet::new();
@@ -391,6 +418,9 @@ impl Gateway {
                 continue;
             }
             let name = &self.group_ids[i]["group/".len()..];
+            if group(name) {
+                return true;
+            }
             let mut members = self.config.groups[name].as_slice();
             if let Some(saved) = picks
                 && let Some(display) = self.manual_members.get(name)

@@ -1878,6 +1878,84 @@ class _SearchApiPlan extends StatelessWidget {
   }
 }
 
+class _SearchAlternatives extends StatelessWidget {
+  const _SearchAlternatives({
+    required this.primary,
+    required this.models,
+    required this.providers,
+    required this.entries,
+    required this.onChanged,
+  });
+
+  final String primary;
+  final List<String> models, providers, entries;
+  final ValueChanged<List<String>> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final used = {primary, ...entries};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          strings.searchFallbackHelp,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        for (final (index, id) in entries.indexed)
+          Row(
+            key: ValueKey('search-alternative-$id'),
+            children: [
+              Text('${index + 1}. '),
+              Expanded(
+                child: Tooltip(
+                  message: id,
+                  child: Text(
+                    id.startsWith('provider:')
+                        ? '${id.substring(9)} · ${strings.thinkingAuto}'
+                        : id,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              if (index > 0)
+                IconButton(
+                  tooltip: strings.raisePriority,
+                  onPressed: () {
+                    final next = entries.toList();
+                    next.insert(index - 1, next.removeAt(index));
+                    onChanged(next);
+                  },
+                  icon: const Icon(CrabforgeSymbols.arrowUpward),
+                ),
+              IconButton(
+                tooltip: strings.remove,
+                onPressed: () => onChanged(entries.toList()..removeAt(index)),
+                icon: const Icon(CrabforgeSymbols.close),
+              ),
+            ],
+          ),
+        if (entries.length < 8) ...[
+          const SizedBox(height: 8),
+          ModelPickerField(
+            key: const ValueKey('search-add-alternative'),
+            label: strings.mcpFallbackSearch,
+            models: models.where(
+              (id) => id.contains('/') && !used.contains(id),
+            ),
+            automaticProviders: providers
+                .where((id) => !used.contains('provider:$id'))
+                .toList(growable: false),
+            onSelected: (id) => onChanged([...entries, id]),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class _NetworkEditorState extends State<NetworkEditor> {
   final firstContent = GlobalKey<FormFieldState<String>>();
   final patience = GlobalKey<FormFieldState<String>>();
@@ -1891,6 +1969,7 @@ class _NetworkEditorState extends State<NetworkEditor> {
   late bool onDemand = widget.config['mcp_all_tools'] != true;
   late bool visionEnabled = widget.config['vision'] != 'off';
   late bool searchEnabled = widget.config['web_search'] != 'off';
+  late bool searchAll = widget.config['search_all'] == true;
   late String searchModel = switch (widget.config['web_search']) {
     'off' || 'auto' || null => '',
     final String id
@@ -1900,9 +1979,31 @@ class _NetworkEditorState extends State<NetworkEditor> {
     _ => '',
   };
   late int searchCount = widget.config['search_count'] as int? ?? 6;
+  late String additionalApis =
+      widget.config['search_api_plan'] as String? ?? '';
+  late bool apiFirst = widget.config['search_first'] == 'api';
+  late List<String> alternatives = [
+    for (final id
+        in (widget.config['searcher_then'] as List? ?? const []).cast<String>())
+      if (id.contains('/') || id.startsWith('provider:'))
+        id
+      else
+        'provider:$id',
+  ];
+  bool get apiPlan =>
+      !searchModel.contains('/') &&
+      _searchApis.contains(searchModel.split(RegExp('[+,]')).first.trim());
   late final JsonMap searchApis = {
     ...?widget.config['search_apis'] as JsonMap?,
   };
+
+  void updateSearchApi(String api, JsonMap options) => setState(() {
+    if (options['disabled'] == true || options['pick'] == 'order') {
+      searchApis[api] = options;
+    } else {
+      searchApis.remove(api);
+    }
+  });
   late String visionModel = switch (widget.config['vision']) {
     'off' || 'auto' || null => '',
     final String id => id,
@@ -1946,62 +2047,99 @@ class _NetworkEditorState extends State<NetworkEditor> {
               value: mcpRouter,
               onChanged: (value) => setState(() => mcpRouter = value),
             ),
-            if (mcpRouter) ...[
+            if (mcpRouter)
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(context.strings.mcpOnDemand),
                 value: onDemand,
                 onChanged: (value) => setState(() => onDemand = value),
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.strings.mcpWebSearch),
-                value: searchEnabled,
-                onChanged: (value) => setState(() => searchEnabled = value),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.strings.mcpWebSearch),
+              subtitle: Text(context.strings.mcpWebSearchHelp),
+              value: searchEnabled,
+              onChanged: (value) => setState(() => searchEnabled = value),
+            ),
+            if (searchEnabled) ...[
+              ModelPickerField(
+                key: const ValueKey('mcp-web-search'),
+                label: context.strings.mcpWebSearch,
+                models: _searchApis.followedBy(widget.models),
+                automaticProviders: widget.searchProviders,
+                value: searchModel,
+                noneLabel: context.strings.thinkingAuto,
+                onSelected: (value) => setState(() {
+                  searchModel = value;
+                  alternatives.remove(value);
+                }),
               ),
-              if (searchEnabled) ...[
+              if (!apiPlan && searchModel.isNotEmpty)
+                _SearchAlternatives(
+                  primary: searchModel,
+                  models: widget.models,
+                  providers: widget.searchProviders,
+                  entries: alternatives,
+                  onChanged: (value) => setState(() => alternatives = value),
+                ),
+              if (!apiPlan) ...[
+                const SizedBox(height: 12),
                 ModelPickerField(
-                  key: const ValueKey('mcp-web-search'),
-                  label: context.strings.mcpWebSearch,
-                  models: _searchApis.followedBy(widget.models),
-                  automaticProviders: widget.searchProviders,
-                  value: searchModel,
-                  noneLabel: context.strings.thinkingAuto,
-                  onSelected: (value) => setState(() => searchModel = value),
+                  key: const ValueKey('search-api-plan'),
+                  label: context.strings.searchApiPlan,
+                  models: _searchApis,
+                  value: additionalApis,
+                  noneLabel: context.strings.disabled,
+                  onSelected: (value) => setState(() => additionalApis = value),
                 ),
-                if (!searchModel.contains('/') &&
-                    _searchApis.contains(
-                      searchModel.split(RegExp('[+,]')).first.trim(),
-                    ))
-                  _SearchApiPlan(
-                    searchModel,
-                    (value) => setState(() => searchModel = value),
-                    searchApis,
-                    (api, options) => setState(() {
-                      if (options['disabled'] == true ||
-                          options['pick'] == 'order') {
-                        searchApis[api] = options;
-                      } else {
-                        searchApis.remove(api);
-                      }
-                    }),
+                if (additionalApis.isNotEmpty)
+                  SwitchListTile(
+                    key: const ValueKey('search-api-first'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(context.strings.searchApiFirst),
+                    subtitle: Text(context.strings.searchApiOrderHelp),
+                    value: apiFirst,
+                    onChanged: (value) => setState(() => apiFirst = value),
                   ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  initialValue: searchCount,
-                  decoration: InputDecoration(
-                    labelText: context.strings.mcpSearchCount,
-                  ),
-                  items: [
-                    for (var i = 1; i <= 20; i++)
-                      DropdownMenuItem(value: i, child: Text('$i')),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) searchCount = value;
-                  },
-                ),
-                const SizedBox(height: 12),
               ],
+              if (apiPlan || additionalApis.isNotEmpty)
+                _SearchApiPlan(
+                  apiPlan ? searchModel : additionalApis,
+                  (value) => setState(() {
+                    if (apiPlan) {
+                      searchModel = value;
+                    } else {
+                      additionalApis = value;
+                    }
+                  }),
+                  searchApis,
+                  updateSearchApi,
+                ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                initialValue: searchCount,
+                decoration: InputDecoration(
+                  labelText: context.strings.mcpSearchCount,
+                ),
+                items: [
+                  for (var i = 1; i <= 20; i++)
+                    DropdownMenuItem(value: i, child: Text('$i')),
+                ],
+                onChanged: (value) {
+                  if (value != null) searchCount = value;
+                },
+              ),
+              SwitchListTile(
+                key: const ValueKey('search-all'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.codexManagedSearch),
+                subtitle: Text(context.strings.codexManagedSearchHelp),
+                value: searchAll,
+                onChanged: (value) => setState(() => searchAll = value),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (mcpRouter) ...[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(context.strings.mcpVision),
@@ -2127,6 +2265,10 @@ class _NetworkEditorState extends State<NetworkEditor> {
             'mcp_all_tools': !onDemand,
             'vision': visionEnabled ? visionModel : 'off',
             'web_search': searchEnabled ? searchModel : 'off',
+            'search_all': searchAll,
+            'searcher_then': alternatives,
+            'search_api_plan': additionalApis,
+            'search_first': apiFirst ? 'api' : 'provider',
             'search_count': searchCount,
             'search_apis': searchApis,
             'mcp_session_agents': sessionAgents.toList()..sort(),

@@ -1,7 +1,7 @@
-use super::{Plan, fixed};
+use super::{MAX_STATE, Plan, Reference, Stale, Suggestions, fixed};
 use crate::{
     config,
-    memory::{Entry, KINDS, MAX_FILE, filename, parse, split},
+    memory::{Entry, KINDS, MAX_FILE, filename, normalized_source, parse, split},
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
@@ -12,11 +12,59 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::Path,
+    time::SystemTime,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, Sequence, YamlFile};
 
 const REVIEW_AGE: i64 = 30 * 24 * 60 * 60;
+
+impl Plan {
+    // Keep the model's one-based numbering even when an entry is not part
+    // of a proposed change. Reopen only the affected notes under the lock.
+    pub(super) fn reviewed(
+        entries: Vec<Reference>,
+        mut suggestions: Suggestions,
+        now: i64,
+    ) -> Option<Self> {
+        let mut needed = vec![false; entries.len()];
+        for (index, entry) in entries.iter().enumerate() {
+            if !entry.fixed
+                && entry.status == "candidate"
+                && OffsetDateTime::parse(&entry.updated, &Rfc3339)
+                    .is_ok_and(|time| time.unix_timestamp() < now.saturating_sub(REVIEW_AGE))
+            {
+                // Explicit merges and stale reasons take precedence.
+                suggestions.stale.push(Stale {
+                    id: index + 1,
+                    why: "unreviewed".into(),
+                });
+            }
+        }
+        for id in suggestions
+            .merge
+            .iter()
+            .flat_map(|merge| merge.ids.iter().copied())
+            .chain(suggestions.stale.iter().map(|note| note.id))
+        {
+            if let Some(index) = id.checked_sub(1).filter(|&i| i < needed.len()) {
+                needed[index] = true;
+            }
+        }
+        if !needed.contains(&true) {
+            return None;
+        }
+        let entries = entries
+            .into_iter()
+            .zip(needed)
+            .map(|(entry, keep)| keep.then_some(entry))
+            .collect();
+        Some(Self {
+            entries,
+            suggestions,
+        })
+    }
+}
 
 #[derive(PartialEq, NsonDeserialize, NsonSerialize)]
 #[njson(rename_all = "snake_case")]
@@ -37,14 +85,98 @@ impl Phase {
 struct Change {
     id: String,
     before: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    before_modified: Option<String>,
     after: String,
     #[njson(default)]
     applied: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Progress {
+    Before,
+    After,
+    Conflict,
+}
+
 impl Change {
     fn writes(&self) -> bool {
         self.before.as_deref() != Some(&self.after)
+    }
+
+    fn original_time(&self) -> Result<Option<SystemTime>> {
+        let Some(stamp) = &self.before_modified else {
+            return Ok(None);
+        };
+        let delta = OffsetDateTime::parse(stamp, &Rfc3339)? - OffsetDateTime::UNIX_EPOCH;
+        let time = if delta.is_negative() {
+            SystemTime::UNIX_EPOCH.checked_sub(delta.unsigned_abs())
+        } else {
+            SystemTime::UNIX_EPOCH.checked_add(delta.unsigned_abs())
+        };
+        Ok(Some(
+            time.context("invalid memory file time in tidy journal")?,
+        ))
+    }
+
+    // A restart may leave only part of a merge on disk. Compare each note
+    // independently, including its original time when that determines its age.
+    fn progress(&self, folder: &Path) -> Result<Progress> {
+        let current = read(folder, &self.id)?;
+        let text = current.as_ref().map(|(raw, _)| raw.as_str());
+        if self.writes() && text == Some(&self.after) {
+            return Ok(Progress::After);
+        }
+        if text == self.before.as_deref()
+            && self
+                .original_time()?
+                .is_none_or(|time| current.is_some_and(|(_, modified)| modified == time))
+        {
+            return Ok(Progress::Before);
+        }
+        Ok(Progress::Conflict)
+    }
+
+    fn apply(&self, folder: &Path) -> Result<bool> {
+        if self.progress(folder)? != Progress::Before {
+            return Ok(false);
+        }
+        let path = filename(folder, &self.id)?;
+        if self.before.is_some() {
+            config::replace_contents(
+                &path,
+                self.after.as_bytes(),
+                Some(fs::metadata(&path)?.permissions()),
+            )?;
+        } else {
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            file.write_all(self.after.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(path)?;
+        }
+        Ok(true)
+    }
+
+    fn undo(&self, folder: &Path) -> Result<bool> {
+        match self.progress(folder)? {
+            Progress::Before => return Ok(true),
+            Progress::Conflict => return Ok(false),
+            Progress::After => (),
+        }
+        let path = filename(folder, &self.id)?;
+        if let Some(text) = &self.before {
+            // Stage contents and the fallback update time together. A crash
+            // must not make the restored note appear newly edited.
+            config::replace_contents_with_time(
+                &path,
+                text.as_bytes(),
+                Some(fs::metadata(&path)?.permissions()),
+                self.original_time()?,
+            )?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(true)
     }
 }
 
@@ -62,27 +194,39 @@ impl Journal {
             .first()
             .and_then(|group| group.first())
             .context("no change")?;
-        ensure!(
-            replace(
-                folder,
-                &change.id,
-                change.before.as_deref(),
-                Some(&change.after)
-            )?,
-            "change was not written"
-        );
+        ensure!(change.apply(folder)?, "change was not written");
         Ok(())
     }
 
-    pub(super) fn plan(folder: &Path, plans: Vec<Plan>, now: i64) -> Result<Self> {
+    pub(super) fn plan(
+        folder: &Path,
+        plans: Vec<Plan>,
+        now: i64,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self> {
         let updated = OffsetDateTime::from_unix_timestamp(now)?.format(&Rfc3339)?;
         let mut groups = Vec::new();
+        let mut encoded = 0;
+        let mut add = |group: Vec<Change>| -> Result<()> {
+            encoded += crate::json::encoded_len(&group).map_err(anyhow::Error::msg)?;
+            ensure!(
+                encoded <= MAX_STATE,
+                "nightly memory tidy journal is too large"
+            );
+            groups.push(group);
+            Ok(())
+        };
         for plan in plans {
             let mut available = Vec::with_capacity(plan.entries.len());
             for entry in &plan.entries {
-                available.push(Note::load(folder, entry)?);
+                ensure!(active(), "memory tidy cancelled");
+                available.push(match entry {
+                    Some(entry) => Note::load(folder, entry)?,
+                    None => None,
+                });
             }
             for merge in plan.suggestions.merge {
+                ensure!(active(), "memory tidy cancelled");
                 let ids: BTreeSet<_> = merge.ids.into_iter().collect();
                 let Some(members) = ids
                     .iter()
@@ -94,7 +238,7 @@ impl Journal {
                 if members.len() < 2 {
                     continue;
                 }
-                let protected: Vec<_> = members.iter().filter(|note| fixed(note.entry)).collect();
+                let protected: Vec<_> = members.iter().filter(|note| fixed(&note.entry)).collect();
                 let mut group = Vec::new();
                 let target = match protected.as_slice() {
                     [] => {
@@ -119,6 +263,7 @@ impl Journal {
                         group.push(Change {
                             id: anchor.entry.id.clone(),
                             before: Some(anchor.raw.clone()),
+                            before_modified: anchor.before_modified.clone(),
                             after: anchor.raw.clone(),
                             applied: false,
                         });
@@ -127,6 +272,7 @@ impl Journal {
                     _ => continue,
                 };
                 for member in members {
+                    ensure!(active(), "memory tidy cancelled");
                     if member.entry.id != target {
                         group.push(member.change(
                             "superseded",
@@ -138,30 +284,18 @@ impl Journal {
                 for id in ids {
                     available[id - 1] = None;
                 }
-                groups.push(group);
+                add(group)?;
             }
             for stale in plan.suggestions.stale {
-                if let Some(note) = note(&available, stale.id).filter(|note| !fixed(note.entry)) {
+                ensure!(active(), "memory tidy cancelled");
+                if let Some(note) = note(&available, stale.id).filter(|note| !fixed(&note.entry)) {
                     let reason = stale.why.trim().chars().take(300).collect::<String>();
-                    groups.push(vec![note.change(
+                    add(vec![note.change(
                         "archived",
                         Some(("", &reason)),
                         &updated,
-                    )?]);
+                    )?])?;
                     available[stale.id - 1] = None;
-                }
-            }
-            for note in available.into_iter().flatten() {
-                if !fixed(note.entry)
-                    && note.entry.status == "candidate"
-                    && OffsetDateTime::parse(&note.entry.updated, &Rfc3339)
-                        .is_ok_and(|time| time.unix_timestamp() < now.saturating_sub(REVIEW_AGE))
-                {
-                    groups.push(vec![note.change(
-                        "archived",
-                        Some(("", "unreviewed")),
-                        &updated,
-                    )?]);
                 }
             }
         }
@@ -174,24 +308,14 @@ impl Journal {
     pub(super) fn apply(&mut self, folder: &Path) -> Result<usize> {
         let mut changed = 0;
         for group in &mut self.groups {
-            let current = group
+            let progress = group
                 .iter()
-                .map(|change| read(folder, &change.id))
+                .map(|change| change.progress(folder))
                 .collect::<Result<Vec<_>>>()?;
-            let can_apply = group.iter().zip(&current).all(|(change, value)| {
-                value.as_deref() == change.before.as_deref()
-                    || value.as_deref() == Some(&change.after)
-            });
-            for (change, current) in group.iter_mut().zip(current) {
+            let can_apply = !progress.contains(&Progress::Conflict);
+            for (change, current) in group.iter_mut().zip(progress) {
                 change.applied = change.writes()
-                    && (current.as_deref() == Some(&change.after)
-                        || (can_apply
-                            && replace(
-                                folder,
-                                &change.id,
-                                change.before.as_deref(),
-                                Some(&change.after),
-                            )?));
+                    && (current == Progress::After || (can_apply && change.apply(folder)?));
                 changed += usize::from(change.applied);
             }
         }
@@ -206,16 +330,7 @@ impl Journal {
                 if change.before.is_none() && !originals_restored {
                     continue;
                 }
-                let current = read(folder, &change.id)?;
-                if current == change.before
-                    || (current.as_deref() == Some(&change.after)
-                        && replace(
-                            folder,
-                            &change.id,
-                            Some(&change.after),
-                            change.before.as_deref(),
-                        )?)
-                {
+                if change.undo(folder)? {
                     restored += 1;
                 } else {
                     originals_restored = false;
@@ -226,27 +341,47 @@ impl Journal {
     }
 }
 
-fn note<'a, 'entry>(notes: &'a [Option<Note<'entry>>], id: usize) -> Option<&'a Note<'entry>> {
+fn note(notes: &[Option<Note>], id: usize) -> Option<&Note> {
     notes.get(id.checked_sub(1)?)?.as_ref()
 }
 
-struct Note<'a> {
-    entry: &'a Entry,
+struct Note {
+    entry: Entry,
     raw: String,
+    before_modified: Option<String>,
 }
 
-impl<'a> Note<'a> {
-    fn load(folder: &Path, entry: &'a Entry) -> Result<Option<Self>> {
-        Ok(read(folder, &entry.id)?
-            .filter(|raw| hex::encode(Sha256::digest(raw.as_bytes())) == entry.revision)
-            .map(|raw| Self { entry, raw }))
+pub(super) fn current(folder: &Path, entry: &Reference) -> Result<Option<String>> {
+    Ok(read(folder, &entry.id)?
+        .filter(|(_, modified)| entry.file_time.is_none_or(|expected| *modified == expected))
+        .map(|(raw, _)| raw)
+        .filter(|raw| hex::encode(Sha256::digest(raw.as_bytes())) == entry.revision))
+}
+
+impl Note {
+    fn load(folder: &Path, reference: &Reference) -> Result<Option<Self>> {
+        let Some(raw) = current(folder, reference)? else {
+            return Ok(None);
+        };
+        let normalized = normalized_source(&raw);
+        let (front, body) = split(&normalized)?;
+        let entry = parse(
+            &reference.id,
+            front,
+            body,
+            &reference.updated,
+            reference.revision.clone(),
+        )?;
+        let before_modified = reference.file_time.map(|_| reference.updated.clone());
+        Ok(Some(Self {
+            entry,
+            raw,
+            before_modified,
+        }))
     }
 
     fn change(&self, status: &str, link: Option<(&str, &str)>, updated: &str) -> Result<Change> {
-        let normalized = self
-            .raw
-            .trim_start_matches('\u{feff}')
-            .replace("\r\n", "\n");
+        let normalized = normalized_source(&self.raw);
         let (front, body) = split(&normalized)?;
         let yaml: YamlFile = front.parse()?;
         let doc = yaml.ensure_document();
@@ -272,45 +407,27 @@ impl<'a> Note<'a> {
         Ok(Change {
             id: self.entry.id.clone(),
             before: Some(self.raw.clone()),
+            before_modified: self.before_modified.clone(),
             after,
             applied: false,
         })
     }
 }
 
-fn read(folder: &Path, id: &str) -> Result<Option<String>> {
+fn read(folder: &Path, id: &str) -> Result<Option<(String, SystemTime)>> {
     let path = filename(folder, id)?;
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => ensure!(metadata.is_file(), "expected a regular memory file"),
+    let modified = match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            ensure!(metadata.is_file(), "expected a regular memory file");
+            metadata.modified()?
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
-    }
-    Ok(Some(String::from_utf8(config::read_limited(
-        &path, MAX_FILE,
-    )?)?))
-}
-
-fn replace(folder: &Path, id: &str, before: Option<&str>, after: Option<&str>) -> Result<bool> {
-    let path = filename(folder, id)?;
-    if read(folder, id)?.as_deref() != before {
-        return Ok(false);
-    }
-    match (before, after) {
-        (Some(_), Some(text)) => config::replace_contents(
-            &path,
-            text.as_bytes(),
-            Some(fs::metadata(&path)?.permissions()),
-        )?,
-        (None, Some(text)) => {
-            let mut file = tempfile::NamedTempFile::new_in(folder)?;
-            file.write_all(text.as_bytes())?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(path)?;
-        }
-        (Some(_), None) => fs::remove_file(path)?,
-        (None, None) => return Ok(false),
-    }
-    Ok(true)
+    };
+    Ok(Some((
+        String::from_utf8(config::read_limited(&path, MAX_FILE)?)?,
+        modified,
+    )))
 }
 
 fn set(doc: &yaml_edit::Document, key: &str, value: &str) -> Result<()> {
@@ -330,7 +447,7 @@ fn markdown(id: &str, yaml: &YamlFile, body: &str, updated: &str) -> Result<Stri
     Ok(text)
 }
 
-fn merged_note(members: &[&Note<'_>], body: &str, kind: &str, updated: &str) -> Result<Change> {
+fn merged_note(members: &[&Note], body: &str, kind: &str, updated: &str) -> Result<Change> {
     let first = members.first().context("merge has no members")?;
     let mut random = [0; 6];
     getrandom::fill(&mut random).map_err(anyhow::Error::msg)?;
@@ -363,10 +480,7 @@ fn merged_note(members: &[&Note<'_>], body: &str, kind: &str, updated: &str) -> 
     let ids = Sequence::new();
     for note in members {
         ids.push(note.entry.id.as_str());
-        let raw = note
-            .raw
-            .trim_start_matches('\u{feff}')
-            .replace("\r\n", "\n");
+        let raw = normalized_source(&note.raw);
         let (front, _) = split(&raw)?;
         let yaml = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
         let root = yaml.first();
@@ -420,6 +534,7 @@ fn merged_note(members: &[&Note<'_>], body: &str, kind: &str, updated: &str) -> 
         after: markdown(&id, &yaml, body, updated)?,
         id,
         before: None,
+        before_modified: None,
         applied: false,
     })
 }

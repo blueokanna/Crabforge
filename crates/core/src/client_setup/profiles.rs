@@ -111,8 +111,10 @@ pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
             &config,
             metadata,
             client,
-            Some(&models[0]),
-            None,
+            super::Options {
+                model: Some(&models[0]),
+                ..Default::default()
+            },
             &models,
         )
         .with_context(|| format!("cannot configure {id}"))?;

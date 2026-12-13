@@ -75,6 +75,7 @@ pub(super) fn snapshot(body: &Value, out: &mut Reported) {
 #[derive(Default)]
 pub(super) struct Tally {
     seen: HashSet<[u8; 16]>,
+    positions: HashSet<u64>,
     pending: Option<(u64, ServerInput)>,
     streamed: Counts,
 }
@@ -85,17 +86,19 @@ impl Tally {
     }
 
     fn add(&mut self, id: &str, index: Option<u64>, kind: ServerAction) {
-        // Do not retain unbounded upstream identifiers or query text.
-        // Anonymous streamed calls can still be replayed at the same block
-        // index. Use a distinct hash domain so an index cannot shadow an ID.
         use sha2::{Digest, Sha256};
-        if self.seen.len() >= 1024 {return;}
-        let digest = match (id,index) {
-            ("", None)=>None,
-            ("", Some(i))=>Some(Sha256::new().chain_update([0xff]).chain_update(i.to_le_bytes()).finalize()),
-            (id,_)=>Some(Sha256::digest(id.as_bytes())),
-        };
-        if let Some(digest)=digest && !self.seen.insert(digest[..16].try_into().unwrap()) {
+        // A replay can omit or fill in an ID. Remember both identities even
+        // on a duplicate so a later replay using just one cannot count twice.
+        const MAX: usize = 1024;
+        if self.seen.len() >= MAX || self.positions.len() >= MAX {
+            return;
+        }
+        let repeated_index = index.is_some_and(|i| !self.positions.insert(i));
+        let repeated_id = !id.is_empty()
+            && !self
+                .seen
+                .insert(Sha256::digest(id.as_bytes())[..16].try_into().unwrap());
+        if repeated_index || repeated_id {
             return;
         }
         self.streamed.add(kind);

@@ -1,27 +1,23 @@
-//! Account-backed Antigravity sessions through the vendor's ACP process.
+//! Inspect and disconnect existing Antigravity profiles through official ACP.
 
 use crate::{
     agents::DesktopClient,
     catalog::ModelCatalog,
     config::valid_model_id,
-    webchat::{Prefix, WebPrompt},
+    process_group::ProcessGroup,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use nextjson::{Value, json};
-use std::{collections::VecDeque, fs, io, path::Path, process::Stdio, time::Duration};
+use std::{io, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::Mutex,
     time::timeout,
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const TURN_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_REPLY: usize = 2 * 1024 * 1024;
-const MAX_SESSIONS: usize = 12;
 const APP_DIR: &str = "crabforge-antigravity";
 const AGENT: &str = r#"---
 name: crabforge
@@ -39,6 +35,7 @@ Respond to the API client's messages. The client performs its own tools. Use onl
 "#;
 
 struct Client {
+    _group: ProcessGroup,
     _child: Child,
     input: ChildStdin,
     output: FramedRead<ChildStdout, LinesCodec>,
@@ -58,18 +55,6 @@ impl std::fmt::Display for SignInRequired {
 }
 
 impl std::error::Error for SignInRequired {}
-
-/// No prompt has been submitted when the ACP selector rejects a model.
-#[derive(Debug)]
-pub(crate) struct SelectorUnavailable;
-
-impl std::fmt::Display for SelectorUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("model is unavailable to this Antigravity account")
-    }
-}
-
-impl std::error::Error for SelectorUnavailable {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
@@ -191,7 +176,7 @@ impl Client {
             command.env("USERPROFILE", &home);
             crate::upstream::apply_antigravity_proxy(&mut command);
         }
-        let mut child = command
+        command
             .args(["acp", "--agent", "crabforge", "--sandbox", "--disable-telemetry"])
             .args(["--include-default-customizations=false", "--app-data-dir", APP_DIR])
             .arg("--log-file")
@@ -207,8 +192,8 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
+            .kill_on_drop(true);
+        let (mut child, group) = ProcessGroup::spawn(&mut command)
             .context("could not start official Antigravity CLI; install agy on PATH or set CRABFORGE_AGY")?;
         let input = child
             .stdin
@@ -219,6 +204,7 @@ impl Client {
             .take()
             .context("Antigravity output pipe unavailable")?;
         let mut client = Self {
+            _group: group,
             _child: child,
             input,
             output: FramedRead::new(output, LinesCodec::new_with_max_length(4 * 1024 * 1024)),
@@ -234,7 +220,7 @@ impl Client {
             .call(
                 "initialize",
                 json!({
-                    "protocolVersion":1, "clientCapabilities":{"auth":{"terminal":true}},
+                    "protocolVersion":1, "clientCapabilities":{},
                     "clientInfo":{"name":"crabforge", "version":crate::VERSION}
                 }),
             )
@@ -265,10 +251,6 @@ impl Client {
                         .any(|method| method.get("id").and_then(Value::as_str) == Some(id))
                 })
         };
-        ensure!(
-            has_method("terminal-login"),
-            "Antigravity CLI does not expose noninteractive account authorization"
-        );
         client.login = has_method("oauth-personal");
         client.logout = result
             .pointer("/agentCapabilities/auth/logout")
@@ -284,24 +266,20 @@ impl Client {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        timeout(RPC_TIMEOUT, self.exchange(method, params, None))
+        timeout(RPC_TIMEOUT, self.exchange(method, params))
             .await
             .with_context(|| format!("Antigravity {method} timed out"))?
     }
 
-    async fn exchange(
-        &mut self,
-        method: &str,
-        params: Value,
-        mut turn: Option<(&str, &mut String)>,
-    ) -> Result<Value> {
+    async fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
         self.next += 1;
         let id = self.next;
         self.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
             .await?;
         while let Some(line) = self.output.next().await.transpose()? {
-            let frame: Value = nextjson::from_str(&line)
-                .map_err(|_| anyhow::anyhow!("invalid Antigravity ACP frame"))?;
+            let mut frame = crate::json::bounded_value(line.as_bytes())
+                .filter(|frame| frame.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))
+                .context("invalid Antigravity ACP frame")?;
             if let Some(request) = frame.get("method").and_then(Value::as_str) {
                 if let Some(id) = frame.get("id") {
                     let response = if request == "session/request_permission" {
@@ -310,32 +288,12 @@ impl Client {
                         json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"client capability unavailable"}})
                     };
                     self.send(response).await?;
-                } else if request == "session/update"
-                    && let Some((session, output)) = &mut turn
-                    && frame.pointer("/params/sessionId").and_then(Value::as_str) == Some(*session)
-                    && frame
-                        .pointer("/params/update/sessionUpdate")
-                        .and_then(Value::as_str)
-                        == Some("agent_message_chunk")
-                    && frame
-                        .pointer("/params/update/content/type")
-                        .and_then(Value::as_str)
-                        == Some("text")
-                    && let Some(text) = frame
-                        .pointer("/params/update/content/text")
-                        .and_then(Value::as_str)
-                {
-                    ensure!(
-                        output.len() + text.len() <= MAX_REPLY,
-                        "Antigravity reply exceeds its size limit"
-                    );
-                    output.push_str(text);
                 }
                 continue;
             }
-            if frame.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
-            }
+            ensure!(frame.get("id").and_then(crate::json::unsigned) == Some(id)
+                && frame.get("error").is_some() != frame.get("result").is_some(),
+                "invalid Antigravity ACP response");
             if let Some(code) = frame.pointer("/error/code").and_then(Value::as_i64) {
                 if code == -32000
                     && matches!(method, "session/new" | "authenticate")
@@ -347,14 +305,9 @@ impl Client {
                 if let Some(error) = Rejection::from_rpc(&frame) {
                     return Err(error.into());
                 }
-                if method == "session/set_config_option" {
-                    return Err(SelectorUnavailable.into());
-                }
                 bail!("Antigravity {method} failed (RPC {code})");
             }
-            return frame
-                .get("result")
-                .cloned()
+            return frame.as_object_mut().and_then(|fields| fields.remove("result"))
                 .context("missing Antigravity ACP result");
         }
         bail!("Antigravity closed its ACP connection")
@@ -365,57 +318,9 @@ impl Client {
             .await
     }
 
-    async fn restore_login(&mut self) -> Result<()> {
-        match self
-            .call("authenticate", json!({"methodId":"terminal-login"}))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.is::<SignInRequired>() => Err(error),
-            Err(error) => Err(error.context("could not restore the Antigravity account")),
-        }
-    }
-
     async fn close(&mut self, session: &str) -> Result<()> {
         self.call("session/close", json!({"sessionId":session}))
             .await?;
-        Ok(())
-    }
-
-    async fn select(&mut self, session: &Value, model: &str) -> Result<String> {
-        let id = session_id(session)?;
-        let option = model_option(session).context(SelectorUnavailable)?;
-        ensure!(
-            model_options(option).any(|(value, _)| value == model),
-            SelectorUnavailable
-        );
-        let config_id = option
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .context(SelectorUnavailable)?;
-        if option.get("currentValue").and_then(Value::as_str) != Some(model) {
-            self.set_model(id, config_id, model).await?;
-        }
-        Ok(config_id.to_owned())
-    }
-
-    async fn set_model(&mut self, id: &str, config_id: &str, model: &str) -> Result<()> {
-        let updated = self
-            .call(
-                "session/set_config_option",
-                json!({"sessionId":id,"configId":config_id,"value":model}),
-            )
-            .await?;
-        ensure!(
-            model_option(&updated).is_some_and(|option| {
-                option.get("id").and_then(Value::as_str) == Some(config_id)
-                    && option.get("currentValue").and_then(Value::as_str) == Some(model)
-                    && (option.get("options").is_none()
-                        || model_options(option).any(|(value, _)| value == model))
-            }),
-            SelectorUnavailable
-        );
         Ok(())
     }
 
@@ -431,9 +336,9 @@ impl Client {
 
 fn prepare_settings(app: &Path) -> Result<()> {
     let path = app.join("settings.json");
-    let mut settings: Value = match fs::read(&path) {
-        Ok(bytes) => nextjson::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid Antigravity profile settings"))?,
+    let mut settings: Value = match crate::config::read_limited(&path, 1024 * 1024) {
+        Ok(bytes) => crate::json::bounded_value(&bytes)
+            .context("invalid Antigravity profile settings")?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
         Err(error) => return Err(error.into()),
     };
@@ -444,6 +349,7 @@ fn prepare_settings(app: &Path) -> Result<()> {
         "read_file(*)",
         "write_file(*)",
         "read_url(*)",
+        "write_url(*)",
         "execute_url(*)",
         "download_url(*)",
         "command(*)",
@@ -528,7 +434,9 @@ fn account_catalog(option: &Value) -> Result<ModelCatalog> {
 
 pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
     let mut client = Client::start(root).await?;
-    match client.restore_login().await {
+    // ACP restores cached credentials on session/new. terminal-login is an
+    // interactive flow and must never be invoked by background discovery.
+    let session = match client.session().await {
         Err(error) if login && error.is::<SignInRequired>() => {
             ensure!(
                 client.login,
@@ -536,14 +444,14 @@ pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
             );
             timeout(
                 Duration::from_secs(15 * 60),
-                client.exchange("authenticate", json!({"methodId":"oauth-personal"}), None),
+                client.exchange("authenticate", json!({"methodId":"oauth-personal"})),
             )
             .await
             .context("Antigravity authorization expired")??;
+            client.session().await?
         }
         result => result?,
-    }
-    let session = client.session().await?;
+    };
     let option =
         model_option(&session).context("Antigravity did not expose its account model selector")?;
     let catalog = account_catalog(option)?;
@@ -786,11 +694,8 @@ mod tests {
         assert_eq!(p.sent_id(tiered, Some("high")), tiered);
         assert!(cfg.model_levels(p, tiered).is_empty());
         let catalog = AgentCatalog::new(&cfg, &cfg.resolved_groups(), "codex")?;
-        assert_eq!(catalog.protocols[tiered].efforts, 0);
-        assert_ne!(catalog.protocols["daily"].efforts, 0);
-        assert!(catalog.ids.iter().any(|id| id == "daily"));
-        assert!(!catalog.ids.iter().any(|id| id.ends_with("flash-low")));
-        assert!(catalog.protocols.contains_key(&exact) && cfg.is_variant_id(&exact));
+        assert!(cfg.is_variant_id(&exact));
+        assert!(catalog.protocols.is_empty() && catalog.ids.is_empty());
         Ok(())
     }
 }

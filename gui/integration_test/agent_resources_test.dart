@@ -240,7 +240,86 @@ void main() {
       await tester.runAsync(() => native.agentMemoryDigest(agent: 'codex')),
       contains('Use a narrow fixture window.'),
     );
+    // The current filter is still candidate. The last page disappears when
+    // its one remaining note is archived, even with a draft in the search box.
+    for (var index = 0; index <= 100; index++) {
+      final id = index.toString().padLeft(3, '0');
+      File('${home.path}/memory/page-$id.md').writeAsStringSync(
+        '---\nstatus: candidate\nupdated: 2026-11-10T00:00:00Z\n'
+        'why: ${'Evidence ' * 150}\n---\n\nLibrary note $id\n',
+      );
+    }
+    final search = find.widgetWithText(TextField, strings.searchMemories);
+    final submit = find.byTooltip(strings.searchMemories);
+    await tester.enterText(search, 'Library');
+    await tester.tap(submit);
+    await waitFor(find.text('1–50 / 101'));
+    final next = find.byTooltip(
+      MaterialLocalizations.of(tester.element(search)).nextPageTooltip,
+    );
+    await tester.enterText(search, 'unsubmitted');
+    await tester.tap(next);
+    await waitFor(find.text('51–100 / 101'));
+    await tester.tap(next);
+    await waitFor(find.text('101–101 / 101'));
+    await tester.tap(find.text('Library note 100'));
+    await waitFor(state);
+    await tester.ensureVisible(state);
+    await tester.tap(state);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.memoryState('archived')).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, strings.save));
+    await waitFor(find.text('51–100 / 100'));
+    expect(find.text('unsubmitted'), findsOneWidget);
+    await tester.tap(submit);
+    await waitFor(find.text(strings.noMemoriesFound));
     await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    // A saved report from before schedule revisions should open the candidate
+    // filter directly, without sending another message to the model.
+    final now = DateTime.now().toUtc();
+    File('${home.path}/memory-distillation.json').writeAsStringSync(
+      jsonEncode({
+        'options': {
+          'model': 'fixture/m',
+          'days': 7,
+          'enabled_at': now.toIso8601String(),
+        },
+        'last': {
+          'model': 'fixture/m',
+          'started': now.millisecondsSinceEpoch ~/ 1000,
+          'finished': now.millisecondsSinceEpoch ~/ 1000,
+          'attempted': 3,
+          'read': 2,
+          'proposed': 1,
+          'unreadable': 4,
+          'error': null,
+        },
+        'done': {},
+      }),
+    );
+    await tester.tap(find.text(strings.automaticDistillation).hitTestable());
+    final review = find.text(strings.reviewMemoryCandidates);
+    await waitFor(review);
+    expect(
+      find.text(strings.distillationSummary('3', '2', '1')),
+      findsOneWidget,
+    );
+    expect(find.text(strings.unreadableSessions(4)), findsOneWidget);
+    await tester.ensureVisible(review);
+    await tester.pumpAndSettle();
+    await tester.tap(review);
+    await waitFor(find.text('1–50 / 100'));
+    expect(requests, hasLength(1));
+    await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Close'),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();

@@ -71,7 +71,11 @@ pub(super) fn capability(
     if p.remote_gateway {
         return None;
     }
-    hosted(api, url, id).or(match api {
+    hosted(api, url, id).or_else(|| declared(p, api))
+}
+
+pub(super) fn declared(p: &crate::config::Provider, api: Api<'_>) -> Option<Search> {
+    match api {
         Api::Messages("messages") if p.searches && !p.endpoints.anthropic.is_empty() => {
             Some(Search::Messages)
         }
@@ -79,10 +83,10 @@ pub(super) fn capability(
             Some(Search::Responses)
         }
         _ => None,
-    })
+    }
 }
 
-fn hosted(api: Api<'_>, url: &Url, id: &str) -> Option<Search> {
+pub(super) fn hosted(api: Api<'_>, url: &Url, id: &str) -> Option<Search> {
     if url.scheme() != "https" || url.port().is_some() {
         return None;
     }

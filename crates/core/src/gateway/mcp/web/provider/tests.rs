@@ -83,29 +83,95 @@ fn declared_search_is_scoped_to_configured_native_apis() -> Result<()> {
     let providers = super::super::search_providers;
     assert_eq!(providers(&config), ["cmd"]);
     let command = &config.providers[1];
-    for auto in [true, false] {
-        assert!(Wire::Messages.supports(command, "daily", auto));
-        assert!(!Wire::Responses.supports(command, "daily", auto));
-        assert!(Wire::Responses.supports(command, "meta/muse-spark-1.3", auto));
-        assert!(!Wire::Messages.supports(command, "meta/muse-spark-1.3", auto));
+    for selection in [Selection::Automatic, Selection::Provider, Selection::Route] {
+        assert!(Wire::Messages.supports(command, "daily", selection));
+        assert!(!Wire::Responses.supports(command, "daily", selection));
+        assert!(Wire::Responses.supports(command, "meta/muse-spark-1.3", selection));
+        assert!(!Wire::Messages.supports(command, "meta/muse-spark-1.3", selection));
         assert!(
             !Wire::NATIVE
                 .iter()
-                .any(|w| w.supports(command, "unknown", auto))
+                .any(|w| w.supports(command, "unknown", selection))
         );
     }
     let relay = &mut config.providers[0];
     relay.searches = true;
-    assert!(Wire::Messages.supports(relay, "daily", true));
-    assert!(Wire::Responses.supports(relay, "daily", true));
-    assert!(!Wire::NATIVE.iter().any(|w| w.supports(relay, "chat", true)));
-    assert_eq!(providers(&config), ["relay", "cmd"]);
+    for wire in [Wire::Messages, Wire::Responses] {
+        assert!(wire.supports(relay, "daily", Selection::Provider));
+        assert!(!wire.supports(relay, "daily", Selection::Automatic));
+    }
+    assert!(
+        !Wire::NATIVE
+            .iter()
+            .any(|w| w.supports(relay, "chat", Selection::Provider))
+    );
+    assert_eq!(providers(&config), ["cmd", "relay"]);
     let relay = &mut config.providers[0];
     let old = relay.clone();
     relay.endpoints.responses.clear();
     relay.endpoints.anthropic.clear();
     relay.reconcile_endpoints(&old);
     assert!(!relay.searches);
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_relay_eligibility_depends_on_the_selection_even_after_caching() -> Result<()> {
+    use crate::{
+        config,
+        gateway::{
+            self,
+            keys::Access,
+            mcp::web::{Backend, backend, select_provider},
+        },
+    };
+    let dir = tempfile::tempdir()?;
+    let cfg = config::Config::parse(
+        r#"{"providers":[
+        {"id":"relay","models":["daily"],"searches":true,"endpoints":{"anthropic":"https://relay.example"}},
+        {"id":"mixed","models":["unknown","small"],"model_ids":{"small":"gpt-5-mini"},"searches":true,
+         "endpoints":{"anthropic":"https://relay.example","responses":"https://api.openai.com/v1"}}
+    ]}"#,
+    )?;
+    let gw = gateway::router(cfg, "owner".into(), Default::default(), dir.path())?;
+    let access = Access::default();
+    for name in ["provider:relay", "relay", "relay/daily"] {
+        assert!(matches!(
+            backend(&gw, &access, name),
+            Some(Backend::Model(Wire::Messages, "relay/daily"))
+        ));
+    }
+    assert_eq!(
+        super::super::search_providers(&gw.config),
+        ["mixed", "relay"]
+    );
+    for name in ["auto", "", "provider:mixed"] {
+        assert!(matches!(
+            backend(&gw, &access, name),
+            Some(Backend::Model(Wire::Responses, "mixed/small"))
+        ));
+    }
+    let tried = std::collections::BTreeSet::from([1]);
+    assert!(select_provider(&gw, &access, None, Some(&tried)).is_none());
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::RETRY_AFTER,
+        http::HeaderValue::from_static("60"),
+    );
+    gw.rate_limits[1].observe("gpt-5-mini", &headers);
+    assert!(matches!(
+        backend(&gw, &access, "provider:mixed"),
+        Some(Backend::Model(Wire::Messages, "mixed/unknown"))
+    ));
+    assert!(matches!(
+        backend(&gw, &access, "auto"),
+        Some(Backend::Model(Wire::Responses, "mixed/small"))
+    ));
+    assert!(select_provider(&gw, &access, None, Some(&Default::default())).is_none());
+    assert!(matches!(
+        backend(&gw, &access, "relay"),
+        Some(Backend::Model(Wire::Messages, _))
+    ));
     Ok(())
 }
 
@@ -169,6 +235,7 @@ fn native_search_uses_only_supported_wire_options() -> Result<()> {
 
 #[test]
 fn citations_are_visible_only_for_complete_searches() -> Result<()> {
+    let read = |wire, reply: &Value, q: &Query| findings(wire, reply, q)?.finish(q);
     let q = Query::parse(&json!({"query":"q","count":1}), 6)?;
     let page = "https://example.org/guide";
     let gemini = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"private"},{"text":"visible"}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":page,"title":"Guide"}}]}}]});
@@ -192,6 +259,14 @@ fn citations_are_visible_only_for_complete_searches() -> Result<()> {
         assert_eq!(read(wire, &reply, &denied)?, "No matching sources found.");
     }
     for (wire, reply) in [
+        (
+            Wire::Responses,
+            json!({"output":[{"type":"web_search_call","id":"s","status":"completed"},{"type":"web_search_call","id":"s","status":"completed"}]}),
+        ),
+        (
+            Wire::Responses,
+            json!({"output":[{"type":"web_search_call","id":false,"status":"completed"}]}),
+        ),
         (
             Wire::Messages,
             json!({"content":[{"type":"server_tool_use","name":"web_search","id":"s"},{"type":"web_search_tool_result","tool_use_id":"other","content":[]}]}),

@@ -59,6 +59,7 @@ pub(super) fn model<'a>(
         network: false,
         codex: false,
         purpose: Purpose::Vision,
+        scope: None,
     };
     match configured {
         "off" => None,
@@ -343,7 +344,9 @@ pub(super) async fn serve(
         network,
         codex: false,
         purpose: Purpose::Vision,
-    };
+        scope: None,
+    }
+    .bind(&cfg, None, Some(gw.routes[model]));
     let call = async {
         let (model, prompt) = (model.to_owned(), prompt.to_owned());
         let (_, client) = crate::agents::client_by_path(parts.uri.path().trim_start_matches('/'));
@@ -374,13 +377,14 @@ pub(super) async fn serve(
         .context("Image processing interrupted")??;
         caller.tool_policy = Some(policy);
         caller.vision_opening = opening.as_ref();
-        let reply = invoke(
+        let (reply, _) = invoke(
             gw,
             &caller,
             Api::Chat("chat/completions"),
             None,
             bytes,
             restore,
+            None,
         )
         .await?;
         text(&reply).context("Image model returned no visible text")

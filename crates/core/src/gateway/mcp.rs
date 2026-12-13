@@ -34,7 +34,7 @@ mod web;
 pub(super) use model::Policy;
 pub(super) use session::Sessions;
 pub(super) use web::{Page, bearer, echoes, validate_headers};
-pub(super) use web::{SearchRoutes, alpha_search};
+pub(super) use web::{SearchRoutes, alpha_search, search_refusal};
 
 pub(super) async fn search_permit(gw: &Gateway) -> Result<tokio::sync::OwnedSemaphorePermit> {
     gw.mcp.searches.acquire().await
@@ -61,6 +61,10 @@ struct Settings {
     mcp_session_agents: BTreeSet<String>,
     vision: String,
     web_search: String,
+    search_all: bool,
+    searcher_then: Vec<String>,
+    search_api_plan: String,
+    search_first: crate::config::SearchFirst,
     search_apis: crate::config::SearchApis,
     group_picks: BTreeMap<String, String>,
     search_count: Option<u8>,
@@ -91,6 +95,10 @@ async fn tool_settings(gw: &Gateway, codex: bool) -> Option<Settings> {
         }
         Some(Settings {
             web_search: cfg.web_search.clone(),
+            search_all: cfg.search_all,
+            searcher_then: cfg.searcher_then.clone(),
+            search_api_plan: cfg.search_api_plan.clone(),
+            search_first: cfg.search_first,
             search_apis: cfg.search_apis.clone(),
             search_count: cfg.search_count,
             group_picks: cfg.group_picks.clone(),

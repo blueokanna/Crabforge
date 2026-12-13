@@ -51,7 +51,7 @@ Crabforge checks the page, conversation and composer before entering and submitt
 
 Each site uses its own Chrome profile directory. Only one Crabforge process can open a particular profile. For recovery, use the provider card in the running desktop gateway, or stop a standalone gateway using the profile before running `crabforge-cli web <site> --login` with the same data directory. Linked profile directories and Windows junctions are rejected. On Unix, only the account running the gateway can access the managed profile directories. On Windows, keep the data directory under your personal user profile so it inherits your account’s access controls.
 
-For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher disables vendor-hosted search and namespaced tools when the selected route needs protocol translation.
+For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher defaults to disabled search on translated routes. Use `--web-run live` to enable [Codex web.run](gateway-behavior.md#codex-webrun).
 
 On desktop, **Providers → Browser proxy** lists the supported sites. After verifying sign-in, copy the browser proxy base URL and key from **Gateway**. Use `GET /v1/web/models` for qualified IDs and persisted sign-in status. The default browser base URL is `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
 
@@ -222,7 +222,7 @@ Crabforge 在输入和提交前都核对页面、会话和输入框。回复期�
 
 每个站点使用独立的 Chrome 配置目录，每个配置同一时间由一个 Crabforge 进程控制。桌面网关运行时可直接在供应商卡片恢复。如果独立网关正占用该配置，先停止该网关，再用同一数据目录运行 `crabforge-cli web <站点> --login`。符号链接和 Windows 目录联接不能用作配置目录。Unix 上仅网关运行账号可以访问托管配置目录。Windows 上请将数据目录放在个人用户目录下，以继承该账号的访问权限。
 
-运行智能体时，在「模型」页复制完整 ID，再到「快速客户端设置」选择客户端。OpenCode 等 Chat Completions 客户端使用 `/agent/<客户端>/v1`，Codex 使用 Responses，Claude Code 使用 Messages。工具由客户端执行。网页供应商支持文本和客户端函数工具，所选网页模型需要遵循工具调用指令。所选路由需要协议转换时，Codex 启动器会关闭供应商托管的搜索与命名空间工具。
+运行智能体时，在「模型」页复制完整 ID，再到「快速连接客户端」选择客户端。OpenCode 等 Chat Completions 客户端使用 `/agent/<客户端>/v1`，Codex 使用 Responses，Claude Code 使用 Messages。工具由客户端执行。网页供应商支持文本和客户端函数工具，所选网页模型需要遵循工具调用指令。所选路由需要协议转换时，Codex 启动器默认关闭搜索。可用 `--web-run live` 开启 [Codex web.run](../CRABFORGE.md#codex-webrun)。
 
 | 产品 | 账号接入与 Crabforge 配置 |
 | --- | --- |

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crabforge/main.dart' as app;
 import 'package:crabforge/l10n/app_localizations.dart';
+import 'package:crabforge/local_clients.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -235,6 +236,31 @@ void main() {
           expect(row['auto_compact_token_limit'], 1500);
           expect(row['additional_speed_tiers'], ['fast']);
           expect(row['service_tiers'][1]['id'], 'ultrafast');
+          final search = await client.postUrl(
+            uri.replace(path: '/agent/codex/v1/alpha/search'),
+          );
+          search.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+          search.headers.contentType = ContentType.json;
+          search.write(
+            jsonEncode({
+              'model': 'smoke-test/fixture-model',
+              'commands': {
+                'search_query': [
+                  {'q': 'cached search'},
+                ],
+              },
+              'settings': {'external_web_access': false},
+            }),
+          );
+          final searchReply = await search.close();
+          expect(searchReply.statusCode, HttpStatus.ok);
+          expect(
+            searchReply.headers.value(HttpHeaders.cacheControlHeader),
+            'no-store',
+          );
+          final tool = jsonDecode(await utf8.decoder.bind(searchReply).join());
+          expect(tool['encrypted_output'], isNull);
+          expect(tool['output'], contains('No live search'));
           Future<dynamic> keyAction(
             String action,
             String id, {
@@ -417,12 +443,54 @@ void main() {
           );
           if (Platform.isWindows) {
             await native.setRunning(on_: false);
+            final upstream = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            addTearDown(() => upstream.close(force: true));
+            final submitted = <Map<String, dynamic>>[];
+            upstream.listen((request) async {
+              submitted.add(
+                jsonDecode(await utf8.decoder.bind(request).join()),
+              );
+              request.response.headers.contentType = ContentType.json;
+              request.response.write(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'finish_reason': 'stop',
+                      'message': {
+                        'role': 'assistant',
+                        'content': 'Local result',
+                        'annotations': [
+                          {
+                            'type': 'url_citation',
+                            'url_citation': {
+                              'url': 'https://example.org/local',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+              );
+              await request.response.close();
+            });
+            final desktopConfig = jsonDecode(limits) as Map<String, dynamic>;
+            desktopConfig['providers'][0]['endpoints']['chat'] =
+                'http://127.0.0.1:${upstream.port}/v1';
+            desktopConfig['providers'].add({
+              'id': 'search-relay',
+              'models': ['daily'],
+              'searches': true,
+              'endpoints': {
+                'responses': 'http://127.0.0.1:${upstream.port}/v1',
+              },
+            });
             await native.saveConfiguration(
               previous: await native.configuration(),
-              text: jsonEncode({
-                ...jsonDecode(limits) as Map,
-                'listen': status['address'],
-              }),
+              text: jsonEncode({...desktopConfig, 'listen': status['address']}),
             );
             final directory = await Directory.systemTemp.createTemp(
               'crabforge-client-',
@@ -459,11 +527,23 @@ void main() {
                   ...jsonDecode(previous) as Map,
                   'mcp_router': enabled,
                   'web_search': 'smoke-test/fixture-model',
+                  'search_all': enabled,
+                  'searcher_then': ['provider:offline'],
+                  'search_api_plan': 'exa',
+                  'search_first': 'api',
+                  'search_apis': {
+                    'exa': {'disabled': true, 'pick': 'order'},
+                  },
                   'search_count': 8,
                 }),
               );
               final updated = jsonDecode(await native.configuration());
               expect(updated['web_search'], 'smoke-test/fixture-model');
+              expect(updated['search_all'] ?? false, enabled);
+              expect(updated['searcher_then'], ['provider:offline']);
+              expect(updated['search_api_plan'], 'exa');
+              expect(updated['search_first'], 'api');
+              expect(updated['search_apis']['exa']['disabled'], isTrue);
               expect(updated['search_count'], 8);
               final text = await projectFile.readAsString();
               final servers = jsonDecode(text)['mcpServers'] as Map;
@@ -497,6 +577,37 @@ void main() {
                     tools
                         .first['inputSchema']['properties']['count']['default'],
                     8,
+                  );
+                  final live = await client.postUrl(
+                    uri.replace(path: '/v1/alpha/search'),
+                  );
+                  live.headers.set(
+                    HttpHeaders.authorizationHeader,
+                    'Bearer $token',
+                  );
+                  live.headers.contentType = ContentType.json;
+                  live.write(
+                    jsonEncode({
+                      'model': 'search-relay/daily',
+                      'commands': {
+                        'search_query': [
+                          {'q': 'local lookup'},
+                        ],
+                      },
+                    }),
+                  );
+                  final resultText = jsonDecode(
+                    await utf8.decoder.bind(await live.close()).join(),
+                  );
+                  expect(
+                    resultText['output'],
+                    contains('https://example.org/local'),
+                  );
+                  expect(submitted.single['model'], 'vendor/testing');
+                  expect(submitted.single['web_search_options'], isNotNull);
+                  expect(
+                    submitted.single['messages'].last['content'],
+                    'local lookup',
                   );
                 } finally {
                   await native.setRunning(on_: false);
@@ -604,6 +715,74 @@ void main() {
           client.close(force: true);
         }
       });
+      final codexHome = Platform.environment['CODEX_HOME'];
+      if (Platform.isWindows &&
+          codexHome == '${Platform.environment['CRABFORGE_HOME']}/codex') {
+        await _codexSetup(tester, codexHome!);
+      }
     },
   );
+}
+
+Future<void> _codexSetup(WidgetTester tester, String home) async {
+  final token = await native.gatewayKey();
+  await tester.pumpWidget(
+    const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      home: QuickClientSetup(
+        providers: {},
+        models: ['smoke-test/fixture-model'],
+        root: null,
+        canAdd: false,
+        running: false,
+        fixedPort: true,
+        mcpRouter: false,
+      ),
+    ),
+  );
+  final configure = find.byKey(const ValueKey('configure-codex'));
+  final field = find.byKey(const ValueKey('codex-web-run'));
+  expect(configure, findsOneWidget);
+  final strings = AppLocalizations.of(tester.element(configure));
+  for (final (choice, expected) in [
+    (strings.codexWebRunLive, 'live'),
+    (null, 'live'),
+    (strings.codexWebRunCached, 'cached'),
+    (strings.disabled, 'disabled'),
+  ]) {
+    await tester.ensureVisible(configure);
+    await tester.pumpAndSettle();
+    await tester.tap(configure);
+    await tester.pumpAndSettle();
+    expect(tester.state<FormFieldState<String>>(field).value, '');
+    if (choice != null) {
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice).last);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(
+      find.widgetWithText(FilledButton, strings.configureClient),
+    );
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    final path = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data!;
+    final file = File(path);
+    expect(await FileSystemEntity.identical(file.parent.path, home), isTrue);
+    final profile = await file.readAsString();
+    expect(profile, contains('web_search = "$expected"'));
+    expect(
+      profile.contains('x-openai-actor-authorization'),
+      expected != 'disabled',
+    );
+    expect(profile, isNot(contains(token)));
+    final close = MaterialLocalizations.of(
+      tester.element(find.byType(SelectableText)),
+    ).closeButtonLabel;
+    await tester.tap(find.widgetWithText(TextButton, close).last);
+    await tester.pumpAndSettle();
+  }
 }

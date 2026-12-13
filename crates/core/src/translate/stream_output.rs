@@ -1,4 +1,4 @@
-use super::{Format, Part};
+use super::{Format, Namespaces, Part};
 use anyhow::{Result, bail};
 use nextjson::{Value, json};
 use std::{
@@ -8,6 +8,7 @@ use std::{
 
 pub(super) struct Encoder {
     format: Format,
+    namespaces: Namespaces,
     model: String,
     id: String,
     created: u64,
@@ -21,10 +22,11 @@ pub(super) struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(format: Format, model: &str) -> Result<Self> {
+    pub fn new(format: Format, model: &str, namespaces: Namespaces) -> Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
         Ok(Self {
             format,
+            namespaces,
             model: model.into(),
             id: format!("cf_{}", now.as_nanos()),
             created: now.as_secs(),
@@ -194,9 +196,12 @@ impl Encoder {
             Format::Responses => {
                 let id = self.item_id("fc");
                 let mut item = json!({"id":id,"type":"function_call","call_id":call,"name":name,"arguments":"","status":"in_progress"});
+                self.namespaces.restore(&mut item);
                 self.event("response.output_item.added",json!({"output_index":self.index,"item":item}));
                 self.event("response.function_call_arguments.delta",json!({"output_index":self.index,"item_id":id,"delta":arguments}));
-                self.event("response.function_call_arguments.done",json!({"output_index":self.index,"item_id":id,"name":name,"arguments":arguments}));
+                let mut done = json!({"output_index":self.index,"item_id":id,"name":name,"arguments":arguments});
+                self.namespaces.restore(&mut done);
+                self.event("response.function_call_arguments.done",done);
                 let object = item.as_object_mut().expect("function call item");
                 object.insert("arguments".into(), arguments.into());
                 object.insert("status".into(), "completed".into());

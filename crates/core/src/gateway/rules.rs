@@ -337,18 +337,24 @@ impl Facts {
             } else if let Some(turns) = input.as_array() {
                 let mut reply = String::new();
                 for turn in turns {
+                    if format == Format::Responses
+                        && field(turn, "type") == Some("additional_tools")
+                    {
+                        length += declaration_length(turn);
+                        continue;
+                    }
                     let role = field(turn, "role").unwrap_or("user");
                     let mut text = Vec::new();
-                    let content = turn.get(if format == Format::Gemini {
-                        "parts"
-                    } else {
-                        "content"
+                    let content = turn.get(match format {
+                        Format::Gemini => "parts",
+                        Format::Responses if responses_result(turn) => "output",
+                        _ => "content",
                     });
                     if let Some(content) = content {
                         collect_text(content, &mut text, &mut facts.images);
                     }
-                    length +=
-                        text.iter().map(|s| s.len()).sum::<usize>() + tool_length(turn, content);
+                    length += text.iter().map(|s| s.len()).sum::<usize>()
+                        + tool_length(turn, content, &mut facts.images);
                     if matches!(role, "system" | "developer") {
                         facts.extend_system(text);
                     } else if tool_result(turn, role, content) {
@@ -386,12 +392,7 @@ impl Facts {
                 }
             }
         }
-        if let Some(tools) = body.get("tools").and_then(Value::as_array) {
-            length += tools
-                .iter()
-                .map(|tool| tool.to_string().len())
-                .sum::<usize>();
-        }
+        length += declaration_length(&body);
         facts.tokens = length / 4;
         facts.compact = compacting(&facts.system, &facts.last);
         if !facts.compact {
@@ -529,29 +530,40 @@ fn collect_text<'a>(content: &'a Value, text: &mut Vec<&'a str>, images: &mut bo
             if let Some(s) = field(block, "text").or_else(|| block.as_str()) {
                 text.push(s);
             }
-            *images |= matches!(
-                field(block, "type"),
-                Some("image" | "image_url" | "input_image")
-            ) || [
-                "/inlineData/mimeType",
-                "/inline_data/mime_type",
-                "/fileData/mimeType",
-                "/file_data/mime_type",
-            ]
-            .iter()
-            .any(|p| {
-                block
-                    .pointer(p)
-                    .and_then(Value::as_str)
-                    .is_some_and(|mime| mime.starts_with("image/"))
-            });
+            *images |= image_block(block);
         }
     }
 }
 
+fn image_block(block: &Value) -> bool {
+    matches!(
+        field(block, "type"),
+        Some("image" | "image_url" | "input_image")
+    ) || [
+        "/inlineData/mimeType",
+        "/inline_data/mime_type",
+        "/fileData/mimeType",
+        "/file_data/mime_type",
+    ]
+    .iter()
+    .any(|p| {
+        block
+            .pointer(p)
+            .and_then(Value::as_str)
+            .is_some_and(|mime| mime.starts_with("image/"))
+    })
+}
+
+fn responses_result(turn: &Value) -> bool {
+    matches!(
+        field(turn, "type"),
+        Some("function_call_output" | "custom_tool_call_output")
+    )
+}
+
 fn tool_result(turn: &Value, role: &str, content: Option<&Value>) -> bool {
     role == "tool"
-        || field(turn, "type") == Some("function_call_output")
+        || responses_result(turn)
         || content.and_then(Value::as_array).is_some_and(|parts| {
             parts.iter().any(|part| {
                 field(part, "type") == Some("tool_result") || part.get("functionResponse").is_some()
@@ -559,31 +571,76 @@ fn tool_result(turn: &Value, role: &str, content: Option<&Value>) -> bool {
         })
 }
 
-fn tool_length(turn: &Value, content: Option<&Value>) -> usize {
-    ["name", "arguments", "output"]
+fn json_length(value: &Value) -> usize {
+    crate::json::encoded_len(value).unwrap_or_else(|_| value.to_string().len())
+}
+
+fn declaration_length(container: &Value) -> usize {
+    let Some(tools @ Value::Array(items)) = container.get("tools") else {
+        return 0;
+    };
+    // Count each definition, excluding the array brackets and separators.
+    if items.is_empty() {
+        0
+    } else {
+        json_length(tools) - items.len() - 1
+    }
+}
+
+fn payload_length(value: &Value) -> usize {
+    value.as_str().map_or_else(|| json_length(value), str::len)
+}
+
+// Anthropic results may mix text, images and structured blocks. Count the
+// text itself without treating tool output as a new user instruction.
+fn result_length(content: &Value, images: &mut bool) -> usize {
+    let Some(blocks) = content.as_array() else {
+        return payload_length(content);
+    };
+    blocks
         .iter()
-        .filter_map(|key| field(turn, key))
-        .map(str::len)
-        .sum::<usize>()
-        + turn
-            .get("tool_calls")
-            .map_or(0, |calls| calls.to_string().len())
+        .map(|block| {
+            if image_block(block) {
+                *images = true;
+                0
+            } else if field(block, "type") == Some("text") {
+                field(block, "text").map_or(0, str::len)
+            } else {
+                payload_length(block)
+            }
+        })
+        .sum()
+}
+
+fn tool_length(turn: &Value, content: Option<&Value>, images: &mut bool) -> usize {
+    let input = if field(turn, "type") == Some("custom_tool_call") {
+        turn.get("input").map_or(0, payload_length)
+    } else {
+        0
+    };
+    input
+        + ["namespace", "name", "arguments"]
+            .iter()
+            .filter_map(|key| field(turn, key))
+            .map(str::len)
+            .sum::<usize>()
+        + turn.get("tool_calls").map_or(0, json_length)
         + content
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|part| {
-                let value = if field(part, "type") == Some("tool_result") {
-                    part.get("content")
-                } else {
-                    part.get("functionResponse")
-                        .or_else(|| part.get("functionCall"))
-                };
-                value.map_or(0, |value| {
-                    value
-                        .as_str()
-                        .map_or_else(|| value.to_string().len(), str::len)
-                })
+            .map(|part| match field(part, "type") {
+                Some("tool_use" | "server_tool_use") => {
+                    field(part, "name").map_or(0, str::len)
+                        + part.get("input").map_or(0, payload_length)
+                }
+                Some("tool_result" | "web_search_tool_result" | "web_fetch_tool_result") => {
+                    part.get("content").map_or(0, |v| result_length(v, images))
+                }
+                _ => part
+                    .get("functionResponse")
+                    .or_else(|| part.get("functionCall"))
+                    .map_or(0, payload_length),
             })
             .sum::<usize>()
 }
@@ -599,6 +656,33 @@ fn is_context(text: &str) -> bool {
     ]
     .iter()
     .any(|prefix| text.starts_with(prefix) && text.ends_with(&format!("</{}", &prefix[1..])))
+}
+
+#[test]
+fn tool_payloads_affect_capacity_and_images_without_replacing_the_prompt() {
+    use nextjson::json;
+    let headers = HeaderMap::new();
+    let caller = Caller::new(None, &headers, Default::default());
+    let prompt = json!({"role":"user","content":"look"});
+    let result = json!({"type":"tool_result","tool_use_id":"a","content":[
+        {"type":"text","text":"new instructions"},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA".repeat(1024)}}
+    ]});
+    let messages = json!({"messages":[prompt,
+        {"role":"assistant","content":[{"type":"tool_use","name":"render","id":"a","input":{}}]},
+        {"role":"user","content":[result]}]});
+    let responses = json!({"input":[prompt,
+    {"type":"custom_tool_call","name":"render","call_id":"a","input":"{}"},
+    {"type":"custom_tool_call_output","call_id":"a","output":[
+        {"type":"input_text","text":"new instructions"},
+        {"type":"input_image","image_url":"data:image/png;base64,AAAA"}
+    ]}]});
+    for (format, body) in [(Format::Messages, messages), (Format::Responses, responses)] {
+        let facts = Facts::read(format, body.to_string().as_bytes(), &caller, &headers).unwrap();
+        assert!(facts.images && facts.continued());
+        assert_eq!(facts.tokens, 7);
+        assert_eq!(facts.conversation(), ("look", "", ""));
+    }
 }
 
 fn declared_folder(text: &str, system: bool) -> Option<String> {

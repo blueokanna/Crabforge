@@ -704,7 +704,7 @@ pub async fn discover_provider(
     )
     .await?;
     if let Some(mode) = catalog.learned_auth {
-        let _ = crate::config::remember_auth(dir, provider, mode);
+        let _ = crate::config::remember_auth(dir, provider, mode).await;
     }
     Ok(catalog.listed_as(provider).models)
 }

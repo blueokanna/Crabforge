@@ -104,6 +104,11 @@ impl SkippedLimits {
     }
 }
 
+// Internal provenance only. A gateway key or queue can also return HTTP 429,
+// but that must never be interpreted as an upstream quota refusal.
+#[derive(Clone, Copy)]
+pub(super) struct Upstream;
+
 pub(super) fn response(delay: Duration) -> Response {
     let seconds = delay
         .as_secs()
@@ -112,6 +117,7 @@ pub(super) fn response(delay: Duration) -> Response {
         StatusCode::TOO_MANY_REQUESTS,
         "upstream model is rate limited",
     );
+    response.extensions_mut().insert(Upstream);
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, seconds.into());

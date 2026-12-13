@@ -841,7 +841,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mcpVision => 'MCP 图像识别';
 
   @override
-  String get mcpWebSearch => 'MCP 网页搜索与读取';
+  String get mcpWebSearch => '网页搜索与读取';
+
+  @override
+  String get mcpWebSearchHelp =>
+      '关闭 MCP 路由后，Codex 仍可搜索。启用路由后，MCP 客户端可使用搜索和网页读取工具。';
 
   @override
   String get mcpSearchCount => '默认搜索结果数';
@@ -851,6 +855,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => '添加备用搜索服务…';
+
+  @override
+  String get searchFallbackHelp =>
+      '备用服务按顺序尝试。主服务额度耗尽、余额不足或受到限流，且所有备用服务均失败时，网关还可尝试最多两家其他已授权供应商。';
+
+  @override
+  String get searchApiPlan => '额外的搜索 API';
+
+  @override
+  String get searchApiFirst => '优先使用搜索 API';
+
+  @override
+  String get codexManagedSearch => '让网关代为执行 Codex 搜索';
+
+  @override
+  String get codexManagedSearchHelp =>
+      '即使中转站支持搜索，实时查询也优先使用此方案。固定账号、缓存和索引查询仍走原路由。';
+
+  @override
+  String get codexWebRunKeep => '保留配置文件中的设置';
+
+  @override
+  String get codexWebRunLive => '实时搜索';
+
+  @override
+  String get codexWebRunCached => '仅使用缓存';
+
+  @override
+  String get codexWebRunHelp => '新配置默认关闭搜索。实时搜索通过网关执行，仅使用缓存时需要兼容的中转站。';
+
+  @override
+  String get searchApiOrderHelp => '首选方式失败后，网关会把查询发给另一方。搜索完成但没有匹配结果时，查询结束。';
 
   @override
   String get mcpOptionalKey => '可选';
@@ -942,6 +978,19 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get distillationRun => '立即读取';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return '上次开始于 $date $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return '尝试 $attempted 次 · 已读 $read 个会话 · 新增 $proposed 条候选记忆';
+  }
+
+  @override
+  String get reviewMemoryCandidates => '审核候选记忆';
 
   @override
   String get pluginBundles => '共享插件库';

@@ -190,7 +190,7 @@ impl Config {
     pub fn agent_model_ids(&self, groups: &ResolvedGroups) -> Vec<String> {
         let mut ids = BTreeSet::new();
         for p in &self.providers {
-            if self.disabled_providers.contains(&p.id) {
+            if p.account_only() || self.disabled_providers.contains(&p.id) {
                 continue;
             }
             for m in p.models.iter().filter(|m| !p.delisted(m)) {
@@ -464,7 +464,10 @@ impl Config {
         let old = format!("group/{from}");
         let new = format!("group/{to}");
         cfg.rename_client_limits(|id| (id == old).then(|| new.clone()))?;
-        for current in [&mut cfg.vision, &mut cfg.web_search] {
+        for current in [&mut cfg.vision, &mut cfg.web_search]
+            .into_iter()
+            .chain(&mut cfg.searcher_then)
+        {
             if *current == old {
                 current.clone_from(&new);
             }
@@ -759,7 +762,7 @@ impl Config {
         let mut preferred = None;
         let mut normalized = None;
         for p in &self.providers {
-            if self.disabled_providers.contains(&p.id) {
+            if p.account_only() || self.disabled_providers.contains(&p.id) {
                 continue;
             }
             for model in p.listed_models().filter(|m| !p.delisted(m)) {
@@ -803,7 +806,7 @@ impl Config {
         let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
         let public = !self.providers.iter().any(|p| p.id == "auto");
         for p in &self.providers {
-            if self.auto_group_skip.contains(&p.id) {
+            if p.account_only() || self.auto_group_skip.contains(&p.id) {
                 continue;
             }
             for model in p.listed_models() {

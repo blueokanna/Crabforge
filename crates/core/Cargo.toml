@@ -38,7 +38,10 @@ bytes = "1"
 http = "1"
 ipnet = "2"
 http-body = "1"
-ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3.5.2", default-features = false, features = [
+    "rustls",
+    "platform-verifier",
+] }
 no-proxy = { version = "0.3.7", default-features = false }
 multer = "3.1"
 saphyr = { version = "0.4.1", default-features = false }
@@ -53,11 +56,16 @@ tar = { version = "0.4.46", default-features = false }
 open = "5"
 futures-util = "0.3"
 fancy-regex = "0.21"
-jiff = { version = "1.0.3", default-features = false, features = ["tz-system", "tzdb-bundle-always", "tzdb-zoneinfo", "tzdb-concatenated"] }
+jiff = { version = "1.0.3", default-features = false, features = [
+    "tz-system",
+    "tzdb-bundle-always",
+    "tzdb-zoneinfo",
+    "tzdb-concatenated",
+] }
 glob = "0.3.4"
 regex = "1"
 rquickjs = "0.15"
-ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 async-stream = "0.3"
 getrandom = "0.4"
 flutter_rust_bridge = { version = "2.13" }
@@ -73,7 +81,13 @@ libc = "0.2"
 cap-std = "4.0.3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 crabforge-test-support = { path = "../test-support" }
@@ -88,7 +102,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 flate2 = "1"
 nextjson.workspace = true
 
-# This test executable also runs as the native adapter in its child processes.
 [[test]]
 name = "subscription_pool"
 harness = false

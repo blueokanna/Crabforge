@@ -873,7 +873,11 @@ class AppLocalizationsHi extends AppLocalizations {
   String get mcpVision => 'MCP इमेज पहचान';
 
   @override
-  String get mcpWebSearch => 'MCP से वेब खोजें और पेज पढ़ें';
+  String get mcpWebSearch => 'वेब खोजें और पेज पढ़ें';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'MCP राउटर बंद होने पर भी Codex खोज सकता है। MCP के ज़रिए दोनों टूल उपलब्ध कराने के लिए राउटर चालू करें।';
 
   @override
   String get mcpSearchCount => 'खोज के नतीजों की डिफ़ॉल्ट संख्या';
@@ -883,6 +887,40 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => 'वैकल्पिक सेवा जोड़ें…';
+
+  @override
+  String get searchFallbackHelp =>
+      'वैकल्पिक सेवाएँ क्रम से आज़माई जाती हैं। अगर मुख्य सेवा का कोटा या क्रेडिट खत्म हो जाए या अनुरोधों की दर सीमा पूरी हो जाए और सभी विकल्प विफल हों, तो गेटवे दो और अधिकृत प्रदाताओं को आज़मा सकता है।';
+
+  @override
+  String get searchApiPlan => 'अतिरिक्त खोज API';
+
+  @override
+  String get searchApiFirst => 'पहले खोज API आज़माएँ';
+
+  @override
+  String get codexManagedSearch => 'Codex के लिए गेटवे खोज का उपयोग करें';
+
+  @override
+  String get codexManagedSearchHelp =>
+      'रिले पर खोज उपलब्ध होने पर भी लाइव खोज के लिए इस योजना को प्राथमिकता दें। पिन किए गए खातों और कैश या इंडेक्स में खोज के लिए मूल रूट बना रहता है।';
+
+  @override
+  String get codexWebRunKeep => 'प्रोफ़ाइल की सेटिंग रखें';
+
+  @override
+  String get codexWebRunLive => 'लाइव खोज';
+
+  @override
+  String get codexWebRunCached => 'सिर्फ़ कैश से';
+
+  @override
+  String get codexWebRunHelp =>
+      'नई प्रोफ़ाइल में खोज बंद रहती है। लाइव खोज गेटवे से होती है। कैश में खोजने के लिए संगत रिले चाहिए।';
+
+  @override
+  String get searchApiOrderHelp =>
+      'पहला विकल्प विफल होने पर गेटवे क्वेरी को दूसरे विकल्प पर भेजता है। खोज पूरी होने पर कोई नतीजा न मिले तो क्वेरी समाप्त हो जाती है।';
 
   @override
   String get mcpOptionalKey => 'वैकल्पिक';
@@ -974,6 +1012,19 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get distillationRun => 'अभी पढ़ें';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return 'पिछली बार $date को $time पर शुरू हुआ';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return 'प्रयास $attempted · पढ़े गए सत्र $read · नए सुझाव $proposed';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'सुझाई गई यादों की समीक्षा करें';
 
   @override
   String get pluginBundles => 'साझा प्लगइन लाइब्रेरी';

@@ -203,6 +203,77 @@ fn antigravity_setup_stages_both_app_versions_and_respects_unmanaged_gateways() 
 }
 
 #[test]
+fn codex_web_run_preserves_profile_edits_and_rejects_conflicting_headers() -> Result<()> {
+    use toml_edit::DocumentMut;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("settings.json"), json!({"providers":[{"id":"p","models":["m","n"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}).to_string())?;
+    let path = root.join("crabforge.config.toml");
+    let setup = |args: &[&str]| -> Result<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"))
+            .arg("--data-dir")
+            .arg(root)
+            .env("CODEX_HOME", root)
+            .args(["client-setup", "codex"])
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(fs::read_to_string(&path)?)
+    };
+    let default = setup(&[])?;
+    assert!(default.contains("web_search = \"disabled\""));
+    assert!(!default.contains("actor-authorization"));
+    let live = setup(&["--web-run", "live"])?;
+    let mut custom = live.parse::<DocumentMut>()?;
+    assert_eq!(custom["web_search"].as_str(), Some("live"));
+    assert_eq!(
+        custom["features"]["standalone_web_search"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        custom["features"]["image_generation"].as_bool(),
+        Some(false)
+    );
+    let headers = &mut custom["model_providers"]["crabforge"]["http_headers"];
+    assert_eq!(
+        headers["x-openai-actor-authorization"].as_str(),
+        Some("crabforge-web-run")
+    );
+    headers["x-local"] = toml_edit::value("custom");
+    fs::write(&path, format!("{custom}\n# user comment\n"))?;
+    let refreshed = setup(&["--model", "p/n"])?;
+    assert!(refreshed.contains("web_search = \"live\"") && refreshed.contains("crabforge-web-run"));
+    let cached = setup(&["--web-run", "cached"])?;
+    assert!(cached.contains("web_search = \"cached\"") && cached.contains("crabforge-web-run"));
+    let off = setup(&["--web-run", "off"])?;
+    assert!(off.contains("# user comment") && off.contains("x-local") && off.contains("custom"));
+    assert!(!off.contains("actor-authorization") && off.contains("web_search = \"disabled\""));
+    assert!(setup(&["--web-run", "enabled"]).is_err());
+    assert_eq!(fs::read_to_string(&path)?, off);
+    for conflict in [
+        cached.replace("crabforge-web-run", "custom"),
+        cached.replace("http_headers", "env_http_headers"),
+        cached.replace("x-openai-actor", "X-OpenAI-Actor"),
+    ] {
+        fs::write(&path, &conflict)?;
+        for mode in ["off", "live"] {
+            assert!(
+                setup(&["--web-run", mode])
+                    .unwrap_err()
+                    .to_string()
+                    .contains("custom actor header")
+            );
+            assert_eq!(fs::read_to_string(&path)?, conflict);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn profile_switch_checks_all_clients_before_publishing_and_preserves_user_settings() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

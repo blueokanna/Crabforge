@@ -1,10 +1,8 @@
-import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'backend_error.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'material_symbols.dart';
 import 'route_activity.dart';
 import 'src/rust/api.dart' as api;
@@ -18,8 +16,6 @@ class UsageHistory extends StatefulWidget {
   @override
   State<UsageHistory> createState() => _UsageHistoryState();
 }
-
-_Row _decode(String json) => jsonDecode(json) as _Row;
 
 class _UsageHistoryState extends State<UsageHistory> {
   int days = 7;
@@ -44,9 +40,7 @@ class _UsageHistoryState extends State<UsageHistory> {
     });
     try {
       final raw = await api.usageHistory(days: days, by: dimension);
-      final data = raw.length > 65536
-          ? await compute(_decode, raw)
-          : _decode(raw);
+      final data = await decodeLibraryResult(raw);
       if (!mounted) return;
       final rows = (data['groups'] as _Row).entries.toList(growable: false);
       if (dimension == 'day') {

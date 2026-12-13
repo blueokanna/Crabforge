@@ -87,7 +87,31 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-smoke'
+          $env:CODEX_HOME = "$env:CRABFORGE_HOME/codex"
           flutter test -d windows integration_test/gateway_smoke_test.dart --no-pub
+
+      - name: Test local sessions, daily publication and memory cleanup
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:NO_PROXY = 'localhost,127.0.0.1'
+          foreach ($case in 'agent_resources', 'memory_publication', 'memory_tidy') {
+            $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP "crabforge-gui-test-$case"
+            $env:CLAUDE_CONFIG_DIR = "$env:CRABFORGE_HOME/claude"
+            $env:CODEX_HOME = "$env:CRABFORGE_HOME/codex"
+            $env:GROK_HOME = "$env:CRABFORGE_HOME/grok"
+            $env:PI_CONFIG_DIR = "$env:CRABFORGE_HOME/omp"
+            $env:PI_CODING_AGENT_DIR = "$env:CRABFORGE_HOME/pi"
+            $env:PI_CODING_AGENT_SESSION_DIR = $null
+            $env:CRABFORGE_RESTART_CHECK = $null
+            flutter test -d windows "integration_test/${case}_test.dart" --no-pub
+            if ($case -eq 'memory_publication') {
+              $env:CRABFORGE_RESTART_CHECK = '1'
+              flutter test -d windows integration_test/memory_publication_test.dart --no-pub
+            }
+          }
 
       - name: Test route activity and fallback
         working-directory: gui

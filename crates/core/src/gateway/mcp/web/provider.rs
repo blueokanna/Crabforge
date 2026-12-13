@@ -2,7 +2,7 @@ use super::{super::model::invoke, Query};
 use crate::{
     gateway::{Api, Destination, Gateway, Target, search, session::Caller},
     redaction::Replacements,
-    translate::{ServerAction, ServerCalls},
+    translate::{ResponseSearches, ServerCalls},
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{Value, json};
@@ -16,6 +16,15 @@ pub(in crate::gateway::mcp) enum Wire {
     Gemini,
     Chat,
     External,
+}
+
+// A relay declaration permits hosted calls on that relay. Only an explicit
+// selection can spend its quota to search on behalf of another model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::gateway::mcp) enum Selection {
+    Automatic,
+    Provider,
+    Route,
 }
 
 impl Wire {
@@ -32,44 +41,67 @@ impl Wire {
         })
     }
 
-    pub(in crate::gateway::mcp) fn accepts(self, gw: &Gateway, target: Target, auto: bool) -> bool {
+    pub(in crate::gateway::mcp) fn accepts(
+        self,
+        gw: &Gateway,
+        target: Target,
+        selection: Selection,
+    ) -> bool {
         let p = &gw.config.providers[target.provider];
-        target.protocols.text && self.supports(p, &p.models[target.model], auto)
+        target.protocols.text && self.supports(p, &p.models[target.model], selection)
     }
 
-    pub(super) fn supports(self, p: &crate::config::Provider, name: &str, auto: bool) -> bool {
-        let id = p.original_id(name);
-        if auto && p.remote_gateway {
-            return false;
+    pub(super) fn supports(
+        self,
+        p: &crate::config::Provider,
+        name: &str,
+        selection: Selection,
+    ) -> bool {
+        self.eligibility(p, name, selection == Selection::Route)
+            .is_some_and(|scope| selection != Selection::Automatic || scope == Selection::Automatic)
+    }
+
+    pub(super) fn configured(self, p: &crate::config::Provider) -> bool {
+        match self {
+            Self::Responses => !p.endpoints.responses.is_empty(),
+            Self::Messages => !p.endpoints.anthropic.is_empty(),
+            Self::Gemini => !p.endpoints.gemini.is_empty(),
+            Self::Chat => !p.endpoints.chat.is_empty(),
+            Self::External => false,
         }
+    }
+
+    // Return the broadest selection in which this endpoint may be used.
+    // Resolve each URL only once when building the provider catalog.
+    pub(super) fn eligibility(
+        self,
+        p: &crate::config::Provider,
+        name: &str,
+        explicit_route: bool,
+    ) -> Option<Selection> {
+        let id = p.original_id(name);
         // Automatic discovery only needs native HTTP endpoints. Avoid trying
         // translation paths for every model in large single-protocol catalogs.
-        if auto
-            && match self {
-                Self::Responses => p.endpoints.responses.is_empty(),
-                Self::Messages => p.endpoints.anthropic.is_empty(),
-                Self::Gemini => p.endpoints.gemini.is_empty(),
-                Self::Chat => p.endpoints.chat.is_empty(),
-                Self::External => true,
-            }
-        {
-            return false;
+        if !explicit_route && !self.configured(p) {
+            return None;
         }
-        let Some(Destination::Upstream(url, api, None)) =
-            self.api().and_then(|api| api.destination(p, name))
-        else {
-            return false;
+        let Destination::Upstream(url, api, None) = self.api()?.destination(p, name)? else {
+            return None;
         };
         // OpenAI's dedicated search models use Chat even when the provider
         // also has a Responses endpoint. Relays can declare their own API.
         let host = url.host_str();
         if super::external::Search::plan_endpoint(&url, &p.endpoints.chat) {
-            return false;
+            return None;
         }
-        if auto || host == Some("api.commandcode.ai") {
-            return match search::capability(p, api, &url, id) {
-                Some(crate::translate::Search::OpenRouter) => {
-                    id.split_once('/').is_some_and(|(vendor, name)| {
+        if !explicit_route || host == Some("api.commandcode.ai") {
+            if p.remote_gateway {
+                return None;
+            }
+            return match search::hosted(api, &url, id) {
+                Some(crate::translate::Search::OpenRouter) => id
+                    .split_once('/')
+                    .is_some_and(|(vendor, name)| {
                         !vendor.is_empty()
                             && !name.is_empty()
                             && !id.contains([':', '~'])
@@ -77,32 +109,30 @@ impl Wire {
                                 .iter()
                                 .any(|word| name.contains(word))
                     })
-                }
-                Some(_) => true,
-                None => false,
+                    .then_some(Selection::Automatic),
+                Some(_) => Some(Selection::Automatic),
+                None => search::declared(p, api).map(|_| Selection::Provider),
             };
         }
         if self == Self::Responses
             && host == Some("api.openai.com")
             && search::chat_search_model(id)
         {
-            return false;
+            return None;
         }
         match host {
             Some("openrouter.ai" | "ark.cn-beijing.volces.com") => {
-                if search::Adapter::at(api, &url).is_none() {
-                    return false;
-                }
+                search::Adapter::at(api, &url)?;
             }
             Some("api.x.ai" | "api.z.ai" | "open.bigmodel.cn") if self != Self::Responses => {
-                return false;
+                return None;
             }
             Some("api.deepseek.com") if !matches!(self, Self::Responses | Self::Messages) => {
-                return false;
+                return None;
             }
             _ => (),
         }
-        true
+        Some(Selection::Route)
     }
 
     fn payload(self, id: &str, q: &Query) -> Result<Value> {
@@ -113,6 +143,9 @@ impl Wire {
         );
         if let Some(days) = q.days {
             write!(instruction, " Limit results to the last {days} days.")?;
+        }
+        if let Some(length) = q.response_length {
+            write!(instruction, " Use a {length} summary.")?;
         }
         let query = q.scoped();
         Ok(match self {
@@ -157,15 +190,27 @@ impl Wire {
         gw: &Gateway,
         caller: &Caller<'_>,
         model: &str,
-        query: Query,
-    ) -> Result<String> {
+        query: &Query,
+        tried: &mut std::collections::BTreeSet<usize>,
+    ) -> Result<(Findings, Target)> {
         let api = self.api().context("Missing search protocol")?;
-        let body = self.payload(model, &query)?;
+        let body = self.payload(model, query)?;
         let bytes =
             nextjson::to_vec(&body).map_err(|_| anyhow::anyhow!("Cannot encode search request"))?;
         let path = matches!(self, Wire::Gemini).then_some(model);
-        let reply = invoke(gw, caller, api, path, bytes.into(), Replacements::default()).await?;
-        read(self, &reply, &query)
+        let (reply, served) = invoke(
+            gw,
+            caller,
+            api,
+            path,
+            bytes.into(),
+            Replacements::default(),
+            Some(tried),
+        )
+        .await?;
+        let target = served.context("Missing search provider")?;
+        ensure!(!super::refusal::limited(&reply), super::ProviderLimit(200));
+        Ok((findings(self, &reply, query)?, target))
     }
 }
 
@@ -198,7 +243,14 @@ impl Source {
         Some(Self {
             url,
             title: title.chars().take(512).collect(),
-            snippet: snippet.chars().take(1500).collect(),
+            snippet: snippet
+                .chars()
+                .take(if q.response_length == Some("short") {
+                    512
+                } else {
+                    1500
+                })
+                .collect(),
         })
     }
 
@@ -300,7 +352,7 @@ fn completed(v: &Value, key: &str, accepted: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn read(wire: Wire, v: &Value, q: &Query) -> Result<String> {
+fn findings(wire: Wire, v: &Value, q: &Query) -> Result<Findings> {
     ensure!(
         v.get("error").is_none_or(Value::is_null),
         "Search provider returned an error"
@@ -309,14 +361,11 @@ fn read(wire: Wire, v: &Value, q: &Query) -> Result<String> {
     match wire {
         Wire::Responses => {
             completed(v, "status", &["completed"])?;
-            for item in list(v, "/output") {
+            let mut calls = ResponseSearches::default();
+            for (index, item) in list(v, "/output").iter().enumerate() {
                 match field(item, "type") {
                     "web_search_call" => {
-                        ensure!(
-                            field(item, "status") == "completed"
-                                && ServerAction::response(item).is_some(),
-                            "Provider failed to search the web"
-                        );
+                        calls.completed(index as u64, item)?;
                         out.searched = true;
                     }
                     "message" => {
@@ -442,7 +491,7 @@ fn read(wire: Wire, v: &Value, q: &Query) -> Result<String> {
         }
         Wire::External => anyhow::bail!("Expected a search model"),
     }
-    out.finish(q)
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use nextjson::Value;
 use url::{Host, Url};
 
+#[derive(Clone)]
 pub(super) struct Query {
     pub text: String,
     pub count: usize,
@@ -10,6 +11,7 @@ pub(super) struct Query {
     pub days: Option<usize>,
     pub images: bool,
     pub size: &'static str,
+    pub response_length: Option<&'static str>,
 }
 
 fn number(v: &Value) -> Option<f64> {
@@ -63,20 +65,29 @@ impl Query {
         let text = entry
             .get("q")
             .and_then(Value::as_str)
-            .context("Expected a search query")?
-            .trim();
+            .context("Expected a search query")?;
+        ensure!(text.len() <= 65536, "Expected a query up to 64 KiB");
+        let text = text.trim();
+        let days = match entry.get("recency").filter(|v| !v.is_null()) {
+            None => None,
+            Some(value) => {
+                let n = crate::json::unsigned(value)
+                    .context("Expected a non-negative recency in days")?;
+                (n > 0).then_some(n.min(3650) as usize)
+            }
+        };
         if text.is_empty() {
             return Ok(None);
         }
-        ensure!(text.len() <= 65536, "Expected a query up to 64 KiB");
         Ok(Some(Self {
             text: text.to_owned(),
             count: count.into(),
             images,
             allowed: sites(entry.get("domains").filter(|v| !v.is_null()))?,
             blocked: Vec::new(),
-            days: None,
+            days,
             size: "medium",
+            response_length: None,
         }))
     }
 
@@ -84,8 +95,9 @@ impl Query {
         let text = args
             .get("query")
             .and_then(Value::as_str)
+            .filter(|s| s.len() <= 65536)
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 65536)
+            .filter(|s| !s.is_empty())
             .context("Expected a query up to 64 KiB")?;
         let count = args
             .get("count")
@@ -118,6 +130,7 @@ impl Query {
             days,
             images,
             size,
+            response_length: None,
         })
     }
 
@@ -152,6 +165,15 @@ impl Query {
 mod tests {
     use super::*;
     use nextjson::json;
+    #[test]
+    fn query_limits_include_padding_and_count_utf8_bytes() {
+        let exact = "界".repeat(21845) + " ";
+        for (text, accepted) in [(&exact, true), (&format!(" {exact}"), false)] {
+            let entry = json!({"q":text, "query":text});
+            assert_eq!(Query::codex(&entry, false, 6).is_ok(), accepted);
+            assert_eq!(Query::parse(&entry, 6).is_ok(), accepted);
+        }
+    }
     #[test]
     fn query_scope_matches_domains_at_label_boundaries() -> Result<()> {
         let q = Query::parse(

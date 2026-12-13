@@ -48,6 +48,12 @@ Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
 
 HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将来源加入允许列表。Windows 默认将配置和网关密钥保存在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端与 CLI 均可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 还支持 `--data-dir`。Android 使用应用私有目录。
 
+### 从 Magpie 导入供应商
+
+执行 `crabforge-cli provider import-backup backup.bin --provider work --key-env work=WORK_API_KEY` 预览加密备份，按提示输入备份口令。备份中存有密钥的供应商需分别指定网关可读取的环境变量名。核对所选 ID 后，在原命令末尾加上 `--apply` 保存。
+
+要一起导入有依赖关系的供应商和路由组，可执行 `crabforge-cli import-backup backup.bin --provider work --group review --key-env work=WORK_API_KEY`。可重复使用 `--provider` 和 `--group` 补齐依赖。省略其中一项时，默认选中该类全部条目。加上 `--settings` 会一并导入支持的网关设置。只预览这些设置时，执行 `crabforge-cli import-backup backup.bin --settings-only`。
+
 ## 路由与故障转移
 
 路由组可以包含模型和其他路由组，通过模型 ID、目录匹配模式和请求规则选择成员。网关在转发前检查协议兼容性、成员启用状态及限流窗口。默认按列表顺序尝试。
@@ -170,7 +176,13 @@ crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 
 启用路由后，本机所有者可通过 `/mcp/crabforge/memory` 挂载[共享记忆](docs/gateway-behavior.md#shared-memory-over-mcp)。永久命名密钥需单独执行 `crabforge-cli gateway-key memory <id> on`。若密钥已限制 MCP 范围，还需将 `crabforge:memory` 或具体工具加入允许列表。临时密钥和只读密钥无法访问共享记忆。
 
-通过 `/mcp/crabforge/web-search` [搜索和读取网页](CRABFORGE.md#通过-mcp-搜索和读取网页)。在「网络设置」中指定供应商或模型、使用 Kimi Code 或 GLM Coding Plan 套餐搜索，或组合多个搜索 API。`web_search` 返回搜索来源，`web_fetch` 读取公开网页，两项工具可独立授权。跨协议对话也能直接使用上游的网页搜索功能，无需启用 MCP。
+通过 `/mcp/crabforge/web-search` [搜索和读取网页](CRABFORGE.md#通过-mcp-搜索和读取网页)。在「网络设置」中指定供应商或模型、使用 Kimi Code 或 GLM Coding Plan 套餐搜索，或组合多个搜索 API。设置「额外的搜索 API」后，可选择在供应商搜索之前或之后尝试独立 API 方案。`web_search` 返回搜索来源，`web_fetch` 读取公开网页，两项工具可独立授权。跨协议对话也能直接使用上游的网页搜索功能，无需启用 MCP。
+
+[Codex web.run](CRABFORGE.md#codex-webrun) 通过 `POST /v1/alpha/search` 调用搜索，使用网关密钥和 `crabforge:web-search/web_search` 权限。关闭 MCP 路由后仍可使用。缓存和索引查询不会回退到实时联网搜索。在「网络设置」中可为 Codex 和 MCP 配置最多八个按顺序尝试的备用搜索服务（`searcher_then`）。主服务额度耗尽、余额不足或受到限流且备用项均未成功时，网关还可尝试最多两家其他已授权供应商。
+
+仅本次启动启用搜索时，运行 `crabforge-cli agent codex <模型 ID> --web-run live`。要写入 Codex 配置，可在「快速连接客户端 → Codex → 写入客户端配置」中选择「实时搜索」，或运行 `crabforge-cli client-setup codex --web-run live`。新配置默认关闭搜索（`off`）。选择 `cached` 时只使用兼容中转站的缓存。
+
+开启「让网关代为执行 Codex 搜索」（`crabforge-cli mcp-router --search-all on`）后，即使中转站支持搜索，实时查询也优先使用已配置的搜索方案。固定账号仍走原路由。
 
 要在对话中使用 [DeepSeek Flash 网页读取](CRABFORGE.md#deepseek-flash-网页读取)，可在供应商设置中打开「允许 DeepSeek Flash 在搜索时读取网页」。该选项默认关闭。符合条件的对话使用该供应商的密钥和网页读取服务。
 
@@ -244,7 +256,11 @@ crabforge-cli profile use work
 crabforge-cli agent opencode group/review
 ```
 
-客户端资源库统一管理项目指令、技能、钩子、MCP 服务、子智能体及插件包。记忆功能支持提炼、定时整理和发布到客户端指令。命令行选项见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
+### 管理客户端资源
+
+客户端资源库统一管理项目指令、技能、钩子、MCP 服务、子智能体及插件包。执行 `crabforge-cli memory import-backup backup.bin`、`crabforge-cli commands import-backup backup.bin` 或 `crabforge-cli subagents import-backup backup.bin` 可分别预览备份中的记忆、命令或子智能体。加上 `--apply` 保存所选内容。命令和子智能体支持重复指定 `--name`，通过 `commands sync` 或 `subagents sync` 发布到已分配的客户端。
+
+记忆功能支持[预览会话原文](CRABFORGE.md#从会话提炼记忆)、[自动提炼与夜间整理](CRABFORGE.md#自动提炼与夜间整理)，也可[将已审核的记忆发布到客户端指令](CRABFORGE.md#将记忆发布到客户端指令)。命令行选项见 `crabforge-cli memory --help`。[操作手册](CRABFORGE.md)
 
 ### 加密同步
 
@@ -302,4 +318,4 @@ Windows 路由动画测量记录帧耗时、空闲帧数和进程常驻内存。
 
 ## 许可
 
-Crabforge 采用 [PolyForm Perimeter License 1.0.0](LICENSE)。[第三方组件](licenses/)与[字体](assets/fonts/manifest.json)分别遵循各自的许可条款。
+Crabforge 原创代码采用 [PolyForm Perimeter License 1.0.1](LICENSE)。[第三方组件](licenses/)与[字体](assets/fonts/manifest.json)分别遵循各自的许可条款。

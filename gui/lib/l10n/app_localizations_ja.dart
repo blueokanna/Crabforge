@@ -861,7 +861,11 @@ class AppLocalizationsJa extends AppLocalizations {
   String get mcpVision => 'MCP 画像認識';
 
   @override
-  String get mcpWebSearch => 'MCP ウェブ検索とページの読み取り';
+  String get mcpWebSearch => 'ウェブ検索とページの読み取り';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'MCP ルーターがオフでも Codex は検索できます。オンにすると、MCP 経由で両方のツールを利用できます。';
 
   @override
   String get mcpSearchCount => '既定の検索結果数';
@@ -871,6 +875,40 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => '予備の検索サービスを追加…';
+
+  @override
+  String get searchFallbackHelp =>
+      '予備のサービスを順に試します。メインサービスの利用枠や残高が尽きた場合、またはレート制限に達した場合は、予備のサービスがすべて失敗すると、許可された他のプロバイダーを最大 2 社まで試します。';
+
+  @override
+  String get searchApiPlan => '追加の検索 API';
+
+  @override
+  String get searchApiFirst => '検索 API を先に試す';
+
+  @override
+  String get codexManagedSearch => 'Codex にゲートウェイ検索を使用';
+
+  @override
+  String get codexManagedSearchHelp =>
+      '中継先が検索に対応していても、リアルタイム検索ではこのプランを優先します。アカウントを固定した場合やキャッシュ・インデックス検索では元の経路を使用します。';
+
+  @override
+  String get codexWebRunKeep => 'プロファイルの設定を維持';
+
+  @override
+  String get codexWebRunLive => 'リアルタイム検索';
+
+  @override
+  String get codexWebRunCached => 'キャッシュのみ';
+
+  @override
+  String get codexWebRunHelp =>
+      '新規プロファイルでは検索が無効です。リアルタイム検索はゲートウェイ経由で実行されます。キャッシュ検索には対応する中継先が必要です。';
+
+  @override
+  String get searchApiOrderHelp =>
+      '最初の方法が失敗すると、ゲートウェイはもう一方にクエリを送信します。検索が完了して該当する結果がなければ、そこで終了します。';
 
   @override
   String get mcpOptionalKey => '任意';
@@ -962,6 +1000,19 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get distillationRun => '今すぐ読み込む';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return '前回の開始日時 $date $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return '試行 $attempted 回 · 読み込んだセッション $read 件 · 新しい候補 $proposed 件';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'メモリ候補を確認';
 
   @override
   String get pluginBundles => '共有プラグインライブラリ';

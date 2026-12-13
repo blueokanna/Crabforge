@@ -723,6 +723,17 @@ mod tests {
             (
                 vec![
                     json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":item}),
+                    done.clone(),
+                    json!({"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","id":"0","action":{"type":"find"}}}),
+                    json!({"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","action":{"type":"find"}}}),
+                    json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+                ],
+                (1, 1),
+            ),
+            (
+                vec![
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}),
                     json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}),
                     json!({"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call"}}),
                     json!({"type":"response.output_item.done","output_index":2,"item":{"type":"web_search_call","id":"0","action":{"type":"open_page"}}}),

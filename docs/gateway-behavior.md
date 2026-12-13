@@ -41,7 +41,9 @@ Selection considers enabled, listed chat models. It uses the manufacturer's outp
 | `small` | Prefer non-depleted members with room, then avoid low balances and select the smallest known context. Unknown sizes follow comparable known fits. An undersized member can still be tried as a fallback. |
 | `fast` | Compare recent estimates of first-token latency plus the time to generate 200 tokens. Speeds within 10% of the best estimate preserve list order. With no samples, rotate through unmeasured members. With samples, probe one unmeasured member every fifth selection, beginning with the first eligible probe. |
 
-The gateway estimates input by dividing the UTF-8 byte length of recognized instructions, message text and tool data by four. At 95% of a known member window, a larger eligible member takes priority across nested groups. If all known fits are near capacity, the largest fit takes priority. Members with unknown sizes retain their eligibility. Smaller members remain available for fallback. A manual pick or established strict binding constrains this choice. Tokenizers, images, tool overhead and generation budgets can change the actual fit.
+The gateway estimates input by dividing the UTF-8 byte length of recognized instructions, message text and tool data by four. It counts tool declarations, function namespaces and arguments, including structured `tool_use.input` in Messages. A text result counts equally as a string, as `input_text` blocks in Responses or as `text` blocks inside a Messages `tool_result`. An image in a tool result activates image routing rules.
+
+At 95% of a known member window, a larger eligible member takes priority across nested groups. If all known fits are near capacity, the largest fit takes priority. Members with unknown sizes retain their eligibility. Smaller members remain available for fallback. A manual pick or established strict binding constrains this choice. Tokenizers, images, tool overhead and generation budgets can change the actual fit.
 
 An explicit subscription plugin strategy controls its own accounts. Otherwise `smart`, `usage`, `pace`, `drain`, `pace-drain`, `expiring` and `fast` also choose among the plugin's accounts. `small` uses `smart` and `free-cheap` uses `expiring` within one model. `free` and `cheap` leave account ordering to the plugin. See [account policies](subscription-plugins.md#account-policies) for binding, exclusions and caps.
 
@@ -473,9 +475,40 @@ The gateway selects a configured stdio, Streamable HTTP or SSE transport. Upstre
 
 `gateway-key add Reader --model none --mcp files/read_file` issues a tool-only key. `gateway-key mcp <id> files search/query` replaces its scope with every tool on `files` and just `query` on `search`. `all` clears the restriction. `none` rejects all MCP endpoints with `gateway_key_no_mcp`. Keys without an MCP restriction can use every library server when the router is enabled. Model budgets do not meter external tool operations.
 
+### Codex web.run
+
+In **Quick client setup → Codex → Write client configuration**, set **Codex web.run** to **Live search**, **Cached only** or **Disabled**. **Keep profile setting** preserves the existing choice. A new profile starts with search disabled.
+
+| Scope | Command |
+| --- | --- |
+| One launch, using a configured gateway model ID | `crabforge-cli agent codex <model-id> --web-run live` |
+| Save the setting for `codex -p crabforge` | `crabforge-cli client-setup codex --web-run live` |
+| Use only the relay cache | `crabforge-cli client-setup codex --web-run cached` |
+| Disable search for this profile | `crabforge-cli client-setup codex --web-run off` |
+
+Both commands accept `live`, `cached` and `off`. Omitting `--web-run` when refreshing a profile retains its search settings. For a saved profile, supply the gateway key through `CRABFORGE_GATEWAY_KEY`. The launcher sets the variable for its child process.
+
+Codex CLI 0.177.4 exposes this tool through the experimental `standalone_web_search` feature. Crabforge uses standard Responses and a fixed `crabforge-web-run` marker in `x-openai-actor-authorization`. The gateway drops this header before upstream requests. A conflicting custom actor header stops the profile update. On routes translated to Chat, Messages or Gemini, the gateway maps namespaced client functions to flat names and restores the namespace in JSON and streaming tool calls. Conflicting names are rejected before submission.
+
+For clients using Responses Lite, translation accepts one `additional_tools` item at the start of `input`, with the `developer` role and client functions or namespaces. `reasoning.context` can be `all_turns` in this form. Mid-conversation declarations, competing top-level tool lists and opaque reasoning history require a native Responses endpoint.
+
+Codex clients that send `web.run` requests can use `POST /v1/alpha/search` or `POST /alpha/search`. The gateway accepts these paths with the MCP router off. Use a writable gateway key with access to the requested conversational model or group. A key with restricted tool access needs `crabforge:web-search/web_search`. `web_fetch` alone grants no search access. Run `crabforge-cli mcp-router --web-search off` to disable this endpoint and both MCP web tools.
+
+The gateway resolves key aliases and manual group choices before routing. By default, a preferred Responses relay with `searches` enabled receives the request with its configured model name and credentials. The gateway retains opaque fields such as `encrypted_output` and restores masked values only in the visible `output` when restoration is enabled.
+
+Enable **Use gateway search for Codex** in **Network settings** or run `crabforge-cli mcp-router --search-all on` (`search_all: true`). Live requests containing only web or image queries use the configured search plan when the caller has an eligible backend. The gateway skips the native relay for that request, even if the plan later fails. Account pins, cached or indexed searches and commands such as `open` retain the usual relay routing. Changing the switch invalidates pending Codex searches. Use `--search-all off` to restore the default.
+
+* `settings.external_web_access` set to `false` or an object restricts the request to the relay's cached or indexed mode. If the relay cannot serve it, Codex receives an explanation. The gateway never runs a live search for that request.
+* A request combining queries with `open`, `click`, `find` or another page action needs a compatible relay. If the relay cannot complete it, the gateway reports the limitation without sending a partial query to another search backend.
+* Each query can specify `recency` in days. Managed search passes up to 3,650 days to search models and services that support date filters. `commands.response_length` accepts `short`, `medium` or `long`. It guides the summary and shortens snippets in `short` mode. Native relays receive the original options.
+* For live searches, the gateway can process `commands.search_query` and `commands.image_query` entries with `q` and optional `domains`. In the provider stage of `auto`, a Kimi Code or GLM Coding Plan model tries its own search allowance before [automatic model search](#web-search-over-mcp). Selecting a specific backend overrides this preference. A local account pin confines the search to that account, including when an API plan has priority.
+* Managed search returns text with `encrypted_output` set to `null`. The gateway reports unavailable tools in `output` with HTTP 200 so Codex can continue the conversation. Invalid requests, including duplicate JSON fields, return HTTP 400. A denied grant returns HTTP 403.
+
+The request limit is 1 MiB, with up to 20 queries of 64 KiB each. Replies are limited to 2 MiB. Each relay exchange has 30 seconds. All queries share a 120-second execution deadline. Before returning a batch, the gateway rechecks the providers and manual group choices used by earlier queries. Withdrawing a route or changing one of those choices withholds the whole batch. Responses use `Cache-Control: no-store`.
+
 ### Web search over MCP
 
-Run `crabforge-cli mcp-router on --web-search auto --search-count 6` or use **Network settings → MCP web search and page reading**. Mount `/mcp/crabforge/web-search` or `/mcp/magpie/web-search` with the gateway key. The directory lists the server when the caller has an eligible backend and at least one tool grant. `--web-search off` disables both tools. Browser and peer requests are rejected.
+Run `crabforge-cli mcp-router on --web-search auto --search-count 6` or enable the MCP router and **Web search and page reading** in **Network settings**. Mount `/mcp/crabforge/web-search` or `/mcp/magpie/web-search` with the gateway key. The directory lists the server when the caller has an eligible backend and at least one tool grant. `--web-search off` disables both tools. Browser and peer requests are rejected.
 
 `auto` selects a visible model the caller can use. The gateway checks the original model ID and actual HTTPS endpoint. It prefers models outside a `Retry-After` window, then uses the protocol order below and the configured provider order. Within a provider it favors smaller models and lower combined input and output prices. OpenRouter gives priority to Anthropic, OpenAI, Google and xAI models.
 
@@ -486,15 +519,31 @@ Run `crabforge-cli mcp-router on --web-search auto --search-count 6` or use **Ne
 | Chat | OpenAI search models and OpenRouter's `web` plugin |
 | Gemini | Google Search on the Gemini API |
 
-If a relay runs hosted search, enable the search switch in its advanced settings or run `crabforge-cli provider set work search=yes`. The provider setting `searches` enables automatic selection and cross-protocol search on its configured Messages and Responses endpoints. A model pinned to Chat stays on Chat. `search=no` removes the declaration. The gateway still recognizes built-in services by endpoint and model.
+When an automatic search fails or returns no eligible sources, the gateway tries the next available provider. Each query can use up to three distinct providers, one model each. Each submitted model turn counts toward usage. Changing a manual selection in an active group stops a queued search or image analysis from using the previous selection.
 
-To restrict automatic selection to one provider, select **provider ID · Automatic** or use `--web-search provider:work`. A bare provider ID also works unless it names a search API or a reserved setting. For example, `deepseek` uses the dedicated search API and `provider:deepseek` uses the configured provider. The setting follows provider renames. If the provider has no eligible model, the search server is unavailable to that caller.
+If a relay runs hosted search, enable the search switch in its advanced settings or run `crabforge-cli provider set work search=yes`. The provider setting `searches` declares hosted search support for native and translated requests on its Messages and Responses endpoints. A model pinned to Chat stays on Chat. `search=no` removes the declaration.
+
+`auto` and automatic retries after a primary service hits its limit use only the recognized endpoints in the table. To use a relay for another model's searches, explicitly select `provider:work`, one of its models or a group that includes it. You can also name it as a fallback.
+
+In the provider picker, automatic search providers appear first, followed by relays and coding plans that require explicit selection. Providers of equal priority keep their configured order. When a selected provider has both a recognized endpoint and a declared relay, the gateway prefers the recognized endpoint if it is ready. A cooldown on that endpoint never makes the relay eligible for `auto`.
+
+To choose the primary model automatically within one provider, select **provider ID · Automatic** or use `--web-search provider:work`. A bare provider ID also works unless it names a search API or a reserved setting. For example, `deepseek` uses the dedicated search API and `provider:deepseek` uses the configured provider. The setting follows provider renames.
+
+For a named provider, model or group, choose **Add fallback…** to set up to eight alternatives in priority order. Both MCP and managed Codex searches use this list. The following command replaces `searcher_then` with two entries.
+
+```sh
+crabforge-cli mcp-router --web-search work/mini --search-then group/research --search-then provider:backup
+```
+
+The gateway skips unavailable and unauthorized entries. It tries the next entry after a failure, including a reply without evidence of a search. A completed search by a named service with no matching sources ends the query. Changes to the active list or a selected group invalidate pending searches. `auto`, `off` and external API plans preserve the list without using it. Use `--search-then none` to clear it.
+
+If the primary service runs out of quota or credit or reaches its rate limit, the gateway tries the named alternatives first. If none succeeds, it can send the query to up to two other authorized providers, skipping those already tried and those in cooldown. This also applies when the list is empty. A gateway key budget, a local queue limit or a refusal from a backup alone cannot trigger this extension. Use the key's model and account grants to limit which providers can receive a query.
 
 Select `provider/model` or `group/name` explicitly for a compatible relay. Discovery respects manual picks in nested groups and prefers a protocol with a ready member. Group fallbacks must accept that native format. Model permissions, request masking, queues, token accounting and budgets apply. Provider support can vary by plan and model revision. A plain answer without search evidence is rejected.
 
 For both MCP and direct requests, the gateway adapts search options separately for each destination. Ark receives `web_search` and the approximate city, region and country when supplied. It omits the timezone and retains only `reasoning.encrypted_content` in `include`. OpenRouter Chat converts `web_search_options` and web search tools into a single `web` plugin, preserving existing plugin settings. A fallback to another service receives its own options from the original request. For Messages and Responses, MCP lists links cited in the answer before additional results.
 
-To use a coding plan's search allowance, select its `provider/model` or `provider:ID`. A provider-only selection uses the first visible, permitted plan model when there is no eligible native search model. The gateway uses the provider credential and applies the selected model's grants, budgets and account queue. `auto` excludes these plan services.
+To use a coding plan's search allowance over MCP, select its `provider/model` or `provider:ID`. A provider-only selection uses the first visible, permitted plan model when there is no eligible native search model. MCP `auto` excludes these plan services. The gateway uses the provider credential and applies the selected model's grants, budgets and account queue. A search service's HTTP 429 with `Retry-After` pauses searches on that credential and service for up to 24 hours. Other credentials and chat requests remain available.
 
 | Plan | Search service |
 | --- | --- |
@@ -505,6 +554,14 @@ Each GLM search opens a separate MCP session. Initialization, notification and t
 
 To use dedicated APIs, choose a service in **Network settings**. **Merge results with…** adds a service to the last parallel search. **Add fallback…** starts a new step. The equivalent CLI setting `--web-search 'brave+exa,tavily'` searches Brave and Exa together and tries Tavily if neither returns an eligible source. Each service can appear once. Up to three services run concurrently per call and eight API exchanges across calls. Each exchange has a 30-second deadline and a 2 MiB reply limit.
 
+To combine providers and APIs, choose `auto`, a provider, a model or a group, then set **Additional search APIs**. Providers go first by default. Enable **Try search APIs first** to reverse the order. The following command tries Brave and Exa together, then Tavily. If the API plan fails or is unavailable, it tries `work/mini` and its configured alternatives.
+
+```sh
+crabforge-cli mcp-router --web-search work/mini --search-api-plan 'brave+exa,tavily' --search-first api
+```
+
+`--search-first provider` completes provider retries before trying the APIs. A successful stage ends the query even when it finds no matching pages. Changing the active plan, order or service preferences invalidates pending searches. `--search-api-plan none` clears the extra plan. `--web-search off` and API-only selections keep `search_api_plan` and `search_first` saved but inactive. Installing API keys alone never enables this combination. API calls require the search tool grant and can serve MCP keys without model access.
+
 | Service IDs | Gateway environment |
 | --- | --- |
 | `brave`, `tavily`, `exa`, `firecrawl`, `deepseek`, `ollama`, `volcengine`, `wsa`, `tinyfish`, `jina` | Set `CRABFORGE_<ID>_API_KEY` using the uppercase ID, such as `CRABFORGE_BRAVE_API_KEY`. `volcengine` uses Doubao Search and `wsa` uses Tencent Cloud Yuanbao Search. |
@@ -513,9 +570,11 @@ To use dedicated APIs, choose a service in **Network settings**. **Merge results
 
 Restart the gateway after changing its environment. One variable accepts up to 32 distinct keys separated by commas, semicolons or whitespace. Calls rotate through keys by default. An explicit authentication, quota or rate-limit refusal moves that key behind available keys and tries the next one. A timeout or transport failure ends that service's attempt. API redirects are rejected.
 
+If a search API returns HTTP 429 with a positive `Retry-After`, the gateway skips that credential for the indicated interval, capped at 24 hours. The pause applies to both MCP and Codex searches, including queued calls and single-key services. Other keys and configured fallback stages remain eligible. A skipped credential creates no upstream attempt in the usage log.
+
 In **Network settings**, drag a service onto another service or use the up arrow to move it earlier. On a touch screen, press and hold before dragging. Each stage keeps the same number of parallel services. Select a service chip to pause or resume it and use the menu beside its environment variable to change key selection.
 
-`crabforge-cli mcp-router --search-api exa=order --search-api exa=off` sets listed order and pauses Exa. `--search-api exa=on` restores its place in the plan. `--search-api exa=rotate` restores rotation. Both modes defer recently refused keys. `search_apis` stores these preferences separately from the plan and contains no key values. If all configured services are paused or unavailable, the web search server disappears from the MCP directory.
+`crabforge-cli mcp-router --search-api exa=order --search-api exa=off` sets listed order and pauses Exa. `--search-api exa=on` restores its place in the plan. `--search-api exa=rotate` restores rotation. Both modes defer recently refused keys. `search_apis` stores these preferences separately from the plan and contains no key values. If neither a provider nor an API is available to the caller, the web search server disappears from the MCP directory.
 
 Each service returns up to `count` matching pages. A parallel search interleaves sources by rank in configured order and removes duplicates across schemes, fragments and trailing slashes. It returns at most twice `count`, capped at 20. A successful service can supply results even when another fails.
 
@@ -570,9 +629,50 @@ Select the agents whose conversations local MCP clients can read in **Network se
 | `search_sessions` | `query` matches every word within a single message, tool call or result. Double quotes group adjacent words. Optional `agent` and `days` restrict the search. Returns the newest sessions first. `limit` defaults to 10 and allows up to 50. |
 | `read_session` | Pass `session` as the `agent:id` returned by search and copy the corresponding `profile`. `find` shows a matching message with up to three earlier messages. An explicit zero-based `from` takes precedence. `max_chars` accepts 1,000–100,000 and defaults to 20,000. `full=true` lifts the usual 8,000-character message and 400-character tool previews within that page. |
 
-Search keeps the newest copy of each session per agent and profile. `profile` is an opaque 24-digit hexadecimal identifier. A read without it fails if multiple profiles contain the same session ID. Search skips the current session when the client supplies a session header or stdio inherits `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`. Logs are scanned on demand in modification-time order. The gateway keeps a page of paths and compact identity digests during the scan and builds no persistent transcript index.
+Search keeps the newest copy of each session per agent and profile, even when only an older copy matches the query. `profile` is an opaque 24-digit hexadecimal identifier. A read without it fails if multiple profiles contain the same session ID. Search skips the current session when the client supplies a session header or stdio inherits `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`.
 
-The gateway accepts two simultaneous session scans, with a 30-second deadline and a 1 MiB request limit. Each log is limited to 16 MiB after decompression. Search reports skipped unreadable or oversized logs. Pi and Oh My Pi use the active branch. The tools mask recognized sensitive text and common credential fields in structured tool arguments. Conversation text and tool output may still contain private information.
+`search_sessions` scans all selected profiles in modification-time order. `read_session` stops at the newest matching copy in each profile. It checks other profiles for the same session ID unless a profile was specified. For Grok, it checks matching folder names across projects and verifies the ID in `summary.json` before reading messages.
+
+The gateway holds up to two batches of 8,192 paths. On later passes it skips subdirectories known to have no remaining logs. This information lasts for one scan. The gateway tracks up to 32,768 session identities in memory. Larger searches move completed batches of 16-byte digests to an anonymous temporary file that closes when the search ends. The file contains no session names, paths or messages.
+
+`read_session` builds the requested page as it decodes visible messages. With `find`, a match in a user or assistant message takes precedence over a tool match. The gateway checks the log through the end before returning the page, so a conflicting Codex session header later in the file invalidates the read. For Pi and Oh My Pi, the gateway resolves the active branch first, then reads the selected records on demand. It verifies each record against its digest from the first pass.
+
+The gateway accepts two simultaneous session scans, with a 30-second deadline and a 1 MiB request limit. Each log is limited to 16 MiB after decompression. Search reports skipped unreadable or oversized logs. The tools mask recognized sensitive text and common credential fields in structured tool arguments. Conversation text and tool output may still contain private information.
+
+### Distilling memories from a local session
+
+`crabforge-cli memory distill <agent> <session-id>` previews up to 24,000 characters of user messages locally. For `--profile`, use the local profile path from `crabforge-cli sessions`. Claude Code and Codex default to the primary profile. If several Pi or Oh My Pi profiles contain the same session ID, specify the profile. Only the newest copy in that profile is eligible, even if it has no user messages left.
+
+To send the reviewed messages to a model, repeat the command with `--model <route>` and `--revision <preview-revision>`. Crabforge checks the revision before submission and again before saving candidates. Preview the session again if the messages, profile or project change.
+
+Claude Code previews include only user messages from the selected conversation. A conflicting Codex session header or subagent marker stops distillation even after the preview fills. Pi and Oh My Pi include only original user messages retained on the active branch. Duplicate role or branch fields invalidate the log. Grok joins user message chunks by turn and skips client-generated events.
+
+The session list looks for titles in the first 512 KiB of each log. If you know the session ID, you can preview a conversation whose first user message follows a longer series of tool results. The gateway reads the working directory from records verified to belong to the selected session.
+
+In the memory library, press Enter or select the search icon to apply a query. You can edit the search box while paging through the current results. If an edit removes the last item on a page, the library returns to the last available page. To review candidates from the CLI, run `crabforge-cli memory search --status candidate --limit 50 --offset 0`. Increase the offset by 50 for the next page.
+
+### Automatic distillation and nightly cleanup
+
+Both schedules default to off and run while the gateway is running. Choose a model that can receive the relevant conversation text or saved notes.
+
+- `crabforge-cli memory distillation enable <route> --days 7` starts hourly distillation. The initial cutoff is seven days before setup. Other choices are 30, 90 or 365 days, or `-1` for no cutoff. Each run considers the 400 most recent sessions, skips sessions updated in the last 30 minutes and requires at least two user messages. The gateway records each attempt before submission so the hourly limit of 30 attempts survives a restart. New memories await review as candidates.
+- `crabforge-cli memory tidy enable <route>` schedules cleanup at 03:00 local time. Each batch contains up to 120 notes from one scope. The gateway skips deleted or edited notes when building the request and checks revisions again before applying changes. If a note has no `updated` date, both checks include the file modification time. Handwritten and pinned notes can serve as merge targets and retain their original content. Unpinned inferred candidates awaiting review for more than 30 days are archived.
+- Replace `enable <route>` and its arguments with `status` to inspect a schedule or `disable` to turn it off. Disabling a schedule stops subsequent batches and discards pending model replies. The gateway can resume a cleanup or undo that had already started writing when it shut down.
+- `crabforge-cli memory tidy undo` reverses the most recent cleanup while preserving subsequent edits. For notes without an `updated` date, new cleanup journals also preserve the original file modification time. Undo restores that time with the text so the note keeps its original age. Older journals can restore only the information they recorded.
+
+In **Client connections → Local sessions → Automatic memory extraction**, the latest report shows when the run started, how many attempts it reserved, how many sessions the model reviewed and how many new candidates were saved. Interrupted requests can leave more attempts than reviewed sessions. **Review candidate memories** opens all pending candidates, including those from earlier runs.
+
+Shortening the lookback excludes older logs from the scan. Crabforge uses any remaining space in the 400-session window to retain the most recent earlier completions. Widening the lookback skips those sessions if their modification times still match.
+
+Crabforge checks the session again after starting the model gateway or waiting for another process to release the schedule lock. It verifies the source once more after checking for duplicate notes and before saving. A newer copy must complete its own 30-minute quiet period, even if the user messages are unchanged. You can disable either schedule while it waits for the memory store. Re-enabling the same route starts a new schedule. Pending results from the previous run stay discarded.
+
+### Publishing memory to client instructions
+
+Run `crabforge-cli memory context --agent codex` to preview the global digest and Codex's own notes. Replace `codex` with `claude` for Claude Code. Only active memories appear. Global notes have a 4,000-character budget and each agent has another 1,000 characters. `crabforge-cli memory digest <folder>` previews a separate project digest with a 1,500-character budget. Pinned notes come first. If a note cannot fit in full, the gateway continues looking for shorter notes.
+
+Use **User instructions → Publish memory daily** or `crabforge-cli memory agent-instructions codex --auto-publish` to opt in for one client. The gateway checks hourly and refreshes the digest after 24 hours. To publish immediately, use `--publish`. To stop daily updates, use `--stop-auto-publish`.
+
+When both clients are due, the gateway reads the memory store once and builds separate digests. It preserves edits outside the managed block. If the target file changes location or someone edits the block, review that client's instructions before publishing again. The other client can still update.
 
 ## Local gateway queries
 

@@ -498,6 +498,11 @@ fn write(
     text: Option<&str>,
     section: Section,
 ) -> Result<()> {
+    let _guard = library_lock(dir, None)?;
+    write_locked(dir, resolve, previous, text, section)
+}
+
+fn library_lock(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<fs::File> {
     let store = dir.join("project-instructions");
     fs::create_dir_all(&store)?;
     let lock = fs::File::options()
@@ -506,7 +511,17 @@ fn write(
         .create(true)
         .truncate(false)
         .open(store.join("library.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
+    Ok(lock)
+}
+
+fn write_locked(
+    dir: &Path,
+    resolve: impl Fn() -> Result<PathBuf>,
+    previous: &str,
+    text: Option<&str>,
+    section: Section,
+) -> Result<()> {
     let path = resolve()?;
     let before = optional(&path, MAX_DOCUMENT)?;
     let version = revision(&path, before.as_deref());

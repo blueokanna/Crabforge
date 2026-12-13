@@ -24,8 +24,8 @@ mod pricing;
 pub use pricing::{BillingTime, PriceTier, Quote, RateWindow};
 mod rename;
 mod search;
-pub use search::{SearchApiSettings, SearchApis, SearchKeyPick};
-pub(crate) use search::{SearchService, search_plan, search_provider};
+pub use search::{SearchApiSettings, SearchApis, SearchFirst, SearchKeyPick};
+pub(crate) use search::{SearchService, named_searcher, search_plan, search_provider};
 mod tiers;
 pub use tiers::{GroupTiers, ModelTier};
 mod usage_aliases;
@@ -489,6 +489,12 @@ impl Provider {
             .as_ref()
             .is_some_and(|list| list.delisted.contains(model))
     }
+
+    /// Personal Antigravity profiles remain available for inspection and
+    /// logout. Their entitlements cannot serve as a raw inference backend.
+    pub fn account_only(&self) -> bool {
+        self.antigravity_subscription || self.subscription_plugin.as_deref() == Some("antigravity-plugin")
+    }
 }
 
 #[derive(Clone, Debug, NsonSerialize, NsonDeserialize)]
@@ -509,6 +515,17 @@ pub struct Config {
     /// Empty selects a recognized native web search model. External services are opt-in.
     #[njson(skip_serializing_if = "String::is_empty")]
     pub web_search: String,
+    /// Route eligible live Codex queries through the configured search plan even on a relay.
+    #[njson(skip_serializing_if = "std::ops::Not::not")]
+    pub search_all: bool,
+    /// Ordered alternatives for a named model, provider or group. Dormant for auto and API plans.
+    #[njson(skip_serializing_if = "Vec::is_empty")]
+    pub searcher_then: Vec<String>,
+    /// Opt in to using a separate API plan alongside provider search.
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub search_api_plan: String,
+    #[njson(skip_serializing_if = "SearchFirst::is_default")]
+    pub search_first: SearchFirst,
     #[njson(skip_serializing_if = "Option::is_none")]
     pub search_count: Option<u8>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
@@ -641,6 +658,10 @@ impl Default for Config {
             mcp_session_agents: Default::default(),
             vision: String::new(),
             web_search: String::new(),
+            search_all: false,
+            searcher_then: Vec::new(),
+            search_api_plan: String::new(),
+            search_first: SearchFirst::default(),
             search_count: None,
             search_apis: SearchApis::default(),
             allowed_ips: Default::default(),
@@ -983,13 +1004,16 @@ impl Config {
         ensure!(
             matches!(self.web_search.as_str(), "" | "off" | "auto")
                 || search_plan(&self.web_search).is_some()
-                || search_provider(&self.web_search).is_some()
-                || valid_model_ref(&self.web_search)
-                || self
-                    .web_search
-                    .strip_prefix("group/")
-                    .is_some_and(valid_group_name),
+                || named_searcher(&self.web_search),
             "web search requires auto, off, a provider, a qualified model or group ID, or distinct search APIs joined with + (merge) or , (fallback)"
+        );
+        ensure!(
+            search::valid_alternatives(&self.searcher_then),
+            "searcher_then requires up to eight distinct providers, qualified models or groups"
+        );
+        ensure!(
+            self.search_api_plan.is_empty() || search_plan(&self.search_api_plan).is_some(),
+            "search_api_plan requires distinct search APIs joined with + (merge) or , (fallback)"
         );
         ensure!(
             self.search_count.is_none_or(|n| (1..=20).contains(&n)),
@@ -1734,19 +1758,34 @@ impl Config {
 }
 
 /// Persist a learned choice only while the configured provider and endpoint still match.
-pub(crate) fn remember_auth(dir: &Path, provider: &Provider, mode: AuthHeader) -> Result<()> {
-    let _lock = settings_lock(dir)?;
-    let mut cfg = load(dir)?;
-    if let Some(current) = cfg.providers.iter_mut().find(|p| p.id == provider.id)
-        && current.endpoints.auth_header == AuthHeader::Both
-        && current.endpoints.anthropic == provider.endpoints.anthropic
-        && current.endpoints.models_url == provider.endpoints.models_url
-        && current.key_env == provider.key_env
-    {
-        current.endpoints.auth_header = mode;
-        write_settings(dir, &cfg)?;
-    }
-    Ok(())
+/// Keep the settings lock and full configuration parse off the gateway runtime.
+pub(crate) async fn remember_auth(dir: &Path, provider: &Provider, mode: AuthHeader) -> Result<()> {
+    let dir = dir.to_owned();
+    let id = provider.id.clone();
+    let endpoint = provider.endpoints.anthropic.clone();
+    let models_url = provider.endpoints.models_url.clone();
+    let key_env = provider.key_env.clone();
+    tokio::task::spawn_blocking(move || {
+        // The live cache already has the selection. A busy editor must not
+        // hold a successful upstream response indefinitely.
+        let start = std::time::Instant::now();
+        let _lock = settings_lock_while(
+            &dir,
+            Some(&|| start.elapsed() < std::time::Duration::from_secs(1)),
+        )?;
+        let mut cfg = load(&dir)?;
+        if let Some(current) = cfg.providers.iter_mut().find(|p| p.id == id)
+            && current.endpoints.auth_header == AuthHeader::Both
+            && current.endpoints.anthropic == endpoint
+            && current.endpoints.models_url == models_url
+            && current.key_env == key_env
+        {
+            current.endpoints.auth_header = mode;
+            write_settings(&dir, &cfg)?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 pub(crate) fn settings_lock(dir: &Path) -> Result<File> {
@@ -1914,6 +1953,15 @@ pub(crate) fn replace_contents(
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> Result<()> {
+    replace_contents_with_time(destination, bytes, permissions, None)
+}
+
+pub(crate) fn replace_contents_with_time(
+    destination: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    modified: Option<std::time::SystemTime>,
+) -> Result<()> {
     let dir = destination.parent().context("missing parent folder")?;
     #[cfg(not(windows))]
     let mut file = NamedTempFile::new_in(dir)?;
@@ -1925,6 +1973,9 @@ pub(crate) fn replace_contents(
         file.as_file().set_permissions(permissions)?;
     }
     file.write_all(bytes)?;
+    if let Some(modified) = modified {
+        file.as_file().set_modified(modified)?;
+    }
     file.as_file().sync_all()?;
     #[cfg(not(windows))]
     file.persist(destination)?;
@@ -2067,6 +2118,42 @@ pub(crate) fn kimi_code(url: &url::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn learned_auth_respects_concurrent_credential_and_editor_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let initial = r#"{"providers":[{"id":"relay","models":["m"],"key_env":"FIRST","endpoints":{"anthropic":"https://relay.example.org"}}]}"#;
+        save(root, &snapshot(root)?, initial)?;
+        let original = load(root)?;
+        let provider = &original.providers[0];
+        let lock = settings_lock(root)?;
+        let pending = remember_auth(root, provider, AuthHeader::Bearer);
+        tokio::pin!(pending);
+        // An editor has the lock. The runtime must remain responsive while
+        // the choice is pending, then the write must use the latest settings.
+        tokio::select! {
+            result = &mut pending => panic!("write finished while locked: {result:?}"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => (),
+        }
+        let mut changed = original.clone();
+        changed.providers[0].key_env = "SECOND".into();
+        write_settings(root, &changed)?;
+        drop(lock);
+        pending.await?;
+        assert_eq!(
+            load(root)?.providers[0].endpoints.auth_header,
+            AuthHeader::Both
+        );
+        changed.providers[0].endpoints.auth_header = AuthHeader::ApiKey;
+        write_settings(root, &changed)?;
+        remember_auth(root, &changed.providers[0], AuthHeader::Bearer).await?;
+        assert_eq!(
+            load(root)?.providers[0].endpoints.auth_header,
+            AuthHeader::ApiKey
+        );
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]

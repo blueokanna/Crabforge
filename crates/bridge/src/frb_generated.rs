@@ -1315,13 +1315,18 @@ fn wire__crate__api__configure_gateway_client_impl(
             let api_client = <String>::sse_decode(&mut deserializer);
             let api_model = <Option<String>>::sse_decode(&mut deserializer);
             let api_file = <Option<String>>::sse_decode(&mut deserializer);
+            let api_web_run = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || async move {
-                        let output_ok =
-                            crate::api::configure_gateway_client(api_client, api_model, api_file)
-                                .await?;
+                        let output_ok = crate::api::configure_gateway_client(
+                            api_client,
+                            api_model,
+                            api_file,
+                            api_web_run,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

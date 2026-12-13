@@ -122,7 +122,9 @@ pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
 
 pub async fn desktop_client_executable(client: String) -> Result<Option<String>> {
     let client = DesktopClient::from_id(&client).context("unknown desktop client")?;
-    match client.command() {
+    // PATH and npm launcher checks can touch slow or disconnected drives.
+    // Keep the async workers available for the running gateway.
+    tokio::task::spawn_blocking(move || match client.command() {
         Ok(command) => Ok(Some(command.get_program().to_string_lossy().into_owned())),
         Err(error)
             if error
@@ -132,7 +134,8 @@ pub async fn desktop_client_executable(client: String) -> Result<Option<String>>
             Ok(None)
         }
         Err(error) => Err(error),
-    }
+    })
+    .await?
 }
 
 pub fn open_client_installation(client: String) -> Result<()> {
@@ -1438,7 +1441,8 @@ pub fn configure_memory_tidy(model: Option<String>) -> Result<String> {
 pub async fn run_memory_tidy(model: String) -> Result<String> {
     let dir = config::data_dir()?;
     crabforge_core::memory::tidy::run(&dir, Some(&model)).await?;
-    encode(&crabforge_core::memory::tidy::status(&dir)?)
+    tokio::task::spawn_blocking(move || encode(&crabforge_core::memory::tidy::status(&dir)?))
+        .await?
 }
 
 pub fn undo_memory_tidy() -> Result<String> {
@@ -2066,16 +2070,20 @@ pub async fn configure_gateway_client(
     client: String,
     model: Option<String>,
     file: Option<String>,
+    web_run: Option<String>,
 ) -> Result<String> {
-    use crabforge_core::client_setup::{Client, install};
+    use crabforge_core::client_setup::{Client, Options, install_with_options};
 
     let client = Client::parse(&client)?;
     tokio::task::spawn_blocking(move || {
-        let path = install(
+        let path = install_with_options(
             &config::data_dir()?,
             client,
-            model.as_deref(),
-            file.as_deref().map(std::path::Path::new),
+            Options {
+                model: model.as_deref(),
+                file: file.as_deref().map(std::path::Path::new),
+                web_run: web_run.as_deref().map(str::parse).transpose()?,
+            },
         )?;
         Ok(path.to_string_lossy().into_owned())
     })

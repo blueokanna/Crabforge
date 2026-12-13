@@ -185,7 +185,7 @@ impl<'a> Ranking<'a> {
         for p in cfg
             .providers
             .iter()
-            .filter(|p| !cfg.disabled_providers.contains(&p.id))
+            .filter(|p| !p.account_only() && !cfg.disabled_providers.contains(&p.id))
         {
             let plan = plan(p);
             for model in p.listed_models().filter(|m| !p.delisted(m)) {

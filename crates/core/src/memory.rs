@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use yaml_edit::{Mapping, Sequence, YamlFile};
@@ -20,6 +21,7 @@ pub mod sync;
 pub mod tidy;
 
 pub use backup::import_backup;
+pub(crate) use digest::agent_digests;
 pub use digest::{agent_digest, project_digest};
 pub use project::key as project_key;
 
@@ -34,6 +36,39 @@ const KINDS: &[&str] = &[
     "episode",
 ];
 const STATES: &[&str] = &["active", "candidate", "archived", "superseded"];
+
+// State locks can be held by a different process. Keep these waits and the
+// filesystem work they protect off the gateway's async request workers.
+async fn on_disk<T: Send + 'static>(
+    dir: &Path,
+    operation: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let root = dir.to_owned();
+    tokio::task::spawn_blocking(move || operation(&root)).await?
+}
+
+// Dropping a JoinHandle cannot interrupt a blocking OS lock. Let pending
+// acquisitions and scans stop on shutdown. Once a write starts, the worker
+// owns the locks and completes the transaction.
+pub(crate) async fn on_disk_while<T: Send + 'static>(
+    dir: &Path,
+    operation: impl FnOnce(&Path, &dyn Fn() -> bool) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let cancelled = tokio_util::sync::CancellationToken::new();
+    let _cancel = cancelled.clone().drop_guard();
+    on_disk(dir, move |dir| {
+        operation(dir, &|| !cancelled.is_cancelled())
+    })
+    .await
+}
+
+// A disable and re-enable can share the same clock tick and model route.
+// Pending model work must remain bound to the original schedule.
+fn schedule_revision() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(anyhow::Error::msg)?;
+    Ok(hex::encode(bytes))
+}
 
 fn scope_key(prefix: &str, key: &str) -> Result<String> {
     let key = key.trim();
@@ -117,10 +152,10 @@ fn split(source: &str) -> Result<(&str, &str)> {
         .context("unclosed memory front matter")
 }
 
-fn tags(values: impl IntoIterator<Item = String>) -> Vec<String> {
+fn tags(values: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
     let mut tags: Vec<_> = values
         .into_iter()
-        .map(|tag| tag.trim().to_lowercase())
+        .map(|tag| tag.as_ref().trim().to_lowercase())
         .filter(|tag| !tag.is_empty())
         .collect();
     tags.sort_unstable();
@@ -135,7 +170,18 @@ fn markdown_text(text: &str) -> String {
 }
 
 fn parse(id: &str, front: &str, body: &str, updated: &str, revision: String) -> Result<Entry> {
-    let documents = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
+    Ok(parse_document(id, front, body, updated, revision)?.0)
+}
+
+// Sync also needs creation, merge and source metadata from this same document.
+fn parse_document(
+    id: &str,
+    front: &str,
+    body: &str,
+    updated: &str,
+    revision: String,
+) -> Result<(Entry, Option<YamlOwned>)> {
+    let mut documents = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
     let root = documents.first();
     ensure!(
         documents.len() <= 1 && root.is_none_or(YamlOwned::is_mapping),
@@ -160,11 +206,7 @@ fn parse(id: &str, front: &str, body: &str, updated: &str, revision: String) -> 
                 .as_vec()
                 .context("memory tags must be a list")?
                 .iter()
-                .map(|tag| {
-                    tag.as_str()
-                        .map(str::to_owned)
-                        .context("memory tags must be strings")
-                })
+                .map(|tag| tag.as_str().context("memory tags must be strings"))
                 .collect::<Result<Vec<_>>>()
         })
         .transpose()?
@@ -196,7 +238,7 @@ fn parse(id: &str, front: &str, body: &str, updated: &str, revision: String) -> 
         revision,
     };
     entry.validate()?;
-    Ok(entry)
+    Ok((entry, documents.pop()))
 }
 
 impl Entry {
@@ -233,7 +275,16 @@ impl Entry {
     }
 }
 
-fn source(path: &Path) -> Result<Option<(String, String, String)>> {
+fn normalized_source(raw: &str) -> std::borrow::Cow<'_, str> {
+    let text = raw.trim_start_matches('\u{feff}');
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").into()
+    } else {
+        text.into()
+    }
+}
+
+fn source(path: &Path) -> Result<Option<(String, SystemTime, String)>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -242,11 +293,13 @@ fn source(path: &Path) -> Result<Option<(String, String, String)>> {
     ensure!(metadata.is_file(), "expected a regular memory file");
     let raw = crate::config::read_limited(path, MAX_FILE)?;
     let revision = hex::encode(Sha256::digest(&raw));
-    let text = std::str::from_utf8(&raw)?
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n");
-    let modified = OffsetDateTime::from(metadata.modified()?).format(&Rfc3339)?;
-    Ok(Some((text, modified, revision)))
+    let text = String::from_utf8(raw)?;
+    let text = if text.starts_with('\u{feff}') || text.contains('\r') {
+        normalized_source(&text).into_owned()
+    } else {
+        text
+    };
+    Ok(Some((text, metadata.modified()?, revision)))
 }
 
 pub fn read(dir: &Path, id: &str) -> Result<Entry> {
@@ -254,10 +307,26 @@ pub fn read(dir: &Path, id: &str) -> Result<Entry> {
 }
 
 fn read_in(folder: &Path, id: &str) -> Result<Entry> {
+    Ok(read_stored(folder, id)?.entry)
+}
+
+struct StoredEntry {
+    entry: Entry,
+    // Only a note without an explicit update date depends on its file time.
+    file_time: Option<SystemTime>,
+}
+
+fn read_stored(folder: &Path, id: &str) -> Result<StoredEntry> {
     let path = filename(folder, id)?;
-    let (source, updated, revision) = source(&path)?.context("memory does not exist")?;
+    let (source, modified, revision) = source(&path)?.context("memory does not exist")?;
     let (front, body) = split(&source)?;
-    parse(id, front, body, &updated, revision).with_context(|| format!("cannot read memory {id}"))
+    let mut entry =
+        parse(id, front, body, "", revision).with_context(|| format!("cannot read memory {id}"))?;
+    let file_time = entry.updated.is_empty().then_some(modified);
+    if let Some(time) = file_time {
+        entry.updated = OffsetDateTime::from(time).format(&Rfc3339)?;
+    }
+    Ok(StoredEntry { entry, file_time })
 }
 
 pub fn save(
@@ -278,7 +347,10 @@ pub(crate) fn lock_store(dir: &Path) -> Result<(PathBuf, fs::File)> {
     lock_store_while(dir, None)
 }
 
-fn lock_store_while(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<(PathBuf, fs::File)> {
+pub(crate) fn lock_store_while(
+    dir: &Path,
+    active: Option<&dyn Fn() -> bool>,
+) -> Result<(PathBuf, fs::File)> {
     let folder = dir.join("memory");
     fs::create_dir_all(&folder)?;
     let lock = fs::File::options()
@@ -320,7 +392,10 @@ fn save_locked(
         previous.is_some() || text.as_ref().is_some_and(|text| !text.is_empty()),
         "a new memory needs its text"
     );
-    let (old, created, _) = previous.unwrap_or_else(|| (String::new(), now.clone(), String::new()));
+    let (old, created) = match previous {
+        Some((text, modified, _)) => (text, OffsetDateTime::from(modified).format(&Rfc3339)?),
+        None => (String::new(), now.clone()),
+    };
     let (front, body) = split(&old)?;
     if expected.is_some() {
         parse(id, front, body, &created, String::new())?;
@@ -425,6 +500,39 @@ pub fn search(dir: &Path, query: Query) -> Result<Results> {
     search_where(&dir.join("memory"), query, None, |_| true)
 }
 
+// Keep short result windows ready to return in a single scan. For deep
+// pages, retain only the identity of each match alongside its ranking.
+enum Match {
+    Loaded(Box<Entry>),
+    Indexed { id: String, revision: String },
+}
+
+impl Match {
+    fn id(&self) -> &str {
+        match self {
+            Self::Loaded(entry) => &entry.id,
+            Self::Indexed { id, .. } => id,
+        }
+    }
+
+    fn resolve(self, folder: &Path, updated: Option<OffsetDateTime>) -> Result<Entry> {
+        match self {
+            Self::Loaded(entry) => Ok(*entry),
+            Self::Indexed { id, revision } => {
+                let entry = read_in(folder, &id)?;
+                // A note without an explicit timestamp uses its file mtime,
+                // which can change the ordering even with identical content.
+                ensure!(
+                    entry.revision == revision
+                        && OffsetDateTime::parse(&entry.updated, &Rfc3339).ok() == updated,
+                    "memory changed during search; refresh the results"
+                );
+                Ok(entry)
+            }
+        }
+    }
+}
+
 fn search_where(
     folder: &Path,
     query: Query,
@@ -441,9 +549,10 @@ fn search_where(
         Reverse<usize>,
         Reverse<bool>,
         Reverse<Option<OffsetDateTime>>,
-        Entry,
+        Match,
     );
-    let compare = |a: &Hit, b: &Hit| (&a.0, &a.1, &a.2, &a.3.id).cmp(&(&b.0, &b.1, &b.2, &b.3.id));
+    let compare =
+        |a: &Hit, b: &Hit| (&a.0, &a.1, &a.2, a.3.id()).cmp(&(&b.0, &b.1, &b.2, b.3.id()));
     let mut entries = Vec::new();
     let mut unreadable = scan_while(folder, active, |entry| {
         if !include(&entry)
@@ -462,13 +571,16 @@ fn search_where(
         }
         let mut rank = 0;
         if !terms.is_empty() {
-            let body = entry.text.to_lowercase();
-            let searchable = format!(
-                "{body}\n{}\n{}\n{}",
-                entry.why.to_lowercase(),
-                entry.kind,
-                entry.tags.join(" ")
-            );
+            let mut searchable = entry.text.to_lowercase();
+            let phrase = searchable.contains(&wanted);
+            searchable.push('\n');
+            searchable.push_str(&entry.why.to_lowercase());
+            searchable.push('\n');
+            searchable.push_str(&entry.kind);
+            for tag in &entry.tags {
+                searchable.push(' ');
+                searchable.push_str(tag);
+            }
             rank = terms
                 .iter()
                 .filter(|term| searchable.contains(**term))
@@ -476,7 +588,7 @@ fn search_where(
             if rank == 0 {
                 return;
             }
-            rank += usize::from(body.contains(&wanted)) * terms.len();
+            rank += usize::from(phrase) * terms.len();
         }
         let updated = OffsetDateTime::parse(&entry.updated, &Rfc3339).ok();
         total += 1;
@@ -484,7 +596,14 @@ fn search_where(
             Reverse(rank),
             Reverse(entry.pinned),
             Reverse(updated),
-            entry,
+            if query.offset <= limit {
+                Match::Loaded(Box::new(entry))
+            } else {
+                Match::Indexed {
+                    id: entry.id,
+                    revision: entry.revision,
+                }
+            },
         ));
         // Count every match, but retain only candidates for the requested page.
         if entries.len() >= window.saturating_mul(2) {
@@ -492,14 +611,25 @@ fn search_where(
             entries.truncate(window);
         }
     })?;
-    entries.sort_unstable_by(compare);
     unreadable.sort_unstable();
+    if entries.len() > window {
+        entries.select_nth_unstable_by(window, compare);
+        entries.truncate(window);
+    }
+    if query.offset < entries.len() {
+        if query.offset > 0 {
+            entries.select_nth_unstable_by(query.offset, compare);
+        }
+        entries[query.offset..].sort_unstable_by(compare);
+    }
     let entries = entries
         .into_iter()
         .skip(query.offset)
-        .take(limit)
-        .map(|(_, _, _, entry)| entry)
-        .collect();
+        .map(|(_, _, Reverse(updated), entry)| {
+            ensure!(active.is_none_or(|check| check()), "operation cancelled");
+            entry.resolve(folder, updated)
+        })
+        .collect::<Result<_>>()?;
     Ok(Results {
         entries,
         total,
@@ -507,21 +637,35 @@ fn search_where(
     })
 }
 
-fn scan(folder: &Path, visit: impl FnMut(Entry)) -> Result<Vec<String>> {
-    scan_while(folder, None, visit)
-}
-
 fn scan_while(
     folder: &Path,
     active: Option<&dyn Fn() -> bool>,
     mut visit: impl FnMut(Entry),
 ) -> Result<Vec<String>> {
+    let mut unreadable = Vec::new();
+    visit_entries(
+        folder,
+        active,
+        |stored| {
+            visit(stored.entry);
+            true
+        },
+        |id| unreadable.push(id.to_owned()),
+    )?;
+    Ok(unreadable)
+}
+
+fn visit_entries(
+    folder: &Path,
+    active: Option<&dyn Fn() -> bool>,
+    mut visit: impl FnMut(StoredEntry) -> bool,
+    mut unreadable: impl FnMut(&str),
+) -> Result<()> {
     let paths = match fs::read_dir(folder) {
         Ok(paths) => paths,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let mut unreadable = Vec::new();
     for path in paths {
         ensure!(active.is_none_or(|check| check()), "operation cancelled");
         let path = path?.path();
@@ -529,13 +673,17 @@ fn scan_while(
             continue;
         }
         if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
-            match read_in(folder, id) {
-                Ok(entry) => visit(entry),
-                Err(_) => unreadable.push(id.to_owned()),
+            match read_stored(folder, id) {
+                Ok(entry) => {
+                    if !visit(entry) {
+                        break;
+                    }
+                }
+                Err(_) => unreadable(id),
             }
         }
     }
-    Ok(unreadable)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -582,6 +730,46 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn later_pages_reject_replacements_after_ranking() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join("memory");
+        fs::create_dir(&folder)?;
+        for id in 0..8 {
+            fs::write(
+                folder.join(format!("n{id}.md")),
+                "---\nupdated: '2026-11-26T04:09:42Z'\n---\n\nshared note\n",
+            )?;
+        }
+        let seen = std::cell::Cell::new(0);
+        let result = search_where(
+            &folder,
+            Query {
+                scope: Some("global".into()),
+                offset: 4,
+                limit: Some(2),
+                ..Default::default()
+            },
+            None,
+            |_| {
+                seen.set(seen.get() + 1);
+                if seen.get() == 8 {
+                    fs::write(
+                        folder.join("n4.md"),
+                        "---\nscope: agent:claude\n---\n\nprivate note\n",
+                    )
+                    .unwrap();
+                }
+                true
+            },
+        );
+        let error = result
+            .err()
+            .context("returned a different note from the one ranked")?;
+        assert!(error.to_string().contains("changed during search"));
         Ok(())
     }
 

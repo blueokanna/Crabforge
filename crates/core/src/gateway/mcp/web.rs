@@ -4,14 +4,11 @@ use super::{
     model::{Availability, Policy, Purpose},
     request_key, result,
 };
-use crate::{
-    gateway::{
-        Route, Target, admin,
-        keys::{budget, traffic},
-        lanes,
-        session::Caller,
-    },
-    service::Connection,
+use crate::gateway::{
+    Route, Target, accounts, admin,
+    keys::{budget, traffic},
+    lanes,
+    session::Caller,
 };
 use anyhow::{Context, Result, ensure};
 use axum_core::response::Response;
@@ -29,14 +26,23 @@ mod external;
 mod fetch;
 mod provider;
 mod query;
+mod refusal;
+mod selection;
+mod wire;
 pub(super) use external::SearchPool;
 pub(in crate::gateway) use external::{bearer, echoes, validate_headers};
 pub(in crate::gateway) use fetch::Page;
-pub(super) use provider::Wire;
+pub(super) use provider::{Selection, Wire};
 use query::Query;
+pub(super) use refusal::ProviderLimit;
+pub(in crate::gateway) use refusal::search_refusal;
+pub(super) use selection::choices;
+use selection::{Turn, revoked};
+pub(super) use wire::search_reply;
 
 const SEARCH: &str = "web_search";
 const FETCH: &str = "web_fetch";
+const REPLY_LIMIT: usize = 2 * 1024 * 1024;
 
 enum Operation {
     Fetch(
@@ -44,7 +50,7 @@ enum Operation {
         OwnedSemaphorePermit,
         tokio_util::sync::CancellationToken,
     ),
-    Search(Query, external::Search),
+    Search(Arc<Query>, external::Search),
 }
 
 pub(super) fn known(name: &str) -> bool {
@@ -92,11 +98,13 @@ impl SearchRoutes {
                 if !target.protocols.text || gw.skip_in_sorted_catalog.contains(&id) {
                     continue;
                 }
-                if let Some(wire) = SearchRoute::PREFERENCE
-                    .into_iter()
-                    .find(|w| w.supports(p, name, true))
-                {
-                    routes.native.push(SearchRoute { id, target, wire });
+                if let Some((wire, selection)) = SearchRoute::preferred(p, name) {
+                    routes.native.push(SearchRoute {
+                        id,
+                        target,
+                        wire,
+                        selection,
+                    });
                 } else if plans && external::Search::supports_plan(p, name) {
                     routes.plans.push(target);
                 }
@@ -111,16 +119,39 @@ struct SearchRoute {
     id: String,
     target: Target,
     wire: Wire,
+    selection: Selection,
 }
 
 impl SearchRoute {
     const PREFERENCE: [Wire; 4] = [Wire::Messages, Wire::Responses, Wire::Chat, Wire::Gemini];
 
-    fn protocol(&self) -> usize {
+    // A declared Messages relay must not hide a recognized Responses API
+    // for the same model. Prefer a recognized wire when both are available.
+    fn preferred(p: &crate::config::Provider, name: &str) -> Option<(Wire, Selection)> {
+        let mut declared = None;
+        for wire in Self::PREFERENCE {
+            if let Some(selection) = wire.eligibility(p, name, false) {
+                if selection == Selection::Automatic {
+                    return Some((wire, selection));
+                }
+                declared.get_or_insert((wire, selection));
+            }
+        }
+        declared
+    }
+
+    fn priority(wire: Wire, selection: Selection) -> usize {
+        if selection != Selection::Automatic {
+            return Self::PREFERENCE.len();
+        }
         Self::PREFERENCE
             .iter()
-            .position(|wire| *wire == self.wire)
+            .position(|candidate| *candidate == wire)
             .expect("native search route")
+    }
+
+    fn protocol(&self) -> usize {
+        Self::priority(self.wire, self.selection)
     }
 
     // Prefer a small model within a provider. Base tariffs are catalog data.
@@ -148,25 +179,46 @@ impl SearchRoute {
 /// gateway. The editor needs no live gateway, credentials or network probe.
 pub fn search_providers(config: &crate::config::Config) -> Vec<String> {
     let hidden = config.unlisted_model_ids(&config.resolved_groups());
-    config
+    let mut ranked = config
         .providers
         .iter()
-        .filter(|p| {
+        .filter(|p| !p.remote_gateway && !config.disabled_providers.contains(&p.id))
+        .filter_map(|p| {
+            let first = SearchRoute::PREFERENCE
+                .iter()
+                .position(|wire| wire.configured(p))?;
             let plans = external::Search::may_have_plan(p);
-            !p.remote_gateway
-                && !config.disabled_providers.contains(&p.id)
-                && p.models.iter().any(|name| {
-                    !p.delisted(name)
-                        && !hidden.contains(&format!("{}/{name}", p.id))
-                        && (SearchRoute::PREFERENCE
-                            .iter()
-                            .any(|wire| wire.supports(p, name, true))
-                            || plans && external::Search::supports_plan(p, name))
-                        && crate::gateway::NativeProtocols::catalog_model(config, p, name).text
-                })
+            let mut best = None;
+            // Use the same per-model choice as dispatch. A declared relay or
+            // coding plan follows the providers eligible for automatic search.
+            for name in &p.models {
+                if p.delisted(name)
+                    || !hidden.is_empty() && hidden.contains(&format!("{}/{name}", p.id))
+                {
+                    continue;
+                }
+                let rank = match SearchRoute::preferred(p, name) {
+                    Some((wire, scope)) => SearchRoute::priority(wire, scope),
+                    None if best.is_none() && plans && external::Search::supports_plan(p, name) => {
+                        SearchRoute::PREFERENCE.len()
+                    }
+                    None => continue,
+                };
+                if best.is_none_or(|previous| rank < previous)
+                    && crate::gateway::NativeProtocols::endpoints_for(p, name)
+                        .conversational(p, name)
+                {
+                    best = Some(rank);
+                    if rank == first {
+                        break;
+                    }
+                }
+            }
+            best.map(|rank| (rank, p.id.clone()))
         })
-        .map(|p| p.id.clone())
-        .collect()
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, id)| id).collect()
 }
 
 #[cfg(test)]
@@ -180,6 +232,18 @@ fn backend<'a>(gw: &'a Gateway, access: &Access, configured: &str) -> Option<Bac
     )
 }
 
+fn api_plan<'a>(
+    mut stages: Vec<Vec<crate::config::SearchService>>,
+    services: &crate::config::SearchApis,
+) -> Option<Backend<'a>> {
+    for stage in &mut stages {
+        stage
+            .retain(|s| !services.get(s.wire_value()).is_some_and(|o| o.disabled) && s.available());
+    }
+    stages.retain(|s| !s.is_empty());
+    (!stages.is_empty()).then_some(Backend::External(external::Search::Services(stages)))
+}
+
 pub(super) fn select<'a>(
     gw: &'a Gateway,
     access: &Access,
@@ -190,15 +254,8 @@ pub(super) fn select<'a>(
     if configured == "off" {
         return None;
     }
-    if let Some(mut stages) = crate::config::search_plan(configured) {
-        for stage in &mut stages {
-            stage.retain(|s| {
-                !services.get(s.wire_value()).is_some_and(|o| o.disabled) && s.available()
-            });
-        }
-        stages.retain(|s| !s.is_empty());
-        return (!stages.is_empty())
-            .then_some(Backend::External(external::Search::Services(stages)));
+    if let Some(stages) = crate::config::search_plan(configured) {
+        return api_plan(stages, services);
     }
     if access.no_models() {
         return None;
@@ -218,6 +275,7 @@ pub(super) fn select<'a>(
                 network: false,
                 codex: false,
                 purpose: Purpose::Web(wire),
+                scope: None,
             };
             match policy.availability(gw, access, *route, picks) {
                 Availability::Ready => return Some(Backend::Model(wire, id)),
@@ -229,12 +287,22 @@ pub(super) fn select<'a>(
         }
         return cooling;
     }
+    select_provider(gw, access, provider, None)
+}
+
+fn select_provider<'a>(
+    gw: &'a Gateway,
+    access: &Access,
+    provider: Option<&str>,
+    tried: Option<&std::collections::BTreeSet<usize>>,
+) -> Option<Backend<'a>> {
     // Build capabilities only for providers in scope. Within a protocol the
     // first configured provider wins. A ready route always beats a cooling one.
     let mut ready: Option<&SearchRoute> = None;
     let mut cooling: Option<&SearchRoute> = None;
     for (index, p) in gw.config.providers.iter().enumerate() {
         if provider.is_some_and(|name| p.id != name)
+            || tried.is_some_and(|seen| seen.contains(&index))
             || p.remote_gateway
             || gw.config.disabled_providers.contains(&p.id)
             || !access.allowed_provider(index)
@@ -244,6 +312,9 @@ pub(super) fn select<'a>(
         let routes = gw.search_routes.provider(gw, index);
         for route in &routes.native {
             if ready.is_some_and(|best| best.protocol() <= route.protocol()) {
+                break;
+            }
+            if provider.is_none() && route.selection != Selection::Automatic {
                 break;
             }
             if !access.allows(gw, Route::Model(route.target)) {
@@ -271,7 +342,9 @@ pub(super) fn select<'a>(
             break;
         }
     }
-    ready.or(cooling).map(|r| Backend::Model(r.wire, &r.id))
+    ready
+        .or(if tried.is_none() { cooling } else { None })
+        .map(|r| Backend::Model(r.wire, &r.id))
 }
 
 fn tools(access: &Access, count: u8) -> Value {
@@ -296,7 +369,67 @@ fn tools(access: &Access, count: u8) -> Value {
 struct Admission {
     ticket: Arc<traffic::Ticket>,
     session: Option<traffic::Session>,
-    _hold: Option<Arc<budget::Reservation>>,
+    hold: Option<Arc<budget::Reservation>>,
+    bytes: usize,
+}
+
+struct Credentials {
+    permit: OwnedSemaphorePermit,
+    keys: zeroize::Zeroizing<Vec<String>>,
+    id: String,
+}
+
+impl Admission {
+    fn scope<'a>(&self, gw: &'a Gateway, caller: &'a Caller<'_>) -> lanes::Scope<'a> {
+        let mut scope = lanes::Scope::new(gw, &caller.access, Some(&self.ticket), self.session);
+        scope.tool_policy = caller.tool_policy.as_ref();
+        scope
+    }
+
+    // Each exchange can wait behind another user or an RPM limit. Recheck
+    // the original reservation and credential after every such wait.
+    async fn prepare(
+        &self,
+        gw: &Gateway,
+        caller: &Caller<'_>,
+        target: Target,
+        client: &lanes::Client<'_>,
+    ) -> Result<Credentials> {
+        let permit = super::search_permit(gw).await?;
+        let p = &gw.config.providers[target.provider];
+        if let Some(hold) = &self.hold {
+            ensure!(
+                hold.select(&caller.access, &p.id, client.model, self.bytes, || None)
+                    .await?
+                    .is_none(),
+                "Search budget exhausted"
+            );
+        } else if caller.access.named() {
+            budget::check_unlimited(&gw.key_queue, &gw.root, &caller.access).await?;
+        }
+        client.scope.revalidate().await?;
+        let mut keys = zeroize::Zeroizing::new(Vec::new());
+        let mut id = String::new();
+        if !p.key_env.is_empty() {
+            keys.push(
+                crate::config::provider_key(&gw.root, &p.key_env)
+                    .ok()
+                    .flatten()
+                    .context("Search credential unavailable")?,
+            );
+            crate::config::validate_provider_key(&keys[0])?;
+            id = accounts::key_id(gw, &keys[0]);
+            ensure!(client.lease.matches_key(&id), lanes::Refusal::Revoked);
+        }
+        ensure!(
+            caller
+                .access
+                .accounts(target.provider)
+                .is_none_or(|grants| grants.contains_key(&id)),
+            lanes::Refusal::Revoked
+        );
+        Ok(Credentials { permit, keys, id })
+    }
 }
 
 // Searches through a model use forward(). A standalone API call or page read
@@ -326,15 +459,15 @@ async fn admit(
             traffic::Refusal::Full(_) => {
                 anyhow::anyhow!("Active conversation limit reached (HTTP 429)")
             }
-            traffic::Refusal::Revoked => anyhow::anyhow!("Gateway key unavailable"),
+            traffic::Refusal::Revoked => lanes::Refusal::Revoked.into(),
         })?;
     let access = &caller.access;
-    let _hold = if access.named() {
+    let hold = if access.named() {
         loop {
             ticket
                 .wait(gw, access)
                 .await
-                .map_err(|_| anyhow::anyhow!("Gateway key unavailable"))?;
+                .map_err(|_| lanes::Refusal::Revoked)?;
             let readings = budget::readings(gw, access).await;
             match budget::admit(
                 &gw.key_queue,
@@ -363,11 +496,12 @@ async fn admit(
         None
     };
     let policy = caller.tool_policy.as_ref().context("Missing tool policy")?;
-    ensure!(policy.current(gw, access).await, "Web search unavailable");
+    ensure!(policy.current(gw, access).await, lanes::Refusal::Revoked);
     Ok(Admission {
         ticket,
         session,
-        _hold,
+        hold,
+        bytes,
     })
 }
 
@@ -382,21 +516,15 @@ async fn standalone(
         Operation::Fetch(page, ..) => (FETCH, page.url.as_str().len(), None),
         Operation::Search(query, plan) => (SEARCH, query.text.len(), plan.target()),
     };
-    let Admission {
-        ticket,
-        session,
-        _hold,
-    } = admit(gw, caller, headers, tool, bytes, target).await?;
+    let admission = admit(gw, caller, headers, tool, bytes, target).await?;
     let provider = target.map(|t| &gw.config.providers[t.provider]);
     let policy = caller.tool_policy.as_ref().context("Missing tool policy")?;
-    let mut scope = lanes::Scope::new(gw, &caller.access, Some(&ticket), session);
-    scope.tool_policy = Some(policy);
     let route = match provider {
         Some(p) => (p.id.as_str(), SEARCH),
         None if tool == FETCH => (WEB, "direct"),
         None => (WEB, policy.configured),
     };
-    let run = gw.begin_web_tool(caller, ticket, tool, route, deadline);
+    let run = gw.begin_web_tool(caller, admission.ticket.clone(), tool, route, deadline);
     let answer = match operation {
         Operation::Fetch(page, slot, cancel) => {
             let attempt = run.exchange("direct", "", false);
@@ -404,50 +532,10 @@ async fn standalone(
             attempt.finish(if result.is_ok() { 200 } else { 502 }, result.is_ok());
             result
         }
-        Operation::Search(query, plan) => plan.search(gw, caller, query, scope, &run).await,
+        Operation::Search(query, plan) => plan.search(gw, caller, query, &admission, &run).await,
     };
     run.finish(answer.is_ok());
     answer
-}
-
-impl Backend<'_> {
-    fn policy<'a>(&self, cfg: &'a Settings, parts: &Parts, codex: bool) -> Policy<'a> {
-        Policy {
-            configured: &cfg.web_search,
-            network: admin::source(parts) == Some(Connection::Network),
-            codex,
-            purpose: match self {
-                Self::Model(wire, _) => Purpose::Web(*wire),
-                Self::External(external::Search::Services(_)) => {
-                    Purpose::Services(&cfg.search_apis)
-                }
-                Self::External(_) => Purpose::Web(Wire::External),
-            },
-        }
-    }
-
-    async fn search(
-        self,
-        gw: &Gateway,
-        caller: &Caller<'_>,
-        parts: &Parts,
-        query: Query,
-        deadline: tokio::time::Instant,
-    ) -> Result<String> {
-        match self {
-            Self::External(plan) => {
-                standalone(
-                    gw,
-                    caller,
-                    &parts.headers,
-                    Operation::Search(query, plan),
-                    deadline,
-                )
-                .await
-            }
-            Self::Model(wire, model) => wire.search(gw, caller, model, query).await,
-        }
-    }
 }
 
 pub(super) async fn serve(
@@ -462,15 +550,10 @@ pub(super) async fn serve(
     if method.len() > 128 || id.as_str().is_some_and(|s| s.len() > 1024) {
         return error(&Value::Null, -32600, "Invalid request");
     }
-    let Some(backend) = select(
-        gw,
-        access,
-        &cfg.web_search,
-        &cfg.group_picks,
-        &cfg.search_apis,
-    ) else {
+    let mut choices = choices(gw, access, cfg, None).peekable();
+    if choices.peek().is_none() {
         return failure(StatusCode::NOT_FOUND, "No web search route available");
-    };
+    }
     let count = cfg.search_count.unwrap_or(6).clamp(1, 20);
     let name = match method {
         "initialize" => {
@@ -488,14 +571,21 @@ pub(super) async fn serve(
     let Some(args) = params.get("arguments").filter(|v| v.is_object()) else {
         return error(id, -32602, "Expected tool arguments");
     };
-    let policy = backend.policy(cfg, parts, false);
     let pending = gw.mcp.begin(request_key(access, parts, id));
     let (_, client) = crate::agents::client_by_path(parts.uri.path().trim_start_matches('/'));
     let mut caller = Caller::new(client.map(|(_, name)| name), &parts.headers, access.clone());
     caller.agent.get_or_insert("mcp/web-search".into());
-    caller.tool_policy = Some(policy);
     let seconds = if name == FETCH { 30 } else { 120 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let turn = Turn {
+        gw,
+        parts,
+        cfg,
+        origin: None,
+        deadline,
+    };
+    let policy = turn.policy(&cfg.web_search, None);
+    caller.tool_policy = Some(policy);
     let call = async {
         if name == FETCH {
             let page = fetch::Page::parse(args, access.masks(gw))?;
@@ -509,16 +599,19 @@ pub(super) async fn serve(
             .await;
         }
         let query = Query::parse(args, count)?;
-        backend.search(gw, &caller, parts, query, deadline).await
+        turn.search(&caller, Arc::new(query), choices)
+            .await
+            .map(|answer| answer.text)
     };
     tokio::select! {
         biased;
         _ = gw.mcp.shutdown.cancelled() => error(id,-32800,"Gateway stopped"),
         _ = pending.cancelled() => error(id,-32800,"Request cancelled"),
         reply = tokio::time::timeout_at(deadline,call) => {
-            if !policy.current(gw,access).await {return denied()}
+            if (name == FETCH || reply.is_err()) && !policy.current(gw,access).await {return denied()}
             let (text, failed) = match reply {
                 Ok(Ok(text)) => (text, false),
+                Ok(Err(e)) if revoked(&e) => return denied(),
                 Ok(Err(e)) => (e.to_string(), true),
                 Err(_) => return error(id,-32000,"Web request timed out"),
             };

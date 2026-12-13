@@ -293,7 +293,7 @@ async fn translated_search_keeps_citations_once_and_hides_server_tool_arguments(
         json!({"type":"message_stop"}),
     ];
     for (from, input) in [
-        (Format::Responses, vec![response]),
+        (Format::Responses, vec![response.clone()]),
         (Format::Messages, vec![messages]),
         (Format::Gemini, vec![gemini]),
         (Format::Chat, vec![chat]),
@@ -322,6 +322,7 @@ async fn translated_search_keeps_citations_once_and_hides_server_tool_arguments(
         json!([read,{"type":"web_fetch_tool_result","tool_use_id":"read","content":{"type":"web_fetch_tool_result_error"}},text]),
         json!([read,{"type":"web_search_tool_result","tool_use_id":"read","content":[]},text]),
         json!([server, text]),
+        json!([server, result, server, result, text]),
         json!([result, text]),
         json!([server,{"type":"web_search_tool_result","tool_use_id":"other","content":[]},text]),
     ] {
@@ -334,12 +335,42 @@ async fn translated_search_keeps_citations_once_and_hides_server_tool_arguments(
     ];
     for stream in [false, true] {
         assert!(reply(Format::Responses, &pending, stream).await.is_err());
+        for previous in [
+            json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"answer"}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","action":{"type":"open_page"}}}),
+        ] {
+            let changed = [
+                previous,
+                json!({"type":"response.completed","response":response}),
+            ];
+            assert!(reply(Format::Responses, &changed, stream).await.is_err());
+        }
         let mismatched = [
             json!({"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","id":"first"}}),
             json!({"type":"response.web_search_call.completed","output_index":0,"item_id":"first"}),
             json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","id":"second","status":"completed"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}}),
         ];
         assert!(reply(Format::Responses, &mismatched, stream).await.is_err());
+        let other_index = [
+            json!({"type":"response.web_search_call.completed","output_index":0,"item_id":"same"}),
+            json!({"type":"response.web_search_call.completed","output_index":1,"item_id":"same"}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[search,search,{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}}),
+        ];
+        assert!(
+            reply(Format::Responses, &other_index, stream)
+                .await
+                .is_err()
+        );
+        let changed_action = [
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","status":"completed","action":{"type":"find"}}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}}),
+        ];
+        assert!(
+            reply(Format::Responses, &changed_action, stream)
+                .await
+                .is_err()
+        );
     }
     Ok(())
 }

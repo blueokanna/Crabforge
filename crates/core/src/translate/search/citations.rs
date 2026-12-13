@@ -1,7 +1,6 @@
 //! Citation spans refer to provider-specific blocks. Preserve public links as
 //! endnotes when translating, without inventing offsets or exposing tool input.
 use super::super::{Value, field, json};
-use anyhow::{Result, ensure};
 use std::fmt::Write;
 use url::Url;
 
@@ -72,17 +71,9 @@ impl Citations {
         }
     }
 
-    pub(in crate::translate) fn response_item(&mut self, item: &Value) -> Result<bool> {
+    pub(in crate::translate) fn response_item(&mut self, item: &Value) -> bool {
         match field(item, "type").as_str() {
-            Some("reasoning") => return Ok(true),
-            Some("web_search_call") => {
-                ensure!(
-                    field(item, "status").as_str() == Some("completed")
-                        && super::ServerAction::response(item).is_some(),
-                    "upstream web search failed"
-                );
-                return Ok(true);
-            }
+            Some("reasoning") => return true,
             Some("message") => {
                 for block in list(item, "content") {
                     if field(block, "type").as_str() == Some("output_text") {
@@ -92,7 +83,7 @@ impl Citations {
             }
             _ => (),
         }
-        Ok(false)
+        false
     }
 
     pub(in crate::translate) fn anthropic(&mut self, citation: &Value) {

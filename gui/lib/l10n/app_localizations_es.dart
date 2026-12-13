@@ -877,7 +877,11 @@ class AppLocalizationsEs extends AppLocalizations {
   String get mcpVision => 'Reconocimiento de imágenes por MCP';
 
   @override
-  String get mcpWebSearch => 'Búsqueda y lectura de páginas web por MCP';
+  String get mcpWebSearch => 'Búsqueda y lectura de páginas web';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'Codex puede buscar con el enrutador MCP desactivado. Actívalo para ofrecer ambas herramientas a través de MCP.';
 
   @override
   String get mcpSearchCount => 'Número de resultados predeterminado';
@@ -887,6 +891,41 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => 'Añadir alternativa…';
+
+  @override
+  String get searchFallbackHelp =>
+      'Las alternativas se prueban en orden. Si el servicio principal agota su cuota o saldo, o alcanza el límite de solicitudes, y todas las alternativas fallan, la puerta de enlace puede probar hasta dos proveedores autorizados más.';
+
+  @override
+  String get searchApiPlan => 'API de búsqueda adicionales';
+
+  @override
+  String get searchApiFirst => 'Probar primero las API de búsqueda';
+
+  @override
+  String get codexManagedSearch =>
+      'Usar la búsqueda de la puerta de enlace para Codex';
+
+  @override
+  String get codexManagedSearchHelp =>
+      'Usa este plan para consultas en directo aunque el intermediario admita búsquedas. Las cuentas fijadas y las búsquedas en caché o en el índice conservan su ruta original.';
+
+  @override
+  String get codexWebRunKeep => 'Conservar la opción del perfil';
+
+  @override
+  String get codexWebRunLive => 'Búsqueda en directo';
+
+  @override
+  String get codexWebRunCached => 'Solo caché';
+
+  @override
+  String get codexWebRunHelp =>
+      'Los perfiles nuevos tienen la búsqueda desactivada. La búsqueda en directo usa la puerta de enlace. La búsqueda en caché requiere un intermediario compatible.';
+
+  @override
+  String get searchApiOrderHelp =>
+      'Si falla la primera opción, la puerta de enlace envía la consulta a la otra. Una búsqueda completada sin resultados finaliza la consulta.';
 
   @override
   String get mcpOptionalKey => 'opcional';
@@ -978,6 +1017,19 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get distillationRun => 'Leer ahora';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return 'Último inicio el $date a las $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return 'Intentos $attempted · Sesiones leídas $read · Nuevas propuestas $proposed';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'Revisar recuerdos propuestos';
 
   @override
   String get pluginBundles => 'Biblioteca compartida de complementos';

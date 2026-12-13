@@ -7,6 +7,7 @@ import 'material_symbols.dart';
 import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'backup_dialog.dart';
 import 'src/rust/api.dart' as api;
 
@@ -33,32 +34,48 @@ class MemoryLibrary extends StatefulWidget {
 class _MemoryLibraryState extends State<MemoryLibrary> {
   static const pageSize = 50;
   final search = TextEditingController();
+  final scans = LibraryQuery();
+  String submitted = '';
   late String status = widget.initialStatus;
   int offset = 0;
-  late Future<Map<String, dynamic>> query;
-
-  @override
-  void initState() {
-    super.initState();
-    query = fetch();
-  }
+  int request = 0;
+  late Future<LibraryResult> query = fetch();
 
   @override
   void dispose() {
+    scans.dispose();
     search.dispose();
     super.dispose();
   }
 
-  Future<Map<String, dynamic>> fetch() async => jsonDecode(
-    await api.searchMemories(
-      query: jsonEncode({
-        'text': search.text,
-        if (status.isNotEmpty) 'status': status,
-        'offset': offset,
-        'limit': pageSize,
-      }),
-    ),
-  ) as Map<String, dynamic>;
+  Future<String> readPage() => api.searchMemories(
+    query: jsonEncode({
+      'text': submitted,
+      if (status.isNotEmpty) 'status': status,
+      'offset': offset,
+      'limit': pageSize,
+    }),
+  );
+
+  Future<LibraryResult> fetch() async {
+    final current = ++request;
+    var result = await scans.load(readPage);
+    // A status edit or sync can remove the last page. Only the latest
+    // request may adjust the offset and reload the preceding page.
+    while (mounted && current == request && offset > 0) {
+      final total = result['total'] as int;
+      if (offset < total) break;
+      offset = total == 0 ? 0 : (total - 1) ~/ pageSize * pageSize;
+      if (total == 0) break;
+      result = await scans.load(readPage);
+    }
+    return result;
+  }
+
+  void submit() {
+    submitted = search.text;
+    refresh();
+  }
 
   void refresh([int start = 0]) => setState(() {
     offset = start;
@@ -71,7 +88,7 @@ class _MemoryLibraryState extends State<MemoryLibrary> {
       barrierDismissible: false,
       builder: (_) => _MemoryEditor(entry: entry),
     );
-    if (saved == true && mounted) refresh();
+    if (saved == true && mounted) refresh(entry == null ? 0 : offset);
   }
 
   @override
@@ -95,11 +112,11 @@ class _MemoryLibraryState extends State<MemoryLibrary> {
               TextField(
                 controller: search,
                 maxLines: 1,
-                onSubmitted: (_) => refresh(),
+                onSubmitted: (_) => submit(),
                 decoration: InputDecoration(
                   labelText: strings.searchMemories,
                   suffixIcon: IconButton(
-                    onPressed: refresh,
+                    onPressed: submit,
                     tooltip: strings.searchMemories,
                     icon: const Icon(CrabforgeSymbols.search),
                   ),
@@ -235,7 +252,7 @@ class _MemoryLibraryState extends State<MemoryLibrary> {
                         builder: (_) =>
                             const BackupDialog(action: BackupAction.memories),
                       );
-                      if (mounted && changed == true) refresh();
+                      if (mounted && changed == true) refresh(offset);
                     },
                     child: Text(strings.memorySync),
                   ),

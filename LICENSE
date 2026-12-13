@@ -1,9 +1,6 @@
-# PolyForm Perimeter License 1.0.0
+# PolyForm Perimeter License 1.0.1
 
-<https://polyformproject.org/licenses/perimeter/1.0.0>
-
-This license applies to the original Crabforge source code. Third-party
-components and assets carry their own license terms.
+<https://polyformproject.org/licenses/perimeter/1.0.1>
 
 ## Acceptance
 
@@ -34,7 +31,7 @@ from you also gets a copy of these terms or the URL for them above, as well
 as copies of any plain-text lines beginning with `Required Notice:` that
 the licensor provided with the software.  For example:
 
-> Required Notice: Copyright blueokanna, Inc. (http://example.com)
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
 
 ## Changes and New Works License
 
@@ -59,7 +56,7 @@ functionality or value of the software, it competes with the software. A
 product may compete regardless how it is designed or deployed. For example,
 a product may compete even if it provides its functionality via any kind of
 interface (including services, libraries or plug-ins), even if it is ported
-to a different platforms or programming languages, and even if it is
+to a different platform or programming language, and even if it is
 provided free of charge.
 
 ## Fair Use
@@ -118,10 +115,3 @@ under these terms.
 
 **Use** means anything you do with the software requiring one of your
 licenses.
-
----
-
-*The license text above is provided under the terms of the [PolyForm
-Project license](https://github.com/polyformproject/polyform-licenses).
-The authoritative text is published at
-<https://polyformproject.org/licenses/perimeter/1.0.0>.*

@@ -2,6 +2,21 @@ use std::collections::BTreeSet;
 
 string_enum! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum SearchFirst {
+        #[default]
+        Provider => "provider",
+        Api => "api",
+    }
+}
+
+impl SearchFirst {
+    pub(super) fn is_default(&self) -> bool {
+        *self == Self::Provider
+    }
+}
+
+string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum SearchKeyPick {
         #[default]
         Rotate => "rotate",
@@ -65,6 +80,22 @@ pub(crate) fn search_provider(value: &str) -> Option<&str> {
         value
     };
     (super::valid_id(id) && id != "group").then_some(id)
+}
+
+pub(crate) fn named_searcher(id: &str) -> bool {
+    search_provider(id).is_some()
+        || super::valid_model_ref(id)
+        || id
+            .strip_prefix("group/")
+            .is_some_and(super::valid_group_name)
+}
+
+pub(super) fn valid_alternatives(entries: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    entries.len() <= 8
+        && entries
+            .iter()
+            .all(|id| named_searcher(id) && seen.insert(search_provider(id).unwrap_or(id)))
 }
 
 string_enum! {

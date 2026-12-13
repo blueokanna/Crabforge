@@ -1,39 +1,40 @@
 //! Codex web.run is a standalone tool request. The model chooses the relay,
 //! but only a managed search through a model generates a model turn.
 use super::{
-    Admission, Caller, Gateway, Parts, Policy, Purpose, Query, Route, SEARCH, Settings, Target,
-    WEB, Wire, admit, select,
+    Caller, Credentials, Gateway, Parts, Query, REPLY_LIMIT, Route, SEARCH, Target, Turn, WEB,
+    admit, choices, external, revoked,
+    selection::Answer,
+    wire::{checked_member, encode_output},
 };
 use crate::gateway::{
-    Api, Destination, accounts, admin, classifier, effort, failure, json_response, keys, lanes,
-    mcp, rate_limit, routing, selection,
+    Api, Destination, accounts, classifier, effort, failure, keys, lanes, mcp, rate_limit, routing,
 };
 use crate::redaction::{Replacements, RequestMask};
-use crate::service::Connection;
 use anyhow::{Context, Result, ensure};
-use axum_core::response::{IntoResponse,Response};
+use axum_core::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, StatusCode, header};
 use http_body_util::{BodyExt, Limited};
-use nextjson::{Value, json};
+use nextjson::Value;
 use std::{ops::Range, sync::Arc, time::Duration};
 use tokio::{
     sync::OwnedSemaphorePermit,
     time::{Instant, timeout_at},
 };
-use zeroize::Zeroizing;
 
 const API: Api<'static> = Api::Responses("alpha/search");
-const REPLY_LIMIT: usize = 2 * 1024 * 1024;
 
 // Codex treats an HTTP error as fatal to the conversation. Report tool
 // unavailability inside output, while keeping protocol and access errors HTTP.
 fn output(text: &str) -> Response {
-    json_response(
-        StatusCode::OK,
-        &json!({"encrypted_output":null,"output":text}),
-    )
+    let bytes =
+        encode_output(br#"{"encrypted_output":null,"output":"#, text, b"}").unwrap_or_else(|_| {
+            Bytes::from_static(
+                br#"{"encrypted_output":null,"output":"Web search reply exceeds 2 MiB."}"#,
+            )
+        });
+    ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
 struct Search {
@@ -42,15 +43,19 @@ struct Search {
     range: Range<usize>,
     queries: Vec<Query>,
     live: bool,
-    restore: Replacements,
+    query_only: bool,
+    restore: Arc<Replacements>,
 }
 
 impl Search {
-    fn parse(mut body: Bytes, count: u8, mask: Option<RequestMask>) -> Result<Self> {
-        let mut v = crate::json::bounded_value(&body).context("Invalid search request")?;
-        let mut selected =
-            selection(&body, API).map_err(|_| anyhow::anyhow!("Expected one model"))?;
-        ensure!(!selected.model.trim().is_empty(), "Missing model");
+    fn parse(body: Bytes, count: u8, mask: Option<RequestMask>) -> Result<Self> {
+        let mut v = crate::json::bounded_value(&body).context("Invalid search JSON")?;
+        let model = v
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.trim().is_empty())
+            .context("Missing model")?
+            .to_owned();
         let settings = v.get("settings").filter(|s| !s.is_null());
         ensure!(
             settings.is_none_or(Value::is_object),
@@ -62,8 +67,28 @@ impl Search {
             Some(mode) => mode.as_bool().context("Invalid web access mode")?,
         };
         let mut queries = Vec::new();
+        let mut query_only = false;
         if let Some(commands) = v.get("commands").filter(|v| !v.is_null()) {
-            ensure!(commands.is_object(), "Invalid commands");
+            // Codex sends this option alongside the commands. It controls
+            // answer length, independently of the provider's search context.
+            let length = match commands.get("response_length").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(
+                    ["short", "medium", "long"]
+                        .into_iter()
+                        .find(|&s| Some(s) == v.as_str())
+                        .context("Invalid response length")?,
+                ),
+            };
+            query_only = commands
+                .as_object()
+                .context("Invalid commands")?
+                .iter()
+                .all(|(key, value)| {
+                    matches!(key, "search_query" | "image_query" | "response_length")
+                        || value.is_null()
+                        || value.as_array().is_some_and(|a| a.is_empty())
+                });
             let mut entries = 0;
             for (key, images) in [("search_query", false), ("image_query", true)] {
                 if let Some(list) = commands.get(key).filter(|v| !v.is_null()) {
@@ -71,31 +96,27 @@ impl Search {
                     entries += list.len();
                     ensure!(entries <= 20, "Too many queries");
                     for entry in list {
-                        if let Some(query) = Query::codex(entry, images, count)? {
+                        if let Some(mut query) = Query::codex(entry, images, count)? {
+                            query.response_length = length;
                             queries.push(query);
                         }
                     }
                 }
             }
         }
-        let mut restore = Replacements::default();
-        if let Some(mask) = mask {
-            let (changed, table) = mask.apply(&mut v)?;
-            restore = table;
-            if changed {
-                body = nextjson::to_vec(&v).map_err(anyhow::Error::msg)?.into();
-                ensure!(body.len() <= mcp::SMALL_FRAME, "Masked request too large");
-                selected =
-                    selection(&body, API).map_err(|_| anyhow::anyhow!("Invalid masked model"))?;
-            }
-        }
+        let (changed, restore) = mask
+            .map(|mask| mask.apply(&mut v))
+            .transpose()?
+            .unwrap_or_default();
+        let (body, range) = checked_member(body, &v, "model", changed)?;
         Ok(Self {
             body,
-            model: selected.model,
-            range: selected.range,
+            model,
+            range,
             queries,
             live,
-            restore,
+            query_only,
+            restore: Arc::new(restore),
         })
     }
 
@@ -145,13 +166,13 @@ pub(in crate::gateway) async fn alpha_search(
             RequestMask::default()
         }
     });
-    let slot=Arc::new(slot);
-    let parsing=slot.clone();
-    let Ok(Ok(search)) =
-        tokio::task::spawn_blocking(move || {
-            let _slot=parsing;
-            Search::parse(body, count, mask)
-        }).await
+    let slot = Arc::new(slot);
+    let parsing = slot.clone();
+    let Ok(Ok(search)) = tokio::task::spawn_blocking(move || {
+        let _slot = parsing;
+        Search::parse(body, count, mask)
+    })
+    .await
     else {
         return failure(StatusCode::BAD_REQUEST, "Invalid web search request");
     };
@@ -170,6 +191,7 @@ pub(in crate::gateway) async fn alpha_search(
         gw,
         parts,
         cfg: &cfg,
+        origin: Some(route),
         deadline,
     };
     tokio::select! {
@@ -177,13 +199,6 @@ pub(in crate::gateway) async fn alpha_search(
         _=gw.mcp.shutdown.cancelled()=>failure(StatusCode::SERVICE_UNAVAILABLE,"Gateway stopped"),
         reply=timeout_at(deadline,turn.run(caller.clone(),route,search,permit))=>reply.unwrap_or_else(|_|output("Web search timed out.")),
     }
-}
-
-struct Turn<'a> {
-    gw: &'a Gateway,
-    parts: &'a Parts,
-    cfg: &'a Settings,
-    deadline: Instant,
 }
 
 impl<'a> Turn<'a> {
@@ -200,19 +215,20 @@ impl<'a> Turn<'a> {
             Ok(pin) => pin,
             Err(msg) => return failure(StatusCode::BAD_REQUEST, msg),
         };
-        let policy = Policy {
-            configured: &self.cfg.web_search,
-            network: admin::source(self.parts) == Some(Connection::Network),
-            codex: true,
-            purpose: Purpose::Web(Wire::External),
-        };
-        caller.tool_policy = Some(policy);
-        if gw
-            .config
-            .providers
-            .iter()
-            .any(|p| p.searches && !p.endpoints.responses.is_empty())
+        if pin
+            .as_ref()
+            .is_some_and(|pin| !caller.access.allows_pin(pin))
         {
+            return keys::forbidden();
+        }
+        let policy = self.policy(&self.cfg.web_search, None);
+        caller.tool_policy = Some(policy);
+        let mut own = None;
+        let automatic = policy.automatic_search() && search.live;
+        if gw.config.providers.iter().any(|p| {
+            p.searches && !p.endpoints.responses.is_empty()
+                || automatic && external::Search::may_have_plan(p)
+        }) {
             let request = routing::RequestRoute {
                 api: Api::Responses("responses"),
                 access: &caller.access,
@@ -242,34 +258,59 @@ impl<'a> Turn<'a> {
                     continue;
                 }
                 let p = &gw.config.providers[target.provider];
-                // Do not skip a preferred local route to find a later relay.
-                if !p.searches
-                    || p.remote_gateway
-                    || !matches!(
+                // A native relay can also open a reference or search a private
+                // index. Only override it when the whole command is supported
+                // and this caller has a managed backend for the query.
+                let relay = p.searches
+                    && !p.remote_gateway
+                    && matches!(
                         candidate.destination,
                         Destination::Upstream(_, Api::Responses("responses"), None)
-                    )
-                {
-                    if first {
+                    );
+                let prefer_plan = first
+                    && relay
+                    && self.cfg.search_all
+                    && pin.is_none()
+                    && search.live
+                    && search.query_only
+                    && !search.queries.is_empty();
+                // Do not skip a preferred local route to find a later relay.
+                if first && (!relay || prefer_plan) {
+                    if automatic
+                        && let Some(external::Search::Plan(mut plan)) =
+                            external::Search::plan(gw, target)
+                    {
+                        plan.pin = pin.as_ref().map(|pin| pin.id.clone());
+                        own = Some(plan);
+                    }
+                    if !relay
+                        || own.is_some()
+                        || choices(gw, &caller.access, self.cfg, None).next().is_some()
+                    {
                         break;
                     }
+                }
+                if !relay {
                     continue;
                 }
                 first = false;
                 let reply = self.relay(&caller, target, pin.as_ref(), &search).await;
-                if !policy.current(gw, &caller.access).await {
+                if !policy
+                    .current_for(gw, &caller.access, &[(target, None)])
+                    .await
+                {
                     return keys::forbidden();
                 }
                 match reply {
                     Ok(response) => return response,
-                    Err(error) if matches!(error.downcast_ref::<lanes::Refusal>(),Some(lanes::Refusal::Revoked)) => return keys::forbidden(),
+                    Err(error) if revoked(&error) => return keys::forbidden(),
                     Err(_) => (),
                 }
             }
         }
         // Managed model calls acquire their own gateway slot.
         drop(permit);
-        if pin.is_some() {
+        if pin.is_some() && own.is_none() {
             return output("Web search is unavailable on the selected account.");
         }
         if !search.live {
@@ -277,43 +318,87 @@ impl<'a> Turn<'a> {
                 "The requested cached or indexed search mode is unavailable. No live search was made.",
             );
         }
-        if search.queries.is_empty() {
+        // A mixed command must stay intact even after a relay failure. Running
+        // only its queries would lose the references the other actions need.
+        if !search.query_only || search.queries.is_empty() {
             return output(
-                "Use search_query or image_query. This search service cannot open, click or find within a page.",
+                "This service only supports search_query and image_query. Send page actions such as open, click or find separately to a compatible relay.",
             );
         }
+        let Search { queries, .. } = search;
+        drop(search.body);
+        drop(search.restore);
         let mut answer = String::new();
-        let multiple = search.queries.len() > 1;
-        for (index, query) in search.queries.into_iter().enumerate() {
-            let Some(backend) = select(
-                gw,
-                &caller.access,
-                &self.cfg.web_search,
-                &self.cfg.group_picks,
-                &self.cfg.search_apis,
-            ) else {
-                return output("No authorized web search service is available.");
+        let mut routes = Vec::new();
+        let multiple = queries.len() > 1;
+        for (index, query) in queries.into_iter().enumerate() {
+            let Answer { text, via } = match self.managed(&caller, own.as_ref(), query).await {
+                Ok(result) => result,
+                Err(_) => return keys::forbidden(),
             };
-            let policy = backend.policy(self.cfg, self.parts, true);
-            caller.tool_policy = Some(policy);
-            let result = backend
-                .search(gw, &caller, self.parts, query, self.deadline)
-                .await;
-            if !policy.current(gw, &caller.access).await {
-                return keys::forbidden();
+            if !multiple {
+                return output(&text);
             }
+            routes.extend(via);
             if index > 0 {
                 answer.push_str("\n\n");
             }
-            if multiple {
-                answer.push_str(&format!("Search {}\n", index + 1));
-            }
-            answer.push_str(result.as_deref().unwrap_or("Web search unavailable."));
-            if answer.len() > REPLY_LIMIT {
+            answer.push_str(&format!("Search {}\n", index + 1));
+            if answer.len() + text.len() > REPLY_LIMIT {
                 return output("Web search reply exceeds 2 MiB.");
             }
+            answer.push_str(&text);
+        }
+        // Earlier queries may have used different providers or groups. Check
+        // them together against one settings snapshot before publishing any.
+        if !policy.current_for(gw, &caller.access, &routes).await {
+            return keys::forbidden();
         }
         output(&answer)
+    }
+
+    async fn managed(
+        &self,
+        caller: &Caller<'a>,
+        own: Option<&external::Plan>,
+        query: Query,
+    ) -> Result<Answer> {
+        let gw = self.gw;
+        let query = Arc::new(query);
+        // Account pins take precedence over both the API order and fallbacks.
+        if let Some(plan) = own.filter(|plan| plan.pin.is_some()) {
+            let policy = caller.tool_policy.context("Missing search policy")?;
+            let result = self
+                .external(caller, external::Search::Plan(plan.clone()), query)
+                .await;
+            ensure!(
+                policy
+                    .current_for(gw, &caller.access, &[(plan.target, None)])
+                    .await,
+                lanes::Refusal::Revoked
+            );
+            return match result {
+                Ok(text) => Ok(Answer {
+                    text,
+                    via: Some((plan.target, None)),
+                }),
+                Err(e) if revoked(&e) => Err(e),
+                Err(_) => Ok(Answer::plain(
+                    "Web search is unavailable on the selected account.",
+                )),
+            };
+        }
+        let mut choices = choices(gw, &caller.access, self.cfg, own).peekable();
+        if choices.peek().is_none() {
+            return Ok(Answer::plain(
+                "No authorized web search service is available.",
+            ));
+        }
+        match self.search(caller, query, choices).await {
+            Ok(text) => Ok(text),
+            Err(e) if revoked(&e) => Err(e),
+            Err(_) => Ok(Answer::plain("Web search unavailable.")),
+        }
     }
 
     async fn relay(
@@ -327,76 +412,53 @@ impl<'a> Turn<'a> {
         let p = &gw.config.providers[target.provider];
         let model = &p.models[target.model];
         let url = API.url(p, model).context("Search endpoint unavailable")?;
-        let Admission {
-            ticket,
-            session,
-            _hold: hold,
-        } = admit(
+        let body = search.parts(&p.wire_name(model));
+        let length = body.iter().map(Bytes::len).sum::<usize>();
+        ensure!(length <= mcp::SMALL_FRAME, "Search request exceeds 1 MiB");
+        let admission = admit(
             gw,
             caller,
             &self.parts.headers,
             SEARCH,
-            search.body.len(),
+            length,
             Some(target),
         )
         .await?;
-        let mut scope = lanes::Scope::new(gw, &caller.access, Some(&ticket), session);
-        scope.tool_policy = caller.tool_policy.as_ref();
+        let scope = admission.scope(gw, caller);
         let (_, lease) = scope.take(&[scope.lane(p)?.for_api(target)]).await?;
         let client = lanes::Client {
             scope,
             lease: &lease,
             model,
         };
-        let body = search.parts(&p.wire_name(model));
         let ((request, keys, id, permit), wait) = client
             .admit(|| async {
-                let permit = mcp::search_permit(gw).await?;
-                scope.revalidate().await?;
-                if let Some(hold)=&hold {
-                    ensure!(hold.select(&caller.access,&p.id,model,search.body.len(),||None).await?.is_none(),"Search budget exhausted");
-                } else if caller.access.named() {
-                    crate::gateway::keys::budget::check_unlimited(&gw.key_queue,&gw.root,&caller.access).await?;
-                }
+                let Credentials { permit, keys, id } =
+                    admission.prepare(gw, caller, target, &client).await?;
+                ensure!(
+                    pin.is_none_or(|pin| pin.id == id),
+                    "Search account unavailable"
+                );
                 let mut req = Request::post(url.as_str())
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::ACCEPT, "application/json")
                     .header(header::ACCEPT_ENCODING, "identity")
                     .header(header::USER_AGENT, crate::USER_AGENT)
-                    .header(
-                        header::CONTENT_LENGTH,
-                        body.iter().map(Bytes::len).sum::<usize>(),
-                    );
+                    .header(header::CONTENT_LENGTH, length);
                 for name in ["originator", "session_id", "x-codex-parent-thread-id"] {
                     if let Some(header) = self.parts.headers.get(name) {
                         req = req.header(name, header);
                     }
                 }
-                let mut keys = Zeroizing::new(Vec::new());
-                let mut id = String::new();
-                if !p.key_env.is_empty() {
-                    keys.push(
-                        crate::config::provider_key(&gw.root, &p.key_env)?
-                            .context("Missing provider key")?,
-                    );
-                    id = accounts::key_id(gw, &keys[0]);
-                    ensure!(lease.matches_key(&id), "Provider key changed");
+                if let Some(key) = keys.first() {
                     req = crate::config::authenticate(
                         req,
                         &url,
                         "openai",
-                        &keys[0],
+                        key,
                         p.endpoints.auth_header,
                     );
                 }
-                ensure!(
-                    pin.is_none_or(|pin| pin.id == id)
-                        && caller
-                            .access
-                            .accounts(target.provider)
-                            .is_none_or(|a| a.contains_key(&id)),
-                    "Search account unavailable"
-                );
                 let mut request = req.body(body.clone())?;
                 for name in ["authorization", "api-key", "x-api-key"] {
                     if let Some(header) = request.headers_mut().get_mut(name) {
@@ -407,7 +469,13 @@ impl<'a> Turn<'a> {
             })
             .await?;
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(30));
-        let run = gw.begin_web_tool(caller, ticket, SEARCH, (&p.id, model), deadline);
+        let run = gw.begin_web_tool(
+            caller,
+            admission.ticket.clone(),
+            SEARCH,
+            (&p.id, model),
+            deadline,
+        );
         let attempt = run.plan_exchange(model, id, lease.queued_ms.saturating_add(wait));
         let mut status = 502;
         let answer = timeout_at(deadline, async {
@@ -429,43 +497,43 @@ impl<'a> Turn<'a> {
                 .await
                 .map_err(|_| anyhow::anyhow!("Invalid search reply"))?
                 .to_bytes();
-            let (bytes, mut value) = tokio::task::spawn_blocking(move || {
+            let restore = search.restore.clone();
+            let bytes = tokio::task::spawn_blocking(move || -> Result<Bytes> {
                 let _permit = permit;
-                let reply = crate::json::bounded_value(&bytes).context("Invalid search reply")?;
+                let reply = crate::json::bounded_value(&bytes).context("Invalid search JSON")?;
+                let (bytes, range) = checked_member(bytes, &reply, "output", false)?;
                 ensure!(
                     reply.get("error").is_none_or(Value::is_null)
-                        && reply.get("output").is_some_and(Value::is_string)
                         && reply
                             .get("encrypted_output")
                             .is_none_or(|v| v.is_null() || v.is_string())
                         && !contains_key(&reply, &keys),
                     "Invalid search reply"
                 );
-                Ok::<_, anyhow::Error>((bytes,reply))
+                let visible = reply["output"].as_str().context("Invalid search output")?;
+                // Only replace the visible output literal. Keep opaque data,
+                // metadata and numeric spellings byte-for-byte.
+                match restore.restore_tool_text(visible)? {
+                    Some(text) => encode_output(&bytes[..range.start], &text, &bytes[range.end..]),
+                    None => Ok(bytes),
+                }
             })
             .await??;
-            ensure!(lease.current(model), lanes::Refusal::Revoked);
-            // Keep encrypted data and unknown metadata byte-for-byte unless
-            // restoring a request-scoped placeholder in the visible output.
-            let bytes = if let Some(output) = search.restore.restore_tool_text(value["output"].as_str().unwrap())? {
-                value.as_object_mut().unwrap().insert("output".into(), Value::String(output));
-                let restored = nextjson::to_vec(&value).map_err(anyhow::Error::msg)?;
-                ensure!(restored.len()<=REPLY_LIMIT,"Search reply exceeds 2 MiB");
-                Bytes::from(restored)
-            } else { bytes };
             status = 200;
-            Ok(([(header::CONTENT_TYPE,"application/json")],bytes).into_response())
+            Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
         })
         .await
         .unwrap_or_else(|_| {
             status = 504;
             Err(anyhow::anyhow!("Search timed out"))
         });
-        if answer.is_ok() {
+        let current = lease.current(model);
+        if current && answer.is_ok() {
             lease.answered();
         }
-        attempt.finish(status, answer.is_ok());
-        run.finish(answer.is_ok());
+        attempt.finish(status, current && answer.is_ok());
+        run.finish(current && answer.is_ok());
+        ensure!(current, lanes::Refusal::Revoked);
         answer
     }
 }
@@ -482,4 +550,13 @@ fn contains_key(v: &Value, keys: &[String]) -> bool {
             .any(|(k, v)| super::echoes(k, keys) || contains_key(v, keys)),
         _ => false,
     }
+}
+
+#[test]
+fn masking_edits_only_sensitive_strings_on_both_sides_of_the_model() -> Result<()> {
+    let raw = br#"{ "commands": {"search_query":[{"q" : "a@b.example"}]}, "v":1.00e-1, "mo\u0064el" :  "id", "extra":[ "ke\u0065p", "Bearer abcdefghijk"] }"#;
+    let search = Search::parse(Bytes::from_static(raw), 6, Some(RequestMask::default()))?;
+    let sent = search.parts("upstream").concat();
+    assert_eq!(&sent,br#"{ "commands": {"search_query":[{"q" : "[REDACTED]"}]}, "v":1.00e-1, "mo\u0064el" :  "upstream", "extra":[ "ke\u0065p", "[REDACTED]"] }"#);
+    Ok(())
 }

@@ -5,13 +5,16 @@ use tokio::sync::OwnedSemaphorePermit;
 
 mod glm;
 
+#[derive(Clone, Copy)]
 enum Kind {
     Kimi,
     Glm,
 }
 
+#[derive(Clone)]
 pub(in crate::gateway::mcp) struct Plan {
-    pub(super) target: Target,
+    pub(in crate::gateway::mcp::web) target: Target,
+    pub(in crate::gateway::mcp::web) pin: Option<String>,
     url: Url,
     kind: Kind,
 }
@@ -46,7 +49,12 @@ impl Search {
             return None;
         }
         let (url, kind) = Self::destination(provider, &provider.models[target.model])?;
-        Some(Self::Plan(Plan { target, url, kind }))
+        Some(Self::Plan(Plan {
+            target,
+            url,
+            kind,
+            pin: None,
+        }))
     }
 
     pub(in crate::gateway::mcp::web) fn supports_plan(
@@ -60,8 +68,6 @@ impl Search {
         if provider.remote_gateway || provider.key_env.is_empty() {
             return None;
         }
-        // Use the same native endpoint selection as model routing. A renamed
-        // provider or model is fine. Never infer the destination from an ID.
         let mut url = Wire::NATIVE.into_iter().find_map(|wire| {
             let Destination::Upstream(url, _, None) = wire.api()?.destination(provider, model)?
             else {
@@ -100,18 +106,19 @@ impl Plan {
         self,
         gw: &Gateway,
         caller: &Caller<'_>,
-        scope: lanes::Scope<'_>,
+        admission: &Admission,
         query: Arc<Query>,
         run: &WebRun<'_>,
     ) -> Result<Vec<Source>> {
         let p = &gw.config.providers[self.target.provider];
         let model = &p.models[self.target.model];
-        let mut choice = scope.lane(p)?;
-        choice.set_target(self.target);
+        let scope = admission.scope(gw, caller);
+        let choice = scope.lane(p)?.for_api(self.target);
         let (_, lease) = scope.take(&[choice]).await?;
         let dispatch = Dispatch {
             gw,
             caller,
+            admission,
             run,
             plan: &self,
             client: lanes::Client {
@@ -120,10 +127,13 @@ impl Plan {
                 model,
             },
         };
-        let pages = match self.kind {
-            Kind::Kimi => dispatch.kimi(query).await?,
-            Kind::Glm => glm::search(&dispatch, query).await?,
+        let result = match self.kind {
+            Kind::Kimi => dispatch.kimi(query).await,
+            Kind::Glm => glm::search(&dispatch, query).await,
         };
+        // A withdrawn plan must not authorize escalation via a late 429.
+        ensure!(lease.current(model), lanes::Refusal::Revoked);
+        let pages = result?;
         lease.answered();
         Ok(pages)
     }
@@ -132,6 +142,7 @@ impl Plan {
 struct Dispatch<'a> {
     gw: &'a Gateway,
     caller: &'a Caller<'a>,
+    admission: &'a Admission,
     run: &'a WebRun<'a>,
     plan: &'a Plan,
     client: lanes::Client<'a>,
@@ -139,6 +150,7 @@ struct Dispatch<'a> {
 
 struct Submission<'a> {
     attempt: Exchange<'a>,
+    account: Fingerprint,
     keys: Arc<Keys>,
     permit: OwnedSemaphorePermit,
 }
@@ -151,32 +163,30 @@ impl Dispatch<'_> {
     ) -> Result<Submission<'_>> {
         let gw = self.gw;
         let target = self.plan.target;
-        let p = &gw.config.providers[target.provider];
-        let ((permit, keys, id, auth), wait) = self
+        let ((permit, keys, id, auth, account), wait) = self
             .client
             .admit(|| async {
-                let permit = gw.mcp.searches.permits.clone().acquire_owned().await?;
-                self.client.scope.revalidate().await?;
-                let keys = Arc::new(Zeroizing::new(vec![
-                    crate::config::provider_key(&gw.root, &p.key_env)
-                        .ok()
-                        .flatten()
-                        .context("Search plan credential unavailable")?,
-                ]));
-                let key = &keys[0];
-                crate::config::validate_provider_key(key)?;
-                let id = accounts::key_id(gw, key);
+                let Credentials { permit, keys, id } = self
+                    .admission
+                    .prepare(gw, self.caller, target, &self.client)
+                    .await?;
                 ensure!(
-                    self.client.lease.matches_key(&id)
-                        && self
-                            .caller
-                            .access
-                            .accounts(target.provider)
-                            .is_none_or(|grants| grants.contains_key(&id)),
-                    "Search plan account unavailable"
+                    self.plan.pin.as_ref().is_none_or(|pin| pin == &id),
+                    "Search account unavailable"
                 );
-                let auth = bearer(key)?;
-                Ok((permit, keys, id, auth))
+                let account = Sha256::new()
+                    .chain_update(self.plan.url.as_str())
+                    .chain_update([0])
+                    .chain_update(&id)
+                    .finalize()
+                    .into();
+                if request.method() != http::Method::DELETE
+                    && let Some(left) = gw.mcp.searches.plan_limits.remaining(&account)
+                {
+                    return Err(lanes::Refusal::Cooling(left).into());
+                }
+                let auth = bearer(keys.first().context("Search plan credential unavailable")?)?;
+                Ok((permit, Arc::new(keys), id, auth, account))
             })
             .await?;
         request.headers_mut().insert(header::AUTHORIZATION, auth);
@@ -187,6 +197,7 @@ impl Dispatch<'_> {
         };
         Ok(Submission {
             attempt: self.run.plan_exchange(operation, id, queued),
+            account,
             keys,
             permit,
         })
@@ -203,17 +214,27 @@ impl Dispatch<'_> {
         headers(&mut request);
         let Submission {
             attempt,
+            account,
             keys,
             permit,
         } = self.submit(&mut request, "web_search").await?;
         let outcome = timed(
             attempt,
-            exchange(&self.gw.client, request, Format::Kimi, query, keys, permit),
+            exchange(
+                &self.gw.client,
+                request,
+                Format::Kimi,
+                query,
+                keys,
+                permit,
+                (&self.gw.mcp.searches.plan_limits, account),
+            ),
         )
         .await?;
         match outcome {
             Outcome::Pages(_, pages) => Ok(pages),
             Outcome::Failed(status) | Outcome::Refused(status, _) => {
+                ensure!(!matches!(status, 402 | 429), refusal::ProviderLimit(status));
                 anyhow::bail!("Kimi Code search failed (HTTP {status})")
             }
         }
@@ -309,6 +330,7 @@ mod tests {
             network: false,
             codex: false,
             purpose: Purpose::Web(Wire::External),
+            scope: None,
         });
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -338,7 +360,7 @@ mod tests {
                 &json!({"query":"contact reader@example.org", "count":2, "allowed_domains":["example.org"]}),
                 6,
             )?;
-            Ok(Operation::Search(query, Search::Plan(plan)))
+            Ok(Operation::Search(Arc::new(query), Search::Plan(plan)))
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         let answer = web::standalone(&gw, &caller, &headers, operation()?, deadline).await?;

@@ -31,7 +31,7 @@ impl DesktopClient {
     pub fn open_installation(self) -> Result<()> {
         let url = match self {
             Self::Codex => "https://developers.openai.com/codex/cli",
-            Self::Antigravity => "https://antigravity.google/docs/cli-install",
+            Self::Antigravity => "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install",
             Self::Claude => "https://code.claude.com/docs/en/setup",
             Self::Grok => "https://docs.grok.com/build/overview",
             Self::Qwen => "https://github.com/QwenLM/qwen-code#installation",
@@ -62,6 +62,14 @@ impl DesktopClient {
         }
 
         let mut paths = search_path();
+        // The official installer can skip PATH registration. Prefer its native
+        // location over old desktop launchers with the same name.
+        #[cfg(windows)]
+        if matches!(self, Self::Antigravity)
+            && let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        {
+            paths.push(local.join("agy/bin"));
+        }
         if matches!(self, Self::Qwen) {
             for (variable, suffix) in [
                 ("QWEN_INSTALL_BIN_DIR", ""),
@@ -95,9 +103,6 @@ impl DesktopClient {
         if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             if matches!(self, Self::Qwen) {
                 paths.push(local.join("qwen-code/bin"));
-            }
-            if matches!(self, Self::Antigravity) {
-                paths.push(local.join("agy/bin"));
             }
             paths.push(local.join("Microsoft/WinGet/Links"));
         }
@@ -233,8 +238,8 @@ fn find_command(
                 }
             }
         }
-        let meta: nextjson::Value =
-            nextjson::from_slice(&std::fs::read(manifest)?).map_err(anyhow::Error::msg)?;
+        let bytes = crate::config::read_limited(&manifest, 1024 * 1024)?;
+        let meta = crate::json::bounded_value(&bytes).context("invalid npm client manifest")?;
         let bin = meta.get("bin").context("missing npm client entry point")?;
         let binary = name
             .file_stem()
@@ -246,6 +251,11 @@ fn find_command(
             .and_then(nextjson::Value::as_str)
             .or_else(|| bin.as_str())
             .context("missing npm client entry point")?;
+        ensure!(
+            Path::new(entry).components().all(|part| matches!(part,
+                std::path::Component::CurDir | std::path::Component::Normal(_))),
+            "npm client entry must be relative to its package"
+        );
         let script = package_dir.join(entry);
         ensure!(
             script.is_file(),
@@ -258,7 +268,15 @@ fn find_command(
         {
             return Ok(Some(Command::new(script)));
         }
-        let mut command = Command::new(runtime);
+        // A bare `node` can resolve against the project working directory on
+        // Windows. Resolve before the child receives a gateway credential.
+        let runtime = Path::new(runtime).with_extension("exe");
+        let executable = std::iter::once(dir.clone())
+            .chain(search_path())
+            .map(|path| path.join(&runtime))
+            .find(|path| path.is_file())
+            .context("install the npm client's runtime on PATH")?;
+        let mut command = Command::new(executable);
         command.arg(script);
         return Ok(Some(command));
     }

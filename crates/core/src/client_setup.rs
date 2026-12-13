@@ -20,6 +20,8 @@ use std::{
 use toml_edit::{DocumentMut, value};
 
 mod antigravity;
+mod codex;
+pub use codex::CodexWebRun;
 mod dsh;
 mod grok;
 mod limits;
@@ -277,6 +279,34 @@ pub fn install(
     model: Option<&str>,
     file: Option<&Path>,
 ) -> Result<PathBuf> {
+    install_with_options(
+        data,
+        client,
+        Options {
+            model,
+            file,
+            web_run: None,
+        },
+    )
+}
+
+#[derive(Default)]
+pub struct Options<'a> {
+    pub model: Option<&'a str>,
+    pub file: Option<&'a Path>,
+    pub web_run: Option<CodexWebRun>,
+}
+
+pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -> Result<PathBuf> {
+    let Options {
+        model,
+        file,
+        web_run,
+    } = options;
+    ensure!(
+        client == Client::Codex || web_run.is_none(),
+        "--web-run applies to Codex"
+    );
     let config = config::load(data)?;
     let groups = config.resolved_groups();
     let (mut models, base) = listed_models(&config, &groups)?;
@@ -311,7 +341,18 @@ pub fn install(
         antigravity::prepare(data, &config, &base, model, effort, file, None)?
     } else {
         let catalog = for_client(&config, client, &base, &models);
-        prepare(data, &config, &catalog, client, model, file, &models)?
+        prepare(
+            data,
+            &config,
+            &catalog,
+            client,
+            Options {
+                model,
+                file,
+                web_run,
+            },
+            &models,
+        )?
     };
     profiles::commit(&edits)?;
     Ok(path)
@@ -349,8 +390,11 @@ pub fn launch_profile(
         config,
         catalog,
         client,
-        Some(model),
-        Some(&file),
+        Options {
+            model: Some(model),
+            file: Some(&file),
+            ..Default::default()
+        },
         models,
     )?;
     let selected = if client == Client::Qwen {
@@ -405,7 +449,7 @@ fn choices(
         config
             .providers
             .iter()
-            .filter(|p| !config.disabled_providers.contains(&p.id))
+            .filter(|p| !p.account_only() && !config.disabled_providers.contains(&p.id))
             .flat_map(|provider| {
                 provider
                     .models
@@ -458,10 +502,14 @@ fn prepare(
     config: &config::Config,
     catalog: &Catalog,
     client: Client,
-    model: Option<&str>,
-    file: Option<&Path>,
+    options: Options<'_>,
     models: &[String],
 ) -> Result<(PathBuf, Vec<Edit>)> {
+    let Options {
+        model,
+        file,
+        web_run,
+    } = options;
     if let Some(model) = model {
         ensure!(
             models.iter().any(|id| id == model),
@@ -561,8 +609,15 @@ fn prepare(
             )?
         }
         Client::Codex => {
-            let (profile, catalog) =
-                edit_codex(&file, before.as_deref(), &root, models, model, catalog)?;
+            let (profile, catalog) = edit_codex(
+                &file,
+                before.as_deref(),
+                &root,
+                models,
+                model,
+                catalog,
+                web_run,
+            )?;
             edits.push(catalog);
             profile
         }
@@ -836,6 +891,7 @@ fn edit_codex(
     models: &[String],
     model: Option<&str>,
     metadata: &Catalog,
+    web_run: Option<CodexWebRun>,
 ) -> Result<(String, Edit)> {
     const MANAGED: &str = "# Crabforge gateway profile\n";
     ensure!(
@@ -903,6 +959,9 @@ fn edit_codex(
         );
     }
     doc["model_providers"]["crabforge"]["base_url"] = value(format!("{root}/v1"));
+    if let Some(mode) = web_run {
+        mode.apply(&mut doc)?;
+    }
     let catalog: Vec<_> = models
         .iter()
         .enumerate()

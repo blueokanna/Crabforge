@@ -1,6 +1,6 @@
 //! Local session tools use the same profile discovery and active-branch rules
 //! as the desktop. A supplied session reference never becomes a file path.
-use super::{Agent, Session, ordered_logs, session_profiles_while, transcript::Message};
+use super::{Agent, Log, ordered_logs, session_profiles_while, transcript::Message};
 use crate::{
     config,
     mcp_stdio::{self, VERSIONS, rpc_error},
@@ -12,12 +12,15 @@ use regex::{Regex, RegexBuilder};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     io::{BufRead, Write},
     path::Path,
     time::{Duration, SystemTime},
 };
 use tokio::time::Instant;
+
+mod page;
+mod seen;
 
 const DEFAULT_CHARS: usize = 20_000;
 const MAX_CHARS: usize = 100_000;
@@ -117,43 +120,20 @@ impl Query {
             .then_some(hit.start())
     }
 
-    fn find(
-        &self,
-        messages: &[Message],
-        active: &dyn Fn() -> bool,
-    ) -> Result<Option<(usize, usize)>> {
-        let mut tool_hit = None;
-        for (index, message) in messages.iter().enumerate() {
-            ensure!(active(), "Session scan cancelled");
-            let spoken = matches!(message.role, "user" | "assistant");
-            if !spoken && tool_hit.is_some() {
-                continue;
-            }
-            if let Some(pos) = self.position(message, active) {
-                let found = (index, pos);
-                if spoken {
-                    return Ok(Some(found));
-                }
-                tool_hit = Some(found);
-            }
-        }
-        Ok(tool_hit)
-    }
-
     // Keep only a title and one excerpt while the decoder checks the rest of
     // the log. As in read_session, a spoken match takes priority over a tool.
     fn search(
         &self,
-        log: &super::Log<'_>,
+        log: &Log<'_>,
         file: std::fs::File,
-        session: &Session,
+        id: &str,
         active: &dyn Fn() -> bool,
     ) -> Result<Option<String>> {
         let mut title = None;
         let mut hit = None;
         let mut spoken = false;
         let mut index = 0;
-        log.visit_messages(file, &session.id, active, &mut |message| {
+        log.visit_messages(file, id, active, &mut |message| {
             if title.is_none() && message.role == "user" {
                 title = Some(super::concise(&message.text));
             }
@@ -170,17 +150,21 @@ impl Query {
                 spoken = voice;
             }
             index += 1;
+            !spoken || title.is_none()
         })?;
-        Ok(hit.map(|row| {
-            format!(
-                "{}\n{row}",
-                summary(session, title.as_deref().unwrap_or_default())
-            )
-        }))
+        let Some(row) = hit else { return Ok(None) };
+        let heading = Heading::new(log, id)?;
+        Ok(Some(format!(
+            "{}\n{row}",
+            heading.render(title.as_deref().unwrap_or_default())
+        )))
     }
 }
 
 fn window(text: &str, hit: usize, size: usize) -> &str {
+    if text.len() <= size {
+        return text;
+    }
     // `hit` is a byte offset in the original UTF-8 text, never in a folded copy.
     let start = text[..hit]
         .char_indices()
@@ -206,16 +190,32 @@ fn profile_id(path: &Path) -> String {
     hex::encode(&Sha256::digest(path.as_os_str().as_encoded_bytes())[..12])
 }
 
-fn summary(session: &Session, title: &str) -> String {
-    let title = redaction::masked_text(title);
-    format!(
-        "{}:{} · profile={} · {} · {}",
-        session.agent,
-        session.id,
-        session.profile,
-        window(&title, 0, 120),
-        session.modified
-    )
+struct Heading {
+    reference: String,
+    modified: String,
+}
+
+impl Heading {
+    fn new(log: &Log<'_>, id: &str) -> Result<Self> {
+        Ok(Self {
+            reference: format!(
+                "{}:{id} · profile={}",
+                log.agent.id(),
+                profile_id(log.profile)
+            ),
+            modified: log.timestamp()?,
+        })
+    }
+
+    fn render(&self, title: &str) -> String {
+        let title = redaction::masked_text(title);
+        format!(
+            "{} · {} · {}",
+            self.reference,
+            window(&title, 0, 120),
+            self.modified
+        )
+    }
 }
 
 fn count(args: &Value, key: &str) -> Result<Option<usize>> {
@@ -235,101 +235,8 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     })
 }
 
-fn read(
-    session: &Session,
-    messages: &[Message],
-    args: &Value,
-    active: &dyn Fn() -> bool,
-) -> Result<String> {
-    let full = args.get("full").is_some_and(|v| {
-        v.as_bool() == Some(true)
-            || v.as_u64() == Some(1)
-            || v.as_str()
-                .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-    });
-    let max = count(args, "max_chars")?
-        .filter(|&v| v > 0)
-        .unwrap_or(DEFAULT_CHARS)
-        .clamp(1000, MAX_CHARS);
-    let from = count(args, "from")?;
-    let find = text(args, "find")?;
-    let hit = if from.is_none() && !find.is_empty() {
-        Some(
-            Query::parse(find)?
-                .find(messages, active)?
-                .context("No message or tool call matches every word")?,
-        )
-    } else {
-        None
-    };
-    let first = hit.map_or(from.unwrap_or(0), |(index, _)| index);
-    ensure!(
-        first < messages.len(),
-        "No message at the requested position"
-    );
-    // A listing title may come from an abandoned branch. Only use visible text.
-    let title = messages
-        .iter()
-        .find(|m| m.role == "user")
-        .map(|m| super::concise(&m.text))
-        .unwrap_or_default();
-    let header = summary(session, &title);
-    let mut room = max.saturating_sub(header.chars().count() + 90);
-    let line = |index: usize, available: usize| {
-        let m = &messages[index];
-        let limit = if full {
-            MAX_CHARS
-        } else if matches!(m.role, "tool" | "result") {
-            400
-        } else {
-            8000
-        };
-        let shown = window(
-            &m.text,
-            hit.filter(|h| h.0 == index).map_or(0, |h| h.1),
-            limit.min(available),
-        );
-        let mut line = format!("[{index}] {}\n{shown}\n", m.role);
-        if shown.len() < m.text.len() {
-            if full {
-                line.push_str("[Message exceeds this page's character budget]\n");
-            } else {
-                line.push_str(&format!(
-                    "[Shortened. Use read_session with from={index}, full=true]\n"
-                ));
-            }
-        }
-        line
-    };
-    let focus = line(first, room.saturating_sub(96));
-    room = room.saturating_sub(focus.chars().count());
-    let mut before = Vec::new();
-    if hit.is_some() {
-        for i in (first.saturating_sub(3)..first).rev() {
-            let row = line(i, MAX_CHARS);
-            let Some(left) = room.checked_sub(row.chars().count()) else {
-                break;
-            };
-            room = left;
-            before.push(row);
-        }
-    }
-    let mut result = format!("{header}\n");
-    result.extend(before.into_iter().rev());
-    result.push_str(&focus);
-    for i in first + 1..messages.len() {
-        let row = line(i, MAX_CHARS);
-        let Some(left) = room.checked_sub(row.chars().count()) else {
-            result.push_str(&format!(
-                "[More messages. Use read_session with from={i}{}]",
-                if full { ", full=true" } else { "" }
-            ));
-            break;
-        };
-        room = left;
-        result.push_str(&row);
-    }
-    Ok(result)
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control) && id.trim() == id
 }
 
 fn call(
@@ -342,29 +249,35 @@ fn call(
 ) -> Result<String> {
     ensure!(args.is_object(), "Expected a tool arguments object");
     ensure!(!allowed.is_empty(), "No agents enabled for Sessions MCP");
-    let (selected, id, query) = if tool == READ {
+    if tool == READ {
         let (name, id) = text(args, "session")?
             .split_once(':')
-            .filter(|(_, id)| !id.is_empty())
+            .filter(|(_, id)| valid_id(id))
             .context("Expected an agent:id from search_sessions")?;
-        (Some(agent(name)?), Some(id), None)
-    } else {
-        let name = text(args, "agent")?;
-        (
-            (!name.is_empty()).then(|| agent(name)).transpose()?,
+        let agent = agent(name)?;
+        ensure!(allowed.contains(agent.id()), "Session agent is disabled");
+        let profile = text(args, "profile")?;
+        let roots = session_profiles_while(dir, agent, active)
+            .into_iter()
+            .filter(|path| profile.is_empty() || profile_id(path) == profile)
+            .map(|path| (agent, path))
+            .collect::<Vec<_>>();
+        let (log, file) = super::find_session(
+            &roots,
+            id,
             None,
-            Some(Query::parse(text(args, "query")?)?),
-        )
-    };
+            active,
+            "Pass the profile from search_sessions",
+        )?;
+        return page::read(&log, file, id, args, active);
+    }
+    let name = text(args, "agent")?;
+    let selected = (!name.is_empty()).then(|| agent(name)).transpose()?;
+    let query = Query::parse(text(args, "query")?)?;
     ensure!(
         selected.is_none_or(|a| allowed.contains(a.id())),
         "Session agent is disabled"
     );
-    let profile = if tool == READ {
-        text(args, "profile")?
-    } else {
-        ""
-    };
     let roots = allowed
         .iter()
         .filter_map(|a| Agent::by_id(a))
@@ -374,19 +287,16 @@ fn call(
                 .into_iter()
                 .map(move |p| (a, p))
         })
-        .filter(|(_, p)| profile.is_empty() || profile_id(p) == profile)
         .collect::<Vec<_>>();
     ensure!(active(), "Session scan cancelled");
     let limit = count(args, "limit")?
         .filter(|v| *v > 0)
         .unwrap_or(10)
         .min(MAX_HITS);
-    let since = count(args, "days")?
-        .filter(|v| *v > 0 && tool == SEARCH)
-        .and_then(|days| {
-            SystemTime::now().checked_sub(Duration::from_secs((days as u64).saturating_mul(86400)))
-        });
-    let logs = ordered_logs(&roots, since, active);
+    let since = count(args, "days")?.filter(|v| *v > 0).and_then(|days| {
+        SystemTime::now().checked_sub(Duration::from_secs((days as u64).saturating_mul(86400)))
+    });
+    let logs = ordered_logs(&roots, super::Filter::Recent(since), active);
     let profiles: HashMap<_, _> = roots
         .iter()
         .map(|(agent, path)| {
@@ -394,25 +304,18 @@ fn call(
             let prefix = Sha256::new()
                 .chain_update(agent.id())
                 .chain_update([0])
-                .chain_update(&profile);
-            ((agent.id(), path.as_path()), (profile, prefix))
+                .chain_update(profile);
+            ((agent.id(), path.as_path()), prefix)
         })
         .collect();
-    let mut seen = HashSet::new();
+    let mut seen = seen::Seen::default();
     let mut hits = Vec::new();
     let mut skipped = 0;
     let mut more = false;
-    let mut chosen: Option<(super::Log<'_>, Session, std::fs::File)> = None;
     for log in logs {
         ensure!(active(), "Session scan cancelled");
         let log = log.context("Cannot list the selected sessions")?;
-        if chosen
-            .as_ref()
-            .is_some_and(|(other, _, _)| other.profile == log.profile)
-        {
-            continue;
-        }
-        let (mut session, file) = match log.open_transcript(active) {
+        let (id, file) = match log.open_transcript(active) {
             Ok(Some(s)) => s,
             Ok(None) => continue,
             Err(_) => {
@@ -420,56 +323,38 @@ fn call(
                 continue;
             }
         };
-        if id.is_some_and(|id| id != session.id)
-            || session.id.len() > 256
-            || session.id.chars().any(char::is_control)
-            || session.id.trim() != session.id
-            || (tool == SEARCH && current == Some(&session.id))
+        if !valid_id(&id) || current == Some(&id) {
+            continue;
+        }
+        let prefix = &profiles[&(log.agent.id(), log.profile)];
+        // Record even unreadable and non-matching copies before searching.
+        let digest = prefix.clone().chain_update(&id).finalize();
+        let key = digest[..16].try_into().unwrap();
+        if !seen
+            .record(key)
+            .context("Cannot track session identities")?
         {
             continue;
         }
-        // Remember the newest copy even when it doesn't match the query. Keep
-        // one fixed-size digest per identity instead of retaining log strings.
-        let (profile, prefix) = &profiles[&(session.agent, log.profile)];
-        if tool == SEARCH {
-            let digest = prefix.clone().chain_update(&session.id).finalize();
-            let key: [u8; 16] = digest[..16].try_into().unwrap();
-            if !seen.insert(key) {
-                continue;
-            }
+        let result = query.search(&log, file, &id, active);
+        if matches!(result, Ok(None))
+            || !seen
+                .newest(&key, active)
+                .context("Cannot verify the newest session copy")?
+        {
+            continue;
         }
-        session.profile.clone_from(profile);
-        let Some(query) = &query else {
-            ensure!(
-                chosen.is_none(),
-                "Multiple profiles contain this session. Pass the profile from search_sessions"
-            );
-            chosen = Some((log, session, file));
-            if roots.len() == 1 {
-                break;
-            }
-            continue;
-        };
-        let Ok(hit) = query.search(&log, file, &session, active) else {
-            skipped += 1;
-            continue;
-        };
-        if let Some(hit) = hit {
+        if let Ok(Some(hit)) = result {
             if hits.len() == limit {
                 more = true;
                 break;
             }
             hits.push(hit);
+        } else {
+            skipped += 1;
         }
     }
     ensure!(active(), "Session scan cancelled");
-    if let Some((log, session, file)) = chosen {
-        let messages = log
-            .transcript(file, &session.id, active)
-            .context("Cannot read this session. Check the log identity, format and 16 MiB limit")?;
-        return read(&session, &messages, args, active);
-    }
-    ensure!(tool == SEARCH, "Session not found");
     let mut result = if hits.is_empty() {
         "No matching sessions.".to_owned()
     } else {
@@ -591,8 +476,7 @@ fn search_keeps_visible_indexes_and_rejects_late_identity_changes() -> Result<()
         .collect::<Vec<_>>()
         .join("\n");
     fs::write(&log.path, &body)?;
-    let (mut session, file) = log.open_transcript(&|| true)?.unwrap();
-    session.profile = profile_id(log.profile);
+    let (session, file) = log.open_transcript(&|| true)?.unwrap();
     let q = Query::parse("needle")?;
     let excerpt = q.search(&log, file, &session, &|| true)?.unwrap();
     assert!(
@@ -600,10 +484,14 @@ fn search_keeps_visible_indexes_and_rejects_late_identity_changes() -> Result<()
         "{excerpt}"
     );
     assert!(!excerpt.contains("reader@example.org") && !excerpt.contains("later needle"));
-    let messages = log.transcript(File::open(&log.path)?, "one", &|| true)?;
-    assert_eq!(q.find(&messages, &|| true)?, Some((2, 0)));
+    let read = |args: Value| page::read(&log, File::open(&log.path)?, &session, &args, &|| true);
+    let answer = read(json!({"find":"needle"}))?;
+    assert!(
+        answer.contains("[2] assistant\nneedle answer") && !answer.contains("reader@example.org")
+    );
     let foreign = json!({"type":"session_meta","payload":{"id":"other"}});
     fs::write(&log.path, format!("{body}\n{foreign}"))?;
+    assert!(read(json!({"from":0})).is_err());
     assert!(
         q.search(&log, File::open(&log.path)?, &session, &|| true)
             .is_err()

@@ -1181,7 +1181,7 @@ async fn long_turns_exhaust_fitting_leaves_before_shorter_nested_fallbacks() -> 
     let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"api","models":["short","busy","long","unknown","limited","judge"],"endpoints":{"chat":url},
         "contexts":{"short":100,"busy":200,"long":300,"limited":500}}],
         "groups":{"nested":["api/short","api/busy"],"sticky":["group/nested","api/long"],"strict":["api/short","api/long"],"missing":["api/unknown","api/long"],
-            "warm":["api/limited","api/long"],"decide":["api/short","api/limited"],"outer":["group/decide","api/long"]},
+            "warm":["api/limited","api/long"],"decide":["api/short","api/limited"],"outer":["group/decide","api/long"],"tools":["api/short","api/long"]},
         "group_rules":{"decide":[{"use":"api/short","intent":"simple task"}]},
         "group_classifiers":{"decide":{"classifier":"api/judge"}},"group_quota":{"decide":"cheap"},
         "group_affinity":{"sticky":"session","strict":"strict"},"group_context":{"nested":500,"sticky":25}});
@@ -1219,6 +1219,66 @@ async fn long_turns_exhaust_fitting_leaves_before_shorter_nested_fallbacks() -> 
             expected,
             "{name} with {tokens} tokens"
         );
+    }
+    // The prompt and namespaced call take 12 bytes. A 368-byte tool
+    // result reaches 95 tokens whether Codex sends a string or text blocks.
+    let prompt = json!({"role":"user","content":"look"});
+    let call = json!({"type":"function_call","namespace":"web","name":"run","arguments":"{}","call_id":"a"});
+    let history = |output: Value| json!([prompt,call,{"type":"function_call_output","call_id":"a","output":output}]);
+    let prefix = "界".repeat(120);
+    let tools = json!([{"type":"namespace","name":"web","tools":[{"type":"function","name":"run","description":"x".repeat(380)}]}]);
+    for (input, expected) in [
+        (history(json!(format!("{prefix}1234567"))), "short"),
+        (history(json!(format!("{prefix}12345678"))), "long"),
+        (
+            history(
+                json!([{"type":"input_text","text":prefix},{"type":"input_text","text":"1234567"}]),
+            ),
+            "short",
+        ),
+        (
+            history(
+                json!([{"type":"input_text","text":prefix},{"type":"input_text","text":"12345678"}]),
+            ),
+            "long",
+        ),
+        (
+            json!([{"type":"additional_tools","role":"developer","tools":tools},prompt]),
+            "long",
+        ),
+    ] {
+        client
+            .post(format!("http://{}/v1/responses", svc.addr))
+            .bearer_auth(&key)
+            .body(json!({"model":"group/tools","input":input}).to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [expected]);
+    }
+    // Messages uses a structured input and nests the result in a user turn.
+    // The prompt, name and {"q":"界"} take 18 UTF-8 bytes together.
+    for (tail, expected) in [("1", "short"), ("12", "long")] {
+        for output in [
+            json!(format!("{prefix}{tail}")),
+            json!([{"type":"text","text":prefix},{"type":"text","text":tail}]),
+        ] {
+            let body = json!({"model":"group/tools","max_tokens":8,"messages":[prompt,
+                {"role":"assistant","content":[{"type":"tool_use","name":"run","id":"a","input":{"q":"界"}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":output}]}]});
+            client
+                .post(format!("http://{}/v1/messages", svc.addr))
+                .bearer_auth(&key)
+                .body(body.to_string())
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [expected]);
+        }
     }
     svc.stop().await;
     server.abort();

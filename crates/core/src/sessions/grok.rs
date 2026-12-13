@@ -2,7 +2,7 @@ use super::{
     MAX_EXCERPT_CHARS, MAX_EXCERPT_SCAN, MAX_HEADER, Messages, concise, decode_line, flag, string,
 };
 use crate::config::read_limited;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use nextjson::Value;
 use std::{
     fs,
@@ -45,22 +45,48 @@ pub(super) fn summary(updates: &Path) -> Result<Option<Summary>> {
     }))
 }
 
-pub(super) fn excerpt(path: &Path) -> Result<Vec<String>> {
-    let bytes =
-        read_limited(path, MAX_EXCERPT_SCAN as usize).context("read Grok session updates")?;
-    messages(bytes.as_slice())
+pub(super) fn excerpt(file: fs::File, active: &dyn Fn() -> bool) -> Result<Vec<String>> {
+    ensure!(
+        file.metadata()?.len() <= MAX_EXCERPT_SCAN,
+        "session exceeds the size limit"
+    );
+    messages(super::ScanReader {
+        source: file,
+        active,
+    })
 }
 
 pub(super) fn messages(source: impl Read) -> Result<Vec<String>> {
-    let mut reader = BufReader::new(source);
+    use memchr::memmem::Finder;
+    let chunk = Finder::new(b"_message_chunk");
+    let end = Finder::new(b"turn_completed");
+    let escaped = Finder::new(br"\u");
+    let mut reader = BufReader::new(source.take(MAX_EXCERPT_SCAN + 1));
+    let mut total = 0;
     let mut bytes = Vec::new();
     let mut messages = Messages::default();
     let mut prompt = String::new();
     let mut index = None;
-    while reader.read_until(b'\n', &mut bytes)? > 0 {
-        let row = decode_line(&bytes);
+    loop {
         bytes.clear();
-        let Some(row) = row else { continue };
+        let count = reader.read_until(b'\n', &mut bytes)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        ensure!(total <= MAX_EXCERPT_SCAN, "session exceeds the size limit");
+        // Tool payloads can be much larger than the conversation. Only user
+        // chunks and turn boundaries can affect the excerpt. JSON escape
+        // sequences in a discriminator still need the regular decoder.
+        if chunk.find(&bytes).is_none()
+            && escaped.find(&bytes).is_none()
+            && (prompt.is_empty() || end.find(&bytes).is_none())
+        {
+            continue;
+        }
+        let Some(row) = decode_line(&bytes) else {
+            continue;
+        };
         let Some(update) = row.pointer("/params/update") else {
             continue;
         };
@@ -74,6 +100,9 @@ pub(super) fn messages(source: impl Read) -> Result<Vec<String>> {
             messages.push([prompt.as_str()]);
             prompt.clear();
             if messages.chars == MAX_EXCERPT_CHARS {
+                // Retain the size check without buffering another long line.
+                total += std::io::copy(&mut reader, &mut std::io::sink())?;
+                ensure!(total <= MAX_EXCERPT_SCAN, "session exceeds the size limit");
                 break;
             }
         }
@@ -90,6 +119,25 @@ pub(super) fn messages(source: impl Read) -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use crate::{agents::NativeAgent, sessions::list_in};
+
+    #[test]
+    fn escaped_turn_boundaries_and_tails_after_the_limit_are_checked() -> Result<()> {
+        use std::io;
+        let updates = br#"{"params":{"update":{"sessionUpdate":"user_message_ch\u0075nk","content":{"type":"text","text":"first"}}}}
+{"params":{"update":{"sessionUpdate":"turn\u005fcompleted"}}}
+{"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"second"}}}}"#;
+        assert_eq!(messages(updates.as_slice())?, ["first", "second"]);
+        let prompt = nextjson::json!({"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"x".repeat(MAX_EXCERPT_CHARS)}}}});
+        let body = format!(
+            "{prompt}\n{}\n",
+            r#"{"params":{"update":{"sessionUpdate":"turn_completed"}}}"#
+        );
+        let room = MAX_EXCERPT_SCAN - body.len() as u64;
+        let read = |n| messages(body.as_bytes().chain(io::repeat(b' ').take(n)));
+        assert_eq!(read(room)?[0].len(), MAX_EXCERPT_CHARS);
+        assert!(read(room + 1).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reads_coordinator_prompts_across_turns_and_excludes_generated_events() -> Result<()> {
@@ -118,13 +166,18 @@ mod tests {
 {"params":{"update":{"sessionUpdate":"tool_call","content":{"type":"text","text":"Tool output"}}}}
 {"params":{"update":{"sessionUpdate":"turn_completed"}}}
 "#)?;
-        let listing = list_in([(NativeAgent::Grok, home.path().to_owned())], 50)?;
+        let listing = list_in(
+            [(NativeAgent::Grok, home.path().to_owned())],
+            50,
+            None,
+            &|| true,
+        )?;
         assert_eq!(listing.unreadable, 0);
         assert_eq!(listing.sessions.len(), 1);
         assert_eq!(listing.sessions[0].id, "main");
         assert_eq!(listing.sessions[0].title, "Keep both chunks");
         assert_eq!(
-            excerpt(&updates)?,
+            excerpt(fs::File::open(&updates)?, &|| true)?,
             ["Keep both chunks", "Keep the resumed prompt"]
         );
         Ok(())

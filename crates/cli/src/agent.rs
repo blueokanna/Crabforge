@@ -11,6 +11,7 @@ use nextjson::{Map, Value, json};
 mod crush;
 mod kimi;
 mod nanobot;
+mod native;
 mod pi;
 mod vibe;
 use std::{
@@ -84,14 +85,27 @@ impl Agent {
     pub(crate) fn launch(
         self,
         dir: &Path,
-        model: &str,
+        model: Option<&str>,
         profile: Option<&str>,
+        web_run: Option<crabforge_core::client_setup::CodexWebRun>,
         args: Vec<OsString>,
     ) -> Result<()> {
         ensure!(
             profile.is_none() || matches!(self, Self::Omp),
             "--profile applies to Oh My Pi"
         );
+        ensure!(
+            web_run.is_none() || matches!(self, Self::Codex),
+            "--web-run applies to Codex"
+        );
+        let Some(model) = model else {
+            ensure!(matches!(self, Self::Antigravity), "a gateway model ID is required for this client");
+            let mut command = DesktopClient::Antigravity.command()?;
+            native::agy_account(&mut command);
+            let status = command.args(args).status().context("start agy")?;
+            ensure!(status.success(), "agy exited with {status}");
+            return Ok(());
+        };
         let cfg = config::load(dir)?;
         ensure!(
             cfg.listen.port() != 0,
@@ -134,6 +148,9 @@ impl Agent {
         let model = selected.as_str();
         let key = config::token(dir)?;
         let mut command = self.command(binary)?;
+        if matches!(self, Self::Antigravity | Self::Codex | Self::Claude) {
+            native::gateway_environment(&mut command, &cfg, &root)?;
+        }
         let mut args = args.into_iter();
         let mut session_guard = None;
         let claude_settings;
@@ -218,7 +235,7 @@ impl Agent {
                     &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
                 ]);
                 let info = catalog[model];
-                if !info.responds_natively() {
+                if !info.responds_natively() || web_run.is_some() {
                     // Known model names can otherwise enable Responses Lite and
                     // hosted tools from Codex's bundled catalog.
                     codex_catalog = tempfile::NamedTempFile::new()?;
@@ -235,12 +252,13 @@ impl Agent {
                         "-c",
                         "model_reasoning_summary=\"none\"",
                         "-c",
-                        "web_search=\"disabled\"",
-                        "-c",
                         "features.tool_search=false",
                         "-c",
                         "features.multi_agent=false",
                     ]);
+                    web_run
+                        .unwrap_or(crabforge_core::client_setup::CodexWebRun::Off)
+                        .configure(&mut command);
                 } else if let Some(window) = info.context_window() {
                     command.args(["-c", &format!("model_context_window={window}")]);
                 }
@@ -300,20 +318,9 @@ impl Agent {
                     .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME")
                     .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION")
                     .env_remove("ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES")
-                    .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1")
-                    .env_remove("ANTHROPIC_API_KEY")
-                    .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+                    .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1");
                 if cfg.mcp_router {
                     command.env(GATEWAY_KEY_ENV, key);
-                }
-                for flag in [
-                    "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_FOUNDRY",
-                    "CLAUDE_CODE_USE_MANTLE",
-                    "CLAUDE_CODE_USE_VERTEX",
-                    "CLAUDE_CODE_USE_AWS",
-                ] {
-                    command.env_remove(flag);
                 }
                 let custom_settings =
                     args.as_slice()
@@ -368,19 +375,7 @@ impl Agent {
                     .env("CRABFORGE_GATEWAY_KEY", key);
             }
             Self::Antigravity => {
-                let settings = json!({
-                    "modelProvider": "gemini",
-                    "customModelsConfig": {"customModels": {"crabforge": {
-                        "modelName": format!("gemini-api://{model}"),
-                        "label": model,
-                    }}}
-                });
-                let settings = nextjson::to_string(&settings).map_err(anyhow::Error::msg)?;
-                command
-                    .env("GEMINI_API_KEY", key)
-                    .env("GOOGLE_GEMINI_BASE_URL", &root)
-                    .env_remove("AGY_ADC_AUTH")
-                    .args(["--settings", &settings, "--model", "crabforge"]);
+                native::agy_gateway(&mut command, &root, &key, model, catalog[model], args.as_slice())?;
             }
             Self::Grok | Self::Qwen => {
                 use crabforge_core::client_setup::{Client, launch_profile};

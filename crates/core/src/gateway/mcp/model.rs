@@ -1,6 +1,6 @@
 //! Built-in tools use the caller's normal admission, budgets and telemetry.
 //! A group may only fall back to a route that speaks the tool's wire format.
-use super::{Access, Gateway, tool_settings, vision, web};
+use super::{Access, Gateway, Settings, tool_settings, vision, web};
 use crate::{
     gateway::{Api, Inbound, Route, Target, forward, session::Caller},
     redaction::Replacements,
@@ -31,11 +31,52 @@ pub(in crate::gateway) struct Policy<'a> {
     pub(super) network: bool,
     pub(super) codex: bool,
     pub(super) purpose: Purpose<'a>,
+    pub(super) scope: Option<Selection<'a>>,
 }
 
-impl Policy<'_> {
+// A Codex request may originate in one group and delegate search to another.
+// Keep both roots tied to the same saved choices through queueing and delivery.
+#[derive(Clone, Copy)]
+pub(super) struct Selection<'a> {
+    saved: &'a Settings,
+    origin: Option<usize>,
+    backend: Option<usize>,
+}
+
+impl<'a> Policy<'a> {
+    pub(super) fn bind(
+        mut self,
+        cfg: &'a Settings,
+        origin: Option<Route>,
+        backend: Option<Route>,
+    ) -> Self {
+        let group = |route| match route {
+            Route::Group { index, .. } => Some(index),
+            _ => None,
+        };
+        self.scope = Some(Selection {
+            saved: cfg,
+            origin: origin.and_then(group),
+            backend: backend.and_then(group),
+        });
+        self
+    }
+
+    pub(in crate::gateway) fn picks(
+        self,
+        gw: &Gateway,
+    ) -> Option<std::collections::BTreeMap<String, usize>> {
+        self.scope
+            .filter(|s| s.backend.is_some())
+            .map(|s| gw.picks_from(&s.saved.group_picks))
+    }
+
     pub(in crate::gateway) fn vision(self) -> bool {
         matches!(self.purpose, Purpose::Vision)
+    }
+
+    pub(in crate::gateway) fn automatic_search(self) -> bool {
+        matches!(self.configured, "" | "auto") && matches!(self.purpose, Purpose::Web(_))
     }
 
     pub(in crate::gateway) fn accepts(self, gw: &Gateway, target: Target) -> bool {
@@ -44,9 +85,17 @@ impl Policy<'_> {
             Purpose::Vision => vision::accepts(gw, target, auto),
             Purpose::Services(_) => false,
             Purpose::Web(wire) => {
-                let provider = crate::config::search_provider(self.configured);
-                provider.is_none_or(|name| gw.config.providers[target.provider].id == name)
-                    && wire.accepts(gw, target, auto || provider.is_some())
+                let selection = if auto {
+                    web::Selection::Automatic
+                } else if let Some(name) = crate::config::search_provider(self.configured) {
+                    if gw.config.providers[target.provider].id != name {
+                        return false;
+                    }
+                    web::Selection::Provider
+                } else {
+                    web::Selection::Route
+                };
+                wire.accepts(gw, target, selection)
             }
         }
     }
@@ -85,26 +134,72 @@ impl Policy<'_> {
     }
 
     pub(in crate::gateway) async fn current(self, gw: &Gateway, access: &Access) -> bool {
+        self.current_for(gw, access, &[]).await
+    }
+
+    pub(super) async fn current_for(
+        self,
+        gw: &Gateway,
+        access: &Access,
+        replies: &[(Target, Option<usize>)],
+    ) -> bool {
         let saved = tool_settings(gw, self.codex).await;
         saved.is_some_and(|cfg| {
             if self.network && !cfg.share_lan {
                 return false;
             }
+            if let Some(scope) = self.scope {
+                if [scope.origin, scope.backend]
+                    .into_iter()
+                    .flatten()
+                    .chain(replies.iter().filter_map(|(_, group)| *group))
+                    .any(|index| {
+                        gw.picks_changed(index, &scope.saved.group_picks, &cfg.group_picks)
+                    })
+                {
+                    return false;
+                }
+                if self.codex && cfg.search_all != scope.saved.search_all
+                    || !self.vision() && !cfg.same_search(scope.saved)
+                {
+                    return false;
+                }
+            }
             match self.purpose {
                 Purpose::Vision => cfg.vision == self.configured,
-                Purpose::Web(_) => cfg.web_search == self.configured,
+                Purpose::Web(_) => self.scope.is_some() || cfg.web_search == self.configured,
                 // A saved pause must stop retries, later stages and publication
                 // even when the gateway has not refreshed its catalog yet.
                 Purpose::Services(previous) => {
-                    cfg.web_search == self.configured
-                        && self.configured.split([',', '+']).map(str::trim).all(|id| {
-                            previous.get(id).copied().unwrap_or_default()
-                                == cfg.search_apis.get(id).copied().unwrap_or_default()
-                        })
+                    (cfg.web_search == self.configured
+                        || cfg.additional_apis() == Some(self.configured))
+                        && cfg.same_apis(self.configured, previous)
                 }
             }
         }) && !gw.mcp.shutdown.is_cancelled()
             && access.can_publish(gw).await
+            && replies
+                .iter()
+                .all(|(target, _)| gw.lanes.tool_current(&gw.config, *target))
+    }
+}
+
+impl Settings {
+    fn same_apis(&self, plan: &str, previous: &crate::config::SearchApis) -> bool {
+        plan.split([',', '+']).map(str::trim).all(|id| {
+            previous.get(id).copied().unwrap_or_default()
+                == self.search_apis.get(id).copied().unwrap_or_default()
+        })
+    }
+
+    fn same_search(&self, saved: &Settings) -> bool {
+        self.web_search == saved.web_search
+            && (!crate::config::named_searcher(&self.web_search)
+                || self.searcher_then == saved.searcher_then)
+            && self.additional_apis() == saved.additional_apis()
+            && self.additional_apis().is_none_or(|plan| {
+                self.search_first == saved.search_first && self.same_apis(plan, &saved.search_apis)
+            })
     }
 }
 
@@ -115,40 +210,69 @@ pub(super) async fn invoke(
     path_model: Option<&str>,
     bytes: Bytes,
     restore: Replacements,
-) -> Result<Value> {
+    tried: Option<&mut std::collections::BTreeSet<usize>>,
+) -> Result<(Value, Option<Target>)> {
     let permit = gw
         .slots
         .clone()
         .try_acquire_owned()
         .context("Gateway busy")?;
+    let search = tried.is_some();
+    let mut served = None;
     let input = Inbound {
         api,
         path_model,
         headers: &HeaderMap::new(),
         bytes,
         ollama: None,
-        origin: crate::gateway::Origin::Builtin(gw),
+        origin: crate::gateway::Origin::Builtin {
+            gw,
+            tried,
+            served: &mut served,
+        },
         parent_budget: None,
         web_only: false,
     };
     let response = restore.restore(Box::pin(forward(caller, input, Arc::new(permit))).await);
     let status = response.status();
-    let body = Limited::new(response.into_body(), 2 * 1024 * 1024)
+    let limited = response
+        .extensions()
+        .get::<crate::gateway::rate_limit::Upstream>()
+        .is_some();
+    let collected = Limited::new(response.into_body(), 2 * 1024 * 1024)
         .collect()
-        .await
+        .await;
+    if let Some(target) = served {
+        ensure!(
+            gw.lanes.tool_current(&gw.config, target),
+            crate::gateway::lanes::Refusal::Revoked
+        );
+    }
+    let body = collected
         .map_err(|_| anyhow::anyhow!("Incomplete model reply or reply exceeds 2 MiB"))?
         .to_bytes();
+    if search {
+        ensure!(!limited, web::ProviderLimit(status.as_u16()));
+        if served.is_none() && status == http::StatusCode::FORBIDDEN {
+            return Err(crate::gateway::lanes::Refusal::Revoked.into());
+        }
+    }
     ensure!(
         status.is_success(),
         "Model request failed (HTTP {})",
         status.as_u16()
     );
+    let decode = if search {
+        web::search_reply
+    } else {
+        crate::json::bounded_value
+    };
     let value = if body.len() > 128 * 1024 {
-        tokio::task::spawn_blocking(move || crate::json::bounded_value(&body))
+        tokio::task::spawn_blocking(move || decode(&body))
             .await
             .context("Model reply processing interrupted")?
     } else {
-        crate::json::bounded_value(&body)
+        decode(&body)
     };
-    value.context("Invalid model reply")
+    Ok((value.context("Invalid model reply")?, served))
 }

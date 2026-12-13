@@ -877,7 +877,11 @@ class AppLocalizationsDe extends AppLocalizations {
   String get mcpVision => 'MCP-Bilderkennung';
 
   @override
-  String get mcpWebSearch => 'Websuche und Seitenabruf über MCP';
+  String get mcpWebSearch => 'Websuche und Seitenabruf';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'Codex kann auch bei deaktiviertem MCP-Router suchen. Aktivieren Sie ihn, um beide Tools über MCP anzubieten.';
 
   @override
   String get mcpSearchCount => 'Standardanzahl der Suchergebnisse';
@@ -887,6 +891,40 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => 'Ersatzdienst hinzufügen…';
+
+  @override
+  String get searchFallbackHelp =>
+      'Ersatzdienste werden der Reihe nach abgefragt. Erreicht der Hauptdienst sein Kontingent, Guthaben- oder Anfragelimit und scheitern alle Ersatzdienste, kann das Gateway bis zu zwei weitere autorisierte Anbieter abfragen.';
+
+  @override
+  String get searchApiPlan => 'Zusätzliche Such-APIs';
+
+  @override
+  String get searchApiFirst => 'Such-APIs zuerst verwenden';
+
+  @override
+  String get codexManagedSearch => 'Gateway-Suche für Codex verwenden';
+
+  @override
+  String get codexManagedSearchHelp =>
+      'Diesen Suchplan auch dann für Live-Anfragen nutzen, wenn das Relay selbst suchen kann. Bei festgelegten Konten sowie bei Cache- und Indexsuchen bleibt die ursprüngliche Route bestehen.';
+
+  @override
+  String get codexWebRunKeep => 'Profileinstellung beibehalten';
+
+  @override
+  String get codexWebRunLive => 'Live-Suche';
+
+  @override
+  String get codexWebRunCached => 'Nur Cache';
+
+  @override
+  String get codexWebRunHelp =>
+      'Bei neuen Profilen ist die Suche deaktiviert. Die Live-Suche läuft über das Gateway. Die Cache-Suche erfordert ein kompatibles Relay.';
+
+  @override
+  String get searchApiOrderHelp =>
+      'Schlägt die erste Option fehl, sendet das Gateway die Anfrage an die andere. Eine abgeschlossene Suche ohne Treffer beendet die Anfrage.';
 
   @override
   String get mcpOptionalKey => 'optional';
@@ -978,6 +1016,19 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get distillationRun => 'Jetzt lesen';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return 'Letzter Start am $date um $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return 'Versuche $attempted · Gelesene Sitzungen $read · Neue Vorschläge $proposed';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'Vorgeschlagene Erinnerungen prüfen';
 
   @override
   String get pluginBundles => 'Gemeinsame Plug-in-Bibliothek';

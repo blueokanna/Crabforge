@@ -50,6 +50,7 @@ async fn invoke(gw: &Gateway, addr: std::net::SocketAddr, text: &str) -> Result<
         network: false,
         codex: false,
         purpose: Purpose::Web(Wire::External),
+        scope: None,
     });
     let Some(Backend::External(Search::Plan(mut plan))) = web::backend(gw, &caller.access, MODEL)
     else {
@@ -68,7 +69,7 @@ async fn invoke(gw: &Gateway, addr: std::net::SocketAddr, text: &str) -> Result<
             gw,
             &caller,
             &headers,
-            Operation::Search(q, Search::Plan(plan)),
+            Operation::Search(Arc::new(q), Search::Plan(plan)),
             deadline,
         ),
     )
@@ -121,7 +122,8 @@ async fn glm_search_uses_one_turn_and_matches_the_streamed_tool_reply() -> Resul
                         {"type":"text","text":json!(first.to_string()).to_string()},
                         {"type":"text","text":second.to_string()}
                     ]}});
-                    let data=format!("event: message\r\ndata: {{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{}}}}\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\n\ndata: {message}\n\n");
+                    let other = json!({"jsonrpc":"2.0","id":3,"error":{"code":"insufficient_quota"}});
+                    let data=format!("event: message\r\ndata: {other}\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\n\ndata: {message}\n\n");
                     let chunks = stream::iter([Ok::<_,std::io::Error>(Bytes::from(data))]).chain(stream::pending());
                     ([("content-type","text/event-stream; charset=utf-8")], Body::from_stream(chunks)).into_response()
                 }
@@ -335,8 +337,20 @@ async fn successful_session_close_cannot_hide_glm_errors_or_echoes() -> Result<(
         let q=value.pointer("/params/arguments/search_query").unwrap().as_str().unwrap();
         let text = match q.split_whitespace().next().unwrap() {
             "rpc" => return Json(json!({"jsonrpc":"2.0","id":2,"error":{"message":SECRET}})).into_response(),
+            "rpc-limit" => return Json(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"data":{"type":"rate_limit_error"},"message":SECRET}})).into_response(),
+            "wrong-limit" => return Json(json!({"jsonrpc":"2.0","id":3,"error":{"code":"insufficient_quota"}})).into_response(),
+            "ambiguous" => return r#"{"jsonrpc":"2.0","id":3,"i\u0064":2,"error":{"code":"quota_exceeded"}}"#.into_response(),
+            "http-rpc" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"data":{"status":"RESOURCE_EXHAUSTED"}}}))).into_response(),
+            "http-wrong" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","id":1,"error":{"code":"quota_exceeded"}}))).into_response(),
+            "http-notify" => return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc":"2.0","method":"notifications/progress","error":{"code":"quota_exceeded"}}))).into_response(),
+            "stream-limit" => {
+                let message = json!({"jsonrpc":"2.0","id":2,"error":{"status":"RESOURCE_EXHAUSTED"}});
+                return ([("content-type","text/event-stream")],format!("data: {message}\n\n")).into_response();
+            }
             "wrong" => return Json(json!({"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"[]"}]}})).into_response(),
             "refused" => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+            "quota" => return (StatusCode::FORBIDDEN, Json(json!({"error":{"code":"insufficient_quota","message":SECRET}}))).into_response(),
+            "permission" => return (StatusCode::FORBIDDEN, Json(json!({"error":{"code":"permission_denied","message":"insufficient_quota"}}))).into_response(),
             "plaintext" => SECRET.to_owned(),
             "key" => json!([{"url":"https://example.org/?a=synthetic%252Dsearch%252Dplan%252Dkey"}]).to_string(),
             "session" => json!({"items":[{"url":"https://example.org/","title":SESSION}]}).to_string(),
@@ -348,8 +362,17 @@ async fn successful_session_close_cannot_hide_glm_errors_or_echoes() -> Result<(
     let server = tokio::spawn(serve(listener, app));
     let errors = [
         "rpc",
+        "rpc-limit",
+        "wrong-limit",
+        "ambiguous",
+        "http-rpc",
+        "http-wrong",
+        "http-notify",
+        "stream-limit",
         "wrong",
         "refused",
+        "quota",
+        "permission",
         "plaintext",
         "key",
         "session",
@@ -357,13 +380,26 @@ async fn successful_session_close_cannot_hide_glm_errors_or_echoes() -> Result<(
         "tool",
     ];
     for q in errors {
-        let err = invoke(&gw, addr, q).await.unwrap_err().to_string();
+        let error = invoke(&gw, addr, q).await.unwrap_err();
+        assert_eq!(
+            error.is::<refusal::ProviderLimit>(),
+            matches!(
+                q,
+                "refused" | "quota" | "rpc-limit" | "stream-limit" | "http-rpc"
+            ),
+            "{q}: {error}"
+        );
+        let err = error.to_string();
         assert!(!err.contains(SECRET) && !err.contains(SESSION) && !err.contains("%252D"));
         let done = gw.active.snapshot(&gw.history).1;
         assert_eq!(done[0].status, 204);
         assert_eq!(
             done[1].status,
-            if q == "refused" { 429 } else { 502 },
+            match q {
+                "refused" => 429,
+                "quota" | "permission" | "http-rpc" | "http-wrong" | "http-notify" => 403,
+                _ => 502,
+            },
             "{q}"
         );
     }

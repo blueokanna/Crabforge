@@ -20,7 +20,7 @@ use ureq::{
 };
 
 #[derive(Debug)]
-struct FixtureAddress(&'static str, std::net::SocketAddr);
+struct FixtureAddress(Arc<[&'static str]>, std::net::SocketAddr);
 
 impl Resolver for FixtureAddress {
     fn resolve(
@@ -34,7 +34,7 @@ impl Resolver for FixtureAddress {
             Some("127.0.0.1") => {
                 ([127, 0, 0, 1], uri.port_u16().expect("fixture proxy port")).into()
             }
-            Some(host) if host == self.0 => self.1,
+            Some(host) if self.0.contains(&host) => self.1,
             host => panic!("unexpected fixture host {host:?}"),
         });
         Ok(addresses)
@@ -46,8 +46,17 @@ fn tls_fixture(
     address: std::net::SocketAddr,
     bypass: Option<no_proxy::NoProxy>,
 ) -> Result<(ForwardClient, TlsAcceptor)> {
+    tls_hosts(&[host], address, bypass)
+}
+
+fn tls_hosts(
+    hosts: &[&'static str],
+    address: std::net::SocketAddr,
+    bypass: Option<no_proxy::NoProxy>,
+) -> Result<(ForwardClient, TlsAcceptor)> {
     let key = rcgen::KeyPair::generate()?;
-    let certificate = rcgen::CertificateParams::new(vec![host.to_owned()])?.self_signed(&key)?;
+    let names: Vec<_> = hosts.iter().map(|host| (*host).to_owned()).collect();
+    let certificate = rcgen::CertificateParams::new(names)?.self_signed(&key)?;
     let cert = certificate.der();
     let tls = TlsConfig::builder()
         .root_certs(RootCerts::Specific(Arc::new(vec![
@@ -61,8 +70,10 @@ fn tls_fixture(
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(5)))
         .build();
-    let client =
-        ForwardClient::with_resolver(bypass, config, move || FixtureAddress(host, address));
+    let hosts: Arc<[_]> = hosts.into();
+    let client = ForwardClient::with_resolver(bypass, config, move || {
+        FixtureAddress(hosts.clone(), address)
+    });
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

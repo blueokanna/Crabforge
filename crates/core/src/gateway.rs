@@ -141,7 +141,6 @@ pub struct Gateway {
     offline: Arc<crate::offline::Backends>,
     browsers: Arc<crate::webchat::Browsers>,
     subscriptions: Arc<crate::codex_subscription::Threads>,
-    antigravity: Arc<crate::antigravity_subscription::Sessions>,
     subscription_plugins: Arc<crate::subscription_plugins::Pool>,
     pub(crate) routing_plugins: Arc<crate::routing_plugins::Engine>,
     refreshed: RwLock<Option<Arc<Gateway>>>,
@@ -289,7 +288,6 @@ impl Gateway {
         state.offline = self.offline.clone();
         state.browsers = self.browsers.clone();
         state.subscriptions = self.subscriptions.clone();
-        state.antigravity = self.antigravity.clone();
         state.subscription_plugins = self.subscription_plugins.clone();
         state.routing_plugins = self.routing_plugins.clone();
         state.modelscope_queues = self.modelscope_queues.clone();
@@ -369,7 +367,7 @@ impl Gateway {
     pub(crate) async fn sign_out_subscription(&self, account: AccountSubscription) -> Result<()> {
         match account {
             AccountSubscription::Codex => self.subscriptions.logout(&self.root).await,
-            AccountSubscription::Antigravity => self.antigravity.logout(&self.root).await,
+            AccountSubscription::Antigravity => crate::antigravity_subscription::logout(&self.root).await,
         }
     }
 
@@ -485,6 +483,9 @@ fn build_routes(
     config.validate()?;
     let source_config = config.clone();
     for p in &mut config.providers {
+        if p.account_only() {
+            config.disabled_providers.insert(p.id.clone());
+        }
         crate::opencode::Console::fill_missing(&mut p.endpoints);
     }
     let token = token.into();
@@ -717,7 +718,6 @@ fn build_routes(
         offline: Arc::default(),
         browsers: Arc::default(),
         subscriptions: Arc::default(),
-        antigravity: Arc::default(),
         subscription_plugins: Arc::default(),
         routing_plugins: Arc::default(),
         refreshed: Default::default(),
@@ -743,7 +743,7 @@ enum Destination<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conversation {
     Web(Site),
-    Subscription(AccountSubscription),
+    Codex,
 }
 
 impl ModelApi {
@@ -789,6 +789,9 @@ impl<'a> Api<'a> {
     }
 
     fn destination(self, p: &Provider, model: &str) -> Option<Destination<'a>> {
+        if p.account_only() {
+            return None;
+        }
         if p.offline_gguf.is_some() {
             return self.format().map(|from| {
                 Destination::Offline((from != Format::Chat).then_some((from, Format::Chat)))
@@ -799,10 +802,8 @@ impl<'a> Api<'a> {
                 .format()
                 .map(|format| Destination::Conversation(Conversation::Web(site), format));
         }
-        if let Some(account) = p.subscription() {
-            return self.format().map(|format| {
-                Destination::Conversation(Conversation::Subscription(account), format)
-            });
+        if p.codex_subscription {
+            return self.format().map(|format| Destination::Conversation(Conversation::Codex, format));
         }
         if p.subscription_plugin.is_some() {
             return self.format().map(Destination::SubscriptionPlugin);
@@ -1641,11 +1642,26 @@ async fn serve_http(
 
 // Only an external turn may continue a provider's web tool calls while the
 // response is streaming. Internal model calls cannot recursively start tools.
-#[derive(Clone, Copy)]
 enum Origin<'a> {
     Client(&'a Arc<Gateway>),
     Classifier(&'a Gateway),
-    Builtin(&'a Gateway),
+    // A managed search can visit several providers inside a group or a
+    // configured fallback. Report them to the caller without consulting logs.
+    Builtin {
+        gw: &'a Gateway,
+        tried: Option<&'a mut std::collections::BTreeSet<usize>>,
+        served: &'a mut Option<Target>,
+    },
+}
+
+impl Origin<'_> {
+    // A tool may have several queries in flight over its lifetime. Keep the
+    // final target for validation without retaining capacity between queries.
+    fn served(&mut self, target: Target) {
+        if let Self::Builtin { served, .. } = self {
+            **served = Some(target);
+        }
+    }
 }
 
 struct Inbound<'a> {
@@ -1666,7 +1682,7 @@ async fn forward(
 ) -> Response {
     let gw = match input.origin {
         Origin::Client(gw) => gw.as_ref(),
-        Origin::Classifier(gw) | Origin::Builtin(gw) => gw,
+        Origin::Classifier(gw) | Origin::Builtin { gw, .. } => gw,
     };
     let classifier = matches!(input.origin, Origin::Classifier(_));
     let conversation = if classifier {
@@ -1718,7 +1734,17 @@ async fn dispatch_model(
     conversation: Option<[u8; 32]>,
 ) -> Response {
     let mut log = telemetry::RequestLog::new(gw, input.headers, input.api);
-    let response = dispatch_logged(gw, caller, input, permit.clone(), conversation, &mut log).await;
+    // Allocate the large routing future only for an admitted model request.
+    // Idle HTTP connections and other endpoints need none of its state.
+    let response = Box::pin(dispatch_logged(
+        gw,
+        caller,
+        input,
+        permit.clone(),
+        conversation,
+        &mut log,
+    ))
+    .await;
     log.finish(response, permit)
 }
 
@@ -1736,7 +1762,7 @@ async fn dispatch_logged(
         headers,
         bytes,
         ollama,
-        origin,
+        mut origin,
         parent_budget,
         web_only,
     } = input;
@@ -1943,9 +1969,17 @@ async fn dispatch_logged(
             "use a qualified browser model ID from GET /v1/web/models",
         );
     }
+    // Automatic search manages its own bounded list of distinct providers.
+    let allow_fallbacks = !web_only
+        && !caller
+            .tool_policy
+            .is_some_and(mcp::Policy::automatic_search);
     let needs_group_rules = !web_only
-        && (matches!(route, Route::Group { .. }) || !route.fallbacks(&gw.config).is_empty());
-    let picks = if needs_group_rules {
+        && (matches!(route, Route::Group { .. })
+            || allow_fallbacks && !route.fallbacks(&gw.config).is_empty());
+    let picks = if let Some(picks) = caller.tool_policy.and_then(|policy| policy.picks(gw)) {
+        picks
+    } else if needs_group_rules {
         match gw.current_picks().await {
             Ok(picks) => picks,
             Err(e) => return failure(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
@@ -1957,17 +1991,12 @@ async fn dispatch_logged(
         Ok(pin) => pin,
         Err(msg) => return failure(StatusCode::BAD_REQUEST, msg),
     };
-    if let Some(pin) = &pin
-        && (!caller.access.allowed_provider(pin.provider)
-            || caller
-                .access
-                .accounts(pin.provider)
-                .is_some_and(|ids| !ids.contains_key(&pin.id)))
+    if pin
+        .as_ref()
+        .is_some_and(|pin| !caller.access.allows_pin(pin))
     {
         return keys::denied(api);
     }
-    // Skip parsing prompt text on ordinary short turns. The estimator uses
-    // four bytes per token and inspects only the text and tool payloads.
     let check_window = needs_group_rules
         && gw
             .smallest_window
@@ -2057,7 +2086,7 @@ async fn dispatch_logged(
         classifier,
         tool_policy: caller.tool_policy,
         explicit_web,
-        allow_fallbacks: !web_only,
+        allow_fallbacks,
     };
     let mut candidates = patience::Attempts::new(gw.candidates(
         *route,
@@ -2198,6 +2227,12 @@ async fn dispatch_logged(
                     );
                 }
             }
+        }
+        if let Origin::Builtin {
+            tried: Some(tried), ..
+        } = &mut origin
+        {
+            tried.insert(candidate.target.provider);
         }
         let attempt = gw.begin_attempt(
             request_id,
@@ -2376,8 +2411,9 @@ async fn dispatch_logged(
             }
             Destination::Conversation(conversation, format) => {
                 let levels = gw.config.model_levels(p, model);
-                let codex = conversation == Conversation::Subscription(AccountSubscription::Codex);
+                let codex = conversation == Conversation::Codex;
                 let converted;
+                let mut reply_options = translate::ReplyOptions::default();
                 let body = if format == Format::Chat {
                     bytes.as_ref()
                 } else {
@@ -2409,6 +2445,7 @@ async fn dispatch_logged(
                         Ok(body) => body,
                         Err(e) => return failure(StatusCode::BAD_REQUEST, &e.to_string()),
                     };
+                    reply_options = converted.reply;
                     &converted.body
                 };
                 let prompt = if codex {
@@ -2428,7 +2465,7 @@ async fn dispatch_logged(
                         return failure(StatusCode::BAD_REQUEST, &e.to_string());
                     }
                 };
-                let stream = prompt.stream();
+                reply_options.stream = prompt.stream();
                 let session = caller
                     .affinity()
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
@@ -2438,16 +2475,14 @@ async fn dispatch_logged(
                     prompt.service_tier().and_then(crate::usage::outcome::tier),
                     (sent != model).then_some(sent),
                 );
-                if conversation != Conversation::Subscription(AccountSubscription::Antigravity) {
-                    if let Some(lane) = &lane
-                        && let Err(reason) = lane.submit(model)
-                    {
-                        let response = reason.response(api);
-                        attempt.record(response.status().as_u16());
-                        return response;
-                    }
-                    submission.submitted();
+                if let Some(lane) = &lane
+                    && let Err(reason) = lane.submit(model)
+                {
+                    let response = reason.response(api);
+                    attempt.record(response.status().as_u16());
+                    return response;
                 }
+                submission.submitted();
                 let convert = async |response: Result<Response>,
                                      ollama: Option<ollama::Output>,
                                      lane| {
@@ -2461,7 +2496,7 @@ async fn dispatch_logged(
                             Format::Chat,
                             format,
                             asked,
-                            translate::ReplyOptions::new(stream),
+                            reply_options,
                             permit.clone(),
                         )
                         .await
@@ -2509,7 +2544,7 @@ async fn dispatch_logged(
                             .await;
                         return convert(response, ollama, lane).await;
                     }
-                    Conversation::Subscription(AccountSubscription::Codex) => {
+                    Conversation::Codex => {
                         let effort = prompt
                             .reasoning_effort()
                             .and_then(|requested| {
@@ -2538,37 +2573,6 @@ async fn dispatch_logged(
                             continue;
                         }
                         return convert(response, ollama, lane).await;
-                    }
-                    Conversation::Subscription(AccountSubscription::Antigravity) => {
-                        let response = gw
-                            .antigravity
-                            .answer(&gw.root, &p.id, sent, session, prompt, async || {
-                                submission.revalidate().await?;
-                                lane.as_ref()
-                                    .ok_or(lanes::Refusal::Unavailable)?
-                                    .submit(model)?;
-                                submission.submitted();
-                                Ok(())
-                            })
-                            .await;
-                        if let Err(error) = &response {
-                            if let Some(reason) = error.downcast_ref::<lanes::Refusal>() {
-                                let response = reason.response(api);
-                                attempt.record(response.status().as_u16());
-                                return response;
-                            }
-                            if error.is::<crate::antigravity_subscription::SelectorUnavailable>() {
-                                attempt.record(503);
-                                if candidates.fallback(&mut lane).await {
-                                    continue;
-                                }
-                                return failure(
-                                    StatusCode::SERVICE_UNAVAILABLE,
-                                    &error.to_string(),
-                                );
-                            }
-                        }
-                        response
                     }
                 };
                 let response = convert(response, ollama, lane).await;
@@ -3042,9 +3046,8 @@ async fn dispatch_logged(
                 }
             }
         }
-        let reply_options = converted
-            .as_ref()
-            .map(|body| body.reply)
+        let (converted, reply_options) = converted
+            .map(|body| (Some(body.body), body.reply))
             .unwrap_or_default();
         let parts = if let Some(body) = vertex_body {
             vec![body.into()]
@@ -3060,7 +3063,7 @@ async fn dispatch_logged(
                 }
             }
         } else if let Some(converted) = converted {
-            vec![converted.body.into()]
+            vec![converted.into()]
         } else if let Some(rewritten) = rewritten {
             vec![rewritten]
         } else {
@@ -3131,7 +3134,7 @@ async fn dispatch_logged(
                     crate::anthropic_auth::send(&client, request, learned).await
                 };
                 if unknown && let Some(&mode) = learned.get() {
-                    let _ = crate::config::remember_auth(&gw.root, p, mode);
+                    let _ = crate::config::remember_auth(&gw.root, p, mode).await;
                 }
                 result
             } else if !p.remote_gateway
@@ -3235,8 +3238,12 @@ async fn dispatch_logged(
             gw.quotas[candidate.target.provider]
                 .traffic(p.original_id(model))
                 .add(1);
+            origin.served(candidate.target);
             attempt.hold(lane);
             record(status.as_u16());
+            if matches!(origin, Origin::Builtin { tried: Some(_), .. }) {
+                return mcp::search_refusal(upstream).await;
+            }
             return upstream_response(upstream, permit.clone());
         }
         if let Some((kind, signer)) = video {
@@ -3309,6 +3316,7 @@ async fn dispatch_logged(
         {
             continue;
         }
+        origin.served(candidate.target);
         attempt.hold(lane);
         return response;
     }

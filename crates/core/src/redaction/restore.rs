@@ -17,42 +17,59 @@ impl Replacements {
     }
 
     pub(crate) fn restore_tool_text(&self, text: &str) -> anyhow::Result<Option<String>> {
-        if self.0.is_empty() || !text.contains(MARK) {
+        if self.0.is_empty() {
             return Ok(None);
         }
-        let result = self.expand(text, false, &mut 0)?;
-        anyhow::ensure!(
-            result.len() <= 2 * 1024 * 1024,
-            "Restored tool reply exceeds 2 MiB"
-        );
-        Ok((result != text).then_some(result))
+        const TOOL_LIMIT: usize = 2 * 1024 * 1024;
+        // Include unchanged text and repeated secrets in the allocation bound.
+        // Foreign tags require no copy or JSON rewrite.
+        let mut size = 0;
+        let mut copied = 0;
+        for (at, secret) in self.matches(text) {
+            size += at - copied + secret.len();
+            anyhow::ensure!(size <= TOOL_LIMIT, "Restored tool reply exceeds 2 MiB");
+            copied = at + TAG_LEN;
+        }
+        if copied == 0 {
+            return Ok(None);
+        }
+        size += text.len() - copied;
+        anyhow::ensure!(size <= TOOL_LIMIT, "Restored tool reply exceeds 2 MiB");
+        Ok(Some(self.expand(text, false, &mut 0, size)?))
     }
 
-    fn expand(&self, mut rest: &str, escaped: bool, expanded: &mut usize) -> io::Result<String> {
-        let mut result = String::new();
-        while let Some((prefix, after)) = rest.split_once(MARK) {
-            result.push_str(prefix);
-            rest = after;
-            if let Some(end) = rest.get(..TAG_LEN - MARK.len())
-                && let Some(secret) = self.0.get(&format!("{MARK}{end}"))
-            {
-                *expanded = expanded.saturating_add(secret.len());
-                if *expanded > LIMIT {
-                    return Err(io::Error::other("reply restoration limit exceeded"));
-                }
-                if escaped {
-                    let quoted = nextjson::to_string(secret.as_str())
-                        .map_err(|e| io::Error::other(e.to_string()))?;
-                    result.push_str(&quoted[1..quoted.len() - 1]);
-                } else {
-                    result.push_str(secret);
-                }
-                rest = &rest[end.len()..];
-            } else {
-                result.push_str(MARK);
+    fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+        text.match_indices(MARK).filter_map(|(at, _)| {
+            let tag = text.get(at..at + TAG_LEN)?;
+            Some((at, self.0.get(tag)?.as_str()))
+        })
+    }
+
+    fn expand(
+        &self,
+        text: &str,
+        escaped: bool,
+        expanded: &mut usize,
+        capacity: usize,
+    ) -> io::Result<String> {
+        let mut result = String::with_capacity(capacity);
+        let mut copied = 0;
+        for (at, secret) in self.matches(text) {
+            result.push_str(&text[copied..at]);
+            *expanded = expanded.saturating_add(secret.len());
+            if *expanded > LIMIT {
+                return Err(io::Error::other("reply restoration limit exceeded"));
             }
+            if escaped {
+                let quoted =
+                    nextjson::to_string(secret).map_err(|e| io::Error::other(e.to_string()))?;
+                result.push_str(&quoted[1..quoted.len() - 1]);
+            } else {
+                result.push_str(secret);
+            }
+            copied = at + TAG_LEN;
         }
-        result.push_str(rest);
+        result.push_str(&text[copied..]);
         Ok(result)
     }
 
@@ -204,7 +221,7 @@ impl Batch {
                         self.tails.insert(path.to_owned(), joined.split_off(at));
                     }
                 }
-                let result = table.expand(&joined, escaped, &mut self.expanded)?;
+                let result = table.expand(&joined, escaped, &mut self.expanded, joined.len())?;
                 modified |= *text != result;
                 *text = result;
                 Ok(())

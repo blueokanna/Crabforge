@@ -1013,10 +1013,12 @@ Future<String> configureGatewayClient({
   required String client,
   String? model,
   String? file,
+  String? webRun,
 }) => RustLib.instance.api.crateApiConfigureGatewayClient(
   client: client,
   model: model,
   file: file,
+  webRun: webRun,
 );
 
 Future<void> visitWeb({required String site}) =>

@@ -140,8 +140,7 @@ impl EffortVariants {
 
 impl Provider {
     pub(crate) fn antigravity_selectors(&self) -> bool {
-        self.antigravity_subscription
-            || self.subscription_plugin.as_deref() == Some("antigravity-plugin")
+        self.account_only()
     }
 
     pub(crate) fn sent_id<'a>(&'a self, model: &'a str, level: Option<&str>) -> &'a str {

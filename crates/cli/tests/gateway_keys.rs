@@ -201,6 +201,23 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
     );
     let full = read(json!({"session":"pi:history","from":4,"full":"yes"})).await?;
     assert!(full.contains(&long));
+    let older = sessions.join("archived.jsonl");
+    fs::write(
+        &older,
+        format!(
+            "{}\n{}",
+            rows[0],
+            json!({"type":"message","id":"old","parentId":null,"message":{"role":"user","content":"Outdated copy"}})
+        ),
+    )?;
+    fs::File::options()
+        .write(true)
+        .open(&older)?
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
+    let newest = read(json!({"session":"pi:history","from":4,"full":"yes"})).await?;
+    assert_eq!(newest, full);
+    let outdated = get(&call("search_sessions", json!({"query":"outdated"}))).await?;
+    assert!(outdated.to_string().contains("No matching sessions"));
     let mut process = Command::new(exe)
         .arg("--data-dir")
         .arg(root)
@@ -233,6 +250,34 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
     assert!(!body.contains("pi-personal"));
     let ambiguous = get(&call("read_session", json!({"session":"pi:history"}))).await?;
     assert_eq!(ambiguous["result"]["isError"], json!(true));
+    let preview = |profile: Option<&std::path::Path>| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("--data-dir")
+            .arg(root)
+            .args(["memory", "distill", "pi", "history"])
+            .env("PI_CODING_AGENT_DIR", root.join("pi-personal"))
+            .env_remove("PI_CODING_AGENT_SESSION_DIR");
+        if let Some(profile) = profile {
+            cmd.arg("--profile").arg(profile);
+        }
+        cmd.output()
+    };
+    let rejected = preview(None)?;
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--profile"));
+    for (profile, prompt) in [
+        (&sessions, "Review this change"),
+        (&other, "Personal review notes"),
+    ] {
+        let selected = preview(Some(profile))?;
+        ensure!(
+            selected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+        let content: Value = nextjson::from_slice(&selected.stdout).map_err(anyhow::Error::msg)?;
+        assert_eq!(content["messages"], json!([prompt]));
+    }
     for line in body.lines().filter(|l| l.starts_with("pi:history")) {
         let profile = line
             .split_once("profile=")
@@ -437,6 +482,64 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
         nextjson::from_slice(&reply.stdout).map_err(anyhow::Error::msg)
     };
     assert_eq!(run(&["sharing"])?["share_lan"], json!(false));
+    assert_eq!(run(&["mcp-router"])?["search_all"], json!(false));
+    assert!(run(&["mcp-router", "--search-all", "auto"]).is_err());
+    let named = run(&[
+        "mcp-router",
+        "--search-all",
+        "on",
+        "--web-search",
+        "work/mini",
+        "--search-then",
+        "group/search",
+        "--search-then",
+        "provider:deepseek",
+        "--search-api-plan",
+        "brave+exa,tavily",
+        "--search-first",
+        "api",
+    ])?;
+    assert_eq!(named["search_first"], json!("api"));
+    assert_eq!(named["search_all"], json!(true));
+    assert_eq!(named["search_api_plan"], json!("brave+exa,tavily"));
+    for invalid in [
+        "",
+        "provider:x",
+        "group/research",
+        "brave+exa,brave",
+        "brave,",
+    ] {
+        assert!(
+            run(&[
+                "mcp-router",
+                "--search-first",
+                "provider",
+                "--search-api-plan",
+                invalid
+            ])
+            .is_err()
+        );
+    }
+    assert_eq!(run(&["mcp-router"])?, named);
+    assert_eq!(
+        named["searcher_then"],
+        json!(["group/search", "provider:deepseek"])
+    );
+    for invalid in ["auto", "off", "brave", "none", "provider:other"] {
+        assert!(
+            run(&[
+                "mcp-router",
+                "--web-search",
+                "other/small",
+                "--search-then",
+                "other",
+                "--search-then",
+                invalid
+            ])
+            .is_err()
+        );
+    }
+    assert_eq!(run(&["mcp-router"])?["web_search"], named["web_search"]);
     let paused = run(&[
         "mcp-router",
         "--web-search",
@@ -447,6 +550,27 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
         "exa=off",
     ])?;
     assert_eq!(paused["search_apis"]["exa"]["disabled"], json!(true));
+    assert_eq!(paused["searcher_then"], named["searcher_then"]);
+    assert_eq!(paused["search_api_plan"], named["search_api_plan"]);
+    assert_eq!(paused["search_all"], json!(true));
+    assert_eq!(
+        run(&["mcp-router", "--search-all", "off"])?["search_all"],
+        json!(false)
+    );
+    let cleared = run(&[
+        "mcp-router",
+        "--search-api-plan",
+        "none",
+        "--search-first",
+        "provider",
+    ])?;
+    assert_eq!(cleared["search_api_plan"], json!(""));
+    assert_eq!(cleared["search_first"], json!("provider"));
+    assert_eq!(cleared["search_all"], json!(false));
+    assert_eq!(
+        run(&["mcp-router", "--search-then", "none"])?["searcher_then"],
+        json!([])
+    );
     assert!(
         run(&[
             "mcp-router",

@@ -7,6 +7,7 @@ import 'material_symbols.dart';
 import 'appearance.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'memory.dart';
 import 'memory_tidy.dart';
 import 'model_picker.dart';
@@ -20,6 +21,11 @@ const sessionAgentNames = {
   'pi': 'Pi',
 };
 
+Future<void> _reviewCandidates(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (_) => const MemoryLibrary(initialStatus: 'candidate'),
+);
+
 class AgentSessions extends StatefulWidget {
   const AgentSessions({super.key, required this.models});
 
@@ -31,11 +37,17 @@ class AgentSessions extends StatefulWidget {
 
 class _AgentSessionsState extends State<AgentSessions> {
   String agent = '';
+  final scans = LibraryQuery();
   late Future<Map<String, dynamic>> query = fetch();
 
-  Future<Map<String, dynamic>> fetch() async =>
-      jsonDecode(await api.agentSessions(agent: agent.isEmpty ? null : agent))
-          as Map<String, dynamic>;
+  Future<Map<String, dynamic>> fetch() =>
+      scans.load(() => api.agentSessions(agent: agent.isEmpty ? null : agent));
+
+  @override
+  void dispose() {
+    scans.dispose();
+    super.dispose();
+  }
 
   void refresh() {
     final result = fetch();
@@ -106,10 +118,7 @@ class _AgentSessionsState extends State<AgentSessions> {
           _SessionMemoryPreview(session: session, models: widget.models),
     );
     if (saved != true || !mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => const MemoryLibrary(initialStatus: 'candidate'),
-    );
+    await _reviewCandidates(context);
   }
 
   @override
@@ -283,7 +292,7 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
       error = null;
     });
     try {
-      final result = jsonDecode(await action()) as Map<String, dynamic>;
+      final result = await decodeLibraryResult(await action());
       if (!mounted) return;
       setState(() {
         if (run) {
@@ -376,12 +385,7 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
               ],
               if (last != null) ...[
                 const SizedBox(height: 12),
-                Text(
-                  '${strings.memoryState('candidate')} · '
-                  '${locale.formatDecimal(last['proposed'] as int)}',
-                ),
-                if (last['error'] is String)
-                  SelectableText(last['error'] as String),
+                _DistillationReport(report: last, busy: busy),
               ],
             ],
             if (error != null) SelectableText(error!),
@@ -421,6 +425,63 @@ class _DistillationSettingsState extends State<_DistillationSettings> {
   }
 }
 
+class _DistillationReport extends StatelessWidget {
+  const _DistillationReport({required this.report, required this.busy});
+
+  final LibraryResult report;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final local = MaterialLocalizations.of(context);
+    final theme = Theme.of(context);
+    final started = report['started'] as int;
+    final time = started.abs() <= 8640000000000
+        ? DateTime.fromMillisecondsSinceEpoch(started * 1000)
+        : null;
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (time != null) ...[
+              Text(
+                strings.distillationStarted(
+                  local.formatShortDate(time),
+                  local.formatTimeOfDay(TimeOfDay.fromDateTime(time)),
+                ),
+                style: theme.textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+            ],
+            Text(
+              strings.distillationSummary(
+                local.formatDecimal(report['attempted'] as int),
+                local.formatDecimal(report['read'] as int),
+                local.formatDecimal(report['proposed'] as int),
+              ),
+            ),
+            if (report['unreadable'] case final int count when count > 0)
+              Text(strings.unreadableSessions(count)),
+            if (report['error'] case final String error)
+              SelectableText(
+                error,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            TextButton(
+              onPressed: busy ? null : () => _reviewCandidates(context),
+              child: Text(strings.reviewMemoryCandidates),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _SessionMemoryPreview extends StatefulWidget {
   const _SessionMemoryPreview({required this.session, required this.models});
 
@@ -441,13 +502,13 @@ class _SessionMemoryPreviewState extends State<_SessionMemoryPreview> {
   bool busy = false;
   bool empty = false;
 
-  Future<Map<String, dynamic>> load() async => jsonDecode(
+  Future<Map<String, dynamic>> load() async => decodeLibraryResult(
     await api.previewSessionMemory(
       agent: agent,
       profile: profile,
       session: session,
     ),
-  ) as Map<String, dynamic>;
+  );
 
   Future<void> send(String revision) async {
     setState(() {

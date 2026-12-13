@@ -41,7 +41,9 @@ pub(super) struct Decoder {
     searches: ResponseSearches,
     pub(super) citations: Citations,
     response_text: HashSet<(u64, u64)>,
-    response_items: HashSet<u64>,
+    // Non-search outputs may begin with a delta or an item. Keep their
+    // positions through the final snapshot to reject changes in either order.
+    response_items: BTreeMap<u64, bool>,
     gemini_usage: crate::usage::Tokens,
     pub input: u64,
     pub output: u64,
@@ -216,13 +218,30 @@ impl Decoder {
         Ok(parts)
     }
 
+    fn non_search(&mut self, i: u64) -> Result<&mut bool> {
+        self.searches.check_other(i)?;
+        ensure!(
+            self.response_items.len() < crate::json::TREE_LIMIT
+                || self.response_items.contains_key(&i),
+            "too many response items"
+        );
+        Ok(self.response_items.entry(i).or_default())
+    }
+
+    fn search_index(&self, i: u64) -> Result<u64> {
+        ensure!(
+            !self.response_items.contains_key(&i),
+            "search item changed type"
+        );
+        Ok(i)
+    }
+
     fn completed_item(&mut self, i: u64, item: &Value, parts: &mut Vec<Part>) -> Result<()> {
         if field(item, "type").as_str() == Some("web_search_call") {
-            self.searches.observe(i, item.get("id"), true)?;
-        } else {
-            self.searches.check_other(i)?;
+            return self.searches.completed(self.search_index(i)?, item);
         }
-        if self.citations.response_item(item)? || !self.response_items.insert(i) {
+        let repeated = std::mem::replace(self.non_search(i)?, true);
+        if self.citations.response_item(item) || repeated {
             return Ok(());
         }
         let turn = read_turn(Format::Responses, item)?;
@@ -236,31 +255,44 @@ impl Decoder {
 
     fn responses(&mut self, v: &Value) -> Result<Vec<Part>> {
         let mut parts = vec![];
-        match text(v, "type")? {
+        let event = text(v, "type")?;
+        match event {
             "response.output_text.delta" => {
-                self.response_text
-                    .insert((index(v, "output_index")?, index(v, "content_index")?));
+                let i = index(v, "output_index")?;
+                self.non_search(i)?;
+                self.response_text.insert((i, index(v, "content_index")?));
+                ensure!(
+                    self.response_text.len() <= crate::json::TREE_LIMIT,
+                    "too many response content blocks"
+                );
                 parts.push(Part::Text(text(v, "delta")?.into()));
             }
             "response.output_item.done" => {
                 self.completed_item(index(v, "output_index")?, field(v, "item"), &mut parts)?
             }
             "response.output_text.annotation.added" => {
+                if let Some(i) = v.get("output_index").and_then(unsigned) {
+                    self.non_search(i)?;
+                }
                 self.citations.annotation(field(v, "annotation"))
             }
-            "response.web_search_call.in_progress" | "response.web_search_call.searching" => {
-                self.searches
-                    .observe(index(v, "output_index")?, v.get("item_id"), false)?;
-            }
-            "response.web_search_call.completed" => {
-                self.searches
-                    .observe(index(v, "output_index")?, v.get("item_id"), true)?;
+            "response.web_search_call.in_progress"
+            | "response.web_search_call.searching"
+            | "response.web_search_call.completed" => {
+                let i = self.search_index(index(v, "output_index")?)?;
+                self.searches.observe(
+                    i,
+                    v.get("item_id"),
+                    event == "response.web_search_call.completed",
+                )?;
             }
             "response.output_item.added" => {
                 let item = field(v, "item");
                 if field(item, "type").as_str() == Some("web_search_call") {
-                    self.searches
-                        .observe(index(v, "output_index")?, item.get("id"), false)?;
+                    let i = self.search_index(index(v, "output_index")?)?;
+                    self.searches.added(i, item)?;
+                } else if let Some(i) = v.get("output_index").and_then(unsigned) {
+                    self.non_search(i)?;
                 }
             }
             "response.completed" | "response.incomplete" => {
@@ -273,9 +305,8 @@ impl Decoder {
                 self.reason = Some(responses_finish(reply)?.into());
                 self.done = true;
             }
-            "response.created"
-            | "response.in_progress"
-            | "response.content_part.added"
+            "response.created" | "response.in_progress" => (),
+            "response.content_part.added"
             | "response.content_part.done"
             | "response.output_text.done"
             | "response.function_call_arguments.delta"
@@ -285,7 +316,11 @@ impl Decoder {
             | "response.reasoning_summary_text.delta"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_text.delta"
-            | "response.reasoning_text.done" => (),
+            | "response.reasoning_text.done" => {
+                if let Some(i) = v.get("output_index").and_then(unsigned) {
+                    self.non_search(i)?;
+                }
+            }
             other => bail!("unsupported Responses event {other}"),
         }
         Ok(parts)

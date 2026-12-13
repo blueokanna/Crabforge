@@ -1,13 +1,13 @@
 use super::{
     backup::{Memory, Source, timestamp},
-    filename, lock_store, markdown_text, parse, source, split, tags,
+    filename, lock_store, markdown_text, parse_document, source, split, tags,
 };
 use crate::backup_store::{Document, Store};
 use crate::config::{self, LEGACY_FORMAT_PREFIX, MAX_BACKUP};
 use crate::skills::tree::{is_link, windows_filename};
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, NsonSerialize, Value, json};
-use saphyr::{LoadableYamlNode, YamlOwned};
+use saphyr::YamlOwned;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -280,7 +280,7 @@ fn local_memories(folder: &Path) -> Result<BTreeMap<String, Local>> {
         );
         let (text, modified, revision) =
             source(&file)?.context("local memory changed while reading")?;
-        let memory = from_markdown(id, &text, &modified)?;
+        let memory = from_markdown(id, &text, &OffsetDateTime::from(modified).format(&Rfc3339)?)?;
         let key = id.to_lowercase();
         ensure!(
             notes
@@ -306,9 +306,8 @@ fn sync_filename(folder: &Path, id: &str) -> Result<PathBuf> {
 
 fn from_markdown(id: &str, text: &str, modified: &str) -> Result<Memory> {
     let (front, body) = split(text)?;
-    let entry = parse(id, front, body, modified, String::new())?;
-    let documents = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
-    let field = |key: &str| documents.first().and_then(|doc| doc.as_mapping_get(key));
+    let (entry, document) = parse_document(id, front, body, modified, String::new())?;
+    let field = |key: &str| document.as_ref().and_then(|doc| doc.as_mapping_get(key));
     let string = |key: &str| field(key).and_then(YamlOwned::as_str).map(str::to_owned);
     let mut memory = Memory {
         id: entry.id,

@@ -1,6 +1,6 @@
 //! Only conversation and tool records are visible to the session tools. Keep
 //! the distiller's user-only excerpts independent of this richer projection.
-use super::{Agent, Log, MAX_EXCERPT_SCAN, decode_line, flag, pi, string, user_text};
+use super::{Agent, Log, MAX_EXCERPT_SCAN, ScanReader, decode_line, flag, pi, string, user_text};
 use crate::redaction;
 use anyhow::{Result, ensure};
 use nextjson::Value;
@@ -9,22 +9,6 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek},
 };
-
-// A single JSONL record can span the entire decoded file. Check between
-// buffered reads as well as between records, including during decompression.
-struct ScanReader<'a, R> {
-    source: R,
-    active: &'a dyn Fn() -> bool,
-}
-
-impl<R: Read> Read for ScanReader<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if !(self.active)() {
-            return Err(std::io::Error::other("session scan cancelled"));
-        }
-        self.source.read(buf)
-    }
-}
 
 pub(super) struct Message {
     pub role: &'static str,
@@ -92,19 +76,23 @@ fn text_parts(value: &Value) -> String {
         .join("\n")
 }
 
-fn blocks(out: &mut Vec<Message>, row: &Value) {
-    let role = match string(row, "/message/role") {
+fn blocks(out: &mut Vec<Message>, message: &Value, kind: &str) {
+    let role = match message
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
         "user" => "user",
         "assistant" => "assistant",
         "toolResult" | "tool" => "result",
-        "" => match string(row, "/type") {
+        "" => match kind {
             "user" => "user",
             "assistant" => "assistant",
             _ => return,
         },
         _ => return,
     };
-    let Some(content) = row.pointer("/message/content") else {
+    let Some(content) = message.get("content") else {
         return;
     };
     if let Some(text) = content.as_str() {
@@ -256,45 +244,49 @@ impl Log<'_> {
     pub(super) fn open_transcript(
         &self,
         active: &dyn Fn() -> bool,
-    ) -> Result<Option<(super::Session, fs::File)>> {
+    ) -> Result<Option<(String, fs::File)>> {
         let file = fs::File::open(&self.path)?;
-        let session = if self.agent == Agent::Grok {
+        let id = if self.agent == Agent::Grok {
             let Some(summary) = super::grok::summary(&self.path)? else {
                 return Ok(None);
             };
-            self.grok_session(summary, &[])?
+            summary.id
         } else {
             let source = ScanReader {
                 source: self.reader(&file)?,
                 active,
             };
-            let Some(session) = self.read_header(source, false)? else {
+            let Some((id, _, _)) = self.header_fields(source, false)? else {
                 return Ok(None);
             };
-            session
+            id
         };
-        Ok(Some((session, file)))
+        Ok(Some((id, file)))
     }
 
-    pub(super) fn transcript(
+    #[cfg(test)]
+    fn transcript(
         &self,
         file: fs::File,
         expected: &str,
         active: &dyn Fn() -> bool,
     ) -> Result<Vec<Message>> {
         let mut messages = Vec::new();
-        self.visit_messages(file, expected, active, &mut |m| messages.push(m))?;
+        self.visit_messages(file, expected, active, &mut |m| {
+            messages.push(m);
+            true
+        })?;
         Ok(messages)
     }
 
-    // A later header can invalidate an earlier match. Callers must wait for
-    // successful EOF before publishing any messages or search excerpts.
+    // Returning false stops projecting messages. A later header can still
+    // invalidate an earlier match, so validate the log through EOF.
     pub(super) fn visit_messages(
         &self,
         mut file: fs::File,
         expected: &str,
         active: &dyn Fn() -> bool,
-        visit: &mut dyn FnMut(Message),
+        visit: &mut dyn FnMut(Message) -> bool,
     ) -> Result<()> {
         ensure!(active(), "session scan cancelled");
         if !self.path.extension().is_some_and(|ext| ext == "zst") {
@@ -304,109 +296,143 @@ impl Log<'_> {
             );
         }
         file.rewind()?;
-        let source = ScanReader {
-            source: self.reader(file)?,
-            active,
-        };
-        let mut emit = |mut message: Message| -> Result<()> {
+        let mut emit = |mut message: Message| -> Result<bool> {
             ensure!(active(), "session scan cancelled");
             // Grok chunks become visible only after the last chunk arrives.
             if self.agent == Agent::Grok
                 && (message.text.trim().is_empty()
                     || message.role == "user" && user_text(&message.text).is_none())
             {
-                return Ok(());
+                return Ok(true);
             }
             if let Cow::Owned(masked) = redaction::masked_text(&message.text) {
                 message.text = masked;
             }
-            visit(message);
-            Ok(())
+            Ok(visit(message))
         };
         if matches!(self.agent, Agent::Pi | Agent::Omp) {
-            let branch = pi::active_messages(
-                source,
+            let mut messages = Vec::new();
+            pi::visit_branch(
+                file,
                 self.agent == Agent::Omp,
-                Some(expected),
+                expected,
+                pi::Projection::Conversation,
                 active,
                 |row| {
-                    if string(row, "/type") != "message" {
-                        return None;
+                    blocks(&mut messages, row, "message");
+                    for message in messages.drain(..) {
+                        if !emit(message)? {
+                            return Ok(false);
+                        }
                     }
-                    let mut out = Vec::new();
-                    blocks(&mut out, row);
-                    (!out.is_empty()).then_some(out)
+                    Ok(true)
                 },
             )?;
-            for message in branch.into_iter().flatten() {
-                emit(message)?;
-            }
         } else {
-            let mut reader = BufReader::new(source.take(MAX_EXCERPT_SCAN + 1));
             let mut decoder = Decoder::default();
-            let mut line = Vec::new();
-            let mut total = 0;
-            let mut selected = false;
-            loop {
-                ensure!(active(), "session scan cancelled");
-                line.clear();
-                let n = reader.read_until(b'\n', &mut line)?;
-                if n == 0 {
-                    break;
-                }
-                total += n as u64;
-                ensure!(total <= MAX_EXCERPT_SCAN, "session exceeds the size limit");
-                let Some(row) = decode_line(&line) else {
-                    // Skipping an oversized header could associate the next
-                    // record with the wrong session. Reject the entire log.
-                    ensure!(
-                        crate::json::within_tree_limit(&line),
-                        "session entry too complex"
-                    );
-                    continue;
-                };
+            self.visit_rows(self.reader(file)?, expected, active, |row| {
                 match self.agent {
                     Agent::Claude => {
-                        if ["/isSidechain", "/isMeta", "/isCompactSummary"]
-                            .iter()
-                            .any(|p| flag(&row, p))
+                        if let kind @ ("user" | "assistant") = string(row, "/type")
+                            && let Some(message) = row.get("message")
                         {
-                            continue;
-                        }
-                        if let Some(id) = row.get("sessionId").and_then(Value::as_str) {
-                            selected = id == expected;
-                        }
-                        if selected && matches!(string(&row, "/type"), "user" | "assistant") {
-                            blocks(&mut decoder.messages, &row);
+                            blocks(&mut decoder.messages, message, kind);
                         }
                     }
-                    Agent::Codex if string(&row, "/type") == "session_meta" => {
-                        ensure!(
-                            string(&row, "/payload/id") == expected
-                                && string(&row, "/payload/parent_thread_id").is_empty()
-                                && row.pointer("/payload/source/subagent").is_none(),
-                            "session identity changed"
-                        );
-                        selected = true;
-                    }
-                    Agent::Codex if selected => decoder.codex(&row),
-                    Agent::Grok => decoder.grok(&row),
-                    _ => (),
+                    Agent::Codex => decoder.codex(row),
+                    Agent::Grok => decoder.grok(row),
+                    _ => unreachable!(),
                 }
                 // Only the final Codex record can still be paired with a copy,
                 // and only the current Grok message can receive another chunk.
                 let pending =
                     usize::from(decoder.codex_copy.is_some() || decoder.grok_chunk.is_some());
                 let ready = decoder.messages.len() - pending;
-                if ready > 0 {
-                    for message in decoder.messages.drain(..ready) {
-                        emit(message)?;
+                let mut keep_reading = true;
+                for message in decoder.messages.drain(..ready) {
+                    if !emit(message)? {
+                        keep_reading = false;
+                        break;
                     }
                 }
-            }
+                if !keep_reading {
+                    decoder = Decoder::default();
+                }
+                Ok(keep_reading)
+            })?;
             for message in decoder.messages {
-                emit(message)?;
+                if !emit(message)? {
+                    break;
+                }
             }
+        }
+        Ok(())
+    }
+
+    // Memory previews and MCP have different projections, but must agree on
+    // which rows belong to a session, including after the output limit is hit.
+    pub(super) fn visit_rows(
+        &self,
+        source: impl Read,
+        expected: &str,
+        active: &dyn Fn() -> bool,
+        mut project: impl FnMut(&Value) -> Result<bool>,
+    ) -> Result<()> {
+        let source = ScanReader { source, active };
+        let mut reader = BufReader::new(source.take(MAX_EXCERPT_SCAN + 1));
+        let mut line = Vec::new();
+        let mut total = 0;
+        let mut selected = false;
+        let mut projecting = true;
+        loop {
+            ensure!(active(), "session scan cancelled");
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            ensure!(total <= MAX_EXCERPT_SCAN, "session exceeds the size limit");
+            // After filling a page, only another Codex header can change
+            // its identity. The type string can use JSON Unicode escapes.
+            if !projecting
+                && (self.agent != Agent::Codex
+                    || memchr::memmem::find(&line, b"session_meta").is_none()
+                        && memchr::memmem::find(&line, br"\u").is_none())
+            {
+                ensure!(
+                    crate::json::within_tree_limit(&line),
+                    "session entry too complex"
+                );
+                continue;
+            }
+            let Some(row) = decode_line(&line) else {
+                // Skipping an oversized header could associate the next
+                // record with the wrong session. Reject the entire log.
+                ensure!(
+                    crate::json::within_tree_limit(&line),
+                    "session entry too complex"
+                );
+                continue;
+            };
+            match self.agent {
+                Agent::Codex if string(&row, "/type") == "session_meta" => {
+                    ensure!(
+                        super::codex_id(&row) == Some(expected),
+                        "session identity changed"
+                    );
+                    selected = true;
+                    // Memory extracts the project from this validated header.
+                    if !projecting {
+                        continue;
+                    }
+                }
+                _ if !projecting => continue,
+                Agent::Claude if !super::claude_visible(&row, expected, &mut selected) => continue,
+                Agent::Codex if !selected => continue,
+                _ => (),
+            }
+            projecting = project(&row)?;
         }
         Ok(())
     }

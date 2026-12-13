@@ -546,7 +546,7 @@ pub fn native_protocols(
 ) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
     let mut catalog = BTreeMap::new();
     for provider in &config.providers {
-        if config.disabled_providers.contains(&provider.id) {
+        if provider.account_only() || config.disabled_providers.contains(&provider.id) {
             continue;
         }
         // Most providers already have all their endpoints. Do not duplicate a

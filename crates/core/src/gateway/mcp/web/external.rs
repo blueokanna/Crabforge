@@ -1,13 +1,14 @@
 //! Search credentials stay in the gateway process. A single admission covers
 //! the whole plan, with separate limits on concurrent provider exchanges.
 use super::{
-    Query, Wire,
+    Admission, Credentials, Query, REPLY_LIMIT as MAX_REPLY, Wire,
     provider::{Findings, Source, field, list},
+    refusal, search_reply,
 };
 use crate::{
     config::{SearchKeyPick, SearchService as Service},
     gateway::{
-        Destination, Gateway, Target, accounts, lanes,
+        Destination, Gateway, Target, lanes,
         session::Caller,
         telemetry::{Exchange, WebRun},
     },
@@ -32,13 +33,13 @@ use zeroize::Zeroizing;
 
 mod plan;
 mod reply;
+pub(super) use plan::Plan;
 pub(in crate::gateway) use reply::echoes;
 #[cfg(test)]
 mod tests;
 
 type Keys = Zeroizing<Vec<String>>;
 type Fingerprint = [u8; 32];
-const MAX_REPLY: usize = 2 * 1024 * 1024;
 
 pub(in crate::gateway::mcp) enum Search {
     Services(Vec<Vec<Service>>),
@@ -60,6 +61,8 @@ struct Rotation {
 pub(in crate::gateway::mcp) struct SearchPool {
     permits: Arc<Semaphore>,
     rotations: Mutex<BTreeMap<Service, Rotation>>,
+    plan_limits: Cooldowns,
+    api_limits: Cooldowns,
 }
 
 impl Default for SearchPool {
@@ -67,7 +70,41 @@ impl Default for SearchPool {
         Self {
             permits: Arc::new(Semaphore::new(8)),
             rotations: Default::default(),
+            plan_limits: Default::default(),
+            api_limits: Default::default(),
         }
+    }
+}
+
+// A positive Retry-After is independent of key ordering. In particular,
+// another in-flight success must not wake the credential early.
+#[derive(Default)]
+struct Cooldowns(Mutex<BTreeMap<Fingerprint, tokio::time::Instant>>);
+
+impl Cooldowns {
+    fn remaining(&self, account: &Fingerprint) -> Option<Duration> {
+        let limits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let until = *limits.get(account)?;
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
+    fn pause(&self, account: Fingerprint, delay: Duration) {
+        if delay.is_zero() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let until = now + delay.min(Duration::from_secs(86400));
+        let mut limits = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        limits.retain(|_, expiry| *expiry > now);
+        if limits.len() >= 1024
+            && !limits.contains_key(&account)
+            && let Some((&oldest, _)) = limits.iter().min_by_key(|(_, at)| **at)
+        {
+            limits.remove(&oldest);
+        }
+        let expiry = limits.entry(account).or_insert(until);
+        *expiry = (*expiry).max(until);
     }
 }
 
@@ -76,6 +113,25 @@ impl SearchPool {
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit> {
         Ok(self.permits.clone().acquire_owned().await?)
+    }
+
+    // Both the permit and the settings check can yield to a concurrent
+    // exchange. A newly paused key must not create an attempt or send bytes.
+    async fn api_permit(
+        &self,
+        account: &Fingerprint,
+        current: impl Future<Output = bool>,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        if self.api_limits.remaining(account).is_some() {
+            return Ok(None);
+        }
+        let permit = self.acquire().await?;
+        ensure!(current.await, lanes::Refusal::Revoked);
+        Ok(self
+            .api_limits
+            .remaining(account)
+            .is_none()
+            .then_some(permit))
     }
 
     fn order(
@@ -88,7 +144,14 @@ impl SearchPool {
         let mut order: Vec<_> = keys
             .iter()
             .enumerate()
-            .map(|(i, k)| (i, Sha256::digest(k).into()))
+            .map(|(i, k)| {
+                let id = Sha256::new()
+                    .chain_update(service.wire_value())
+                    .chain_update([0])
+                    .chain_update(k)
+                    .finalize();
+                (i, id.into())
+            })
             .collect();
         if order.len() < 2 {
             return order;
@@ -390,6 +453,7 @@ async fn exchange(
     query: Arc<Query>,
     keys: Arc<Keys>,
     permit: tokio::sync::OwnedSemaphorePermit,
+    (limits, account): (&Cooldowns, Fingerprint),
 ) -> Result<Outcome> {
     let response = client
         .send(request)
@@ -397,10 +461,18 @@ async fn exchange(
         .context("Search API unavailable")?;
     let status = response.status().as_u16();
     let retry = crate::gateway::rate_limit::retry_after(response.headers());
+    if status == 429 {
+        // Publish before releasing the permit to the next queued request.
+        limits.pause(account, retry);
+    }
+    if matches!(format, Format::Kimi) && matches!(status, 400 | 403) {
+        refusal::check(response).await?;
+        return Ok(Outcome::Failed(status));
+    }
     let refused = move |status| {
         Outcome::Refused(
             status,
-            if retry.is_zero() {
+            if retry.is_zero() && matches!(format, Format::Service(_)) {
                 Duration::from_secs(if status == 429 { 60 } else { 600 })
             } else {
                 retry.min(Duration::from_secs(86400))
@@ -421,7 +493,7 @@ async fn exchange(
         .to_bytes();
     tokio::task::spawn_blocking(move || -> Result<Outcome> {
         let _permit = permit;
-        let value = crate::json::bounded_value(&bytes).context("Invalid search API reply")?;
+        let value = search_reply(&bytes).context("Invalid search API reply")?;
         let pages = match format {
             Format::Service(service) => {
                 if let Some(status) = reply::refusal(service, &value)? {
@@ -429,7 +501,10 @@ async fn exchange(
                 }
                 reply::pages(service, &query, &value)?
             }
-            Format::Kimi => reply::kimi(&query, &value)?,
+            Format::Kimi => {
+                ensure!(!refusal::limited(&value), refusal::ProviderLimit(status));
+                reply::kimi(&query, &value)?
+            }
         };
         validate_pages(&pages, &keys)?;
         Ok(Outcome::Pages(status, pages))
@@ -446,7 +521,13 @@ async fn timed(
     let (status, found) = match &outcome {
         Ok(Ok(Outcome::Pages(status, pages))) => (*status, !pages.is_empty()),
         Ok(Ok(Outcome::Failed(status) | Outcome::Refused(status, _))) => (*status, false),
-        Ok(Err(_)) => (502, false),
+        Ok(Err(error)) => (
+            error
+                .downcast_ref::<refusal::ProviderLimit>()
+                .filter(|e| e.0 >= 400)
+                .map_or(502, |e| e.0),
+            false,
+        ),
         Err(_) => (504, false),
     };
     attempt.finish(status, found);
@@ -479,15 +560,16 @@ async fn ask(
     ensure!(!options.disabled, "Search API disabled");
     let mut last = None;
     for (i, hash) in pool.order(service, &keys, options.pick, Instant::now()) {
+        let Some(permit) = pool
+            .api_permit(&hash, policy.current(gw, &caller.access))
+            .await?
+        else {
+            continue;
+        };
         let key = &keys[i];
         let request = service
             .request(query, key, endpoint.clone())
             .context("Cannot prepare search API request")?;
-        let permit = pool.permits.clone().acquire_owned().await?;
-        ensure!(
-            policy.current(gw, &caller.access).await,
-            "Web search unavailable"
-        );
         let attempt = run.exchange(service.wire_value(), key, fallback || last.is_some());
         let outcome = timed(
             attempt,
@@ -498,6 +580,7 @@ async fn ask(
                 query.clone(),
                 keys.clone(),
                 permit,
+                (&pool.api_limits, hash),
             ),
         )
         .await?;
@@ -515,7 +598,8 @@ async fn ask(
             }
         }
     }
-    anyhow::bail!("Search API failed (HTTP {})", last.unwrap_or(503))
+    let status = last.context("Search API credentials are cooling down after HTTP 429")?;
+    anyhow::bail!("Search API failed (HTTP {status})")
 }
 
 fn merge(lists: Vec<Vec<Source>>, count: usize) -> Findings {
@@ -552,8 +636,8 @@ impl Search {
         self,
         gw: &Gateway,
         caller: &Caller<'_>,
-        mut query: Query,
-        scope: lanes::Scope<'_>,
+        mut query: Arc<Query>,
+        admission: &Admission,
         run: &WebRun<'_>,
     ) -> Result<String> {
         let mut restore = Replacements::default();
@@ -568,17 +652,19 @@ impl Search {
             } else {
                 RequestMask::default()
             };
-            restore = mask.apply(&mut value)?.1;
-            query.text = value["query"]
-                .as_str()
-                .context("Invalid search text")?
-                .to_owned();
+            let (changed, replacements) = mask.apply(&mut value)?;
+            restore = replacements;
+            if changed {
+                Arc::make_mut(&mut query).text = value["query"]
+                    .as_str()
+                    .context("Invalid search text")?
+                    .to_owned();
+            }
         }
-        let query = Arc::new(query);
         let stages = match self {
             Self::Services(stages) => stages,
             Self::Plan(plan) => {
-                let pages = plan.ask(gw, caller, scope, query.clone(), run).await?;
+                let pages = plan.ask(gw, caller, admission, query.clone(), run).await?;
                 return restore.tool_text(merge(vec![pages], query.count).finish(&query)?);
             }
         };
@@ -597,6 +683,7 @@ impl Search {
                         searched = true;
                         lists.push(pages);
                     }
+                    Err(e) if super::revoked(&e) => return Err(e),
                     Err(e) => failure = Some(e),
                 }
             }

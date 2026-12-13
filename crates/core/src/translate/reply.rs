@@ -68,8 +68,13 @@ impl Reply {
             }
             Format::Responses => {
                 let mut parts = vec![];
-                for item in array(v, "output")? {
-                    if citations.response_item(item)? {
+                let mut searches = ResponseSearches::default();
+                for (index, item) in array(v, "output")?.iter().enumerate() {
+                    if field(item, "type").as_str() == Some("web_search_call") {
+                        searches.completed(index as u64, item)?;
+                        continue;
+                    }
+                    if citations.response_item(item) {
                         continue;
                     }
                     parts.extend(read_turn(format, item)?.parts);
@@ -176,7 +181,7 @@ impl Reply {
         )
     }
 
-    fn encode(self, format: Format, model: &str) -> Result<Value> {
+    fn encode(self, format: Format, model: &str, namespaces: &Namespaces) -> Result<Value> {
         let calls = self.parts.iter().any(|p| matches!(p, Part::Call { .. }));
         let mut items = write_turns(
             format,
@@ -210,6 +215,7 @@ impl Reply {
                     let prefix = if text(item, "type")? == "message" {
                         "msg"
                     } else {
+                        namespaces.restore(item);
                         "fc"
                     };
                     let item = item.as_object_mut().context("expected output item")?;
@@ -299,19 +305,23 @@ pub async fn convert_reply(
     permit: std::sync::Arc<OwnedSemaphorePermit>,
 ) -> Result<Response> {
     const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
-    let ReplyOptions { stream, sources } = options;
+    let ReplyOptions {
+        stream,
+        sources,
+        namespaces,
+    } = options;
     if sse::is_event_stream(upstream.headers()) {
         if !stream {
             let reply = Reply::collect(upstream, from, sources).await?;
             return Ok(crate::gateway::json_response(
                 StatusCode::OK,
-                &reply.encode(to, model)?,
+                &reply.encode(to, model, &namespaces)?,
             ));
         }
         let mut frames = Box::pin(live(
             upstream,
             from,
-            Encoder::new(to, model)?,
+            Encoder::new(to, model, namespaces)?,
             sources,
             permit,
         ));
@@ -340,10 +350,10 @@ pub async fn convert_reply(
     if !stream {
         return Ok(crate::gateway::json_response(
             StatusCode::OK,
-            &reply.encode(to, model)?,
+            &reply.encode(to, model, &namespaces)?,
         ));
     }
-    let mut encoder = Encoder::new(to, model)?;
+    let mut encoder = Encoder::new(to, model, namespaces)?;
     encoder.start(reply.input);
     for part in reply.parts {
         encoder.part(part)?;
@@ -386,7 +396,7 @@ mod tests {
             false,
         )
         .await?
-        .encode(Format::Messages, "listed")?;
+        .encode(Format::Messages, "listed", &Namespaces::default())?;
         assert_eq!(reply["stop_reason"], json!("tool_use"));
         assert_eq!(reply["content"][0]["text"], json!("one"));
         assert_eq!(reply["content"][1]["input"]["x"], json!(42));

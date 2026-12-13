@@ -5,6 +5,9 @@ use nextjson::{Value, json};
 use std::{env, fs, process::Stdio, time::Duration};
 use tokio::{net::TcpListener, process::Command, time::timeout};
 
+#[path = "agents/codex.rs"]
+mod codex;
+
 #[tokio::test]
 async fn web_register_creates_the_default_route_and_preserves_existing_providers() -> Result<()> {
     let root = tempfile::tempdir()?;

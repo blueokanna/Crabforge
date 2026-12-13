@@ -68,6 +68,15 @@ pub fn contains_sensitive_text(text: &str) -> bool {
 }
 
 pub(crate) fn masked_text(text: &str) -> std::borrow::Cow<'_, str> {
+    // Session logs contain many plain tool results. Each SENSITIVE_TEXT
+    // alternative requires a marker: PEM/sk-, GitHub _, email @, Bearer B/b
+    // or AIza/AKIA A. Scan for those bytes before running the Unicode regex.
+    let bytes = text.as_bytes();
+    if memchr::memchr3(b'-', b'_', b'@', bytes).is_none()
+        && memchr::memchr3(b'B', b'b', b'A', bytes).is_none()
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
     SENSITIVE_TEXT.replace_all(text, MASK)
 }
 
@@ -166,6 +175,24 @@ mod tests {
     use http_body_util::BodyExt;
     use nextjson::json;
 
+    #[test]
+    fn session_masking_covers_each_credential_pattern() {
+        for secret in [
+            "-----BEGIN PRIVATE KEY-----\nvalue\n-----END PRIVATE KEY-----",
+            "bearer abcdefgh",
+            "BEARER\u{2003}12345678",
+            "sk-1234567890123456",
+            "AIza12345678901234567890123456789012345",
+            "ghp_12345678901234567890",
+            "github_pat_12345678901234567890",
+            "AKIA1234567890123456",
+            "person@example.org",
+        ] {
+            let text = format!("结果 {secret} 完成");
+            assert_eq!(masked_text(&text), "结果 [REDACTED] 完成");
+        }
+    }
+
     #[tokio::test]
     async fn reversible_values_are_scoped_and_escaped_inside_tool_arguments() -> anyhow::Result<()>
     {
@@ -209,6 +236,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args["value"], json!(secret));
+        Ok(())
+    }
+
+    #[test]
+    fn restored_tool_limits_include_literal_bytes_and_repeated_secrets() -> anyhow::Result<()> {
+        let mut data = json!({"password":"x".repeat(64 * 1024)});
+        let (_, table) = RequestMask::scoped(b"fixture", None, None).apply(&mut data)?;
+        let tag = data["password"].as_str().unwrap();
+        let exact = tag.repeat(32);
+        assert_eq!(
+            table.restore_tool_text(&exact)?.unwrap().len(),
+            2 * 1024 * 1024
+        );
+        assert!(table.restore_tool_text(&format!("{exact}! ")).is_err());
+        assert!(table.restore_tool_text(&format!("!{exact}")).is_err());
+        assert!(table.restore_tool_text(&tag.repeat(33)).is_err());
+        assert!(
+            table
+                .restore_tool_text("⟦cf_00000000000000000000000000000000⟧")?
+                .is_none()
+        );
         Ok(())
     }
 

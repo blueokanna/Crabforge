@@ -62,21 +62,18 @@ void main() {
             widget.onChanged != null,
       );
 
+      final menu = find.byKey(const ValueKey('gateway-menu'));
+      await waitFor(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, strings.clients));
+      final open = find.widgetWithText(
+        OutlinedButton,
+        strings.agentInstructions,
+      );
       for (final width in restart ? [560.0] : [1200.0, 560.0]) {
         tester.view.physicalSize = Size(width, 800);
         await tester.pumpAndSettle();
-        final clients = find.descendant(
-          of: find.byWidgetPredicate(
-            (widget) =>
-                widget is NavigationBar ||
-                widget is NavigationDrawer ||
-                widget is NavigationRail,
-          ),
-          matching: find.text(strings.clients),
-        );
-        await waitFor(clients);
-        await tester.tap(clients.hitTestable());
-        final open = find.widgetWithText(TextButton, strings.agentInstructions);
         await waitFor(open);
         await tester.tap(open.hitTestable());
         final toggle = publicationSwitch(restart || width == 560);

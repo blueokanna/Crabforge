@@ -67,45 +67,104 @@ impl ServerAction {
     }
 }
 
-// Responses repeats a search across progress events, an output item and
-// the final snapshot. Keep the ID across completion to catch a mismatched
-// snapshot, including when only the progress events carry an item_id.
+// Keep a bounded fingerprint after completion so that reusing a long ID
+// cannot turn one search into two distinct calls in the same reply.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CallId([u8; 16]);
+
+impl CallId {
+    fn parse(id: &str) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        ensure!(
+            !id.trim().is_empty() && id.len() <= 1024,
+            "invalid server tool ID"
+        );
+        Ok(Self(
+            Sha256::digest(id.as_bytes())[..16].try_into().unwrap(),
+        ))
+    }
+}
+
 #[derive(Default)]
-pub(super) struct ResponseSearches(std::collections::BTreeMap<u64, (Option<Box<str>>, bool)>);
+struct Progress {
+    id: Option<CallId>,
+    done: bool,
+    action: Option<ServerAction>,
+}
+
+// Progress events, output items and the final snapshot describe the same
+// search. IDs can be absent, but must agree in both directions when supplied.
+#[derive(Default)]
+pub(crate) struct ResponseSearches {
+    calls: std::collections::BTreeMap<u64, Progress>,
+    ids: std::collections::BTreeSet<CallId>,
+}
 
 impl ResponseSearches {
-    pub(super) fn observe(&mut self, index: u64, id: Option<&Value>, complete: bool) -> Result<()> {
-        ensure!(
-            self.0.len() < 1024 || self.0.contains_key(&index),
-            "too many upstream search calls"
-        );
-        let (known, done) = self.0.entry(index).or_default();
-        ensure!(!*done || complete, "search resumed after completion");
-        if let Some(id) = id {
-            let id = id
-                .as_str()
-                .filter(|v| !v.is_empty() && v.len() <= 1024)
-                .context("invalid search item ID")?;
-            if let Some(previous) = known {
-                ensure!(previous.as_ref() == id, "mismatched search item ID");
-            } else {
-                *known = Some(id.into());
-            }
+    pub(super) fn added(&mut self, index: u64, item: &Value) -> Result<()> {
+        let call = self.record(index, item.get("id"), false)?;
+        // Some relays only attach the action to the completed item.
+        if item.pointer("/action/type").is_some() {
+            call.action(ServerAction::response(item))?;
         }
-        *done = complete;
         Ok(())
     }
 
+    pub(super) fn observe(&mut self, index: u64, id: Option<&Value>, complete: bool) -> Result<()> {
+        self.record(index, id, complete).map(|_| ())
+    }
+
+    fn record(&mut self, index: u64, id: Option<&Value>, complete: bool) -> Result<&mut Progress> {
+        ensure!(
+            self.calls.len() < 1024 || self.calls.contains_key(&index),
+            "too many upstream search calls"
+        );
+        let call = self.calls.entry(index).or_default();
+        ensure!(!call.done || complete, "search resumed after completion");
+        if let Some(id) = id {
+            let id = CallId::parse(id.as_str().context("invalid search item ID")?)?;
+            if let Some(previous) = call.id {
+                ensure!(previous == id, "mismatched search item ID");
+            } else {
+                ensure!(self.ids.insert(id), "duplicate search item ID");
+                call.id = Some(id);
+            }
+        }
+        call.done = complete;
+        Ok(call)
+    }
+
+    pub(crate) fn completed(&mut self, index: u64, item: &Value) -> Result<()> {
+        ensure!(
+            field(item, "status").as_str() == Some("completed"),
+            "upstream web search failed"
+        );
+        self.record(index, item.get("id"), true)?
+            .action(ServerAction::response(item))
+    }
+
     pub(super) fn check_other(&self, index: u64) -> Result<()> {
-        ensure!(!self.0.contains_key(&index), "search item changed type");
+        ensure!(!self.calls.contains_key(&index), "search item changed type");
         Ok(())
     }
 
     pub(super) fn finish(&self) -> Result<()> {
         ensure!(
-            self.0.values().all(|(_, done)| *done),
+            self.calls.values().all(|call| call.done),
             "incomplete upstream web search"
         );
+        Ok(())
+    }
+}
+
+impl Progress {
+    fn action(&mut self, action: Option<ServerAction>) -> Result<()> {
+        let action = action.context("invalid upstream web search action")?;
+        ensure!(
+            self.action.is_none_or(|previous| previous == action),
+            "search item changed action"
+        );
+        self.action = Some(action);
         Ok(())
     }
 }
@@ -167,18 +226,31 @@ impl ServerInput {
 }
 
 #[derive(Default)]
-pub(crate) struct ServerCalls(std::collections::BTreeMap<String, ServerAction>);
+pub(crate) struct ServerCalls {
+    calls: std::collections::BTreeMap<CallId, Option<ServerAction>>,
+    pending: usize,
+}
 
 impl ServerCalls {
     pub(super) fn start(&mut self, id: &str, action: Option<ServerAction>) -> Result<()> {
         let kind = action.context("unsupported server tool call")?;
         ensure!(
-            !id.is_empty()
-                && id.len() <= 1024
-                && self.0.len() < 128
-                && self.0.insert(id.to_owned(), kind).is_none(),
+            self.pending < 128
+                && self.calls.len() < 1024
+                && self.calls.insert(CallId::parse(id)?, Some(kind)).is_none(),
             "invalid upstream server tool call"
         );
+        self.pending += 1;
+        Ok(())
+    }
+
+    fn complete(&mut self, block: &Value, expected: ServerAction) -> Result<()> {
+        let id = CallId::parse(super::text(block, "tool_use_id")?)?;
+        ensure!(
+            self.calls.get_mut(&id).and_then(Option::take) == Some(expected),
+            "mismatched upstream server tool result"
+        );
+        self.pending -= 1;
         Ok(())
     }
 
@@ -189,19 +261,19 @@ impl ServerCalls {
                 self.start(id, ServerAction::block(block))?;
             }
             Some("web_search_tool_result") => {
+                self.complete(block, ServerAction::Search)?;
                 ensure!(
-                    self.0.remove(super::text(block, "tool_use_id")?) == Some(ServerAction::Search)
-                        && field(block, "content").as_array().is_some_and(|pages| pages
-                            .iter()
-                            .all(|page| field(page, "type").as_str() == Some("web_search_result"))),
+                    field(block, "content").as_array().is_some_and(|pages| pages
+                        .iter()
+                        .all(|page| field(page, "type").as_str() == Some("web_search_result"))),
                     "upstream web search failed"
                 );
             }
             Some("web_fetch_tool_result") => {
+                self.complete(block, ServerAction::Fetch)?;
                 ensure!(
-                    self.0.remove(super::text(block, "tool_use_id")?) == Some(ServerAction::Fetch)
-                        && block.pointer("/content/type").and_then(Value::as_str)
-                            == Some("web_fetch_result"),
+                    block.pointer("/content/type").and_then(Value::as_str)
+                        == Some("web_fetch_result"),
                     "upstream web fetch failed"
                 );
             }
@@ -211,7 +283,7 @@ impl ServerCalls {
     }
 
     pub(crate) fn finish(&self) -> Result<()> {
-        ensure!(self.0.is_empty(), "upstream web search has no result");
+        ensure!(self.pending == 0, "upstream web search has no result");
         Ok(())
     }
 }

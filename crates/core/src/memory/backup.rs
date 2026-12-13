@@ -201,7 +201,7 @@ impl Memory {
         }
         if let Some(values) = &self.tags {
             let list = Sequence::new();
-            for value in tags(values.iter().cloned()) {
+            for value in tags(values) {
                 list.push(value.as_str());
             }
             ensure!(doc.set("tags", list), "cannot write memory tags");

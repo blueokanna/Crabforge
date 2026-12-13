@@ -43,17 +43,9 @@ struct Limits {
 
 impl Limits {
     fn charge(&self, tool: &Value) -> Result<()> {
-        struct Size(usize);
-        impl nextjson::Write for Size {
-            fn write_all(&mut self, bytes: &[u8]) -> nextjson::Result<()> {
-                self.0 += bytes.len();
-                Ok(())
-            }
-        }
-        let mut bytes = Size(1);
-        nextjson::to_writer(&mut bytes, tool).map_err(anyhow::Error::msg)?;
+        let bytes = crate::json::encoded_len(tool).map_err(anyhow::Error::msg)?;
         self.count.fetch_add(1, Ordering::Relaxed);
-        self.size.fetch_add(bytes.0, Ordering::Relaxed);
+        self.size.fetch_add(bytes + 1, Ordering::Relaxed);
         self.check()
     }
 

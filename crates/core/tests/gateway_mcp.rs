@@ -271,6 +271,23 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
         failed.to_string().contains("500") && !failed.to_string().contains("synthetic"),
         "{failed}"
     );
+    // A tool-only key can still discover and call a separately enabled API
+    // plan. The following cancellation and withdrawal cases use this mode.
+    let mut mixed = config::load(root)?;
+    mixed.search_api_plan = std::mem::take(&mut mixed.web_search);
+    mixed.web_search = "auto".into();
+    config::save(root, &config::snapshot(root)?, &mixed.to_json()?)?;
+    let discover = || {
+        client
+            .get(format!("http://{}/v1/crabforge/mcp/builtins", svc.addr))
+            .bearer_auth(issued["key"].as_str().unwrap())
+            .send()
+    };
+    assert!(
+        data(discover().await?).await?["servers"]
+            .to_string()
+            .contains("web-search")
+    );
     let base = std::env::var("CRABFORGE_SEARXNG_URL")?;
     let started = || async {
         timeout(
@@ -311,8 +328,13 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
         403
     );
     assert_eq!(send("original-session", "paused").await?.status(), 404);
+    assert!(
+        !data(discover().await?).await?["servers"]
+            .to_string()
+            .contains("web-search")
+    );
     assert_eq!(svc.attempts().1.len(), 5, "paused service retried");
-    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    config::save(root, &config::snapshot(root)?, &mixed.to_json()?)?;
 
     // The next call needs the same concurrency slot. Revoke it during the
     // retry and ensure that the result is withheld from the caller.
@@ -382,6 +404,318 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
 }
 
 #[tokio::test]
+async fn web_search_orders_api_plans_and_providers_for_mcp_and_codex() -> Result<()> {
+    const CHILD: &str = "CRABFORGE_MIXED_SEARCH_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let api = tx.clone();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let ready = started.clone();
+        let resume = release.clone();
+        let response = move |req: Incoming| {
+            assert!(!req.headers.contains_key("authorization"));
+            let body: Value = nextjson::from_slice(&req.body).unwrap();
+            let q = body["input"].as_str().unwrap();
+            let model = body["model"].as_str().unwrap();
+            let provider = match model {
+                "mini" => "provider",
+                "first" => "first",
+                "second" => "second",
+                _ => panic!("unknown model {model}"),
+            };
+            tx.send((provider, q.to_owned())).unwrap();
+            if q == "provider-fails"
+                || q == "all-fail"
+                || (q == "limit" && provider != "provider")
+                || (q == "empty-then-error" && provider == "second")
+            {
+                return (StatusCode::BAD_REQUEST, "private model error").into_response();
+            }
+            if q == "limit" {
+                return (StatusCode::PAYMENT_REQUIRED, "private billing error").into_response();
+            }
+            let hits = if matches!(q, "provider-empty" | "empty-then-error") {
+                json!([])
+            } else {
+                json!([{"url":format!("https://example.org/{provider}")}])
+            };
+            json!({"output":[{"type":"web_search_call","status":"completed","action":{"sources":hits}}],"usage":{"input_tokens":2,"output_tokens":1}}).to_string().into_response()
+        };
+        let routes = Router::new()
+            .route(
+                "/started",
+                get(move |_| {
+                    let ready = ready.clone();
+                    async move {
+                        ready.notified().await;
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/resume",
+                get(move |_| {
+                    resume.notify_one();
+                    async { StatusCode::OK }
+                }),
+            )
+            .route(
+                "/search",
+                get(move |req: Incoming| {
+                    assert_eq!(req.headers["authorization"], "Bearer synthetic-search");
+                    let url = url::Url::parse(&format!("http://localhost{}", req.uri)).unwrap();
+                    let q = url
+                        .query_pairs()
+                        .find(|(key, _)| key == "q")
+                        .unwrap()
+                        .1
+                        .into_owned();
+                    api.send(("api", q.clone())).unwrap();
+                    let started = started.clone();
+                    let release = release.clone();
+                    async move {
+                        if q == "api-rate-limit" {
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "90")],
+                                "private",
+                            )
+                                .into_response();
+                        }
+                        if matches!(q.as_str(), "change-order" | "revoke" | "unrelated") {
+                            started.notify_one();
+                            release.notified().await;
+                        }
+                        if matches!(
+                            q.as_str(),
+                            "api-fails" | "change-order" | "only-api" | "revoke"
+                        ) {
+                            return (StatusCode::BAD_GATEWAY, "private API error").into_response();
+                        }
+                        let hits = if q == "api-empty" {
+                            json!([])
+                        } else {
+                            json!([{"url":"https://example.org/api"}])
+                        };
+                        json!({"results":hits}).to_string().into_response()
+                    }
+                }),
+            )
+            .route(
+                "/responses",
+                post(move |req| std::future::ready(response(req))),
+            );
+        let task = tokio::spawn(serve(listener, routes));
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "web_search_orders_api_plans_and_providers_for_mcp_and_codex",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CRABFORGE_SEARXNG_URL", base)
+            .env("CRABFORGE_SEARXNG_API_KEY", "synthetic-search")
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        task.abort();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut log = Vec::new();
+        while let Ok((backend, query)) = rx.try_recv() {
+            log.push(format!("{backend}/{query}"));
+        }
+        assert_eq!(
+            log,
+            [
+                "provider/hit",
+                "provider/provider-empty",
+                "provider/provider-fails",
+                "api/provider-fails",
+                "provider/limit",
+                "second/limit",
+                "api/limit",
+                "api/auto-no-relay",
+                "api/auto-codex",
+                "first/empty-then-error",
+                "first/all-fail",
+                "second/all-fail",
+                "api/all-fail",
+                "api/hit",
+                "api/api-empty",
+                "api/api-fails",
+                "provider/api-fails",
+                "api/unrelated",
+                "api/revoke",
+                "api/change-order",
+                "provider/paused",
+                "api/missing",
+                "api/only-api",
+                "api/api-rate-limit",
+                "provider/api-cooling",
+                "provider/no-plan",
+            ]
+        );
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let base = std::env::var("CRABFORGE_SEARXNG_URL")?;
+    let mut cfg = config::Config::parse(
+        &json!({"listen":"127.0.0.1:0","mcp_router":true,
+        "providers":[{"id":"team","models":["mini"],"endpoints":{"responses":base}},
+            {"id":"one","models":["first"],"searches":true,"endpoints":{"responses":base}},
+            {"id":"two","models":["second"],"searches":true,"endpoints":{"responses":base}}],
+        "web_search":"team/mini","search_api_plan":"searxng"})
+        .to_string(),
+    )?;
+    let save = |cfg: &config::Config| config::save(root, &config::snapshot(root)?, &cfg.to_json()?);
+    save(&cfg)?;
+    let svc = Service::start(root).await?;
+    let token = config::token(root)?;
+    let client = Client::default();
+    let send = |codex: bool, query: &str, key: &str| {
+        let (path, body) = if codex {
+            (
+                "/v1/alpha/search",
+                json!({"model":"team/mini","commands":{"search_query":[{"q":query}]}}),
+            )
+        } else {
+            (
+                "/mcp/crabforge/web-search",
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":query}}}),
+            )
+        };
+        client
+            .post(format!("http://{}{path}", svc.addr))
+            .bearer_auth(key)
+            .body(body.to_string())
+            .send()
+    };
+    let check = |codex, query: &'static str, expected: &'static str| {
+        let pending = send(codex, query, &token);
+        async move {
+            let body = data(pending.await?).await?.to_string();
+            assert!(
+                body.contains(expected) && !body.contains("private"),
+                "{query}: {body}"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    check(true, "hit", "example.org/provider").await?;
+    check(false, "provider-empty", "No matching sources").await?;
+    check(false, "provider-fails", "example.org/api").await?;
+    // Only the named relay may receive this query. A primary refusal does
+    // not make the other declared relay eligible for automatic fallback.
+    cfg.searcher_then = vec!["provider:two".into()];
+    save(&cfg)?;
+    check(true, "limit", "example.org/api").await?;
+    cfg.web_search = "auto".into();
+    save(&cfg)?;
+    check(false, "auto-no-relay", "example.org/api").await?;
+    check(true, "auto-codex", "example.org/api").await?;
+    cfg.web_search = "provider:one".into();
+    save(&cfg)?;
+    check(false, "empty-then-error", "No matching sources").await?;
+    check(true, "all-fail", "example.org/api").await?;
+    cfg.web_search = "team/mini".into();
+    cfg.searcher_then.clear();
+    cfg.search_first = config::SearchFirst::Api;
+    save(&cfg)?;
+    check(false, "hit", "example.org/api").await?;
+    check(true, "api-empty", "No matching sources").await?;
+    check(true, "api-fails", "example.org/provider").await?;
+    let issued = keys::manage(
+        root,
+        "add",
+        "",
+        "Research",
+        vec!["team/mini".into()],
+        vec![],
+    )?;
+    let id = issued["id"].as_str().unwrap();
+    for query in ["unrelated", "revoke", "change-order"] {
+        let key = if query == "change-order" {
+            &token
+        } else {
+            issued["key"].as_str().unwrap()
+        };
+        let pending = tokio::spawn(send(true, query, key));
+        timeout(
+            Duration::from_secs(4),
+            client.get(format!("{base}/started")).send(),
+        )
+        .await??
+        .error_for_status()?;
+        match query {
+            "unrelated" => cfg.set_search_api("exa=off")?,
+            "revoke" => {
+                keys::manage(root, "off", id, "", vec![], vec![])?;
+            }
+            _ => cfg.search_first = config::SearchFirst::Provider,
+        }
+        save(&cfg)?;
+        client
+            .get(format!("{base}/resume"))
+            .send()
+            .await?
+            .error_for_status()?;
+        let response = timeout(Duration::from_secs(4), pending).await???;
+        if query == "unrelated" {
+            assert!(
+                data(response)
+                    .await?
+                    .to_string()
+                    .contains("example.org/api")
+            );
+        } else {
+            assert_eq!(response.status(), 403);
+        }
+    }
+    cfg.search_first = config::SearchFirst::Api;
+    cfg.set_search_api("searxng=off")?;
+    save(&cfg)?;
+    check(true, "paused", "example.org/provider").await?;
+    cfg.set_search_api("searxng=on")?;
+    cfg.web_search = "missing/model".into();
+    cfg.search_first = config::SearchFirst::Provider;
+    save(&cfg)?;
+    check(false, "missing", "example.org/api").await?;
+    cfg.web_search = "searxng".into();
+    save(&cfg)?;
+    check(true, "only-api", "Web search unavailable").await?;
+    check(false, "api-rate-limit", "429").await?;
+    let submitted = svc.attempts().1.len();
+    check(true, "skip-cooled-key", "Web search unavailable").await?;
+    assert_eq!(svc.attempts().1.len(), submitted);
+    cfg.web_search = "team/mini".into();
+    cfg.search_first = config::SearchFirst::Api;
+    save(&cfg)?;
+    check(false, "api-cooling", "example.org/provider").await?;
+    cfg.web_search = "off".into();
+    save(&cfg)?;
+    check(true, "disabled", "disabled").await?;
+    cfg.web_search = "team/mini".into();
+    cfg.search_first = config::SearchFirst::Api;
+    cfg.search_api_plan.clear();
+    save(&cfg)?;
+    check(true, "no-plan", "example.org/provider").await?;
+    svc.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn web_mcp_dispatches_native_chat_messages_and_gemini() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -429,6 +763,11 @@ async fn web_mcp_dispatches_native_chat_messages_and_gemini() -> Result<()> {
         let prev = config::snapshot(root)?;
         let mut cfg = config::Config::parse(&prev)?;
         cfg.web_search = format!("r/{model}");
+        if model == "renamed" {
+            // Resolve a configured fallback even when the primary entry is
+            // absent. The fallback still uses its own native protocol.
+            cfg.searcher_then = vec![std::mem::replace(&mut cfg.web_search, "gone/mini".into())];
+        }
         config::save(root, &prev, &cfg.to_json()?)?;
         let reply=data(client.post(format!("http://{}/mcp/crabforge/web-search",svc.addr)).bearer_auth(&token)
             .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"ask me@example.org"}}}).to_string()).send().await?).await?;

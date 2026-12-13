@@ -73,7 +73,7 @@ pub(crate) fn status(error: &anyhow::Error) -> StatusCode {
 }
 
 fn turn_failure(error: &Value) -> TurnFailure {
-    let info = &error["codexErrorInfo"];
+    let info = error.get("codexErrorInfo").unwrap_or(&Value::Null);
     let upstream_status = [
         "httpConnectionFailed",
         "responseStreamConnectionFailed",
@@ -169,10 +169,27 @@ impl Server {
             !cfg!(target_os = "android"),
             "Codex subscription requires a desktop gateway"
         );
-        let home = std::path::absolute(root.join("codex-subscription"))?;
-        let workspace = home.join("workspace");
-        std::fs::create_dir_all(&workspace)?;
+        let home = std::path::absolute(crate::config::private_subdirectories(
+            root,
+            &["codex-subscription"],
+        )?)?;
+        let workspace = crate::config::private_subdirectories(&home, &["workspace"])?;
         let mut command = Command::from(DesktopClient::Codex.command()?);
+        // The App Server handles personal authorization. Do not inherit
+        // gateway credentials, model endpoints, shell hooks or developer keys.
+        command.env_clear();
+        for key in [
+            "PATH", "SystemRoot", "WINDIR", "SystemDrive", "COMSPEC", "PATHEXT",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
+            "LANG", "LC_ALL", "LC_CTYPE", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTP_PROXY", "HTTPS_PROXY",
+            "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         #[cfg(windows)]
         {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -210,9 +227,6 @@ impl Server {
             ])
             .args(["--config", "cli_auth_credentials_store=\"auto\""])
             .env("CODEX_HOME", home)
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("OPENAI_BASE_URL")
             .current_dir(workspace);
         let mut server = Self::spawn(&mut command).context(
             "could not start official Codex CLI; install it on PATH or set CRABFORGE_CODEX",
@@ -269,20 +283,21 @@ impl Server {
         Ok(id)
     }
 
-    async fn read(&mut self) -> Result<Value> {
+    async fn read(&mut self) -> Result<(Value, usize)> {
         loop {
             let Some(line) = self.output.next().await.transpose()? else {
                 bail!("Codex App Server closed its stdio connection");
             };
-            let frame: Value = nextjson::from_str(&line)
-                .map_err(|_| anyhow::anyhow!("invalid Codex App Server frame"))?;
+            let frame = crate::json::bounded_value(line.as_bytes())
+                .filter(Value::is_object)
+                .context("invalid Codex App Server frame")?;
             if frame.get("method").is_some()
                 && let Some(id) = frame.get("id")
             {
                 self.send(json!({"id":id,"error":{"code":-32601,"message":"Crabforge does not grant Codex local tool permissions"}})).await?;
                 continue;
             }
-            return Ok(frame);
+            return Ok((frame, line.len()));
         }
     }
 
@@ -295,9 +310,10 @@ impl Server {
         self.early.clear();
         timeout(RPC_TIMEOUT, async {
             let id = self.request(method, params).await?;
+            let mut remaining = MAX_FRAME;
             loop {
-                let frame = self.read().await?;
-                if frame.get("id").and_then(Value::as_u64) == Some(id) {
+                let (mut frame, size) = self.read().await?;
+                if frame.get("id").and_then(crate::json::unsigned) == Some(id) {
                     if let Some(error) = frame.get("error") {
                         let code = error
                             .get("code")
@@ -305,9 +321,7 @@ impl Server {
                             .unwrap_or_default();
                         bail!("Codex {method} failed (RPC {code})");
                     }
-                    return frame
-                        .get("result")
-                        .cloned()
+                    return frame.as_object_mut().and_then(|fields| fields.remove("result"))
                         .context("Codex RPC result missing");
                 }
                 if let Some(wanted) = early_method
@@ -326,6 +340,7 @@ impl Server {
                         self.early.len() < 64,
                         "too many pending Codex notifications"
                     );
+                    remaining = remaining.checked_sub(size).context("pending Codex notifications exceed 4 MiB")?;
                     self.early.push_back(frame);
                 }
             }
@@ -338,7 +353,7 @@ impl Server {
         if let Some(frame) = self.early.pop_front() {
             return Ok(frame);
         }
-        self.read().await
+        self.read().await.map(|(frame, _)| frame)
     }
 
     async fn signed_in(&mut self) -> Result<bool> {
@@ -662,8 +677,8 @@ impl LiveReply<'_> {
         if self.sent.is_empty() {
             return self.completion.events(message, finish);
         }
-        let remaining = message["content"]
-            .as_str()
+        let remaining = message.get("content")
+            .and_then(Value::as_str)
             .and_then(|text| text.strip_prefix(&self.sent))
             .context("Codex completed with different text from its streamed answer")?;
         let mut events = String::new();
@@ -1004,7 +1019,7 @@ impl Runtime {
                     if params.pointer("/turn/id").and_then(Value::as_str) == Some(id) =>
                 {
                     if params.pointer("/turn/status").and_then(Value::as_str) != Some("completed") {
-                        return Err(turn_failure(&params["turn"]["error"]).into());
+                        return Err(turn_failure(params.pointer("/turn/error").unwrap_or(&Value::Null)).into());
                     }
                     ensure!(
                         !output.is_empty(),
@@ -1012,8 +1027,8 @@ impl Runtime {
                     );
                     return Ok(output);
                 }
-                Some("error") if current_turn && params["willRetry"].as_bool() == Some(false) => {
-                    return Err(turn_failure(&params["error"]).into());
+                Some("error") if current_turn && params.get("willRetry").and_then(Value::as_bool) != Some(true) => {
+                    return Err(turn_failure(params.get("error").unwrap_or(&Value::Null)).into());
                 }
                 _ => {}
             }

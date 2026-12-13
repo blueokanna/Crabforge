@@ -13,8 +13,6 @@ const VERSION: &str = "2025-03-26";
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 pub(super) fn recognizes(url: &Url, chat: &str) -> bool {
-    // The pay-as-you-go API shares the Anthropic base with the plan. Require
-    // the plan's Chat base and an effective model endpoint on that same origin.
     url.scheme() == "https"
         && url.port().is_none()
         && matches!(url.host_str(), Some("api.z.ai" | "open.bigmodel.cn"))
@@ -45,6 +43,27 @@ enum Step {
 }
 
 impl Step {
+    fn id(self) -> Option<u64> {
+        match self {
+            Self::Initialize => Some(1),
+            Self::Search => Some(2),
+            Self::Notify | Self::Close => None,
+        }
+    }
+
+    fn limited(self, message: &Value) -> bool {
+        // Gateways may return a plain HTTP error or an RPC error with the
+        // same status. Never treat an unrelated RPC as this step's refusal.
+        if ["jsonrpc", "id", "method", "result"]
+            .into_iter()
+            .any(|k| message.get(k).is_some())
+        {
+            self.id().is_some_and(|id| rpc_limited(message, id))
+        } else {
+            refusal::limited(message)
+        }
+    }
+
     fn operation(self) -> &'static str {
         match self {
             Self::Initialize => "initialize",
@@ -59,7 +78,7 @@ impl Step {
             Self::Initialize => post(
                 url.as_str(),
                 json!({
-                    "jsonrpc":"2.0", "id":1, "method":"initialize",
+                    "jsonrpc":"2.0", "id":self.id(), "method":"initialize",
                     "params":{"protocolVersion":VERSION, "capabilities":{},
                         "clientInfo":{"name":"crabforge-search","version":env!("CARGO_PKG_VERSION")}}
                 }),
@@ -71,7 +90,7 @@ impl Step {
             Self::Search => post(
                 url.as_str(),
                 json!({
-                    "jsonrpc":"2.0", "id":2, "method":"tools/call",
+                    "jsonrpc":"2.0", "id":self.id(), "method":"tools/call",
                     "params":{"name":"web_search_prime","arguments":{"search_query":query.scoped()}}
                 }),
             )?,
@@ -93,9 +112,27 @@ impl Step {
     }
 }
 
+// Only the reply to our own RPC may widen the search. Error messages and
+// arbitrary text in tool results are not evidence of an account limit.
+fn rpc_limited(message: &Value, id: u64) -> bool {
+    field(message, "jsonrpc") == "2.0"
+        && message.get("method").is_none()
+        && message.get("id").and_then(crate::json::unsigned) == Some(id)
+        && message.get("result").is_none()
+        && message.get("error").is_some_and(|error| {
+            refusal::limit_code(error) || error.get("data").is_some_and(refusal::limit_code)
+        })
+}
+
+fn rpc_result(message: Value, id: u64) -> Result<Value> {
+    ensure!(!rpc_limited(&message, id), refusal::ProviderLimit(200));
+    transport::rpc_result(message, id)
+}
+
 // Read only through the matching message. A server may leave the event
 // stream open, and may send notifications before answering tools/call.
-async fn rpc(response: Response, id: u64, permit: &Arc<OwnedSemaphorePermit>) -> Result<Value> {
+async fn rpc(response: Response, step: Step, permit: &Arc<OwnedSemaphorePermit>) -> Result<Value> {
+    let id = step.id().context("Missing GLM RPC ID")?;
     let event_stream = sse::is_event_stream(response.headers());
     let response = response.map(|body| Body::new(Limited::new(body, MAX_REPLY)));
     let mut events = if event_stream {
@@ -107,7 +144,7 @@ async fn rpc(response: Response, id: u64, permit: &Arc<OwnedSemaphorePermit>) ->
             .await
             .context("Incomplete GLM reply")?
             .to_bytes();
-        return transport::rpc_result(decode(bytes, permit).await?, id);
+        return rpc_result(decode(bytes, permit).await?, id);
     };
     for _ in 0..256 {
         let (name, data) = events
@@ -122,7 +159,7 @@ async fn rpc(response: Response, id: u64, permit: &Arc<OwnedSemaphorePermit>) ->
         if message.get("method").is_none()
             && message.get("id").and_then(crate::json::unsigned) == Some(id)
         {
-            return transport::rpc_result(message, id);
+            return rpc_result(message, id);
         }
     }
     anyhow::bail!("Too many GLM search events")
@@ -131,11 +168,9 @@ async fn rpc(response: Response, id: u64, permit: &Arc<OwnedSemaphorePermit>) ->
 async fn decode(bytes: Bytes, permit: &Arc<OwnedSemaphorePermit>) -> Result<Value> {
     let small = bytes.len() <= 64 * 1024;
     let parse = move || {
-        ensure!(
-            crate::json::within_tree_limit(&bytes),
-            "GLM search reply too complex"
-        );
-        transport::decode(&bytes).context("Invalid GLM search reply")
+        search_reply(&bytes)
+            .filter(|msg| field(msg, "jsonrpc") == "2.0")
+            .context("Invalid GLM search reply")
     };
     if small {
         return parse();
@@ -163,13 +198,13 @@ impl Session {
         match step {
             Step::Initialize => {
                 self.id = transport::session_id(response.headers())?;
-                let result = rpc(response, 1, &permit).await?;
+                let result = rpc(response, step, &permit).await?;
                 let version = field(&result, "protocolVersion");
                 ensure!(VERSIONS.contains(&version), "Unsupported GLM MCP protocol");
                 self.version = Some(HeaderValue::from_str(version)?);
             }
             Step::Search => {
-                let result = rpc(response, 2, &permit).await?;
+                let result = rpc(response, step, &permit).await?;
                 if let Some(id) = &self.id {
                     Arc::make_mut(&mut keys).push(id.to_str()?.to_owned());
                 }
@@ -203,6 +238,7 @@ impl Session {
         let close_by = Instant::now() + CLOSE_WAIT;
         let Submission {
             mut attempt,
+            account,
             keys,
             permit,
         } = if step == Step::Close {
@@ -222,10 +258,16 @@ impl Session {
                 .await
                 .context("GLM search unavailable")?;
             status = response.status().as_u16();
-            ensure!(
-                response.status().is_success(),
-                "GLM search failed (HTTP {status})"
-            );
+            if status == 429 {
+                dispatch.gw.mcp.searches.plan_limits.pause(
+                    account,
+                    crate::gateway::rate_limit::retry_after(response.headers()),
+                );
+            }
+            if !response.status().is_success() {
+                refusal::check_with(response, |msg| step.limited(msg)).await?;
+                anyhow::bail!("GLM search failed (HTTP {status})");
+            }
             let pages = self
                 .parse(response, step, query.clone(), keys, permit)
                 .await

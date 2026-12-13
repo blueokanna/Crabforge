@@ -343,6 +343,93 @@ void main() {
     }),
   );
 
+  testWidgets('Codex search alternatives stay editable with MCP off', (
+    tester,
+  ) async {
+    Map<String, dynamic>? saved;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              saved = await showDialog<Map<String, dynamic>>(
+                context: context,
+                builder: (_) => NetworkEditor(
+                  models: const [
+                    'primary/mini',
+                    'group/research',
+                    'backup/fast',
+                  ],
+                  searchProviders: const ['deepseek'],
+                  config:
+                      saved ??
+                      const {
+                        'listen': '127.0.0.1:3330',
+                        'allowed_peers': <String>[],
+                        'peer_listen': '',
+                        'web_search': 'primary/mini',
+                        'searcher_then': ['offline/model'],
+                      },
+                ),
+              );
+            },
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Open'));
+    expect(find.byKey(const ValueKey('mcp-vision')), findsNothing);
+    final searchAll = find.byKey(const ValueKey('search-all'));
+    expect(tester.widget<SwitchListTile>(searchAll).value, isFalse);
+    await tap(searchAll);
+    final add = find.byKey(const ValueKey('search-add-alternative'));
+    for (final text in ['group/research', 'deepseek · Automatic']) {
+      await tap(add);
+      final picker = find.byType(Dialog);
+      expect(
+        find.descendant(of: picker.last, matching: find.text('primary/mini')),
+        findsNothing,
+      );
+      await tap(find.text(text));
+    }
+    Finder control(String id, String label) => find.descendant(
+      of: find.byKey(ValueKey('search-alternative-$id')),
+      matching: find.byTooltip(label),
+    );
+    await tap(control('provider:deepseek', 'Increase priority'));
+    await tap(control('offline/model', 'Remove'));
+    expect(find.byKey(const ValueKey('search-api-first')), findsNothing);
+    await tap(find.byKey(const ValueKey('search-api-plan')));
+    await tap(find.text('brave'));
+    await tap(find.byKey(const ValueKey('search-api-first')));
+    await tap(find.byKey(const ValueKey('search-add-,')));
+    await tap(find.text('exa'));
+    await tap(find.byKey(const ValueKey('search-toggle-exa')));
+    await tap(find.text('Save'));
+    expect(saved!['mcp_router'], isFalse);
+    expect(saved!['web_search'], 'primary/mini');
+    expect(saved!['search_all'], isTrue);
+    expect(saved!['searcher_then'], ['provider:deepseek', 'group/research']);
+    expect(saved!['search_first'], 'api');
+    expect(saved!['search_api_plan'], 'brave,exa');
+    expect(saved!['search_apis']['exa']['disabled'], isTrue);
+    await tap(find.text('Open'));
+    expect(tester.widget<SwitchListTile>(searchAll).value, isTrue);
+    await tap(searchAll);
+    await tap(find.text('Save'));
+    expect(saved!['search_all'], isFalse);
+    expect(saved!['search_api_plan'], 'brave,exa');
+  });
+
   testWidgets(
     'Group edits retain offline strategies and temporary pattern misses',
     (tester) async {

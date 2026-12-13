@@ -99,7 +99,13 @@ const _nativeSetupClients = {
   'qwen',
 };
 
-Future<Map<String, ClientLocation>> detectLocalClients() async {
+Future<String?> _nativeExecutable(String id) => api
+    .desktopClientExecutable(client: id)
+    .onError((error, stackTrace) => null);
+
+// Resolve each card independently so a slow PATH entry or registry lookup
+// does not delay setup for other clients. Keep the futures across rebuilds.
+Map<String, Future<ClientLocation>> _clientLocations() {
   final env = Platform.environment;
   final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
   final directories = {
@@ -107,67 +113,65 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
     if (home != null) ...['$home/.local/bin', '$home/.cargo/bin'],
     if (env['APPDATA'] case final appData?) '$appData/npm',
   };
-  final harness = Platform.isWindows
-      ? _findHarnessDesktop()
-      : Future<String?>.value();
-  return Map.fromEntries(
-    await Future.wait(
-      localClients.map((client) async {
-        final executable = _nativeCliClients.contains(client.id)
-            ? await api
-                  .desktopClientExecutable(client: client.id)
-                  .onError((error, stackTrace) => null)
-            : await _findExecutable(client.id, {
-                    if (client.id == 'antigravity') ...[
-                      if (Platform.isWindows) ...[
-                        if (env['LOCALAPPDATA'] case final local?)
-                          '$local/Programs/Antigravity',
-                        if (env['ProgramFiles'] case final programs?)
-                          '$programs/Antigravity',
-                      ],
-                      if (Platform.isMacOS) ...[
-                        '/Applications/Antigravity.app/Contents/MacOS',
-                        if (home != null)
-                          '$home/Applications/Antigravity.app/Contents/MacOS',
-                      ],
-                      if (Platform.isLinux) ...[
-                        '/usr/share/antigravity',
-                        '/opt/Antigravity',
-                      ],
-                    ],
-                    ...directories,
-                  }) ??
-                  (client.id == 'dsh' ? await harness : null);
-        final profilePath =
-            env[switch (client.id) {
-              'codex' => 'CODEX_HOME',
-              'claude' => 'CLAUDE_CONFIG_DIR',
-              'dsh' => 'DSH_HOME',
-              'agy' => 'ANTIGRAVITY_HOME',
-              'copilot' => 'COPILOT_HOME',
-              'opencode' => 'OPENCODE_CONFIG_DIR',
-              'qwen' => 'QWEN_HOME',
-              'grok' => 'GROK_HOME',
-              _ => '',
-            }];
-        final profiles = [
-          if (profilePath != null && profilePath.isNotEmpty) profilePath,
-          if (client.id == 'opencode' && env['XDG_CONFIG_HOME'] != null)
-            '${env['XDG_CONFIG_HOME']}/opencode',
-          if (home != null) '$home/${client.profile}',
-          if (home != null && client.id == 'antigravity') '$home/.antigravity',
-          if (home != null && client.id == 'agy') ...[
-            '$home/.gemini/antigravity',
-            '$home/.antigravity',
-          ],
-        ];
-        final profile = (await Future.wait(
-          profiles.map((path) => Directory(path).exists()),
-        )).any((found) => found);
-        return MapEntry(client.id, (executable: executable, profile: profile));
-      }),
-    ),
-  );
+  Future<ClientLocation> locate(String id, String profileName) async {
+    final executable = _nativeCliClients.contains(id)
+        ? await _nativeExecutable(id)
+        : await _findExecutable(id, {
+                if (id == 'antigravity') ...[
+                  if (Platform.isWindows) ...[
+                    if (env['LOCALAPPDATA'] case final local?)
+                      '$local/Programs/Antigravity',
+                    if (env['ProgramFiles'] case final programs?)
+                      '$programs/Antigravity',
+                  ],
+                  if (Platform.isMacOS) ...[
+                    '/Applications/Antigravity.app/Contents/MacOS',
+                    if (home != null)
+                      '$home/Applications/Antigravity.app/Contents/MacOS',
+                  ],
+                  if (Platform.isLinux) ...[
+                    '/usr/share/antigravity',
+                    '/opt/Antigravity',
+                  ],
+                ],
+                ...directories,
+              }) ??
+              (id == 'dsh' && Platform.isWindows
+                  ? await _findHarnessDesktop()
+                  : null);
+    final profilePath =
+        env[switch (id) {
+          'codex' => 'CODEX_HOME',
+          'claude' => 'CLAUDE_CONFIG_DIR',
+          'dsh' => 'DSH_HOME',
+          'agy' => 'ANTIGRAVITY_HOME',
+          'copilot' => 'COPILOT_HOME',
+          'opencode' => 'OPENCODE_CONFIG_DIR',
+          'qwen' => 'QWEN_HOME',
+          'grok' => 'GROK_HOME',
+          _ => '',
+        }];
+    final profiles = {
+      if (profilePath != null && profilePath.isNotEmpty) profilePath,
+      if (id == 'opencode' && env['XDG_CONFIG_HOME'] != null)
+        '${env['XDG_CONFIG_HOME']}/opencode',
+      if (home != null) '$home/$profileName',
+      if (home != null && id == 'antigravity') '$home/.antigravity',
+      if (home != null && id == 'agy') ...[
+        '$home/.gemini/antigravity',
+        '$home/.antigravity',
+      ],
+    };
+    final profile = (await Future.wait(
+      profiles.map((path) => Directory(path).exists()),
+    )).any((found) => found);
+    return (executable: executable, profile: profile);
+  }
+
+  return {
+    for (final client in localClients)
+      client.id: locate(client.id, client.profile),
+  };
 }
 
 Future<String?> _findHarnessDesktop() async {
@@ -252,7 +256,7 @@ class QuickClientSetup extends StatefulWidget {
 }
 
 class _QuickClientSetupState extends State<QuickClientSetup> {
-  late var locations = detectLocalClients();
+  late var locations = _clientLocations();
   String? selectedModel;
 
   String _quote(String value) => Platform.isWindows
@@ -352,160 +356,151 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
               ),
             ],
             const SizedBox(height: 12),
-            FutureBuilder<Map<String, ClientLocation>>(
-              future: locations,
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return snapshot.hasError
-                      ? Text(strings.clientNotDetected)
-                      : const LinearProgressIndicator();
-                }
-                final found = snapshot.requireData;
-                return Column(
-                  children: [
-                    for (final client in localClients.where(
-                      (client) =>
-                          client.preset != null ||
-                          client.id == 'workbuddy' ||
-                          _nativeSetupClients.contains(client.id) ||
-                          found[client.id]?.executable != null ||
-                          found[client.id]?.profile == true,
-                    ))
-                      Card.filled(
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+            for (final client in localClients)
+              FutureBuilder<ClientLocation>(
+                key: ValueKey(client.id),
+                future: locations[client.id],
+                builder: (context, snapshot) {
+                  final pending =
+                      snapshot.connectionState != ConnectionState.done;
+                  final found = pending ? null : snapshot.data;
+                  if (client.preset == null &&
+                      client.id != 'workbuddy' &&
+                      !_nativeSetupClients.contains(client.id) &&
+                      found?.executable == null &&
+                      found?.profile != true) {
+                    return const SizedBox.shrink();
+                  }
+                  return Card.filled(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ListTile(
+                            leading: IntegrationIcon.client(client.id),
+                            title: Text(client.name),
+                            subtitle: Text(switch (found) {
+                              null when pending => '…',
+                              (executable: final String path, profile: _)
+                                  when client.id == 'antigravity' ||
+                                      path.toLowerCase().endsWith(
+                                        'deepseek harness.exe',
+                                      ) =>
+                                strings.clientAppReady,
+                              (executable: final String _, profile: _) =>
+                                strings.clientCliReady,
+                              (executable: null, profile: true) =>
+                                strings.clientProfileFound,
+                              _ =>
+                                client.id == 'workbuddy'
+                                    ? strings.clientConnectionSettings
+                                    : strings.clientNotDetected,
+                            }),
+                          ),
+                          Wrap(
+                            spacing: 8,
                             children: [
-                              ListTile(
-                                leading: IntegrationIcon.client(client.id),
-                                title: Text(client.name),
-                                subtitle: Text(switch (found[client.id]) {
-                                  (executable: final String path, profile: _)
-                                      when client.id == 'antigravity' ||
-                                          path.toLowerCase().endsWith(
-                                            'deepseek harness.exe',
-                                          ) =>
-                                    strings.clientAppReady,
-                                  (executable: final String _, profile: _) =>
-                                    strings.clientCliReady,
-                                  (executable: null, profile: true) =>
-                                    strings.clientProfileFound,
-                                  _ =>
-                                    client.id == 'workbuddy'
-                                        ? strings.clientConnectionSettings
-                                        : strings.clientNotDetected,
-                                }),
-                              ),
-                              Wrap(
-                                spacing: 8,
-                                children: [
-                                  if (_nativeCliClients.contains(client.id) &&
-                                      found[client.id]?.executable == null)
-                                    TextButton(
-                                      onPressed: () async {
-                                        try {
-                                          await api.openClientInstallation(
-                                            client: client.id,
-                                          );
-                                        } catch (error) {
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(
-                                                  SnackBar(
-                                                    content: Text(
-                                                      backendError(error),
-                                                    ),
-                                                  ),
-                                                );
-                                          }
-                                        }
-                                      },
-                                      child: Text(strings.clientInstallGuide),
+                              if (!pending &&
+                                  _nativeCliClients.contains(client.id) &&
+                                  found?.executable == null)
+                                TextButton(
+                                  onPressed: () async {
+                                    try {
+                                      await api.openClientInstallation(
+                                        client: client.id,
+                                      );
+                                    } catch (error) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(backendError(error)),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  child: Text(strings.clientInstallGuide),
+                                ),
+                              if (widget.providers[client.preset]
+                                  case final name? when widget.canAdd)
+                                TextButton.icon(
+                                  onPressed: () =>
+                                      Navigator.pop(context, client.preset),
+                                  icon: const Icon(CrabforgeSymbols.add),
+                                  label: Text(strings.configureProvider(name)),
+                                ),
+                              if (widget.fixedPort &&
+                                  model != null &&
+                                  _nativeSetupClients.contains(client.id))
+                                TextButton.icon(
+                                  key: ValueKey('configure-${client.id}'),
+                                  onPressed: () => _nativeSetup(
+                                    client.id,
+                                    client.name,
+                                    model,
+                                  ),
+                                  icon: const Icon(CrabforgeSymbols.link),
+                                  label: Text(strings.configureClient),
+                                ),
+                              if (widget.fixedPort &&
+                                  model != null &&
+                                  client.launch != null &&
+                                  found?.executable != null)
+                                TextButton.icon(
+                                  onPressed: () => _copy(
+                                    context,
+                                    _command(
+                                      found!.executable!,
+                                      client.launch!,
+                                      model,
                                     ),
-                                  if (widget.providers[client.preset]
-                                      case final name? when widget.canAdd)
-                                    TextButton.icon(
-                                      onPressed: () =>
-                                          Navigator.pop(context, client.preset),
-                                      icon: const Icon(CrabforgeSymbols.add),
-                                      label: Text(
-                                        strings.configureProvider(name),
-                                      ),
-                                    ),
-                                  if (widget.fixedPort &&
-                                      model != null &&
-                                      _nativeSetupClients.contains(client.id))
-                                    TextButton.icon(
-                                      onPressed: () => _nativeSetup(
-                                        client.id,
-                                        client.name,
-                                        model,
-                                        found[client.id]?.executable,
-                                      ),
-                                      icon: const Icon(CrabforgeSymbols.link),
-                                      label: Text(strings.configureClient),
-                                    ),
-                                  if (widget.fixedPort &&
-                                      model != null &&
-                                      client.launch != null &&
-                                      found[client.id]?.executable != null)
-                                    TextButton.icon(
-                                      onPressed: () => _copy(
-                                        context,
-                                        _command(
-                                          found[client.id]!.executable!,
-                                          client.launch!,
-                                          model,
-                                        ),
-                                        strings.clientCommandCopied,
-                                      ),
-                                      icon: const Icon(
-                                        CrabforgeSymbols.contentCopy,
-                                      ),
-                                      label: Text(strings.copyLaunchCommand),
-                                    ),
-                                  if (widget.root case final root?
-                                      when model != null &&
-                                          (client.id == 'dsh' ||
-                                              client.id == 'workbuddy'))
-                                    TextButton.icon(
-                                      onPressed: () => _connectionSettings(
-                                        context,
-                                        client.id,
-                                        root,
-                                        model,
-                                      ),
-                                      icon: const Icon(CrabforgeSymbols.link),
-                                      label: Text(
-                                        strings.clientConnectionSettings,
-                                      ),
-                                    )
-                                  else if (widget.root case final root?)
-                                    TextButton(
-                                      onPressed: () => _copy(
-                                        context,
-                                        '$root/agent/${client.id}',
-                                        strings.rootCopied,
-                                      ),
-                                      child: Text(strings.copyRoot),
-                                    ),
-                                ],
-                              ),
+                                    strings.clientCommandCopied,
+                                  ),
+                                  icon: const Icon(
+                                    CrabforgeSymbols.contentCopy,
+                                  ),
+                                  label: Text(strings.copyLaunchCommand),
+                                ),
+                              if (widget.root case final root?
+                                  when model != null &&
+                                      (client.id == 'dsh' ||
+                                          client.id == 'workbuddy'))
+                                TextButton.icon(
+                                  onPressed: () => _connectionSettings(
+                                    context,
+                                    client.id,
+                                    root,
+                                    model,
+                                  ),
+                                  icon: const Icon(CrabforgeSymbols.link),
+                                  label: Text(strings.clientConnectionSettings),
+                                )
+                              else if (widget.root case final root?)
+                                TextButton(
+                                  onPressed: () => _copy(
+                                    context,
+                                    '$root/agent/${client.id}',
+                                    strings.rootCopied,
+                                  ),
+                                  child: Text(strings.copyRoot),
+                                ),
                             ],
                           ),
-                        ),
+                        ],
                       ),
-                  ],
-                );
-              },
-            ),
+                    ),
+                  );
+                },
+              ),
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => setState(() => locations = detectLocalClients()),
+          onPressed: () => setState(() => locations = _clientLocations()),
           child: Text(strings.reload),
         ),
         TextButton(
@@ -524,177 +519,206 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     }
   }
 
-  Future<void> _nativeSetup(
-    String client,
-    String name,
-    String model,
-    String? executable,
-  ) async {
+  Future<void> _nativeSetup(String client, String name, String model) async {
     var saving = false;
     String? installedPath;
     String? message;
+    var webRun = '';
+    Widget dialog(
+      BuildContext dialogContext,
+      String? executable,
+    ) => StatefulBuilder(
+      builder: (context, update) {
+        final strings = context.strings;
+        Future<void> configure({required bool chooseFile}) async {
+          update(() {
+            saving = true;
+            message = null;
+          });
+          try {
+            final file = chooseFile ? await openFile() : null;
+            if (chooseFile && file == null) return;
+            final path = await api.configureGatewayClient(
+              client: client,
+              model:
+                  const {
+                    'codex',
+                    'grok',
+                    'qwen',
+                    'antigravity',
+                  }.contains(client)
+                  ? model
+                  : null,
+              file: file?.path,
+              webRun: webRun.isEmpty ? null : webRun,
+            );
+            if (context.mounted) update(() => installedPath = path);
+          } catch (error) {
+            if (context.mounted) update(() => message = backendError(error));
+          } finally {
+            if (context.mounted) update(() => saving = false);
+          }
+        }
+
+        final path = installedPath;
+        final filename = path?.split(RegExp(r'[/\\]')).last;
+        final harnessDesktop = client == 'dsh' && filename == 'settings.yaml';
+        final variable = switch (client) {
+          'antigravity' => 'AGY_LLM_GATEWAY_API_KEY',
+          'claude' => 'ANTHROPIC_AUTH_TOKEN',
+          'dsh' when harnessDesktop => 'CRABFORGE_API_KEY',
+          _ => 'CRABFORGE_GATEWAY_KEY',
+        };
+        final keyCommand = '${_gatewayCommand()} key';
+        final keySetup = Platform.isWindows
+            ? '\$env:$variable = ($keyCommand).Trim()'
+            : 'export $variable="\$($keyCommand)"';
+        final credentials = client == 'antigravity' && widget.root != null
+            ? [
+                for (final (name, value) in [
+                  ('URL', '${widget.root}/agent/antigravity'),
+                  ('WIRE_PROTOCOL', 'openai'),
+                ])
+                  Platform.isWindows
+                      ? '\$env:AGY_LLM_GATEWAY_$name = ${_quote(value)}'
+                      : 'export AGY_LLM_GATEWAY_$name=${_quote(value)}',
+                keySetup,
+              ].join('\n')
+            : keySetup;
+        final claudeMcp = !widget.mcpRouter
+            ? ''
+            : Platform.isWindows
+            ? '\$env:CRABFORGE_GATEWAY_KEY = \$env:ANTHROPIC_AUTH_TOKEN\n'
+            : 'export CRABFORGE_GATEWAY_KEY="\$ANTHROPIC_AUTH_TOKEN"\n';
+        final shellCommand = switch ((client, filename)) {
+          ('antigravity', final String _) when executable != null =>
+            '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
+          ('codex', final String filename) =>
+            '$credentials\ncodex -p '
+                '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',
+          ('claude', final String _) =>
+            '$credentials\n${claudeMcp}claude --settings ${_quote(path!)} '
+                '--model ${_quote(model)}',
+          ('dsh', 'settings.yaml') when executable != null =>
+            '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
+          ('grok' || 'qwen', final String _) =>
+            '$credentials\n${Platform.isWindows ? '\$env:' : 'export '}${client.toUpperCase()}_HOME=${_quote(File(path!).parent.path)}\n$client',
+          _ => credentials,
+        };
+        return PopScope(
+          canPop: !saving,
+          child: AlertDialog(
+            title: Text(name),
+            scrollable: true,
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    path == null
+                        ? strings.configureClientHelp
+                        : switch (client) {
+                            'opencode' => strings.openCodeConfigured,
+                            'dsh' => strings.harnessConfigured,
+                            _ => strings.shellClientConfigured,
+                          },
+                  ),
+                  if (client == 'codex' && path == null) ...[
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      key: const ValueKey('codex-web-run'),
+                      initialValue: webRun,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: 'Codex web.run',
+                        helperText: strings.codexWebRunHelp,
+                        helperMaxLines: 5,
+                      ),
+                      items: [
+                        for (final (mode, label) in [
+                          ('', strings.codexWebRunKeep),
+                          ('live', strings.codexWebRunLive),
+                          ('cached', strings.codexWebRunCached),
+                          ('off', strings.disabled),
+                        ])
+                          DropdownMenuItem(value: mode, child: Text(label)),
+                      ],
+                      onChanged: saving
+                          ? null
+                          : (value) => update(() => webRun = value ?? ''),
+                    ),
+                  ],
+                  if (path != null) ...[
+                    const SizedBox(height: 12),
+                    SelectableText(path),
+                    const SizedBox(height: 8),
+                    if (client == 'opencode' || client == 'dsh')
+                      OutlinedButton.icon(
+                        onPressed: () => _copyGatewayKey(context),
+                        icon: const Icon(CrabforgeSymbols.contentCopy),
+                        label: Text(strings.copyKey),
+                      ),
+                    if (client != 'opencode' &&
+                        (client != 'dsh' ||
+                            harnessDesktop && executable != null))
+                      OutlinedButton.icon(
+                        onPressed: () => _copy(
+                          context,
+                          shellCommand,
+                          strings.clientCommandCopied,
+                        ),
+                        icon: const Icon(CrabforgeSymbols.contentCopy),
+                        label: Text(strings.copyLaunchCommand),
+                      ),
+                  ],
+                  if (message != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      message!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  if (saving) const LinearProgressIndicator(),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(dialogContext),
+                child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+              ),
+              if (path == null) ...[
+                TextButton(
+                  onPressed: saving ? null : () => configure(chooseFile: true),
+                  child: Text(strings.chooseClientConfig),
+                ),
+                FilledButton(
+                  onPressed: saving ? null : () => configure(chooseFile: false),
+                  child: Text(strings.configureClient),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+    // Setup can open on the first frame. If the executable is discovered
+    // later, refresh the launch command without resetting the user's edits.
+    final location = locations[client];
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) {
-          final strings = context.strings;
-          Future<void> configure({required bool chooseFile}) async {
-            update(() {
-              saving = true;
-              message = null;
-            });
-            try {
-              final file = chooseFile ? await openFile() : null;
-              if (chooseFile && file == null) return;
-              final path = await api.configureGatewayClient(
-                client: client,
-                model:
-                    const {
-                      'codex',
-                      'grok',
-                      'qwen',
-                      'antigravity',
-                    }.contains(client)
-                    ? model
-                    : null,
-                file: file?.path,
-              );
-              if (context.mounted) update(() => installedPath = path);
-            } catch (error) {
-              if (context.mounted) update(() => message = backendError(error));
-            } finally {
-              if (context.mounted) update(() => saving = false);
-            }
-          }
-
-          final path = installedPath;
-          final filename = path?.split(RegExp(r'[/\\]')).last;
-          final harnessDesktop = client == 'dsh' && filename == 'settings.yaml';
-          final variable = switch (client) {
-            'antigravity' => 'AGY_LLM_GATEWAY_API_KEY',
-            'claude' => 'ANTHROPIC_AUTH_TOKEN',
-            'dsh' when harnessDesktop => 'CRABFORGE_API_KEY',
-            _ => 'CRABFORGE_GATEWAY_KEY',
-          };
-          final keyCommand = '${_gatewayCommand()} key';
-          final keySetup = Platform.isWindows
-              ? '\$env:$variable = ($keyCommand).Trim()'
-              : 'export $variable="\$($keyCommand)"';
-          final credentials = client == 'antigravity' && widget.root != null
-              ? [
-                  for (final (name, value) in [
-                    ('URL', '${widget.root}/agent/antigravity'),
-                    ('WIRE_PROTOCOL', 'openai'),
-                  ])
-                    Platform.isWindows
-                        ? '\$env:AGY_LLM_GATEWAY_$name = ${_quote(value)}'
-                        : 'export AGY_LLM_GATEWAY_$name=${_quote(value)}',
-                  keySetup,
-                ].join('\n')
-              : keySetup;
-          final claudeMcp = !widget.mcpRouter
-              ? ''
-              : Platform.isWindows
-              ? '\$env:CRABFORGE_GATEWAY_KEY = \$env:ANTHROPIC_AUTH_TOKEN\n'
-              : 'export CRABFORGE_GATEWAY_KEY="\$ANTHROPIC_AUTH_TOKEN"\n';
-          final shellCommand = switch ((client, filename)) {
-            ('antigravity', final String _) when executable != null =>
-              '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
-            ('codex', final String filename) =>
-              '$credentials\ncodex -p '
-                  '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',
-            ('claude', final String _) =>
-              '$credentials\n${claudeMcp}claude --settings ${_quote(path!)} '
-                  '--model ${_quote(model)}',
-            ('dsh', 'settings.yaml') when executable != null =>
-              '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
-            ('grok' || 'qwen', final String _) =>
-              '$credentials\n${Platform.isWindows ? '\$env:' : 'export '}${client.toUpperCase()}_HOME=${_quote(File(path!).parent.path)}\n$client',
-            _ => credentials,
-          };
-          return PopScope(
-            canPop: !saving,
-            child: AlertDialog(
-              title: Text(name),
-              scrollable: true,
-              content: SizedBox(
-                width: 460,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      path == null
-                          ? strings.configureClientHelp
-                          : switch (client) {
-                              'opencode' => strings.openCodeConfigured,
-                              'dsh' => strings.harnessConfigured,
-                              _ => strings.shellClientConfigured,
-                            },
-                    ),
-                    if (path != null) ...[
-                      const SizedBox(height: 12),
-                      SelectableText(path),
-                      const SizedBox(height: 8),
-                      if (client == 'opencode' || client == 'dsh')
-                        OutlinedButton.icon(
-                          onPressed: () => _copyGatewayKey(context),
-                          icon: const Icon(CrabforgeSymbols.contentCopy),
-                          label: Text(strings.copyKey),
-                        ),
-                      if (client != 'opencode' &&
-                          (client != 'dsh' ||
-                              harnessDesktop && executable != null))
-                        OutlinedButton.icon(
-                          onPressed: () => _copy(
-                            context,
-                            shellCommand,
-                            strings.clientCommandCopied,
-                          ),
-                          icon: const Icon(CrabforgeSymbols.contentCopy),
-                          label: Text(strings.copyLaunchCommand),
-                        ),
-                    ],
-                    if (message != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        message!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ],
-                    if (saving) const LinearProgressIndicator(),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: saving ? null : () => Navigator.pop(dialogContext),
-                  child: Text(
-                    MaterialLocalizations.of(context).closeButtonLabel,
-                  ),
-                ),
-                if (path == null) ...[
-                  TextButton(
-                    onPressed: saving
-                        ? null
-                        : () => configure(chooseFile: true),
-                    child: Text(strings.chooseClientConfig),
-                  ),
-                  FilledButton(
-                    onPressed: saving
-                        ? null
-                        : () => configure(chooseFile: false),
-                    child: Text(strings.configureClient),
-                  ),
-                ],
-              ],
-            ),
-          );
-        },
-      ),
+      builder: (context) => client == 'antigravity' || client == 'dsh'
+          ? FutureBuilder<ClientLocation>(
+              future: location,
+              builder: (context, snapshot) =>
+                  dialog(context, snapshot.data?.executable),
+            )
+          : dialog(context, null),
     );
   }
 
@@ -762,9 +786,7 @@ class AntigravityQuota extends StatefulWidget {
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
   static const _accountSettings = '{"modelProvider":""}';
-  late final _executable = detectLocalClients().then(
-    (clients) => clients['agy']?.executable,
-  );
+  late final _executable = _nativeExecutable('agy');
   bool _launching = false;
   bool _failed = false;
 

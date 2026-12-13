@@ -1,7 +1,7 @@
 //! Resolve service tiers independently for each destination. Keep the original
 //! request for later fallbacks and preserve unrelated native JSON bytes.
 use super::{
-    AccountSubscription, Api, Conversation, Destination, Provider, keys::ServiceTier,
+    Api, Conversation, Destination, Provider, keys::ServiceTier,
     routing::Candidate,
 };
 use crate::config::ModelTier;
@@ -73,9 +73,7 @@ pub(super) fn decide(
     let requested = requested(policy, asked);
     let mut chat_only = false;
     let codex = match destination {
-        Destination::Conversation(Conversation::Subscription(AccountSubscription::Codex), _) => {
-            true
-        }
+        Destination::Conversation(Conversation::Codex, _) => true,
         Destination::Upstream(url, Api::Messages("messages"), _) => {
             return if url.host_str() == Some("api.anthropic.com")
                 && (speed.is_some()

@@ -879,7 +879,11 @@ class AppLocalizationsFr extends AppLocalizations {
   String get mcpVision => 'Reconnaissance d’images par MCP';
 
   @override
-  String get mcpWebSearch => 'Recherche et lecture de pages web via MCP';
+  String get mcpWebSearch => 'Recherche et lecture de pages web';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'Codex peut effectuer des recherches même si le routeur MCP est désactivé. Activez-le pour proposer les deux outils via MCP.';
 
   @override
   String get mcpSearchCount => 'Nombre de résultats par défaut';
@@ -889,6 +893,41 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => 'Ajouter un service de secours…';
+
+  @override
+  String get searchFallbackHelp =>
+      'Les services de secours sont essayés dans l’ordre. Si le service principal épuise son quota ou son crédit, ou atteint sa limite de requêtes, et que tous les services de secours échouent, la passerelle peut essayer jusqu’à deux autres fournisseurs autorisés.';
+
+  @override
+  String get searchApiPlan => 'API de recherche supplémentaires';
+
+  @override
+  String get searchApiFirst => 'Essayer les API de recherche en premier';
+
+  @override
+  String get codexManagedSearch =>
+      'Utiliser la recherche de la passerelle pour Codex';
+
+  @override
+  String get codexManagedSearchHelp =>
+      'Utiliser ce plan pour les recherches en direct, même si le relais permet la recherche. Les comptes épinglés et les recherches dans le cache ou l’index conservent leur route initiale.';
+
+  @override
+  String get codexWebRunKeep => 'Conserver le réglage du profil';
+
+  @override
+  String get codexWebRunLive => 'Recherche en direct';
+
+  @override
+  String get codexWebRunCached => 'Cache uniquement';
+
+  @override
+  String get codexWebRunHelp =>
+      'La recherche est désactivée dans les nouveaux profils. La recherche en direct passe par la passerelle. La recherche en cache nécessite un relais compatible.';
+
+  @override
+  String get searchApiOrderHelp =>
+      'Si la première option échoue, la passerelle envoie la requête à l’autre. Une recherche terminée sans résultat met fin à la requête.';
 
   @override
   String get mcpOptionalKey => 'facultatif';
@@ -980,6 +1019,19 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get distillationRun => 'Lire maintenant';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return 'Dernier démarrage le $date à $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return 'Tentatives $attempted · Sessions lues $read · Nouvelles propositions $proposed';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'Examiner les souvenirs proposés';
 
   @override
   String get pluginBundles => 'Bibliothèque d’extensions partagée';

@@ -861,7 +861,11 @@ class AppLocalizationsKo extends AppLocalizations {
   String get mcpVision => 'MCP 이미지 인식';
 
   @override
-  String get mcpWebSearch => 'MCP 웹 검색 및 페이지 읽기';
+  String get mcpWebSearch => '웹 검색 및 페이지 읽기';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'MCP 라우터가 꺼져 있어도 Codex에서 검색할 수 있습니다. 라우터를 켜면 MCP를 통해 두 도구를 모두 사용할 수 있습니다.';
 
   @override
   String get mcpSearchCount => '기본 검색 결과 수';
@@ -871,6 +875,40 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => '대체 서비스 추가…';
+
+  @override
+  String get searchFallbackHelp =>
+      '대체 서비스를 순서대로 시도합니다. 기본 서비스의 할당량이나 크레딧이 소진되거나 요청 속도 제한에 도달하고 모든 대체 서비스가 실패하면 게이트웨이가 허용된 다른 제공업체를 최대 두 곳까지 시도할 수 있습니다.';
+
+  @override
+  String get searchApiPlan => '추가 검색 API';
+
+  @override
+  String get searchApiFirst => '검색 API 먼저 사용';
+
+  @override
+  String get codexManagedSearch => 'Codex에 게이트웨이 검색 사용';
+
+  @override
+  String get codexManagedSearchHelp =>
+      '릴레이가 검색을 지원해도 실시간 검색에는 이 계획을 우선 사용합니다. 고정 계정과 캐시 또는 인덱스 검색은 기존 경로를 유지합니다.';
+
+  @override
+  String get codexWebRunKeep => '프로필 설정 유지';
+
+  @override
+  String get codexWebRunLive => '실시간 검색';
+
+  @override
+  String get codexWebRunCached => '캐시만 사용';
+
+  @override
+  String get codexWebRunHelp =>
+      '새 프로필에서는 검색이 꺼져 있습니다. 실시간 검색은 게이트웨이를 사용합니다. 캐시 검색에는 호환되는 릴레이가 필요합니다.';
+
+  @override
+  String get searchApiOrderHelp =>
+      '첫 번째 방법이 실패하면 게이트웨이가 다른 쪽으로 쿼리를 보냅니다. 검색이 완료됐지만 일치하는 결과가 없으면 쿼리가 종료됩니다.';
 
   @override
   String get mcpOptionalKey => '선택 사항';
@@ -962,6 +1000,19 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get distillationRun => '지금 읽기';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return '최근 실행 시작 시간 $date $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return '시도 $attempted회 · 읽은 세션 $read개 · 새 후보 $proposed개';
+  }
+
+  @override
+  String get reviewMemoryCandidates => '메모리 후보 검토';
 
   @override
   String get pluginBundles => '공유 플러그인 라이브러리';

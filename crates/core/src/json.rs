@@ -15,14 +15,15 @@ pub(crate) fn member_range(
     }
 }
 
+pub(crate) const TREE_LIMIT: usize = 32 * 1024;
+
 /// Limit the number of structural delimiters before allocating a JSON tree.
 /// Small records need no scan. Large base64 fields only need the SIMD pass.
 /// Count delimiters outside strings when text contains lots of punctuation.
 pub(crate) fn within_tree_limit(bytes: &[u8]) -> bool {
-    const LIMIT: usize = 32 * 1024;
-    if bytes.len() <= LIMIT
+    if bytes.len() <= TREE_LIMIT
         || memchr::memchr3_iter(b'[', b'{', b',', bytes)
-            .nth(LIMIT)
+            .nth(TREE_LIMIT)
             .is_none()
     {
         return true;
@@ -38,7 +39,7 @@ pub(crate) fn within_tree_limit(bytes: &[u8]) -> bool {
             b'"' => quoted = !quoted,
             b'[' | b'{' | b',' if !quoted => {
                 count += 1;
-                if count > LIMIT {
+                if count > TREE_LIMIT {
                     return false;
                 }
             }
@@ -53,6 +54,22 @@ pub(crate) fn bounded_value(bytes: &[u8]) -> Option<Value> {
         return None;
     }
     nextjson::from_slice(bytes).ok()
+}
+
+/// Measure compact JSON without retaining a second copy of a tool catalog.
+pub(crate) fn encoded_len<T: nextjson::NsonSerialize + ?Sized>(
+    value: &T,
+) -> nextjson::Result<usize> {
+    struct Size(usize);
+    impl nextjson::Write for Size {
+        fn write_all(&mut self, bytes: &[u8]) -> nextjson::Result<()> {
+            self.0 += bytes.len();
+            Ok(())
+        }
+    }
+    let mut size = Size(0);
+    nextjson::to_writer(&mut size, value)?;
+    Ok(size.0)
 }
 
 /// Read an unsigned JSON integer without truncating a fractional number.

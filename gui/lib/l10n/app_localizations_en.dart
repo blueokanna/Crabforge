@@ -870,7 +870,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mcpVision => 'MCP image recognition';
 
   @override
-  String get mcpWebSearch => 'MCP web search and page reading';
+  String get mcpWebSearch => 'Web search and page reading';
+
+  @override
+  String get mcpWebSearchHelp =>
+      'Codex can search with the MCP router off. Enable the router to expose both tools over MCP.';
 
   @override
   String get mcpSearchCount => 'Default search results';
@@ -880,6 +884,40 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mcpFallbackSearch => 'Add fallback…';
+
+  @override
+  String get searchFallbackHelp =>
+      'Fallbacks run in order. If the primary hits a quota, credit or rate limit and all fallbacks fail, the gateway can try up to two other authorized providers.';
+
+  @override
+  String get searchApiPlan => 'Additional search APIs';
+
+  @override
+  String get searchApiFirst => 'Try search APIs first';
+
+  @override
+  String get codexManagedSearch => 'Use gateway search for Codex';
+
+  @override
+  String get codexManagedSearchHelp =>
+      'Use this plan for live queries even when the relay supports search. Pinned accounts and cached or indexed searches keep their original route.';
+
+  @override
+  String get codexWebRunKeep => 'Keep profile setting';
+
+  @override
+  String get codexWebRunLive => 'Live search';
+
+  @override
+  String get codexWebRunCached => 'Cached only';
+
+  @override
+  String get codexWebRunHelp =>
+      'New profiles start with search disabled. Live search uses the gateway. Cached search requires a compatible relay.';
+
+  @override
+  String get searchApiOrderHelp =>
+      'If the first option fails, the gateway sends the query to the other. A completed search with no matches ends the query.';
 
   @override
   String get mcpOptionalKey => 'optional';
@@ -971,6 +1009,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get distillationRun => 'Read now';
+
+  @override
+  String distillationStarted(String date, String time) {
+    return 'Last run started $date at $time';
+  }
+
+  @override
+  String distillationSummary(String attempted, String read, String proposed) {
+    return 'Attempts $attempted · Sessions read $read · New candidates $proposed';
+  }
+
+  @override
+  String get reviewMemoryCandidates => 'Review candidate memories';
 
   @override
   String get pluginBundles => 'Shared plugin library';

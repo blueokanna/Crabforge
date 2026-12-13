@@ -48,6 +48,12 @@ Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
 
 HTTP listens on loopback by default. Browser clients need an allowed origin for cross-origin access. Windows stores settings and the gateway key in `%LOCALAPPDATA%\com.blue.crabforge` by default. Set `CRABFORGE_HOME` to an absolute path to change the directory for both applications, or pass `--data-dir` to the CLI. Android uses app-private storage.
 
+### Import providers from Magpie
+
+Preview an encrypted backup with `crabforge-cli provider import-backup backup.bin --provider work --key-env work=WORK_API_KEY`. Enter the backup passphrase at the prompt. For each provider with a saved key, supply the name of an environment variable available to the gateway. Review the selected IDs and repeat the command with `--apply` to save them.
+
+Use `crabforge-cli import-backup backup.bin --provider work --group review --key-env work=WORK_API_KEY` to import related providers and groups together. Repeat `--provider` and `--group` for dependencies. Omitting either selector includes its entire section. Add `--settings` to include supported gateway settings, or use `crabforge-cli import-backup backup.bin --settings-only` to preview just those settings.
+
 ## Routing and failover
 
 Route groups can contain models and other groups. A group can select members by ID, catalog pattern or request rule. The gateway filters incompatible endpoints, disabled members and active rate limits before dispatch. The default strategy follows the configured order.
@@ -168,7 +174,13 @@ The management API requires an administrative role on a named key. It manages HT
 
 `crabforge-cli mcp-router on` lets authenticated clients invoke library tools, including commands on the gateway host. Set [MCP permissions](docs/gateway-behavior.md#mcp-router) before enabling the router. `gateway-key mcp <id> none` blocks MCP access. A grant such as `files/read_file` permits an individual tool. The router and LAN sharing are both off by default.
 
-For [web search and page reading](docs/gateway-behavior.md#web-search-over-mcp), mount `/mcp/crabforge/web-search`. In **Network settings**, choose a provider or model, use Kimi Code or GLM Coding Plan search, or combine search APIs. `web_search` returns sources and `web_fetch` reads a public page. Each tool has a separate grant. [Hosted search in translated conversations](docs/gateway-behavior.md#web-search-in-translated-conversations) works independently of MCP.
+For [web search and page reading](docs/gateway-behavior.md#web-search-over-mcp), mount `/mcp/crabforge/web-search`. In **Network settings**, choose a provider or model, use Kimi Code or GLM Coding Plan search, or combine search APIs. **Additional search APIs** lets you try a separate API plan before or after provider search. `web_search` returns sources and `web_fetch` reads a public page. Each tool has a separate grant. [Hosted search in translated conversations](docs/gateway-behavior.md#web-search-in-translated-conversations) works independently of MCP.
+
+[Codex web.run](docs/gateway-behavior.md#codex-webrun) uses `POST /v1/alpha/search` with the gateway key. It works with the MCP router off and honors the `crabforge:web-search/web_search` grant. Cached and indexed requests never fall back to live search. In **Network settings**, Codex and MCP share up to eight ordered search alternatives (`searcher_then`). If the primary reaches a quota, credit or rate limit and the list yields no successful search, the gateway can try two more authorized providers.
+
+To enable search for one launch, run `crabforge-cli agent codex <model-id> --web-run live`. To save it in the Codex profile, use **Quick client setup → Codex → Write client configuration** or `crabforge-cli client-setup codex --web-run live`. New profiles default to `off`. Use `cached` to restrict search to a compatible relay's cache.
+
+Enable **Use gateway search for Codex** (`crabforge-cli mcp-router --search-all on`) to apply the configured plan to live queries even on a search-capable relay. Pinned accounts keep their original route.
 
 For [DeepSeek Flash page reading](docs/gateway-behavior.md#deepseek-flash-page-reading), enable **Let DeepSeek Flash open pages during web searches** in the provider settings. This option defaults to off. Eligible conversations use the provider's own page reader and API key.
 
@@ -242,7 +254,11 @@ crabforge-cli profile use work
 crabforge-cli agent opencode group/review
 ```
 
-The client library manages project instructions, skills, hooks, MCP servers, subagents and plugin bundles. Memories support extraction, scheduled cleanup and publication to client instructions. Use `crabforge-cli memory --help` for command-line controls. [Operator guide in Chinese](CRABFORGE.md)
+### Manage client resources
+
+The client library manages project instructions, skills, hooks, MCP servers, subagents and plugin bundles. To preview a backup section, run `crabforge-cli memory import-backup backup.bin`, `crabforge-cli commands import-backup backup.bin` or `crabforge-cli subagents import-backup backup.bin`. Append `--apply` to save the selected section. Commands and subagents support repeated `--name` selectors. Use `commands sync` or `subagents sync` to publish their assignments.
+
+You can [preview user messages](docs/gateway-behavior.md#distilling-memories-from-a-local-session), [schedule distillation and cleanup](docs/gateway-behavior.md#automatic-distillation-and-nightly-cleanup) and [publish approved memories to client instructions](docs/gateway-behavior.md#publishing-memory-to-client-instructions). Run `crabforge-cli memory --help` for the available commands. [Operator guide in Chinese](CRABFORGE.md)
 
 ### Encrypted sync
 
@@ -300,4 +316,4 @@ The Windows route animation profile records frame timing, idle frames and proces
 
 ## License
 
-Crabforge is distributed under the [PolyForm Perimeter License 1.0.0](LICENSE). [Third-party components](licenses/) and [fonts](assets/fonts/manifest.json) retain their respective licenses.
+The original Crabforge source code is distributed under the [PolyForm Perimeter License 1.0.1](LICENSE). [Third-party components](licenses/) and [fonts](assets/fonts/manifest.json) retain their respective licenses.

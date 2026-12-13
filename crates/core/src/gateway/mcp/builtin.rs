@@ -90,7 +90,6 @@ pub(super) async fn serve(
     {
         return super::web::serve(gw, parts, access, &cfg, brand, rpc, slot).await;
     }
-    let agents = cfg.mcp_session_agents;
     if let Route::Builtins(brand) = route {
         let product = if brand == "magpie" {
             "Magpie"
@@ -100,14 +99,7 @@ pub(super) async fn serve(
         let server = |name: &str, title: &str| json!({"name":format!("{brand}-{name}"),"title":format!("{product} {title}"),"path":format!("/mcp/{brand}/{name}")});
         let mut servers = Vec::new();
         if super::web::allowed(parts, access)
-            && super::web::select(
-                gw,
-                access,
-                &cfg.web_search,
-                &cfg.group_picks,
-                &cfg.search_apis,
-            )
-            .is_some()
+            && super::web::choices(gw, access, &cfg, None).next().is_some()
         {
             servers.push(server("web-search", "Web Search"));
         }
@@ -119,7 +111,7 @@ pub(super) async fn serve(
         if memory::allowed(parts, access) {
             servers.push(server("memory", "Memory"));
         }
-        if !agents.is_empty() && local_owner(parts, access) {
+        if !cfg.mcp_session_agents.is_empty() && local_owner(parts, access) {
             servers.push(server("sessions", "Sessions"));
         }
         let body = if admin::source(parts).is_some() {
@@ -138,6 +130,7 @@ pub(super) async fn serve(
     let Route::Sessions(brand) = route else {
         return denied();
     };
+    let agents = cfg.mcp_session_agents;
     if agents.is_empty() {
         return failure(StatusCode::NOT_FOUND, "Sessions MCP disabled");
     }

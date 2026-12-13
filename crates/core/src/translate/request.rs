@@ -6,17 +6,19 @@ pub struct Converted {
     pub reply: ReplyOptions,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub struct ReplyOptions {
     pub stream: bool,
     pub(super) sources: bool,
+    pub(super) namespaces: Namespaces,
 }
 
+#[cfg(test)]
 impl ReplyOptions {
     pub fn new(stream: bool) -> Self {
         Self {
             stream,
-            sources: false,
+            ..Self::default()
         }
     }
 }
@@ -191,6 +193,9 @@ pub fn convert_request(
         search,
     } = options;
     let mut v: Value = nextjson::from_slice(bytes).map_err(anyhow::Error::msg)?;
+    if from == Format::Responses {
+        namespaces::lift_client_tools(&mut v)?;
+    }
     // A forced hosted tool is removed before translating client functions.
     // Preserve the Messages parallelism switch carried by that choice.
     let disable_parallel = (from == Format::Messages)
@@ -203,6 +208,11 @@ pub fn convert_request(
         .map(|target| target.extract(from, &mut v))
         .transpose()?
         .flatten();
+    let namespaces = if from == Format::Responses {
+        Namespaces::flatten(&mut v)?
+    } else {
+        Namespaces::default()
+    };
     let allowed: &[&str] = match from {
         Format::Chat => &[
             "model",
@@ -348,7 +358,22 @@ pub fn convert_request(
                 );
                 continue;
             }
-            turns.push(read_turn(from, m)?);
+            let turn = read_turn(from, m)?;
+            // Responses lists parallel calls and their outputs as separate
+            // items. Chat needs a single assistant tool_calls array, and
+            // Messages and Gemini expect one result turn for the whole batch.
+            if from == Format::Responses
+                && let Some(previous) = turns.last_mut()
+                && matches!(
+                    (previous.parts.last(), turn.parts.first()),
+                    (Some(Part::Call { .. }), Some(Part::Call { .. }))
+                        | (Some(Part::Result { .. }), Some(Part::Result { .. }))
+                )
+            {
+                previous.parts.extend(turn.parts);
+            } else {
+                turns.push(turn);
+            }
         }
     }
     let mut out = Map::new();
@@ -544,6 +569,10 @@ pub fn convert_request(
             .and_then(Value::as_str)
             .and_then(crate::usage::outcome::tier),
         body: nextjson::to_vec(&out).map_err(anyhow::Error::msg)?,
-        reply: ReplyOptions { stream, sources },
+        reply: ReplyOptions {
+            stream,
+            sources,
+            namespaces,
+        },
     })
 }

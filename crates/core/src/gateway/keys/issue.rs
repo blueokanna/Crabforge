@@ -142,6 +142,14 @@ impl Access {
         ensure!(key.active(now), "gateway key unavailable");
         let mut access = Self::default();
         access.resolve_accounts(&gw.root, &gw.config, &gw.token.value, &mut key)?;
+        // A personal ChatGPT sign-in belongs to the local owner. Represent
+        // it as an unavailable account so nested groups, aliases, MCP and
+        // temporary keys all follow the same eligibility check.
+        for (index, provider) in gw.config.providers.iter().enumerate() {
+            if provider.codex_subscription || provider.web_site == Some(crate::webchat::Site::ChatGPT) {
+                access.accounts.get_or_insert_default().entry(index).or_default().clear();
+            }
+        }
         if !gw.config.former_providers.is_empty()
             || !gw.config.former_groups.is_empty()
             || gw

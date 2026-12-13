@@ -814,6 +814,12 @@ impl Access {
             .and_then(|a| a.get(&provider))
             .or_else(|| self.issuer.as_ref()?.accounts(provider))
     }
+    pub(super) fn allows_pin(&self, pin: &accounts::Pin) -> bool {
+        self.allowed_provider(pin.provider)
+            && self
+                .accounts(pin.provider)
+                .is_none_or(|ids| ids.contains_key(&pin.id))
+    }
     pub(super) fn allowed_provider(&self, index: usize) -> bool {
         self.issuer
             .as_ref()

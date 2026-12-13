@@ -1,4 +1,5 @@
 mod attachment;
+mod namespaces;
 mod reply;
 mod request;
 mod search;
@@ -8,13 +9,14 @@ mod stream_output;
 
 use anyhow::{Context, Result, bail, ensure};
 use attachment::Attachment;
+use namespaces::Namespaces;
 use nextjson::{Map, Value, json};
 use std::collections::HashMap;
 
 pub use reply::convert_reply;
 pub use request::{ReplyOptions, RequestOptions, convert_request};
 pub use search::Search;
-pub(crate) use search::{ServerAction, ServerCalls, ServerInput};
+pub(crate) use search::{ResponseSearches, ServerAction, ServerCalls, ServerInput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -216,6 +218,12 @@ fn read_turn(format: Format, m: &Value) -> Result<Turn> {
     if format == Format::Responses {
         match field(m, "type").as_str() {
             Some("function_call") => {
+                // Requests have already mapped declared names. An unhandled
+                // namespace on an upstream reply must not call a flat tool.
+                ensure!(
+                    field(m, "namespace").is_null(),
+                    "unexpected function namespace"
+                );
                 return Ok(Turn {
                     role: "assistant".into(),
                     parts: vec![Part::Call {
@@ -227,11 +235,25 @@ fn read_turn(format: Format, m: &Value) -> Result<Turn> {
                 });
             }
             Some("function_call_output") => {
+                let output = match field(m, "output") {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => parts
+                        .iter()
+                        .map(|part| {
+                            ensure!(
+                                text(part, "type")? == "input_text",
+                                "expected text tool output"
+                            );
+                            text(part, "text")
+                        })
+                        .collect::<Result<String>>()?,
+                    _ => bail!("invalid tool output"),
+                };
                 return Ok(Turn {
                     role: "user".into(),
                     parts: vec![Part::Result {
                         id: text(m, "call_id")?.into(),
-                        output: text(m, "output")?.into(),
+                        output,
                         attachments: vec![],
                     }],
                 });

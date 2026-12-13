@@ -238,10 +238,14 @@ enum Command {
     Agent {
         #[arg(value_enum)]
         client: agent::Agent,
-        model: String,
+        /// Gateway model ID. Omit for Antigravity CLI to use its own account.
+        model: Option<String>,
         /// Choose an Oh My Pi profile. Defaults to OMP_PROFILE, then PI_PROFILE.
         #[arg(long)]
         profile: Option<String>,
+        /// Use Codex's standalone web.run with the gateway for this launch.
+        #[arg(long, value_name = "live|cached|off")]
+        web_run: Option<crabforge_core::client_setup::CodexWebRun>,
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
     },
@@ -255,6 +259,9 @@ enum Command {
         /// Default catalog ID. For Antigravity, append :high or another starting effort.
         #[arg(long)]
         model: Option<String>,
+        /// Set standalone web.run in a Codex profile. Omit to preserve its setting.
+        #[arg(long, value_name = "live|cached|off")]
+        web_run: Option<crabforge_core::client_setup::CodexWebRun>,
     },
     /// Manage named model lists and defaults for multiple clients.
     Profile {
@@ -318,6 +325,18 @@ enum Command {
         /// contextdev, searxng). Use + to merge and comma to fall back, e.g. brave+exa,tavily.
         #[arg(long)]
         web_search: Option<String>,
+        /// Use the configured plan for live Codex queries even on search-capable relays.
+        #[arg(long, value_parser = ["on", "off"])]
+        search_all: Option<String>,
+        /// Replace named search fallbacks. Repeat in priority order, or use none to clear.
+        #[arg(long = "search-then", value_name = "PROVIDER|MODEL|GROUP|none")]
+        searcher_then: Vec<String>,
+        /// Use these APIs alongside provider search, e.g. brave+exa,tavily. Use none to clear.
+        #[arg(long, value_name = "PLAN|none")]
+        search_api_plan: Option<String>,
+        /// Which backend to try first when both providers and APIs are configured.
+        #[arg(long, value_parser = ["provider", "api"])]
+        search_first: Option<String>,
         /// Default number of web search results (1–20).
         #[arg(long, value_parser=clap::value_parser!(u8).range(1..=20))]
         search_count: Option<u8>,
@@ -1583,19 +1602,24 @@ async fn dispatch(args: Args) -> Result<()> {
             client,
             model,
             profile,
+            web_run,
             args,
-        } => client.launch(&dir, &model, profile.as_deref(), args)?,
+        } => client.launch(&dir, model.as_deref(), profile.as_deref(), web_run, args)?,
         Command::ClientSetup {
             client,
             file,
             model,
+            web_run,
         } => {
-            use crabforge_core::client_setup::{Client, install};
-            let path = install(
+            use crabforge_core::client_setup::{Client, Options, install_with_options};
+            let path = install_with_options(
                 &dir,
                 Client::parse(&client)?,
-                model.as_deref(),
-                file.as_deref(),
+                Options {
+                    model: model.as_deref(),
+                    file: file.as_deref(),
+                    web_run,
+                },
             )?;
             println!("{}", path.display());
         }
@@ -2234,6 +2258,10 @@ async fn dispatch(args: Args) -> Result<()> {
             sessions,
             vision,
             web_search,
+            search_all,
+            searcher_then,
+            search_api_plan,
+            search_first,
             search_count,
             search_apis,
         } => {
@@ -2259,6 +2287,36 @@ async fn dispatch(args: Args) -> Result<()> {
             if let Some(id) = &web_search {
                 cfg.web_search = id.trim().to_owned();
             }
+            if let Some(mode) = &search_all {
+                cfg.search_all = mode == "on";
+            }
+            let change_alternatives = !searcher_then.is_empty();
+            if change_alternatives {
+                ensure!(
+                    searcher_then.len() == 1 || !searcher_then.iter().any(|s| s == "none"),
+                    "use --search-then none on its own"
+                );
+                cfg.searcher_then = searcher_then.into_iter().filter(|s| s != "none").collect();
+            }
+            if let Some(plan) = &search_api_plan {
+                let plan = plan.trim();
+                ensure!(
+                    !plan.is_empty(),
+                    "use --search-api-plan none to clear the plan"
+                );
+                cfg.search_api_plan = if plan == "none" {
+                    String::new()
+                } else {
+                    plan.to_owned()
+                };
+            }
+            if let Some(first) = &search_first {
+                cfg.search_first = if first == "api" {
+                    config::SearchFirst::Api
+                } else {
+                    config::SearchFirst::Provider
+                };
+            }
             if let Some(n) = search_count {
                 cfg.search_count = Some(n);
             }
@@ -2270,6 +2328,10 @@ async fn dispatch(args: Args) -> Result<()> {
                 || change_sessions
                 || vision.is_some()
                 || web_search.is_some()
+                || search_all.is_some()
+                || change_alternatives
+                || search_api_plan.is_some()
+                || search_first.is_some()
                 || search_count.is_some()
                 || !search_apis.is_empty()
             {
@@ -2284,6 +2346,8 @@ async fn dispatch(args: Args) -> Result<()> {
                 nextjson::json!({"mcp_router":cfg.mcp_router,"mcp_all_tools":cfg.mcp_all_tools,"mcp_session_agents":cfg.mcp_session_agents,
                     "vision":if cfg.vision.is_empty() { "auto" } else { &cfg.vision },
                     "web_search":if cfg.web_search.is_empty() { "auto" } else { &cfg.web_search },
+                    "search_all":cfg.search_all,"searcher_then":cfg.searcher_then,
+                    "search_api_plan":cfg.search_api_plan,"search_first":cfg.search_first,
                     "search_count":cfg.search_count.unwrap_or(6),"search_apis":cfg.search_apis})
             );
         }

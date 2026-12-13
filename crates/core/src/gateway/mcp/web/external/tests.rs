@@ -30,7 +30,9 @@ fn search_plans_preserve_order_and_do_not_repeat_services() -> Result<()> {
         pool.order(Brave, &keys, Rotate, now),
         vec![original[2], original[0], original[1]]
     );
-    assert_eq!(pool.order(Exa, &keys, Rotate, now), original);
+    let exa = pool.order(Exa, &keys, Rotate, now);
+    assert_eq!(exa.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_ne!(exa[0].1, original[0].1);
     assert_eq!(
         pool.order(Brave, &keys, Order, now),
         vec![original[0], original[2], original[1]]
@@ -251,6 +253,7 @@ async fn search_reply_limits_apply_before_decoding_and_release_the_slot() -> Res
     let client = ForwardClient::new();
     let query = Arc::new(Query::parse(&json!({"query":"docs"}), 6)?);
     let slots = Arc::new(Semaphore::new(1));
+    let limits = Cooldowns::default();
     for expected in ["2 MiB", "encoding", "incomplete", "2 MiB", ""] {
         let req = Service::Searxng.request(&query, "", endpoint(&format!("http://{addr}")))?;
         let result = tokio::time::timeout(
@@ -262,6 +265,7 @@ async fn search_reply_limits_apply_before_decoding_and_release_the_slot() -> Res
                 query.clone(),
                 Arc::default(),
                 slots.clone().try_acquire_owned()?,
+                (&limits, [0; 32]),
             ),
         )
         .await?;
@@ -319,6 +323,17 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
             r#"{"results":[{"url":"https://example.org/","title":"previous&#45;%6bey"}]}"#,
         ),
         ("/error", 200, r#"{"error":"fixture-secret"}"#),
+        ("/quota", 400, r#"{"error":{"code":"quota_exceeded"}}"#),
+        (
+            "/credit",
+            200,
+            r#"{"error":{"type":"insufficient_balance"}}"#,
+        ),
+        (
+            "/permission",
+            403,
+            r#"{"error":{"message":"quota_exceeded"}}"#,
+        ),
         ("/missing", 200, "{}"),
         ("/invalid", 200, "{"),
         ("/redirect", 302, "fixture-secret"),
@@ -348,6 +363,7 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
     )?);
     let slots = Arc::new(Semaphore::new(1));
     let secret = "fixture-secret";
+    let limits = Cooldowns::default();
     let keys = Arc::new(split_keys("fixture-secret,previous-key").unwrap());
     for (vendor, path, header) in [
         (Brave, "brave", "x-subscription-token"),
@@ -369,6 +385,7 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
             q.clone(),
             keys.clone(),
             slots.clone().try_acquire_owned()?,
+            (&limits, [1; 32]),
         )
         .await?
         else {
@@ -411,10 +428,12 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
             q.clone(),
             keys.clone(),
             slots.clone().try_acquire_owned()?,
+            (&limits, [2; 32]),
         )
         .await;
         if path == "limit" {
             assert!(matches!(out,Ok(Outcome::Refused(429,d)) if d==Duration::from_secs(7)));
+            assert!(limits.remaining(&[2; 32]).is_some());
         } else if matches!(path, "redirect" | "failure") {
             assert!(matches!(out, Ok(Outcome::Failed(302 | 500))));
         } else {
@@ -428,6 +447,68 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
         rx.try_recv()?;
         assert!(rx.try_recv().is_err());
     }
+    for (path, expected) in [
+        ("quota", Some(400)),
+        ("credit", Some(200)),
+        ("permission", None),
+    ] {
+        let request = Request::post(format!("http://{addr}/{path}")).body(Vec::new())?;
+        let result = exchange(
+            &client,
+            request,
+            Format::Kimi,
+            q.clone(),
+            keys.clone(),
+            slots.clone().try_acquire_owned()?,
+            (&limits, [3; 32]),
+        )
+        .await;
+        if let Some(status) = expected {
+            let error = result.err().context("missing quota refusal")?;
+            assert_eq!(
+                error.downcast_ref::<refusal::ProviderLimit>().map(|e| e.0),
+                Some(status)
+            );
+        } else {
+            assert!(matches!(result, Ok(Outcome::Failed(403))));
+        }
+    }
     task.abort();
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_retry_after_survives_key_reordering_and_late_success() {
+    let pool = SearchPool::default();
+    let order = |service, keys| pool.order(service, keys, SearchKeyPick::Order, Instant::now());
+    let keys = split_keys("first, second").unwrap();
+    let first = order(Service::Brave, &keys)[0].1;
+    let limits = &pool.api_limits;
+    let held = pool.permits.clone().try_acquire_many_owned(8).unwrap();
+    let pending = pool.api_permit(&first, std::future::ready(true));
+    tokio::pin!(pending);
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    limits.pause(first, Duration::MAX);
+    drop(held);
+    assert!(pending.await.unwrap().is_none());
+    assert_eq!(pool.permits.available_permits(), 8);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    limits.pause(first, Duration::from_secs(1));
+    pool.update(Service::Brave, first, None);
+    let reordered = split_keys("second,first").unwrap();
+    let ids = order(Service::Brave, &reordered);
+    assert_eq!(
+        limits.remaining(&ids[1].1),
+        Some(Duration::from_secs(86400 - 10))
+    );
+    assert_eq!(limits.remaining(&ids[0].1), None);
+    assert_eq!(limits.remaining(&order(Service::Exa, &keys)[0].1), None);
+    assert_eq!(pool.plan_limits.remaining(&first), None);
+    tokio::time::advance(Duration::from_secs(86400 - 10)).await;
+    assert!(
+        pool.api_permit(&first, std::future::ready(true))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

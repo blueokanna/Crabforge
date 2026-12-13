@@ -218,6 +218,7 @@ abstract class RustLibApi extends BaseApi {
     required String client,
     String? model,
     String? file,
+    String? webRun,
   });
 
   Future<String> crateApiConfigureMemoryDistillation({
@@ -1817,6 +1818,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String client,
     String? model,
     String? file,
+    String? webRun,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1825,6 +1827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(client, serializer);
           sse_encode_opt_String(model, serializer);
           sse_encode_opt_String(file, serializer);
+          sse_encode_opt_String(webRun, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1837,7 +1840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiConfigureGatewayClientConstMeta,
-        argValues: [client, model, file],
+        argValues: [client, model, file, webRun],
         apiImpl: this,
       ),
     );
@@ -1846,7 +1849,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiConfigureGatewayClientConstMeta =>
       const TaskConstMeta(
         debugName: "configure_gateway_client",
-        argNames: ["client", "model", "file"],
+        argNames: ["client", "model", "file", "webRun"],
       );
 
   @override
