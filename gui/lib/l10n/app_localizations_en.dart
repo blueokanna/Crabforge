@@ -642,6 +642,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mcpLibrary => 'MCP library';
 
   @override
+  String get mcpOAuthClient => 'Public OAuth client ID (optional)';
+
+  @override
+  String get mcpAccountLabel => 'Account name';
+
+  @override
+  String get mcpAddAccount => 'Add account';
+
+  @override
+  String get mcpExpired => 'Sign in again to renew access';
+
+  @override
+  String get mcpOAuthHelp =>
+      'Sign in through your browser. Only the gateway owner on this device can use this server while signed in. Leave the ID blank for automatic registration.';
+
+  @override
   String get assignMcpServer => 'Assign to this project';
 
   @override
@@ -649,6 +665,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => 'Sync assignments';
+
+  @override
+  String get syncMcpDefinitions => 'Sync server definitions';
+
+  @override
+  String get syncCommands => 'Sync slash commands';
+
+  @override
+  String get syncSubagents => 'Sync subagents';
+
+  @override
+  String get syncResourcesHelp =>
+      'Sync definitions in your user library. Downloads start unassigned. Review the prompts before assigning them to a client or project. The preview shows prompt size and a short fingerprint.';
+
+  @override
+  String get syncResourcesSkipped =>
+      'Skipped definitions that are in use, sensitive, incompatible or awaiting review';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      'Review server definitions in the encrypted backup. Downloads start disabled. Sign-ins and project assignments stay on this device. Use environment references for credentials.';
+
+  @override
+  String get syncMcpDefinitionsSkipped =>
+      'Servers skipped to preserve local settings or credentials';
 
   @override
   String get refreshSkill => 'Reimport files';
@@ -696,6 +737,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncRules => 'Apply rules';
+
+  @override
+  String get syncRuleDefinitions => 'Sync rules';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Sync Markdown and file patterns. Downloaded rules are unassigned. Review the text and file scope before choosing clients. Rules without patterns apply to every conversation.';
 
   @override
   String get noRules => 'No rules saved';
@@ -905,6 +953,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP image recognition';
+
+  @override
+  String get mcpGeneration => 'MCP image and video generation';
+
+  @override
+  String get mcpImageModel => 'Image generation model';
+
+  @override
+  String get mcpVideo => 'Allow video generation';
+
+  @override
+  String get mcpVideoModel => 'Video generation model';
 
   @override
   String get mcpWebSearch => 'Web search and page reading';
@@ -1504,6 +1564,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncProfiles => 'Sync model profiles';
 
   @override
+  String get syncProviders => 'Sync providers';
+
+  @override
+  String get syncProvidersHelp =>
+      'Sync HTTPS API endpoints and model catalogs. New providers start disabled. Keys and sign-ins stay on this device. A different endpoint or a deletion on another device leaves your provider intact.';
+
+  @override
+  String get syncProvidersSkipped =>
+      'Providers skipped because they are local, incompatible or missing on one device';
+
+  @override
+  String get syncSettings => 'Sync gateway settings';
+
+  @override
+  String get syncAgents => 'Sync current models';
+
+  @override
+  String get syncAgentsHelp =>
+      'Sync the selected model and supported thinking level for connected clients. Review changes before applying. Accounts and saved model lists stay separate.';
+
+  @override
+  String get syncAgentsSkipped =>
+      'Clients with unavailable or private selections were skipped';
+
+  @override
+  String get agyGatewayHelp =>
+      'Save this model for agent agy --saved. Run agent agy without options to use your Google account. Your Antigravity CLI settings stay on this device.';
+
+  @override
+  String get syncSettingsHelp =>
+      'Sync routing timeouts, media models and search preferences. Credentials, network access and privacy settings stay on this device.';
+
+  @override
+  String get searchFallbacks => 'Fallback search providers and models';
+
+  @override
   String get modelProfileName => 'Profile name';
 
   @override
@@ -1912,6 +2008,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get usageHistory => 'Local usage history';
 
   @override
+  String get syncUsage => 'Sync usage';
+
+  @override
+  String get syncUsageHelp =>
+      'Enable local usage history first. WebDAV or S3 stores encrypted daily files for 90 days. Share API providers, models, client names, times, status, token counts, costs and quota readings. Personal subscriptions, prompts, keys and sessions stay on this device.';
+
+  @override
+  String get sharedUsage => 'Usage across devices';
+
+  @override
+  String get byDevice => 'By device';
+
+  @override
+  String get thisDevice => 'This device';
+
+  @override
+  String get quotaHistory => 'Quota history';
+
+  @override
+  String get noQuotaHistory => 'No quota readings in the last 45 days.';
+
+  @override
   String get usageHistoryHelp =>
       'Store request metadata and token counts for 30 days. Session IDs are hashed.';
 
@@ -1922,7 +2040,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String usageCounts(int requests, int retried, int failed, int cancelled) {
-    return '$requests requests · $retried recovered on retry · $failed failed · $cancelled cancelled';
+    String _temp0 = intl.Intl.pluralLogic(
+      requests,
+      locale: localeName,
+      other: '$requests requests',
+      one: '1 request',
+    );
+    return '$_temp0 · $retried recovered on retry · $failed failed · $cancelled cancelled';
   }
 
   @override

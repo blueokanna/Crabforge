@@ -3,6 +3,7 @@ mod discovery;
 mod import;
 mod native;
 mod shared;
+pub(crate) mod sync;
 pub use backup::import_backup;
 pub use import::Request as ImportRequest;
 pub(crate) use import::bundle_entry;
@@ -120,6 +121,8 @@ struct Store {
     imported: BTreeMap<String, import::Origin>,
     #[nextjson(default)]
     projects: BTreeMap<String, shared::Project>,
+    #[nextjson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 #[derive(NsonSerialize)]

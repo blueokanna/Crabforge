@@ -133,6 +133,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProjectPluginAgent dco_decode_project_plugin_agent(dynamic raw);
 
   @protected
+  (List<String>, List<String>) dco_decode_record_list_string_list_string(
+    dynamic raw,
+  );
+
+  @protected
   (String, String) dco_decode_record_string_string(dynamic raw);
 
   @protected
@@ -265,6 +270,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProjectPluginAgent sse_decode_project_plugin_agent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  (List<String>, List<String>) sse_decode_record_list_string_list_string(
     SseDeserializer deserializer,
   );
 
@@ -423,6 +433,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_project_plugin_agent(
     ProjectPluginAgent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_list_string_list_string(
+    (List<String>, List<String>) self,
     SseSerializer serializer,
   );
 

@@ -1,5 +1,91 @@
 part of 'project_mcp.dart';
 
+enum _AccountAction { add, renew, select, remove }
+
+typedef _AccountChoice = (_AccountAction, String?);
+
+class _McpAccounts extends StatelessWidget {
+  const _McpAccounts(this.name, this.accounts);
+
+  final String name;
+  final List<_View> accounts;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    final local = MaterialLocalizations.of(context);
+    String stamp(int seconds) {
+      final date = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+      return '${local.formatMediumDate(date)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+    }
+
+    Widget tile(_View account) {
+      final active = account['active'] == true;
+      final id = account['id'] as String;
+      final label = account['label'] as String;
+      final status = switch (account['state']) {
+        'waiting' =>
+          '${strings.syncRetryAfter} · ${stamp(account['retryAt'] as int)}',
+        'unavailable' => strings.subscriptionAccountUnavailable,
+        'expired' => strings.mcpExpired,
+        _ => stamp(account['at'] as int),
+      };
+      return ListTile(
+        key: ValueKey('mcp-account-$id'),
+        selected: active,
+        selectedTileColor: Theme.of(context).colorScheme.secondaryContainer,
+        selectedColor: Theme.of(context).colorScheme.onSecondaryContainer,
+        shape: const RoundedRectangleBorder(borderRadius: MaterialShape.medium),
+        leading: Icon(
+          active ? CrabforgeSymbols.checkCircle : CrabforgeSymbols.person,
+        ),
+        title: Text(label.isEmpty ? name : label),
+        subtitle: Text(status),
+        onTap: active
+            ? null
+            : () => Navigator.pop(context, (_AccountAction.select, id)),
+        trailing: IconButton(
+          tooltip: strings.webSignOut,
+          onPressed: () => Navigator.pop(context, (_AccountAction.remove, id)),
+          icon: const Icon(CrabforgeSymbols.logout),
+        ),
+      );
+    }
+
+    return AlertDialog(
+      icon: const Icon(CrabforgeSymbols.manageAccounts),
+      title: Text(name),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: MaterialSpacing.small,
+            children: accounts.map(tile).toList(),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(local.closeButtonLabel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, (_AccountAction.renew, null)),
+          child: Text(strings.webLogin),
+        ),
+        FilledButton.tonalIcon(
+          onPressed: () => Navigator.pop(context, (_AccountAction.add, null)),
+          icon: const Icon(CrabforgeSymbols.add),
+          label: Text(strings.mcpAddAccount),
+        ),
+      ],
+    );
+  }
+}
+
 class _ProjectMcpLibrary extends StatefulWidget {
   const _ProjectMcpLibrary({required this.project, required this.agent});
 
@@ -13,6 +99,141 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
   _View? _library;
   Object? _error;
   bool _busy = true;
+  String? _signingIn;
+
+  @override
+  void dispose() {
+    if (_signingIn case final revision?) {
+      unawaited(api.cancelMcpSignIn(revision: revision));
+    }
+    super.dispose();
+  }
+
+  Future<void> _authorize(_View entry) async {
+    final name = entry['name'] as String;
+    final revision = entry['revision'] as String;
+    final strings = context.strings;
+    var adding = false;
+    if (entry['sign_in'] == 'connected') {
+      late final _View status;
+      setState(() => _busy = true);
+      try {
+        status = jsonDecode(await api.mcpServerAccounts(name: name)) as _View;
+      } catch (error) {
+        if (mounted) setState(() => _error = error);
+        return;
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      if (!mounted) return;
+      if (status['revision'] != revision) {
+        await _load(api.projectMcpLibrary);
+        return;
+      }
+      final accounts = (status['accounts'] as List).cast<_View>();
+      final choice = await showDialog<_AccountChoice>(
+        context: context,
+        builder: (_) => _McpAccounts(name, accounts),
+      );
+      if (!mounted || choice == null) return;
+      final (action, account) = choice;
+      if (account != null) {
+        await _load(() async {
+          if (action == _AccountAction.remove) {
+            await api.signOutMcpServer(
+              name: name,
+              revision: revision,
+              id: account,
+            );
+          } else {
+            await api.selectMcpServerAccount(
+              name: name,
+              revision: revision,
+              id: account,
+            );
+          }
+          return api.projectMcpLibrary();
+        });
+        return;
+      }
+      adding = action == _AccountAction.add;
+    }
+    final server = entry['server'] as _View;
+    final endpoint = Uri.parse((server['config'] as _View)['url'] as String);
+    var id = '';
+    var label = '';
+    final labelField = GlobalKey<FormFieldState<String>>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(CrabforgeSymbols.login),
+        title: Text(name),
+        scrollable: true,
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            spacing: MaterialSpacing.large,
+            children: [
+              SelectableText(
+                endpoint.origin,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              Text(strings.mcpOAuthHelp),
+              if (adding || entry['sign_in'] != 'connected')
+                TextFormField(
+                  key: labelField,
+                  decoration: InputDecoration(
+                    labelText: strings.mcpAccountLabel,
+                  ),
+                  validator: (value) =>
+                      adding && (value?.trim().isEmpty ?? true)
+                      ? strings.ruleRequired
+                      : null,
+                  onChanged: (value) => label = value.trim(),
+                ),
+              TextField(
+                decoration: InputDecoration(labelText: strings.mcpOAuthClient),
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (value) => id = value.trim(),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (labelField.currentState?.validate() ?? true) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: Text(strings.webLogin),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    _signingIn = revision;
+    await _load(() async {
+      try {
+        await api.signInMcpServer(
+          name: name,
+          revision: revision,
+          clientId: id.isEmpty ? null : id,
+          label: label.isEmpty ? null : label,
+        );
+      } finally {
+        _signingIn = null;
+      }
+      return api.projectMcpLibrary();
+    });
+  }
 
   @override
   void initState() {
@@ -44,6 +265,14 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
     } catch (error) {
       if (mounted) setState(() => _error = error);
     }
+  }
+
+  Future<void> _syncDefinitions() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => const BackupDialog(action: BackupAction.syncMcp),
+    );
+    if (mounted) await _load(api.projectMcpLibrary);
   }
 
   Future<void> _edit([_View? entry]) => _editServer(entry: entry);
@@ -163,9 +392,25 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                     icon: const Icon(CrabforgeSymbols.sync),
                     label: Text(strings.syncMcpLibrary),
                   ),
+                  TextButton.icon(
+                    key: const ValueKey('mcp-sync-definitions'),
+                    onPressed: _busy ? null : _syncDefinitions,
+                    icon: const Icon(CrabforgeSymbols.lock),
+                    label: Text(strings.syncMcpDefinitions),
+                  ),
                 ],
               ),
               if (_busy) const LinearProgressIndicator(),
+              if (_signingIn case final revision?)
+                Row(
+                  children: [
+                    Expanded(child: Text(strings.subscriptionPluginBrowser)),
+                    TextButton(
+                      onPressed: () => api.cancelMcpSignIn(revision: revision),
+                      child: Text(strings.cancel),
+                    ),
+                  ],
+                ),
               Expanded(
                 child: CustomScrollView(
                   slivers: [
@@ -188,11 +433,16 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                             .cast<_View>();
                         final assigned = assignments.any(_matches);
                         final placement = current[name];
+                        final connected = entry['sign_in'] == 'connected';
                         return CollectionTile(
                           key: ValueKey(name),
                           grid: grid,
                           title: Text(name),
-                          leading: const Icon(CrabforgeSymbols.dns),
+                          leading: Icon(
+                            connected
+                                ? CrabforgeSymbols.lock
+                                : CrabforgeSymbols.dns,
+                          ),
                           onTap: _busy ? null : () => _edit(entry),
                           detail:
                               config['hidden'] == true &&
@@ -215,6 +465,21 @@ class _ProjectMcpLibraryState extends State<_ProjectMcpLibrary> {
                                   ],
                                 ),
                           actions: [
+                            if (entry['sign_in'] != null)
+                              IconButton.filledTonal(
+                                key: ValueKey('mcp-oauth-$name'),
+                                tooltip: connected
+                                    ? strings.webSwitchAccount
+                                    : strings.webLogin,
+                                icon: Icon(
+                                  connected
+                                      ? CrabforgeSymbols.manageAccounts
+                                      : CrabforgeSymbols.login,
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => _authorize(entry),
+                              ),
                             IconButton(
                               onPressed: _busy
                                   ? null

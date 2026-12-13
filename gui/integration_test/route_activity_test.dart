@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
+import 'package:crabforge/quota_history.dart';
 import 'package:crabforge/route_activity.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
@@ -577,6 +578,116 @@ void main() {
       ),
       findsNWidgets(2),
     );
+    final now = DateTime.now().toUtc();
+    await File('${home.path}/usage/quota-history.json').writeAsString(
+      jsonEncode({
+        'deepseek|cf-0123456789abcdef0123456789abcdef': {
+          'weekly': [
+            {
+              'at': now.subtract(const Duration(hours: 2)).toIso8601String(),
+              'left': 90,
+            },
+            {'at': now.toIso8601String(), 'left': 61.5},
+          ],
+        },
+      }),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.quotaHistory));
+    final chart = find.byType(QuotaHistory);
+    await waitFor(find.text(strings.quotaBalance('61.50%')));
+    await tester.pumpAndSettle();
+    final slider = find.descendant(of: chart, matching: find.byType(Slider));
+    await tester.drag(slider, const Offset(-650, 0));
+    await tester.pumpAndSettle();
+    expect(find.text(strings.quotaBalance('90.00%')), findsOneWidget);
+    await screenshot('quota-history');
+    await tester.tap(find.descendant(of: chart, matching: find.text('Close')));
+    await tester.pumpAndSettle();
+
+    final dav = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => dav.close(force: true));
+    final objects = <String, List<int>>{};
+    dav.listen((request) async {
+      final path = request.uri.path;
+      final response = request.response;
+      switch (request.method) {
+        case 'PROPFIND':
+          expectSync(path, '/dav/magpie/usage/');
+          response.statusCode = 207;
+          response.write('<multistatus xmlns="DAV:"/>');
+        case 'PUT':
+          expectSync(request.headers.value('if-none-match'), '*');
+          objects[path] = await request.fold<List<int>>(
+            [],
+            (buf, chunk) => buf..addAll(chunk),
+          );
+          response.statusCode = 201;
+        case 'GET':
+          response.headers.set(HttpHeaders.etagHeader, '"snapshot"');
+          response.add(objects[path]!);
+        default:
+          response.statusCode = 405;
+      }
+      await response.close();
+    });
+    await tester.tap(find.text(strings.syncUsage));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, strings.memorySyncUrl),
+      'http://127.0.0.1:${dav.port}/dav/',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, strings.memorySyncPassphrase),
+      'daily usage test',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.memorySyncPreview));
+    await waitFor(find.textContaining('.magpie-quotas'));
+    expect(objects, isEmpty);
+    await tester.tap(find.text(strings.memorySyncApply));
+    await waitFor(find.text(strings.memorySyncComplete));
+    expect(
+      objects.keys.where((k) => k.endsWith('.magpie-usage')),
+      hasLength(1),
+    );
+    expect(
+      objects.keys.where((k) => k.endsWith('.magpie-quotas')),
+      hasLength(1),
+    );
+    for (final bytes in objects.values) {
+      final text = utf8.decode(bytes);
+      expect(jsonDecode(text)['format'], 'magpie-data');
+      expect(text, isNot(contains('deepseek')));
+    }
+    await tester.tap(find.text('Close').hitTestable());
+    await waitFor(find.text(strings.thisDevice));
+    await tester.pumpAndSettle();
+    expect(find.text(strings.sharedUsage), findsOneWidget);
+    expect(find.text(strings.usageCounts(1, 1, 0, 0)), findsNWidgets(2));
+    await screenshot('usage-by-device');
+    tester.view.physicalSize = const Size(520, 760);
+    dispatcher.localesTestValue = [const Locale('zh')];
+    await tester.pumpAndSettle();
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    expect(find.text(zh.sharedUsage), findsOneWidget);
+    await screenshot('usage-by-device-zh-narrow');
+    await tester.tap(find.text(zh.quotaHistory));
+    await waitFor(find.text(zh.quotaBalance('61.50%')));
+    await tester.pumpAndSettle();
+    await screenshot('quota-history-zh-narrow');
+    await tester.tap(
+      find.descendant(
+        of: chart,
+        matching: find.text(
+          MaterialLocalizations.of(tester.element(chart)).closeButtonLabel,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1280, 880);
+    dispatcher.localesTestValue = [const Locale('en')];
+    await tester.pumpAndSettle();
     await tester.tap(find.descendant(of: dialog, matching: find.text('Close')));
     await tester.pumpAndSettle();
 

@@ -631,6 +631,22 @@ class AppLocalizationsJa extends AppLocalizations {
   String get mcpLibrary => 'MCP ライブラリ';
 
   @override
+  String get mcpOAuthClient => 'OAuth 公開クライアント ID（任意）';
+
+  @override
+  String get mcpAccountLabel => 'アカウント名';
+
+  @override
+  String get mcpAddAccount => 'アカウントを追加';
+
+  @override
+  String get mcpExpired => '再度ログインしてアクセスを回復してください';
+
+  @override
+  String get mcpOAuthHelp =>
+      'ブラウザでログインします。ログイン中は、このデバイスのゲートウェイ所有者のみがこのサーバーを使用できます。ID を空欄にすると自動登録されます。';
+
+  @override
   String get assignMcpServer => 'このプロジェクトに割り当てる';
 
   @override
@@ -638,6 +654,29 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => '割り当てを同期';
+
+  @override
+  String get syncMcpDefinitions => 'サーバー定義を同期';
+
+  @override
+  String get syncCommands => 'スラッシュコマンドを同期';
+
+  @override
+  String get syncSubagents => 'サブエージェントを同期';
+
+  @override
+  String get syncResourcesHelp =>
+      'ユーザーライブラリの定義を同期します。ダウンロードしたプロンプトは内容を確認してからクライアントやプロジェクトに割り当ててください。プレビューにはサイズと短いフィンガープリントが表示されます。';
+
+  @override
+  String get syncResourcesSkipped => '使用中、機密情報を含む、互換性がない、または確認待ちの定義をスキップしました';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      '暗号化されたバックアップのサーバー定義を確認します。ダウンロードしたサーバーは初期状態で無効です。ログイン情報とプロジェクトへの割り当てはこの端末に残ります。認証情報には環境変数への参照を使用してください。';
+
+  @override
+  String get syncMcpDefinitionsSkipped => 'ローカル設定や認証情報を保護するためにスキップしたサーバー';
 
   @override
   String get refreshSkill => 'ファイルを再インポート';
@@ -684,6 +723,13 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get syncRules => 'ルールを適用';
+
+  @override
+  String get syncRuleDefinitions => 'ルールを同期';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Markdown とファイルパターンを同期します。ダウンロードしたルールは未割り当てです。本文と適用範囲を確認してからクライアントを選択してください。パターンのないルールはすべての会話に適用されます。';
 
   @override
   String get noRules => '保存済みのルールはありません';
@@ -891,6 +937,18 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP 画像認識';
+
+  @override
+  String get mcpGeneration => 'MCP 画像・動画生成';
+
+  @override
+  String get mcpImageModel => '画像生成モデル';
+
+  @override
+  String get mcpVideo => '動画生成を許可';
+
+  @override
+  String get mcpVideoModel => '動画生成モデル';
 
   @override
   String get mcpWebSearch => 'ウェブ検索とページの読み取り';
@@ -1482,6 +1540,40 @@ class AppLocalizationsJa extends AppLocalizations {
   String get syncProfiles => 'モデルプロファイルを同期';
 
   @override
+  String get syncProviders => 'プロバイダーを同期';
+
+  @override
+  String get syncProvidersHelp =>
+      'HTTPS API の接続先とモデルカタログを同期します。追加されたプロバイダーは初期状態で無効です。キーとログイン情報はこの端末に残ります。他の端末での接続先の変更や削除は反映されません。';
+
+  @override
+  String get syncProvidersSkipped => 'この端末専用、互換性がない、または片方で削除されたプロバイダーをスキップしました';
+
+  @override
+  String get syncSettings => 'ゲートウェイ設定を同期';
+
+  @override
+  String get syncAgents => '現在のモデルを同期';
+
+  @override
+  String get syncAgentsHelp =>
+      '接続済みクライアントで選択したモデルと対応する推論レベルを同期します。適用前に変更を確認してください。アカウントと保存済みモデルリストは個別に管理されます。';
+
+  @override
+  String get syncAgentsSkipped => '選択内容が非公開または利用できないクライアントをスキップしました';
+
+  @override
+  String get agyGatewayHelp =>
+      'このモデルを agent agy --saved 用に保存します。オプションなしで agent agy を実行すると Google アカウントを使用します。Antigravity CLI の設定はこのデバイスに残ります。';
+
+  @override
+  String get syncSettingsHelp =>
+      'ルーティングのタイムアウト、メディアモデル、検索設定を同期します。認証情報、ネットワークアクセス権、プライバシー設定はこのデバイスに保持されます。';
+
+  @override
+  String get searchFallbacks => '予備の検索プロバイダーとモデル';
+
+  @override
   String get modelProfileName => 'プロファイル名';
 
   @override
@@ -1880,6 +1972,28 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get usageHistory => 'ローカル使用履歴';
+
+  @override
+  String get syncUsage => '使用量を同期';
+
+  @override
+  String get syncUsageHelp =>
+      '先にローカル使用履歴を有効にしてください。暗号化した日次ファイルは WebDAV または S3 に 90 日間保存されます。API プロバイダー、モデル、クライアント名、時刻、状態、トークン数、費用、割り当て残量を共有します。個人のサブスクリプション、プロンプト、キー、セッションはこの端末に残ります。';
+
+  @override
+  String get sharedUsage => '全端末の使用量';
+
+  @override
+  String get byDevice => '端末別';
+
+  @override
+  String get thisDevice => 'この端末';
+
+  @override
+  String get quotaHistory => '割り当て残量の履歴';
+
+  @override
+  String get noQuotaHistory => '過去 45 日間の割り当て残量の記録はありません。';
 
   @override
   String get usageHistoryHelp =>

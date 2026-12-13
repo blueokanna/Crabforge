@@ -12,7 +12,7 @@ import 'desktop_widgets.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testDesktopWidgets(
-    'Encrypted memory and profile sync check credentials and previews across layouts',
+    'Encrypted sync across desktop layouts and user libraries',
     (tester) async {
       final home = Directory(Platform.environment['CRABFORGE_HOME'] ?? '');
       if (!home.uri.pathSegments.any(
@@ -24,6 +24,22 @@ void main() {
       note.parent.createSync(recursive: true);
       const original = '# Fixture sync note\n';
       note.writeAsStringSync(original);
+      final settings = File('${home.path}/settings.json');
+      settings.writeAsStringSync(
+        jsonEncode({
+          'listen': '127.0.0.1:39841',
+          'providers': [
+            {
+              'id': 'work',
+              'models': ['fast'],
+              'model_reasoning_levels': {
+                'fast': ['low', 'high'],
+              },
+              'endpoints': {'gemini': 'http://127.0.0.1:1/v1beta'},
+            },
+          ],
+        }),
+      );
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       List<int>? encrypted;
@@ -111,7 +127,9 @@ void main() {
         );
         final loadError = find.byType(SelectableText);
         do {
-          await tester.pump(const Duration(milliseconds: 50));
+          await tester
+              .pump(const Duration(milliseconds: 50))
+              .timeout(const Duration(seconds: 10));
         } while (finder.evaluate().isEmpty &&
             (!startup || loadError.evaluate().isEmpty) &&
             DateTime.now().isBefore(deadline));
@@ -146,7 +164,8 @@ void main() {
       await waitFor(gatewayMenu, startup: true);
       await tester.tap(gatewayMenu.hitTestable());
       await tap(find.widgetWithText(MenuItemButton, strings.clients));
-      await tap(find.widgetWithText(TextButton, strings.memoryLibrary));
+      final memory = find.widgetWithText(TextButton, strings.memoryLibrary);
+      await tap(memory);
       await tap(find.widgetWithText(TextButton, strings.memorySync));
       await enter(
         strings.memorySyncUrl,
@@ -277,6 +296,10 @@ void main() {
       final close = find.widgetWithText(TextButton, 'Close').last;
       await tap(close);
       await tap(close);
+      // The narrow layout places the first action group outside the viewport.
+      final clients = Scrollable.of(tester.element(memory)).position;
+      clients.jumpTo(clients.minScrollExtent);
+      await tester.pump();
       final library = File('${home.path}/client-profiles.json');
       library.writeAsStringSync(
         jsonEncode({
@@ -319,7 +342,241 @@ void main() {
       await tap(find.byKey(const ValueKey('sync-off')));
       await waitFor(find.text(strings.syncSave));
       await tap(close);
-      await waitFor(find.text('work/fast'));
+      await waitFor(find.widgetWithText(InputChip, 'work/fast'));
+      await tap(close);
+      await tap(find.byKey(const ValueKey('configure-agy')));
+      await waitFor(find.text(strings.agyGatewayHelp));
+      expect(find.text(strings.chooseClientConfig), findsNothing);
+      await tap(find.byKey(const ValueKey('agy-effort')));
+      expect(find.text(strings.thinkingMedium), findsNothing);
+      await tap(find.text(strings.thinkingHigh).last);
+      await tap(find.widgetWithText(FilledButton, strings.save));
+      await waitFor(
+        find.byWidgetPredicate(
+          (w) =>
+              w is SelectableText &&
+              (w.data?.endsWith(' agent agy --saved') ?? false),
+        ),
+      );
+      final selection = File('${home.path}/agy-gateway.json');
+      expect(jsonDecode(selection.readAsStringSync()), {
+        'model': 'work/fast',
+        'effort': 'high',
+      });
+      await tap(close);
+      await tap(find.byKey(const ValueKey('agents-sync')));
+      await waitFor(find.text(strings.syncAgentsHelp));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.byKey(const ValueKey('sync-save')));
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(
+        find.byWidgetPredicate(
+          (w) => w is SelectableText && w.data == '+ work/fast · high',
+        ),
+      );
+      expect(writes, 4);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 5);
+      expect(utf8.decode(encrypted!), isNot(contains('agy.model')));
+      final agentsPlan = File('${home.path}/backup-sync-agents.bin');
+      expect(agentsPlan.existsSync(), isTrue);
+      selection.deleteSync();
+      await tap(syncNow);
+      await waitFor(find.text(strings.syncAgentsSkipped));
+      expect(selection.existsSync(), isFalse);
+      expect(writes, 5);
+      await tap(find.byKey(const ValueKey('sync-off')));
+      await waitFor(find.text(strings.syncSave));
+      expect(agentsPlan.existsSync(), isFalse);
+      await tap(close);
+      await tap(close);
+      final cfg = settings.existsSync()
+          ? jsonDecode(settings.readAsStringSync()) as Map<String, dynamic>
+          : <String, dynamic>{};
+      cfg['classify_timeout'] = 19;
+      cfg['redact_requests'] = true;
+      settings.writeAsStringSync(jsonEncode(cfg));
+      await tap(
+        find
+            .descendant(
+              of: find.byType(NavigationBar),
+              matching: find.text(strings.gateway),
+            )
+            .first,
+      );
+      await tap(find.byKey(const ValueKey('settings-sync')));
+      await waitFor(find.text(strings.syncSettingsHelp));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.byKey(const ValueKey('sync-save')));
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.classifyTimeoutSeconds));
+      expect(writes, 5);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 6);
+      expect(utf8.decode(encrypted!), isNot(contains('classifyTimeout')));
+      expect(
+        File('${home.path}/backup-sync-settings.bin').existsSync(),
+        isTrue,
+      );
+      cfg.remove('classify_timeout');
+      settings.writeAsStringSync(jsonEncode(cfg));
+      await tap(syncNow);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 7);
+      expect(
+        jsonDecode(settings.readAsStringSync())['redact_requests'],
+        isTrue,
+      );
+      await tap(find.byKey(const ValueKey('sync-off')));
+      await waitFor(find.text(strings.syncSave));
+      await tap(close);
+      (cfg['providers'] as List).add({
+        'id': 'relay',
+        'key_env': 'LOCAL_RELAY_FIXTURE',
+        'models': ['fast'],
+        'endpoints': {'responses': 'https://api.example.org/v1'},
+      });
+      settings.writeAsStringSync(jsonEncode(cfg));
+      await tap(
+        find
+            .descendant(
+              of: find.byType(NavigationBar),
+              matching: find.text(strings.providers),
+            )
+            .first,
+      );
+      await tap(find.byKey(const ValueKey('providers-sync')));
+      await waitFor(find.text(strings.syncProvidersHelp));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text(strings.syncProvidersSkipped));
+      await waitFor(
+        find.byWidgetPredicate(
+          (w) =>
+              w is SelectableText &&
+              (w.data?.contains('https://api.example.org') ?? false),
+        ),
+      );
+      expect(writes, 7);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 8);
+      expect(utf8.decode(encrypted!), isNot(contains('api.example.org')));
+      expect(
+        File('${home.path}/backup-sync-providers.bin').existsSync(),
+        isFalse,
+      );
+      await tap(close);
+      await tap(gatewayMenu);
+      await tap(find.widgetWithText(MenuItemButton, strings.clients));
+      for (final (section, title, width) in [
+        ('commands', strings.agentCommands, 560.0),
+        ('subagents', strings.agentSubagents, 1200.0),
+        ('rules', strings.agentRules, 560.0),
+      ]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        final path = File('${home.path}/$section/library.json');
+        path.parent.createSync(recursive: true);
+        final name = 'review-$section';
+        final rules = section == 'rules';
+        final collection = rules ? 'rules' : 'entries';
+        path.writeAsStringSync(
+          jsonEncode({
+            collection: {
+              name: {
+                'name': name,
+                if (rules) ...{
+                  'paths': ['src/**'],
+                  'body': 'Read the fixture.',
+                } else ...{
+                  'description': 'Review',
+                  'prompt': 'Read the fixture.',
+                },
+                'agents': [],
+              },
+            },
+            'applied': rules ? [] : {},
+            'pending': null,
+          }),
+        );
+        // A narrow layout can restore the scroll position below the whole
+        // resources panel when the window expands. Reveal it before tapping.
+        final action = find.widgetWithText(
+          TextButton,
+          title,
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(action);
+        await tester.pumpAndSettle();
+        await tap(find.widgetWithText(TextButton, title));
+        await tap(find.byKey(const ValueKey('resource-sync-definitions')));
+        await waitFor(
+          find.text(
+            rules ? strings.syncRuleDefinitionsHelp : strings.syncResourcesHelp,
+          ),
+        );
+        await enter(
+          strings.memorySyncUrl,
+          'http://127.0.0.1:${server.port}/dav/',
+        );
+        await enter(strings.memorySyncUser, 'user');
+        await enter(strings.memorySyncPassword, 'pass');
+        await enter(strings.memorySyncPassphrase, 'fixture backup key');
+        await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+        await waitFor(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(name),
+          ),
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining('Read the fixture.'),
+          ),
+          findsNothing,
+        );
+        if (rules) {
+          expect(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is SelectableText && (w.data?.contains('src/**') ?? false),
+            ),
+            findsOneWidget,
+          );
+        }
+        await tap(apply);
+        await waitFor(find.text(strings.memorySyncComplete));
+        expect(utf8.decode(encrypted!), isNot(contains(name)));
+        final saved = jsonDecode(path.readAsStringSync());
+        expect(saved[collection][name]['agents'], isEmpty);
+        expect(saved['applied'], isEmpty);
+        expect(saved['sync_baselines'], isNotEmpty);
+        await tap(close);
+        await tap(close);
+      }
+      expect(writes, 11);
       expect(tester.takeException(), isNull);
     },
   );

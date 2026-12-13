@@ -736,7 +736,6 @@ Future<void> _codexSetup(WidgetTester tester, String home) async {
         canAdd: false,
         running: false,
         fixedPort: true,
-        mcpRouter: false,
       ),
     ),
   );

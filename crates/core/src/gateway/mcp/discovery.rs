@@ -59,7 +59,7 @@ impl Limits {
     }
 }
 
-impl Dispatch<'_> {
+impl Dispatch {
     async fn list_server<'a>(
         &self,
         name: &'a str,
@@ -228,13 +228,15 @@ impl Dispatch<'_> {
     async fn validate_visible<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
         let dir = self.gw.root.clone();
         let access = self.access.clone();
-        let scope = self.agent.map(str::to_owned);
+        let scope = self.agent.clone();
+        let network = self.network;
         let versions = names
             .map(|name| Ok((name.to_owned(), self.servers[name].fingerprint()?)))
             .collect::<Result<Vec<_>>>()?;
         tokio::task::spawn_blocking(move || -> Result<()> {
             ensure!(
-                super::settings(&dir).is_some() && access.current(&dir)?,
+                super::settings(&dir).is_some_and(|s| !network || s.share_lan)
+                    && access.current(&dir)?,
                 "MCP authorization changed"
             );
             let live = library::LiveServers::read(&dir)?;

@@ -1221,6 +1221,36 @@ abstract class AppLocalizations {
   /// **'MCP library'**
   String get mcpLibrary;
 
+  /// No description provided for @mcpOAuthClient.
+  ///
+  /// In en, this message translates to:
+  /// **'Public OAuth client ID (optional)'**
+  String get mcpOAuthClient;
+
+  /// No description provided for @mcpAccountLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Account name'**
+  String get mcpAccountLabel;
+
+  /// No description provided for @mcpAddAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account'**
+  String get mcpAddAccount;
+
+  /// No description provided for @mcpExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again to renew access'**
+  String get mcpExpired;
+
+  /// No description provided for @mcpOAuthHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in through your browser. Only the gateway owner on this device can use this server while signed in. Leave the ID blank for automatic registration.'**
+  String get mcpOAuthHelp;
+
   /// No description provided for @assignMcpServer.
   ///
   /// In en, this message translates to:
@@ -1238,6 +1268,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sync assignments'**
   String get syncMcpLibrary;
+
+  /// No description provided for @syncMcpDefinitions.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync server definitions'**
+  String get syncMcpDefinitions;
+
+  /// No description provided for @syncCommands.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync slash commands'**
+  String get syncCommands;
+
+  /// No description provided for @syncSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync subagents'**
+  String get syncSubagents;
+
+  /// No description provided for @syncResourcesHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync definitions in your user library. Downloads start unassigned. Review the prompts before assigning them to a client or project. The preview shows prompt size and a short fingerprint.'**
+  String get syncResourcesHelp;
+
+  /// No description provided for @syncResourcesSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped definitions that are in use, sensitive, incompatible or awaiting review'**
+  String get syncResourcesSkipped;
+
+  /// No description provided for @syncMcpDefinitionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Review server definitions in the encrypted backup. Downloads start disabled. Sign-ins and project assignments stay on this device. Use environment references for credentials.'**
+  String get syncMcpDefinitionsHelp;
+
+  /// No description provided for @syncMcpDefinitionsSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Servers skipped to preserve local settings or credentials'**
+  String get syncMcpDefinitionsSkipped;
 
   /// No description provided for @refreshSkill.
   ///
@@ -1328,6 +1400,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Apply rules'**
   String get syncRules;
+
+  /// No description provided for @syncRuleDefinitions.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync rules'**
+  String get syncRuleDefinitions;
+
+  /// No description provided for @syncRuleDefinitionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync Markdown and file patterns. Downloaded rules are unassigned. Review the text and file scope before choosing clients. Rules without patterns apply to every conversation.'**
+  String get syncRuleDefinitionsHelp;
 
   /// No description provided for @noRules.
   ///
@@ -1670,6 +1754,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'MCP image recognition'**
   String get mcpVision;
+
+  /// No description provided for @mcpGeneration.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP image and video generation'**
+  String get mcpGeneration;
+
+  /// No description provided for @mcpImageModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Image generation model'**
+  String get mcpImageModel;
+
+  /// No description provided for @mcpVideo.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow video generation'**
+  String get mcpVideo;
+
+  /// No description provided for @mcpVideoModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Video generation model'**
+  String get mcpVideoModel;
 
   /// No description provided for @mcpWebSearch.
   ///
@@ -2787,6 +2895,66 @@ abstract class AppLocalizations {
   /// **'Sync model profiles'**
   String get syncProfiles;
 
+  /// No description provided for @syncProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync providers'**
+  String get syncProviders;
+
+  /// No description provided for @syncProvidersHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync HTTPS API endpoints and model catalogs. New providers start disabled. Keys and sign-ins stay on this device. A different endpoint or a deletion on another device leaves your provider intact.'**
+  String get syncProvidersHelp;
+
+  /// No description provided for @syncProvidersSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Providers skipped because they are local, incompatible or missing on one device'**
+  String get syncProvidersSkipped;
+
+  /// No description provided for @syncSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync gateway settings'**
+  String get syncSettings;
+
+  /// No description provided for @syncAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync current models'**
+  String get syncAgents;
+
+  /// No description provided for @syncAgentsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync the selected model and supported thinking level for connected clients. Review changes before applying. Accounts and saved model lists stay separate.'**
+  String get syncAgentsHelp;
+
+  /// No description provided for @syncAgentsSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Clients with unavailable or private selections were skipped'**
+  String get syncAgentsSkipped;
+
+  /// No description provided for @agyGatewayHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Save this model for agent agy --saved. Run agent agy without options to use your Google account. Your Antigravity CLI settings stay on this device.'**
+  String get agyGatewayHelp;
+
+  /// No description provided for @syncSettingsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync routing timeouts, media models and search preferences. Credentials, network access and privacy settings stay on this device.'**
+  String get syncSettingsHelp;
+
+  /// No description provided for @searchFallbacks.
+  ///
+  /// In en, this message translates to:
+  /// **'Fallback search providers and models'**
+  String get searchFallbacks;
+
   /// No description provided for @modelProfileName.
   ///
   /// In en, this message translates to:
@@ -3543,6 +3711,48 @@ abstract class AppLocalizations {
   /// **'Local usage history'**
   String get usageHistory;
 
+  /// No description provided for @syncUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync usage'**
+  String get syncUsage;
+
+  /// No description provided for @syncUsageHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable local usage history first. WebDAV or S3 stores encrypted daily files for 90 days. Share API providers, models, client names, times, status, token counts, costs and quota readings. Personal subscriptions, prompts, keys and sessions stay on this device.'**
+  String get syncUsageHelp;
+
+  /// No description provided for @sharedUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage across devices'**
+  String get sharedUsage;
+
+  /// No description provided for @byDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'By device'**
+  String get byDevice;
+
+  /// No description provided for @thisDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get thisDevice;
+
+  /// No description provided for @quotaHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota history'**
+  String get quotaHistory;
+
+  /// No description provided for @noQuotaHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'No quota readings in the last 45 days.'**
+  String get noQuotaHistory;
+
   /// No description provided for @usageHistoryHelp.
   ///
   /// In en, this message translates to:
@@ -3558,7 +3768,7 @@ abstract class AppLocalizations {
   /// No description provided for @usageCounts.
   ///
   /// In en, this message translates to:
-  /// **'{requests} requests · {retried} recovered on retry · {failed} failed · {cancelled} cancelled'**
+  /// **'{requests, plural, =1 {1 request} other {{requests} requests}} · {retried} recovered on retry · {failed} failed · {cancelled} cancelled'**
   String usageCounts(int requests, int retried, int failed, int cancelled);
 
   /// No description provided for @usageIncomplete.

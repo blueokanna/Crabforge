@@ -11,6 +11,7 @@ use std::{
 };
 
 mod backup;
+pub(crate) mod sync;
 pub use backup::import_backup;
 
 const AGENTS: [&str; 3] = ["claude", "cline", "kiro-cli"];
@@ -73,6 +74,8 @@ struct Store {
     rules: BTreeMap<String, Rule>,
     applied: Vec<Applied>,
     pending: Option<Pending>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -429,6 +432,10 @@ pub fn library(dir: &Path, edit: Edit) -> Result<String> {
 }
 
 fn lock_library(folder: &Path) -> Result<File> {
+    lock_library_while(folder, None)
+}
+
+fn lock_library_while(folder: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(folder)?;
     let lock = File::options()
         .read(true)
@@ -436,7 +443,7 @@ fn lock_library(folder: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(folder.join("library.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
     Ok(lock)
 }
 
@@ -706,11 +713,11 @@ mod tests {
         fs::create_dir_all(state.parent().unwrap())?;
         let store = Store {
             rules: BTreeMap::from([(rule.name.clone(), rule)]),
-            applied: vec![],
             pending: Some(Pending {
                 target,
                 after: Some(hash(body.as_bytes())),
             }),
+            ..Default::default()
         };
         store.persist(&state)?;
         assert!(library_in(&data, &homes, Edit::Sync)?.contains("applied"));

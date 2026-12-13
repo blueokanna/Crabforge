@@ -13,6 +13,14 @@ enum BackupAction {
   memories,
   syncGroups,
   syncProfiles,
+  syncAgents,
+  syncMcp,
+  syncProviders,
+  syncCommands,
+  syncSubagents,
+  syncRuleDefinitions,
+  syncUsage,
+  syncSettings,
   exportGroups,
   importGroups,
 }
@@ -61,6 +69,14 @@ class _BackupDialogState extends State<BackupDialog> {
     BackupAction.memories => 'memory',
     BackupAction.syncGroups => 'groups',
     BackupAction.syncProfiles => 'profiles',
+    BackupAction.syncAgents => 'agents',
+    BackupAction.syncMcp => 'mcp',
+    BackupAction.syncProviders => 'providers',
+    BackupAction.syncCommands => 'commands',
+    BackupAction.syncSubagents => 'subagents',
+    BackupAction.syncRuleDefinitions => 'rules',
+    BackupAction.syncUsage => 'usage',
+    BackupAction.syncSettings => 'settings',
     BackupAction.exportGroups || BackupAction.importGroups => '',
   };
 
@@ -461,6 +477,37 @@ class _BackupDialogState extends State<BackupDialog> {
     );
   }
 
+  String changeName(String name) {
+    if (widget.action == BackupAction.syncAgents) {
+      return switch (name) {
+        'agy' => 'Antigravity CLI',
+        'antigravity' => 'Antigravity',
+        'claude' => 'Claude Code',
+        'codex' => 'Codex',
+        'opencode' => 'OpenCode',
+        'grok' => 'Grok Build',
+        'qwen' => 'Qwen Code',
+        _ => name,
+      };
+    }
+    if (widget.action != BackupAction.syncSettings) return name;
+    final strings = context.strings;
+    return switch (name) {
+      'groupFirstToken' => strings.firstContentSeconds,
+      'groupPatience' => strings.groupPatienceSeconds,
+      'classifyTimeout' => strings.classifyTimeoutSeconds,
+      'vision' => strings.mcpVision,
+      'imageGen' => strings.mcpImageModel,
+      'videoGen' => strings.mcpVideoModel,
+      'searcher' => strings.mcpWebSearch,
+      'searcherThen' => strings.searchFallbacks,
+      'searchApiPlan' => strings.searchApiPlan,
+      'searchFirst' => strings.searchApiFirst,
+      'searchCount' => strings.mcpSearchCount,
+      _ => name,
+    };
+  }
+
   Widget changes(String label, List items) {
     if (items.isEmpty) {
       return Text('$label · ${context.strings.keyGroupUnchanged}');
@@ -486,7 +533,7 @@ class _BackupDialogState extends State<BackupDialog> {
               ];
               return ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(change['name']),
+                title: Text(changeName(change['name'])),
                 subtitle: SelectableText(lines.join('\n')),
               );
             },
@@ -511,9 +558,28 @@ class _BackupDialogState extends State<BackupDialog> {
     final title = switch (widget.action) {
       BackupAction.memories => strings.memorySync,
       BackupAction.syncProfiles => strings.syncProfiles,
+      BackupAction.syncAgents => strings.syncAgents,
+      BackupAction.syncMcp => strings.syncMcpDefinitions,
+      BackupAction.syncProviders => strings.syncProviders,
+      BackupAction.syncCommands => strings.syncCommands,
+      BackupAction.syncSubagents => strings.syncSubagents,
+      BackupAction.syncRuleDefinitions => strings.syncRuleDefinitions,
+      BackupAction.syncUsage => strings.syncUsage,
+      BackupAction.syncSettings => strings.syncSettings,
       BackupAction.syncGroups => strings.keyGroupSync,
       BackupAction.importGroups => strings.keyGroupImport,
       BackupAction.exportGroups => strings.keyGroupExport,
+    };
+    final help = switch (widget.action) {
+      BackupAction.syncMcp => strings.syncMcpDefinitionsHelp,
+      BackupAction.syncProviders => strings.syncProvidersHelp,
+      BackupAction.syncCommands ||
+      BackupAction.syncSubagents => strings.syncResourcesHelp,
+      BackupAction.syncRuleDefinitions => strings.syncRuleDefinitionsHelp,
+      BackupAction.syncUsage => strings.syncUsageHelp,
+      BackupAction.syncAgents => strings.syncAgentsHelp,
+      BackupAction.syncSettings => strings.syncSettingsHelp,
+      _ => null,
     };
     return PopScope(
       canPop: !busy && !loadingSchedule,
@@ -526,6 +592,10 @@ class _BackupDialogState extends State<BackupDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (help != null) ...[
+                Text(help, style: Theme.of(context).textTheme.bodyMedium),
+                const SizedBox(height: MaterialSpacing.large),
+              ],
               if (remote) ...[
                 if (loadingSchedule) const LinearProgressIndicator(),
                 if (schedule case final saved?) savedSchedule(saved),
@@ -542,7 +612,13 @@ class _BackupDialogState extends State<BackupDialog> {
                   icon: const Icon(CrabforgeSymbols.arrowDropDown),
                   items: [
                     for (final value in _Storage.values)
-                      DropdownMenuItem(value: value, child: Text(value.label)),
+                      if (widget.action != BackupAction.syncUsage ||
+                          value == _Storage.webDav ||
+                          value == _Storage.s3)
+                        DropdownMenuItem(
+                          value: value,
+                          child: Text(value.label),
+                        ),
                   ],
                   onChanged: busy ? null : changeStore,
                 ),
@@ -620,7 +696,13 @@ class _BackupDialogState extends State<BackupDialog> {
                   value: every != null,
                   onChanged: busy || loadingSchedule
                       ? null
-                      : (on) => setState(() => every = on ? 3 : null),
+                      : (on) => setState(
+                          () => every = on
+                              ? (widget.action == BackupAction.syncUsage
+                                    ? 15
+                                    : 3)
+                              : null,
+                        ),
                 ),
                 if (every case final minutes?) frequency(minutes, saved: false),
               ],
@@ -639,6 +721,30 @@ class _BackupDialogState extends State<BackupDialog> {
                 changes(strings.keyGroupLocal, localChanges),
               if (result?['remoteChanges'] case final List remoteChanges)
                 changes(strings.keyGroupRemote, remoteChanges),
+              if (result?['skipped'] case final List skipped
+                  when skipped.isNotEmpty) ...[
+                const SizedBox(height: MaterialSpacing.small),
+                Text(switch (widget.action) {
+                  BackupAction.syncMcp => strings.syncMcpDefinitionsSkipped,
+                  BackupAction.syncProviders => strings.syncProvidersSkipped,
+                  BackupAction.syncCommands ||
+                  BackupAction.syncRuleDefinitions ||
+                  BackupAction.syncSubagents => strings.syncResourcesSkipped,
+                  _ => strings.syncAgentsSkipped,
+                }, style: Theme.of(context).textTheme.titleSmall),
+                if (skipped.length <= 10)
+                  Text(skipped.cast<String>().map(changeName).join(' · '))
+                else
+                  SizedBox(
+                    height: 144,
+                    child: ListView.builder(
+                      primary: false,
+                      itemCount: skipped.length,
+                      itemBuilder: (_, index) =>
+                          Text(changeName(skipped[index] as String)),
+                    ),
+                  ),
+              ],
               if (result?['applied'] == true) Text(strings.memorySyncComplete),
               if (error case final String message) SelectableText(message),
             ],

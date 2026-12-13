@@ -831,6 +831,12 @@ pub(crate) struct Client<'a> {
 }
 
 impl Client<'_> {
+    pub(crate) fn generation(&self) -> bool {
+        self.scope
+            .tool_policy
+            .is_some_and(|policy| policy.generation())
+    }
+
     pub(crate) async fn send(
         &self,
         request: http::Request<Vec<bytes::Bytes>>,
@@ -842,7 +848,13 @@ impl Client<'_> {
             Ok(())
         })
         .await?;
-        self.scope.gateway.client.send(request).await
+        let client = &self.scope.gateway.client;
+        if self.generation() {
+            return client
+                .send_with_read_timeout(request, super::mcp::GENERATION_TIMEOUT)
+                .await;
+        }
+        client.send(request).await
     }
 
     // Follow-up requests share a turn, but each needs its own RPM opening.

@@ -647,6 +647,22 @@ class AppLocalizationsHi extends AppLocalizations {
   String get mcpLibrary => 'MCP लाइब्रेरी';
 
   @override
+  String get mcpOAuthClient => 'सार्वजनिक OAuth क्लाइंट आईडी (वैकल्पिक)';
+
+  @override
+  String get mcpAccountLabel => 'खाते का नाम';
+
+  @override
+  String get mcpAddAccount => 'खाता जोड़ें';
+
+  @override
+  String get mcpExpired => 'ऐक्सेस वापस पाने के लिए फिर से साइन इन करें';
+
+  @override
+  String get mcpOAuthHelp =>
+      'ब्राउज़र में साइन इन करें। साइन इन रहने पर इस डिवाइस पर केवल गेटवे का मालिक इस सर्वर का उपयोग कर सकता है। अपने आप पंजीकरण के लिए आईडी खाली छोड़ें।';
+
+  @override
   String get assignMcpServer => 'इस प्रोजेक्ट को असाइन करें';
 
   @override
@@ -654,6 +670,31 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => 'असाइनमेंट सिंक करें';
+
+  @override
+  String get syncMcpDefinitions => 'सर्वर परिभाषाएँ सिंक करें';
+
+  @override
+  String get syncCommands => 'स्लैश कमांड सिंक करें';
+
+  @override
+  String get syncSubagents => 'उप-एजेंट सिंक करें';
+
+  @override
+  String get syncResourcesHelp =>
+      'अपनी लाइब्रेरी की परिभाषाएँ सिंक करें। डाउनलोड किए गए प्रॉम्प्ट किसी क्लाइंट या प्रोजेक्ट को असाइन करने से पहले जाँचें। पूर्वावलोकन में प्रॉम्प्ट का आकार और छोटा फ़िंगरप्रिंट दिखता है।';
+
+  @override
+  String get syncResourcesSkipped =>
+      'उपयोग में, संवेदनशील, असंगत या समीक्षा की प्रतीक्षा में मौजूद परिभाषाएँ छोड़ दी गईं';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      'एन्क्रिप्ट किए गए बैकअप में सर्वर परिभाषाएँ जाँचें। डाउनलोड किए गए सर्वर शुरू में बंद रहते हैं। साइन-इन और प्रोजेक्ट असाइनमेंट इसी डिवाइस पर रहते हैं। क्रेडेंशियल के लिए एनवायरनमेंट वेरिएबल के संदर्भ इस्तेमाल करें।';
+
+  @override
+  String get syncMcpDefinitionsSkipped =>
+      'स्थानीय सेटिंग या क्रेडेंशियल सुरक्षित रखने के लिए छोड़े गए सर्वर';
 
   @override
   String get refreshSkill => 'फ़ाइलें फिर से आयात करें';
@@ -701,6 +742,13 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get syncRules => 'नियम लागू करें';
+
+  @override
+  String get syncRuleDefinitions => 'नियम सिंक करें';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Markdown और फ़ाइल पैटर्न सिंक करें। डाउनलोड किए गए नियम अपने आप असाइन नहीं होते। क्लाइंट चुनने से पहले सामग्री और दायरा जाँचें। बिना पैटर्न वाले नियम हर बातचीत पर लागू होते हैं।';
 
   @override
   String get noRules => 'कोई नियम सहेजा नहीं गया है';
@@ -911,6 +959,18 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP इमेज पहचान';
+
+  @override
+  String get mcpGeneration => 'MCP से इमेज और वीडियो बनाना';
+
+  @override
+  String get mcpImageModel => 'इमेज बनाने का मॉडल';
+
+  @override
+  String get mcpVideo => 'वीडियो बनाने की अनुमति दें';
+
+  @override
+  String get mcpVideoModel => 'वीडियो बनाने का मॉडल';
 
   @override
   String get mcpWebSearch => 'वेब खोजें और पेज पढ़ें';
@@ -1515,6 +1575,42 @@ class AppLocalizationsHi extends AppLocalizations {
   String get syncProfiles => 'मॉडल प्रोफ़ाइल सिंक करें';
 
   @override
+  String get syncProviders => 'प्रदाता सिंक करें';
+
+  @override
+  String get syncProvidersHelp =>
+      'HTTPS API पते और मॉडल कैटलॉग सिंक करें। नए प्रदाता शुरू में बंद रहते हैं। कुंजियाँ और साइन-इन इसी डिवाइस पर रहते हैं। दूसरे डिवाइस पर पता बदलने या प्रदाता हटाने से यहाँ की सेटिंग नहीं बदलती।';
+
+  @override
+  String get syncProvidersSkipped =>
+      'स्थानीय, असंगत या किसी एक डिवाइस से हटाए गए प्रदाता छोड़ दिए गए';
+
+  @override
+  String get syncSettings => 'गेटवे सेटिंग सिंक करें';
+
+  @override
+  String get syncAgents => 'मौजूदा मॉडल सिंक करें';
+
+  @override
+  String get syncAgentsHelp =>
+      'कनेक्ट किए गए क्लाइंट के चुने हुए मॉडल और समर्थित तर्क स्तर को सिंक करें। लागू करने से पहले बदलाव देखें। खाते और सहेजी गई मॉडल सूचियाँ अलग रखी जाती हैं।';
+
+  @override
+  String get syncAgentsSkipped =>
+      'निजी या अनुपलब्ध चयन वाले क्लाइंट छोड़ दिए गए';
+
+  @override
+  String get agyGatewayHelp =>
+      'इस मॉडल को agent agy --saved के लिए सहेजें। अपने Google खाते का उपयोग करने के लिए बिना विकल्प के agent agy चलाएँ। Antigravity CLI की सेटिंग इसी डिवाइस पर रहती हैं।';
+
+  @override
+  String get syncSettingsHelp =>
+      'रूटिंग टाइमआउट, मीडिया मॉडल और खोज की प्राथमिकताएँ सिंक करें। क्रेडेंशियल, नेटवर्क ऐक्सेस और निजता सेटिंग इसी डिवाइस पर रहती हैं।';
+
+  @override
+  String get searchFallbacks => 'वैकल्पिक खोज प्रदाता और मॉडल';
+
+  @override
   String get modelProfileName => 'प्रोफ़ाइल का नाम';
 
   @override
@@ -1920,6 +2016,28 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get usageHistory => 'स्थानीय उपयोग इतिहास';
+
+  @override
+  String get syncUsage => 'उपयोग सिंक करें';
+
+  @override
+  String get syncUsageHelp =>
+      'पहले स्थानीय उपयोग इतिहास चालू करें। WebDAV या S3 में एन्क्रिप्ट की गई दैनिक फ़ाइलें 90 दिन तक रहती हैं। API प्रदाता, मॉडल, क्लाइंट के नाम, समय, स्थिति, टोकन संख्या, लागत और कोटा साझा होते हैं। निजी सदस्यताएँ, प्रॉम्प्ट, कुंजियाँ और सत्र इसी डिवाइस पर रहते हैं।';
+
+  @override
+  String get sharedUsage => 'सभी डिवाइस का उपयोग';
+
+  @override
+  String get byDevice => 'डिवाइस के अनुसार';
+
+  @override
+  String get thisDevice => 'यह डिवाइस';
+
+  @override
+  String get quotaHistory => 'कोटा इतिहास';
+
+  @override
+  String get noQuotaHistory => 'पिछले 45 दिनों में कोई कोटा रिकॉर्ड नहीं है।';
 
   @override
   String get usageHistoryHelp =>

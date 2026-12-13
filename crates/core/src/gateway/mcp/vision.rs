@@ -95,7 +95,7 @@ pub(super) fn model<'a>(
     }
 }
 
-fn source(raw: String, local: bool) -> Result<String> {
+pub(super) fn source(raw: String, local: bool) -> Result<String> {
     let image = raw.trim();
     ensure!(!image.is_empty(), "An image is required");
     if image.starts_with("data:")

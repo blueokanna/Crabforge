@@ -1,4 +1,4 @@
-use super::{GATEWAY_KEY_ENV, ManagedLimits, ModelList, gateway_url};
+use super::{GATEWAY_KEY_ENV, ManagedLimits, ModelList, gateway_url, set_toml as set};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -6,7 +6,7 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 const THRESHOLD: &str = "auto_compact_threshold_percent";
 const WINDOW: &str = "context_window";
-const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(super) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 fn section<'a>(table: &'a mut Table, key: &str) -> Result<&'a mut Table> {
     table
@@ -14,15 +14,6 @@ fn section<'a>(table: &'a mut Table, key: &str) -> Result<&'a mut Table> {
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
         .with_context(|| format!("expected Grok Build table {key:?}"))
-}
-
-fn set(table: &mut Table, key: &str, mut next: Item) {
-    if let Some(old) = table.get(key).and_then(Item::as_value)
-        && let Some(new) = next.as_value_mut()
-    {
-        *new.decor_mut() = old.decor().clone();
-    }
-    table.insert(key, next);
 }
 
 fn number(
@@ -55,7 +46,7 @@ fn percent(window: Option<u32>, compact: Option<u32>, pct: Option<u8>) -> Option
     (result < 100).then_some(result as u32)
 }
 
-fn owned(table: &Table, id: &str) -> bool {
+pub(super) fn owned(table: &Table, id: &str) -> bool {
     let string = |key: &str| table.get(key).and_then(Item::as_str);
     string("model") == Some(id)
         && string("env_key") == Some(GATEWAY_KEY_ENV)

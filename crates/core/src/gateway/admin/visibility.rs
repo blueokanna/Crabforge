@@ -4,7 +4,7 @@ use crate::config::{Config, ResolvedGroups};
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct PrivateRoutes<'a> {
+pub(crate) struct PrivateRoutes<'a> {
     providers: BTreeSet<&'a str>,
     groups: BTreeSet<String>,
     cfg: &'a Config,
@@ -12,7 +12,7 @@ pub(super) struct PrivateRoutes<'a> {
 }
 
 impl<'a> PrivateRoutes<'a> {
-    pub(super) fn new(cfg: &'a Config, resolved: &'a ResolvedGroups) -> Self {
+    pub(crate) fn new(cfg: &'a Config, resolved: &'a ResolvedGroups) -> Self {
         let providers = cfg
             .providers
             .iter()
@@ -107,7 +107,7 @@ impl<'a> PrivateRoutes<'a> {
         Some(canonical["group/".len()..].to_owned())
     }
 
-    pub(super) fn contains(&self, reference: &str) -> bool {
+    pub(crate) fn contains(&self, reference: &str) -> bool {
         let reference = reference.trim();
         if self.providers.is_empty() {
             return false;

@@ -1,4 +1,4 @@
-use super::{Config, MAX_FRAME};
+use super::{Config, Dispatch, MAX_FRAME, elicitation};
 use crate::{process_group::ProcessGroup, translate::sse, upstream::ForwardClient};
 use anyhow::{Context, Result, bail, ensure};
 use axum_core::response::Response;
@@ -11,6 +11,7 @@ use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncWriteExt,
     process::{Child, ChildStdin, Command},
+    sync::Semaphore,
 };
 use url::Url;
 
@@ -44,11 +45,77 @@ pub(super) struct Process {
 
 pub(super) struct Remote {
     url: Url,
-    client: Arc<ForwardClient>,
+    client: Arc<Connections>,
     headers: HeaderMap,
+    grant: Option<super::library::oauth::Grant>,
     events: Option<Inbox>,
     changes: Changes,
     watcher: Option<Reader>,
+}
+
+// Persistent GET streams, tool calls and their answers have independent
+// bounded worker pools. A full library must leave inference and replies live.
+pub(super) struct Connections {
+    client: Arc<ForwardClient>,
+    streams: Arc<Semaphore>,
+    calls: Arc<Semaphore>,
+    replies: Arc<Semaphore>,
+}
+
+impl Connections {
+    pub(super) fn new(client: Arc<ForwardClient>, capacity: usize) -> Self {
+        Self {
+            client,
+            streams: Arc::new(Semaphore::new(capacity)),
+            calls: Arc::new(Semaphore::new(8)),
+            replies: Arc::new(Semaphore::new(4)),
+        }
+    }
+
+    async fn send(
+        &self,
+        mut request: Request<Vec<Bytes>>,
+        reply: bool,
+        grant: Option<&super::library::oauth::Grant>,
+    ) -> Result<Response> {
+        // Reserve capacity before loading a token. Logout can invalidate the
+        // grant while a tool is queued behind long-lived streams or calls.
+        let workers = if reply {
+            &self.replies
+        } else if request.method() == Method::GET {
+            &self.streams
+        } else {
+            &self.calls
+        };
+        let slot = workers.clone().acquire_owned().await?;
+        // The blocking reader runs ahead of the SSE parser. Its socket
+        // deadline has to cover the wait for a person to answer as well.
+        let read = (!reply)
+            .then_some(elicitation::CALL_WAIT + elicitation::ANSWER_WAIT + elicitation::CALL_WAIT);
+        let Some(grant) = grant else {
+            return self.client.send_on(request, slot, read).await;
+        };
+        let bearer = grant.bearer().await?;
+        ensure!(
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, bearer.clone())
+                .is_none(),
+            "conflicting MCP authorization"
+        );
+        let authorization = grant.clone();
+        let pending = bearer.clone();
+        let response = self
+            .client
+            .send_checked(request, slot, read, move || {
+                authorization.validate_submission(&pending)
+            })
+            .await?;
+        if response.status() == http::StatusCode::UNAUTHORIZED {
+            grant.refused(&bearer).await?;
+        }
+        Ok(response)
+    }
 }
 
 pub(super) fn events(response: Response) -> Events {
@@ -110,8 +177,9 @@ async fn receive(stream: &mut Events, id: u64, changes: &Changes) -> Result<Valu
         }
         let message = decode(data.as_bytes())?;
         changes.observe(&message);
-        if message.get("method").is_none()
-            && message.get("id").and_then(crate::json::unsigned) == Some(id)
+        if message.get("id").is_some()
+            && (message.get("method").is_some()
+                || message.get("id").and_then(crate::json::unsigned) == Some(id))
         {
             return Ok(message);
         }
@@ -120,13 +188,16 @@ async fn receive(stream: &mut Events, id: u64, changes: &Changes) -> Result<Valu
 }
 
 impl Remote {
-    async fn send(&mut self, method: Method, body: Vec<Bytes>) -> Result<Response> {
+    async fn send(&mut self, method: Method, body: Vec<Bytes>, reply: bool) -> Result<Response> {
         let mut request = Request::builder()
             .method(method)
             .uri(self.url.as_str())
             .body(body)?;
         request.headers_mut().clone_from(&self.headers);
-        let response = self.client.send(request).await?;
+        let response = self
+            .client
+            .send(request, reply, self.grant.as_ref())
+            .await?;
         if response.status() == http::StatusCode::NOT_FOUND
             && self.headers.contains_key("mcp-session-id")
         {
@@ -136,7 +207,7 @@ impl Remote {
         Ok(response)
     }
 
-    async fn open(client: Arc<ForwardClient>, cfg: &Config, changes: Changes) -> Result<Self> {
+    async fn open(client: Arc<Connections>, cfg: &Config, changes: Changes) -> Result<Self> {
         let url = Url::parse(cfg.url.as_deref().context("missing MCP URL")?)?;
         let mut headers = HeaderMap::new();
         super::library::expand(cfg.headers.as_ref(), |key, value| {
@@ -167,6 +238,7 @@ impl Remote {
         })?;
         let mut remote = Self {
             client,
+            grant: cfg.grant.clone(),
             url,
             headers,
             events: None,
@@ -178,7 +250,7 @@ impl Remote {
                 header::ACCEPT,
                 HeaderValue::from_static("text/event-stream"),
             );
-            let reply = remote.send(Method::GET, vec![]).await?;
+            let reply = remote.send(Method::GET, vec![], false).await?;
             ensure!(
                 sse::is_event_stream(reply.headers()),
                 "expected SSE endpoint"
@@ -207,31 +279,22 @@ impl Remote {
         Ok(remote)
     }
 
-    async fn post(&mut self, bytes: Vec<u8>, id: Option<u64>) -> Result<Value> {
+    async fn post(&mut self, bytes: Vec<u8>, id: Option<u64>) -> Result<Option<Response>> {
         if let (Some(inbox), Some(id)) = (&self.events, id) {
             inbox.expect(id);
         }
-        let response = self.send(Method::POST, vec![bytes.into()]).await?;
-        let Some(id) = id else {
-            return Ok(Value::Null);
-        };
-        if let Some(stream) = &mut self.events {
-            return stream.reply().await;
+        let response = self
+            .send(Method::POST, vec![bytes.into()], id.is_none())
+            .await?;
+        if id.is_none() || self.events.is_some() {
+            return Ok(None);
         }
-        if id == 1
+        if id == Some(1)
             && let Some(session) = session_id(response.headers())?
         {
             self.headers.insert("mcp-session-id", session);
         }
-        if sse::is_event_stream(response.headers()) {
-            return receive(&mut events(response), id, &self.changes).await;
-        }
-        let bytes = Limited::new(response.into_body(), MAX_FRAME)
-            .collect()
-            .await
-            .map_err(|_| anyhow::anyhow!("invalid MCP body"))?
-            .to_bytes();
-        decode(&bytes)
+        Ok(Some(response))
     }
 
     fn watch(&mut self) {
@@ -241,6 +304,7 @@ impl Remote {
             return;
         }
         let client = self.client.clone();
+        let grant = self.grant.clone();
         let url = self.url.clone();
         let changes = self.changes.clone();
         let mut headers = self.headers.clone();
@@ -258,8 +322,11 @@ impl Remote {
                     break;
                 };
                 request.headers_mut().clone_from(&headers);
-                if let Ok(Ok(response)) =
-                    tokio::time::timeout(Duration::from_secs(20), client.send(request)).await
+                if let Ok(Ok(response)) = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    client.send(request, false, grant.as_ref()),
+                )
+                .await
                 {
                     let status = response.status();
                     if status == http::StatusCode::NOT_FOUND
@@ -307,7 +374,7 @@ impl Remote {
 
 impl Transport {
     pub(super) async fn open(
-        client: Arc<ForwardClient>,
+        client: Arc<Connections>,
         cfg: &Config,
         changes: Changes,
     ) -> Result<Self> {
@@ -387,17 +454,58 @@ impl Transport {
         Ok(())
     }
 
-    pub(super) async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
-        let message = self
+    pub(super) async fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        call: Option<(&Dispatch, &str)>,
+    ) -> Result<Value> {
+        let response = self
             .send(
                 Some(id),
                 json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
             )
             .await?;
-        rpc_result(message, id)
+        let mut stream = match response {
+            Some(response) if sse::is_event_stream(response.headers()) => Some(events(response)),
+            Some(response) => {
+                let bytes = Limited::new(response.into_body(), MAX_FRAME)
+                    .collect()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("invalid MCP body"))?
+                    .to_bytes();
+                return rpc_result(decode(&bytes)?, id);
+            }
+            None => None,
+        };
+        let mut count = 0;
+        loop {
+            let message = match &mut *self {
+                Self::Stdio(process) => process.output.reply().await?,
+                Self::Http(remote) => match &mut remote.events {
+                    Some(inbox) => inbox.reply().await?,
+                    None => {
+                        receive(
+                            stream.as_mut().context("missing MCP stream")?,
+                            id,
+                            &remote.changes,
+                        )
+                        .await?
+                    }
+                },
+            };
+            if message.get("method").is_none() {
+                return rpc_result(message, id);
+            }
+            ensure!(count < 16, "too many server requests");
+            count += 1;
+            let answer = elicitation::reply(call, message).await?;
+            self.send(None, answer).await?;
+        }
     }
 
-    async fn send(&mut self, id: Option<u64>, message: Value) -> Result<Value> {
+    async fn send(&mut self, id: Option<u64>, message: Value) -> Result<Option<Response>> {
         let mut bytes = nextjson::to_vec(&message).map_err(anyhow::Error::msg)?;
         ensure!(bytes.len() <= MAX_FRAME, "MCP message too large");
         match self {
@@ -410,11 +518,7 @@ impl Transport {
                 bytes.push(b'\n');
                 input.write_all(&bytes).await?;
                 input.flush().await?;
-                if id.is_some() {
-                    output.reply().await
-                } else {
-                    Ok(Value::Null)
-                }
+                Ok(None)
             }
         }
     }

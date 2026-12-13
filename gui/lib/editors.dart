@@ -1618,10 +1618,14 @@ class NetworkEditor extends StatefulWidget {
     required this.config,
     this.models = const [],
     this.searchProviders = const [],
+    this.imageModels = const [],
+    this.videoModels = const [],
   });
   final JsonMap config;
   final List<String> models;
   final List<String> searchProviders;
+  final List<String> imageModels;
+  final List<String> videoModels;
   @override
   State<NetworkEditor> createState() => _NetworkEditorState();
 }
@@ -1968,6 +1972,8 @@ class _NetworkEditorState extends State<NetworkEditor> {
   late bool mcpRouter = widget.config['mcp_router'] == true;
   late bool onDemand = widget.config['mcp_all_tools'] != true;
   late bool visionEnabled = widget.config['vision'] != 'off';
+  late bool generationEnabled = widget.config['image_gen'] != 'off';
+  late bool videoEnabled = widget.config['video_gen'] != 'off';
   late bool searchEnabled = widget.config['web_search'] != 'off';
   late bool searchAll = widget.config['search_all'] == true;
   late String searchModel = switch (widget.config['web_search']) {
@@ -2004,7 +2010,10 @@ class _NetworkEditorState extends State<NetworkEditor> {
       searchApis.remove(api);
     }
   });
-  late String visionModel = switch (widget.config['vision']) {
+  late String visionModel = initialModel('vision');
+  late String imageModel = initialModel('image_gen');
+  late String videoModel = initialModel('video_gen');
+  String initialModel(String field) => switch (widget.config[field]) {
     'off' || 'auto' || null => '',
     final String id => id,
     _ => '',
@@ -2156,7 +2165,41 @@ class _NetworkEditorState extends State<NetworkEditor> {
                   noneLabel: context.strings.thinkingAuto,
                   onSelected: (value) => setState(() => visionModel = value),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: MaterialSpacing.medium),
+              ],
+              SwitchListTile(
+                key: const ValueKey('mcp-generation'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.mcpGeneration),
+                value: generationEnabled,
+                onChanged: (value) => setState(() => generationEnabled = value),
+              ),
+              if (generationEnabled) ...[
+                ModelPickerField(
+                  key: const ValueKey('mcp-image-model'),
+                  label: context.strings.mcpImageModel,
+                  models: widget.imageModels,
+                  value: imageModel,
+                  noneLabel: context.strings.thinkingAuto,
+                  onSelected: (value) => setState(() => imageModel = value),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('mcp-video'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(context.strings.mcpVideo),
+                  value: videoEnabled,
+                  onChanged: (value) => setState(() => videoEnabled = value),
+                ),
+                if (videoEnabled)
+                  ModelPickerField(
+                    key: const ValueKey('mcp-video-model'),
+                    label: context.strings.mcpVideoModel,
+                    models: widget.videoModels,
+                    value: videoModel,
+                    noneLabel: context.strings.thinkingAuto,
+                    onSelected: (value) => setState(() => videoModel = value),
+                  ),
+                const SizedBox(height: MaterialSpacing.medium),
               ],
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -2265,6 +2308,8 @@ class _NetworkEditorState extends State<NetworkEditor> {
             'mcp_router': mcpRouter,
             'mcp_all_tools': !onDemand,
             'vision': visionEnabled ? visionModel : 'off',
+            'image_gen': generationEnabled ? imageModel : 'off',
+            'video_gen': videoEnabled ? videoModel : 'off',
             'web_search': searchEnabled ? searchModel : 'off',
             'search_all': searchAll,
             'searcher_then': alternatives,

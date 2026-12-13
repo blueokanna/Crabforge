@@ -87,6 +87,84 @@ fn tls_hosts(
 }
 
 #[tokio::test]
+async fn settings_mcp_updates_the_running_router_and_rechecks_waiting_edits() -> Result<()> {
+    use crate::config;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut cfg = Config {
+        mcp_router: true,
+        share_lan: true,
+        ..Default::default()
+    };
+    config::write_settings(root, &cfg)?;
+    let gateway = router(cfg.clone(), "owner".into(), Default::default(), root)?;
+    let call = |source, key: &'static str, seconds: i32| {
+        let app = &gateway;
+        async move {
+            let payload = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_setting","arguments":{"key":key,"value":seconds}}});
+            let request = Request::post("/mcp/crabforge/settings")
+                .extension(source)
+                .header(header::HOST, "localhost")
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .body(async move { Ok(Bytes::from(payload.to_string())) })?;
+            Ok::<_, anyhow::Error>(dispatch(app, request).await.status())
+        }
+    };
+    for source in [Connection::Peer, Connection::Network] {
+        assert_eq!(
+            call(source, "groupFirstToken", 1).await?,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(config::load(root)?.default_group_first_content, 0);
+    cfg.usage_history = true;
+    config::write_settings(root, &cfg)?;
+    for (key, value) in [
+        ("groupFirstToken", 4),
+        ("groupPatience", 13),
+        ("classifyTimeout", 8),
+    ] {
+        assert_eq!(call(Connection::Local, key, value).await?, StatusCode::OK);
+    }
+    let current = gateway.source_configuration();
+    assert_eq!(
+        (
+            current.default_group_first_content,
+            current.default_group_patience,
+            current.classify_timeout
+        ),
+        (4, 13, 8)
+    );
+    assert!(!current.usage_history && config::load(root)?.usage_history);
+
+    // Block after dispatch. A model edit takes the native lock before the
+    // settings lock, so its presence proves this request passed admission.
+    let held = config::settings_lock(root)?;
+    let request = Request::post("/mcp/magpie/settings").extension(Connection::Local)
+        .header(header::HOST,"localhost").header(header::AUTHORIZATION,"Bearer owner")
+        .body(async {Ok(Bytes::from_static(br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_agent_model","arguments":{"agent":"codex","value":"p/m"}}}"#))})?;
+    let pending = dispatch(&gateway, request);
+    tokio::pin!(pending);
+    tokio::select! {
+        _ = &mut pending => panic!("settings lock was not acquired"),
+        result = tokio::time::timeout(Duration::from_secs(5),async {
+            while !root.join("native-settings.lock").exists() {tokio::time::sleep(Duration::from_millis(5)).await;}
+        }) => result?,
+    }
+    let mut saved = config::load(root)?;
+    saved.mcp_router = false;
+    config::write_settings(root, &saved)?;
+    drop(held);
+    assert_eq!(pending.await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(Connection::Local, "groupPatience", 40).await?,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(config::load(root)?.default_group_patience, 13);
+    Ok(())
+}
+
+#[tokio::test]
 async fn peer_gateway_key_filters_personal_catalogs_and_dispatches_only_shared_members()
 -> Result<()> {
     use crate::{catalog, config};
@@ -1305,11 +1383,11 @@ async fn modelscope_gateway_polls_images_and_keeps_partial_results() -> Result<(
                         assert_eq!(headers[header::AUTHORIZATION], concat!("Bearer ", "modelscope-fixture-key"));
                         assert!(body.is_empty());
                         let reply = match index {
-                            2 => json!({"task_status":"RUNNING"}),
+                            2 => return (StatusCode::TOO_MANY_REQUESTS, [("connection", "close")], "retry the status read".to_owned()),
                             3 => json!({"task_status":"SUCCEED","output_images":[asset]}),
                             _ => panic!("unexpected image poll at step {index}"),
                         };
-                        ([("connection", "close")], reply.to_string())
+                        (StatusCode::OK, [("connection", "close")], reply.to_string())
                     }
                 }))
                 .route("/result.png", get(move |Incoming { headers, .. }| async move {

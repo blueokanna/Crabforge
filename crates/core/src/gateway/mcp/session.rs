@@ -4,7 +4,7 @@ use super::{
     Access, Config, Dispatch, VERSIONS,
     about::Card,
     library, search,
-    transport::{ChangeLog, Changes, Transport},
+    transport::{ChangeLog, Changes, Connections, Transport},
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{Value, json};
@@ -109,6 +109,9 @@ impl Default for Capacity {
 pub(in crate::gateway) struct Sessions {
     pub(super) capacity: Capacity,
     pub(super) memory_clients: super::memory::Clients,
+    pub(super) questions: super::elicitation::Registry,
+    pub(super) media_jobs: super::generation::Store,
+    connections: std::sync::OnceLock<Arc<Connections>>,
     pub(super) public_web: std::sync::OnceLock<crate::upstream::ForwardClient>,
     pub(super) searches: super::web::SearchPool,
     pub(super) log: Arc<ChangeLog>,
@@ -124,6 +127,7 @@ pub(in crate::gateway) struct Sessions {
 pub(super) struct Snapshot {
     pub live: library::LiveServers,
     pub all_tools: bool,
+    pub share_lan: bool,
     checked: Vec<Weak<Subscriber>>,
     pub revisions: BTreeMap<[u8; 32], u64>,
 }
@@ -202,6 +206,8 @@ impl Sessions {
 
     pub(super) fn stop_all(&self) {
         self.memory_clients.clear();
+        self.questions.clear();
+        self.media_jobs.clear();
         for subscriber in self
             .subscribers
             .lock()
@@ -236,7 +242,7 @@ impl Sessions {
         (subscriber, self.monitor(root).subscribe())
     }
 
-    fn monitor(self: &Arc<Self>, root: &Path) -> &watch::Sender<Option<Arc<Snapshot>>> {
+    pub(super) fn monitor(self: &Arc<Self>, root: &Path) -> &watch::Sender<Option<Arc<Snapshot>>> {
         self.cleanup.get_or_init(|| {
             let (tx, _) = watch::channel(None);
             let changes = tx.clone();
@@ -253,6 +259,7 @@ impl Sessions {
                     let Some(sessions) = weak.upgrade() else {
                         break;
                     };
+                    sessions.media_jobs.prune();
                     sessions
                         .catalogs
                         .lock()
@@ -287,13 +294,14 @@ impl Sessions {
                             .map(|s| s.caller.clone()),
                     );
                     let dir = root.clone();
-                    let Ok(Some(Ok((live, all_tools, revoked)))) =
+                    let Ok(Some(Ok((live, all_tools, share_lan, revoked)))) =
                         tokio::task::spawn_blocking(move || {
                             super::settings(&dir).map(|s| {
                                 library::LiveServers::read(&dir).map(|v| {
                                     (
                                         v,
                                         s.mcp_all_tools,
+                                        s.share_lan,
                                         super::keys::revoked_mcp_callers(&dir, callers),
                                     )
                                 })
@@ -339,6 +347,7 @@ impl Sessions {
                     let _ = changes.send(Some(Arc::new(Snapshot {
                         live,
                         all_tools,
+                        share_lan,
                         checked,
                         revisions: sessions.log.snapshot(),
                     })));
@@ -377,9 +386,14 @@ impl Sessions {
     }
 }
 
-impl Dispatch<'_> {
+impl Dispatch {
     pub(super) fn card(&self, name: &str, cfg: &Config) -> Option<Arc<Card>> {
-        let key = session_key(self.access, name, self.agent, &cfg.fingerprint().ok()?);
+        let key = session_key(
+            &self.access,
+            name,
+            self.agent.as_deref(),
+            &cfg.fingerprint().ok()?,
+        );
         let pool = self.gw.mcp.pool.lock().unwrap_or_else(|e| e.into_inner());
         let slot = pool.get(&key)?;
         let mut guard = slot.saved.try_lock().ok()?;
@@ -401,9 +415,9 @@ impl Dispatch<'_> {
             .iter()
             .map(|(server, cfg)| {
                 Some(session_key(
-                    self.access,
+                    &self.access,
                     server,
-                    self.agent,
+                    self.agent.as_deref(),
                     &cfg.fingerprint().ok()?,
                 ))
             })
@@ -464,8 +478,13 @@ impl Dispatch<'_> {
         params: Value,
         mut accept: impl FnMut(Value, &mut Arc<Card>) -> Result<ControlFlow<T, Value>>,
     ) -> Result<(T, search::Generation)> {
-        let key = session_key(self.access, server, self.agent, &config.fingerprint()?);
-        let slot = self.gw.mcp.slot(&self.gw.root, key, self.access)?;
+        let key = session_key(
+            &self.access,
+            server,
+            self.agent.as_deref(),
+            &config.fingerprint()?,
+        );
+        let slot = self.gw.mcp.slot(&self.gw.root, key, &self.access)?;
         let mut saved = slot.saved.lock().await;
         if saved
             .as_mut()
@@ -489,7 +508,12 @@ impl Dispatch<'_> {
             session.sequence += 1;
             match session
                 .transport
-                .request(session.sequence, method, params)
+                .request(
+                    session.sequence,
+                    method,
+                    params,
+                    (method == "tools/call" && self.client.is_some()).then_some((self, server)),
+                )
                 .await
             {
                 Err(e) if restartable && e.is::<super::transport::Expired>() => {
@@ -503,6 +527,9 @@ impl Dispatch<'_> {
                 Ok(reply) => match accept(reply, &mut session.card)? {
                     ControlFlow::Continue(page) => params = page,
                     ControlFlow::Break(result) => {
+                        if method == "tools/call" {
+                            self.validate(server, config).await?;
+                        }
                         if method == "tools/list" {
                             session.listed_at = Some(revision);
                             session.generation =
@@ -523,7 +550,15 @@ impl Dispatch<'_> {
         self.validate(server, config).await?;
         let mut transport = timeout(
             Duration::from_secs(20),
-            Transport::open(self.gw.client.clone(), config, changes.clone()),
+            Transport::open(
+                self.gw
+                    .mcp
+                    .connections
+                    .get_or_init(|| Arc::new(Connections::new(self.gw.client.clone(), CAPACITY)))
+                    .clone(),
+                config,
+                changes.clone(),
+            ),
         )
         .await??;
         let initialized = timeout(
@@ -532,9 +567,10 @@ impl Dispatch<'_> {
                 1,
                 "initialize",
                 json!({
-                    "protocolVersion":VERSIONS[0],"capabilities":{},
+                    "protocolVersion":VERSIONS[0],"capabilities":{"elicitation":{"form":{},"url":{}}},
                     "clientInfo":{"name":"crabforge","version":env!("CARGO_PKG_VERSION")}
                 }),
+                None,
             ),
         )
         .await??;
@@ -564,7 +600,7 @@ impl Dispatch<'_> {
                 },
             ),
             server: server.to_owned(),
-            scope: self.agent.map(str::to_owned),
+            scope: self.agent.clone(),
             fingerprint: config.fingerprint()?,
             transport,
             sequence: 1,
@@ -573,13 +609,17 @@ impl Dispatch<'_> {
         })
     }
 
-    async fn validate(&self, server: &str, config: &Config) -> Result<()> {
+    pub(super) async fn validate(&self, server: &str, config: &Config) -> Result<()> {
         let root = self.gw.root.clone();
         let access = self.access.clone();
-        let agent = self.agent.map(str::to_owned);
+        let agent = self.agent.clone();
+        let network = self.network;
         let server = server.to_owned();
         let current = tokio::task::spawn_blocking(move || -> Result<_> {
-            ensure!(super::settings(&root).is_some(), "MCP router disabled");
+            ensure!(
+                super::settings(&root).is_some_and(|s| !network || s.share_lan),
+                "MCP router disabled"
+            );
             ensure!(access.current(&root)?, "MCP authorization changed");
             library::gateway_servers(&root, agent.as_deref())?
                 .remove(&server)

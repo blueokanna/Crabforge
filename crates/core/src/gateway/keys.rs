@@ -554,10 +554,12 @@ pub(super) fn manage_locked(
     if action == "mcp-servers" {
         return Ok(json!(
             crate::project_mcp::library::gateway_servers(root, None)?
-                .into_keys()
+                .into_iter()
+                .filter_map(|(name, cfg)| cfg.grant.is_none().then_some(name))
                 .chain([
                     super::mcp::MEMORY.into(),
                     super::mcp::VISION.into(),
+                    super::mcp::IMAGE.into(),
                     super::mcp::WEB.into()
                 ])
                 .collect::<Vec<_>>()

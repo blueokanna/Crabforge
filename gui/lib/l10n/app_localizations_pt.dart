@@ -647,6 +647,22 @@ class AppLocalizationsPt extends AppLocalizations {
   String get mcpLibrary => 'Biblioteca de MCP';
 
   @override
+  String get mcpOAuthClient => 'ID do cliente OAuth público (opcional)';
+
+  @override
+  String get mcpAccountLabel => 'Nome da conta';
+
+  @override
+  String get mcpAddAccount => 'Adicionar conta';
+
+  @override
+  String get mcpExpired => 'Entre novamente para recuperar o acesso';
+
+  @override
+  String get mcpOAuthHelp =>
+      'Entre pelo navegador. Durante a sessão, apenas o proprietário do gateway neste dispositivo pode usar o servidor. Deixe o ID em branco para o registro automático.';
+
+  @override
   String get assignMcpServer => 'Atribuir a este projeto';
 
   @override
@@ -654,6 +670,31 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => 'Sincronizar atribuições';
+
+  @override
+  String get syncMcpDefinitions => 'Sincronizar definições de servidores';
+
+  @override
+  String get syncCommands => 'Sincronizar comandos de barra';
+
+  @override
+  String get syncSubagents => 'Sincronizar subagentes';
+
+  @override
+  String get syncResourcesHelp =>
+      'Sincronize as definições da biblioteca pessoal. Confira as instruções baixadas antes de atribuí-las a um cliente ou projeto. A prévia mostra o tamanho e uma impressão digital abreviada.';
+
+  @override
+  String get syncResourcesSkipped =>
+      'Definições em uso, confidenciais, incompatíveis ou aguardando revisão foram ignoradas';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      'Revise as definições no backup criptografado. Os servidores baixados ficam desativados inicialmente. Os logins e as atribuições de projetos permanecem neste dispositivo. Use referências a variáveis de ambiente para as credenciais.';
+
+  @override
+  String get syncMcpDefinitionsSkipped =>
+      'Servidores ignorados para preservar as configurações locais ou as credenciais';
 
   @override
   String get refreshSkill => 'Reimportar arquivos';
@@ -702,6 +743,13 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get syncRules => 'Aplicar regras';
+
+  @override
+  String get syncRuleDefinitions => 'Sincronizar regras';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Sincronize o conteúdo Markdown e os padrões de arquivo. As regras baixadas ficam sem atribuição. Confira o texto e o escopo antes de escolher os clientes. Regras sem padrões se aplicam a todas as conversas.';
 
   @override
   String get noRules => 'Nenhuma regra salva';
@@ -912,6 +960,18 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get mcpVision => 'Reconhecimento de imagens via MCP';
+
+  @override
+  String get mcpGeneration => 'Geração de imagens e vídeos via MCP';
+
+  @override
+  String get mcpImageModel => 'Modelo de geração de imagens';
+
+  @override
+  String get mcpVideo => 'Permitir a geração de vídeos';
+
+  @override
+  String get mcpVideoModel => 'Modelo de geração de vídeos';
 
   @override
   String get mcpWebSearch => 'Pesquisa e leitura de páginas web';
@@ -1519,6 +1579,42 @@ class AppLocalizationsPt extends AppLocalizations {
   String get syncProfiles => 'Sincronizar perfis de modelos';
 
   @override
+  String get syncProviders => 'Sincronizar provedores';
+
+  @override
+  String get syncProvidersHelp =>
+      'Sincronize os endereços de API HTTPS e os catálogos de modelos. Novos provedores começam desativados. Chaves e logins permanecem neste dispositivo. Alterações de endereço e exclusões em outro dispositivo não afetam o provedor local.';
+
+  @override
+  String get syncProvidersSkipped =>
+      'Provedores locais, incompatíveis ou removidos de um dispositivo foram ignorados';
+
+  @override
+  String get syncSettings => 'Sincronizar configurações do gateway';
+
+  @override
+  String get syncAgents => 'Sincronizar modelos atuais';
+
+  @override
+  String get syncAgentsHelp =>
+      'Sincronize o modelo e o nível de raciocínio compatível dos clientes conectados. Revise as alterações antes de aplicar. Contas e listas de modelos salvas são gerenciadas separadamente.';
+
+  @override
+  String get syncAgentsSkipped =>
+      'Clientes com seleções privadas ou indisponíveis foram ignorados';
+
+  @override
+  String get agyGatewayHelp =>
+      'Salve este modelo para agent agy --saved. Execute agent agy sem opções para usar sua conta do Google. As configurações da Antigravity CLI permanecem neste dispositivo.';
+
+  @override
+  String get syncSettingsHelp =>
+      'Sincronize os tempos limite de roteamento, os modelos de mídia e as preferências de pesquisa. As credenciais, o acesso à rede e as configurações de privacidade permanecem neste dispositivo.';
+
+  @override
+  String get searchFallbacks => 'Provedores e modelos de pesquisa alternativos';
+
+  @override
   String get modelProfileName => 'Nome do perfil';
 
   @override
@@ -1925,6 +2021,28 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get usageHistory => 'Histórico de uso local';
+
+  @override
+  String get syncUsage => 'Sincronizar uso';
+
+  @override
+  String get syncUsageHelp =>
+      'Ative primeiro o histórico local. O WebDAV ou S3 mantém arquivos diários criptografados por 90 dias. São compartilhados provedores de API, modelos, nomes dos clientes, horários, estados, contagens de tokens, custos e cotas. Assinaturas pessoais, instruções, chaves e sessões ficam neste dispositivo.';
+
+  @override
+  String get sharedUsage => 'Uso em todos os dispositivos';
+
+  @override
+  String get byDevice => 'Por dispositivo';
+
+  @override
+  String get thisDevice => 'Este dispositivo';
+
+  @override
+  String get quotaHistory => 'Histórico de cotas';
+
+  @override
+  String get noQuotaHistory => 'Nenhuma leitura de cota nos últimos 45 dias.';
 
   @override
   String get usageHistoryHelp =>

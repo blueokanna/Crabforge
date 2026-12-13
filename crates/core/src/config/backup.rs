@@ -11,6 +11,9 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) const MAX_BACKUP: usize = 64 * 1024 * 1024;
+// A bundle can contain many libraries and history rows. Bound the number
+// of allocated nodes separately from the size of the encrypted payload.
+const BACKUP_TREE_LIMIT: usize = 512 * 1024;
 
 pub(crate) fn library_section(
     file: &Path,
@@ -45,6 +48,25 @@ struct Envelope {
 }
 
 impl Envelope {
+    // Check the flat envelope's names without materializing additional
+    // copies of the potentially large base64 ciphertext.
+    fn decode(bytes: &[u8]) -> nextjson::Result<Self> {
+        let mut decoder = nextjson::Decoder::new(bytes);
+        let mut seen = BTreeSet::new();
+        decoder.begin_object()?;
+        while let Some(key) = decoder.object_key()? {
+            if !seen.insert(key) || seen.len() > 64 {
+                return Err(nextjson::Error::custom("ambiguous backup envelope"));
+            }
+            decoder.skip_value()?;
+            if !decoder.object_entry_sep()? {
+                break;
+            }
+        }
+        decoder.end_object()?;
+        nextjson::from_slice(bytes)
+    }
+
     fn header(&self, salt: &[u8]) -> String {
         format!(
             "{}/{}/{}/{}/{}",
@@ -79,23 +101,31 @@ impl Envelope {
             self.format == legacy || self.format == "crabforge-backup",
             "expected an encrypted backup"
         );
+        let salt = self.salt_bytes()?;
+        self.decrypt(&self.key(passphrase, &salt)?, &salt)
+    }
+
+    fn salt_bytes(&self) -> Result<Vec<u8>> {
         ensure!(
             self.version == 1 && self.kdf == "pbkdf2-sha256",
             "unsupported encrypted backup envelope"
         );
         let salt = STANDARD.decode(&self.salt).context("invalid backup salt")?;
         ensure!(salt.len() >= 16, "invalid backup salt length");
+        Ok(salt)
+    }
+
+    fn decrypt(&self, key: &aead::LessSafeKey, salt: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let nonce = STANDARD
             .decode(&self.nonce)
             .context("invalid backup nonce")?;
         let nonce = aead::Nonce::try_assume_unique_for_key(&nonce)
             .map_err(|_| anyhow::anyhow!("invalid backup nonce length"))?;
         let mut data = Zeroizing::new(STANDARD.decode(&self.data).context("invalid backup data")?);
-        let length = self
-            .key(passphrase, &salt)?
+        let length = key
             .open_in_place(
                 nonce,
-                aead::Aad::from(self.header(&salt).as_bytes()),
+                aead::Aad::from(self.header(salt).as_bytes()),
                 &mut data,
             )
             .map_err(|_| anyhow::anyhow!("wrong passphrase or modified encrypted backup"))?
@@ -103,12 +133,107 @@ impl Envelope {
         data.truncate(length);
         Ok(data)
     }
+
+    fn new(format: String, salt: &[u8]) -> Self {
+        Self {
+            format,
+            version: 1,
+            kdf: "pbkdf2-sha256".into(),
+            iterations: 600_000,
+            salt: STANDARD.encode(salt),
+            nonce: String::new(),
+            data: String::new(),
+        }
+    }
+
+    fn encrypt(
+        mut self,
+        key: &aead::LessSafeKey,
+        salt: &[u8],
+        mut data: Zeroizing<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce).map_err(anyhow::Error::msg)?;
+        self.nonce = STANDARD.encode(nonce);
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(self.header(salt).as_bytes()),
+            &mut *data,
+        )
+        .map_err(|_| anyhow::anyhow!("could not encrypt backup"))?;
+        self.data = STANDARD.encode(&*data);
+        let bytes = nextjson::to_vec(&self).map_err(anyhow::Error::msg)?;
+        ensure!(
+            bytes.len() <= MAX_BACKUP,
+            "encrypted backup exceeds its size limit"
+        );
+        Ok(bytes)
+    }
+}
+
+/// Reuse the expensive per-salt derivation only within a single sync. Each
+/// object gets its own random nonce. A data file cannot be opened as a backup.
+pub(crate) struct DataCipher<'a> {
+    passphrase: &'a str,
+    salt: [u8; 16],
+    keys: BTreeMap<(u32, Vec<u8>), aead::LessSafeKey>,
+}
+
+impl<'a> DataCipher<'a> {
+    pub fn new(passphrase: &'a str) -> Result<Self> {
+        ensure!(!passphrase.is_empty(), "enter the usage passphrase");
+        let mut salt = [0; 16];
+        getrandom::fill(&mut salt).map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            passphrase,
+            salt,
+            keys: BTreeMap::new(),
+        })
+    }
+
+    fn key(&mut self, envelope: &Envelope, salt: &[u8]) -> Result<&aead::LessSafeKey> {
+        ensure!(salt.len() <= 128, "invalid usage salt length");
+        if self.keys.len() >= 128 {
+            self.keys.clear();
+        }
+        Ok(
+            match self.keys.entry((envelope.iterations, salt.to_vec())) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(envelope.key(self.passphrase, salt)?)
+                }
+            },
+        )
+    }
+
+    pub fn seal(&mut self, data: Zeroizing<Vec<u8>>) -> Result<Vec<u8>> {
+        let salt = self.salt;
+        let envelope = Envelope::new("magpie-data".into(), &salt);
+        let key = self.key(&envelope, &salt)?;
+        envelope.encrypt(key, &salt, data)
+    }
+
+    pub fn open(&mut self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        ensure!(
+            bytes.len() <= MAX_BACKUP,
+            "usage file exceeds its size limit"
+        );
+        let envelope =
+            Envelope::decode(bytes).map_err(|_| anyhow::anyhow!("invalid encrypted usage file"))?;
+        ensure!(
+            envelope.format == "magpie-data",
+            "expected an encrypted usage file"
+        );
+        let salt = envelope.salt_bytes()?;
+        envelope.decrypt(self.key(&envelope, &salt)?, &salt)
+    }
 }
 
 #[derive(Default, NsonDeserialize)]
 #[njson(default, rename_all = "camelCase")]
 struct BackupProvider {
     id: String,
+    off: bool,
     was: Vec<String>,
     key: String,
     chat: String,
@@ -126,6 +251,7 @@ struct BackupProvider {
     contexts: BTreeMap<String, u32>,
     #[njson(default)]
     outputs: BTreeMap<String, u32>,
+    model_reasoning_levels: BTreeMap<String, Vec<String>>,
     fallback: Vec<String>,
     patience: Option<i32>,
     max_concurrency: Option<u16>,
@@ -299,7 +425,7 @@ impl BackupProvider {
             native_fetch: self.native_fetch,
             free_models,
             model_protocols: BTreeMap::new(),
-            model_reasoning_levels: BTreeMap::new(),
+            model_reasoning_levels: self.model_reasoning_levels,
             model_variants: BTreeMap::new(),
             upstream_names: BTreeMap::new(),
             model_ids: BTreeMap::new(),
@@ -320,6 +446,14 @@ impl BackupProvider {
             outputs: self.outputs,
         })
     }
+}
+
+/// Decode the allowlisted, keyless projection used by provider sync with
+/// the same endpoint validation and defaults as explicit file imports.
+pub(crate) fn provider_catalog(value: Value) -> Result<Provider> {
+    let source: BackupProvider =
+        nextjson::from_value(value).map_err(|_| anyhow::anyhow!("invalid provider catalog"))?;
+    source.convert(String::new())
 }
 
 #[derive(NsonSerialize)]
@@ -346,12 +480,17 @@ pub(crate) fn decode_backup(
         bytes.len() <= MAX_BACKUP,
         "encrypted backup exceeds its size limit"
     );
-    let envelope: Envelope =
-        nextjson::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-            .map_err(|_| anyhow::anyhow!("invalid encrypted backup envelope"))?;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let envelope = Envelope::decode(bytes)
+        .map_err(|_| anyhow::anyhow!("invalid encrypted backup envelope"))?;
     let plain = envelope.open(passphrase)?;
-    let bundle: BTreeMap<String, Value> = nextjson::from_slice(&plain)
-        .map_err(|_| anyhow::anyhow!("invalid decrypted encrypted backup"))?;
+    drop(envelope.data);
+    let bundle: BTreeMap<String, Value> =
+        crate::json::unique_object_with_limit(&plain, BACKUP_TREE_LIMIT)
+            .and_then(Value::into_object)
+            .context("invalid, ambiguous or too complex decrypted backup")?
+            .into_iter()
+            .collect();
     ensure!(
         matches!(
             bundle.get("version").and_then(crate::json::unsigned),
@@ -372,38 +511,15 @@ pub(crate) fn encode_backup(
         "an encrypted backup requires its passphrase"
     );
     let mut salt = [0; 16];
-    let mut nonce = [0; 12];
     getrandom::fill(&mut salt).map_err(anyhow::Error::msg)?;
-    getrandom::fill(&mut nonce).map_err(anyhow::Error::msg)?;
-    let mut envelope = Envelope {
-        format,
-        version: 1,
-        kdf: "pbkdf2-sha256".into(),
-        iterations: 600_000,
-        salt: STANDARD.encode(salt),
-        nonce: STANDARD.encode(nonce),
-        data: String::new(),
-    };
-    let mut data = Zeroizing::new(nextjson::to_vec(bundle).map_err(anyhow::Error::msg)?);
+    let envelope = Envelope::new(format, &salt);
+    let data = Zeroizing::new(nextjson::to_vec(bundle).map_err(anyhow::Error::msg)?);
     ensure!(
-        data.len() < MAX_BACKUP,
+        data.len() < MAX_BACKUP && crate::json::within_limit(&data, BACKUP_TREE_LIMIT),
         "encrypted backup exceeds its size limit"
     );
-    envelope
-        .key(passphrase, &salt)?
-        .seal_in_place_append_tag(
-            aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(envelope.header(&salt).as_bytes()),
-            &mut *data,
-        )
-        .map_err(|_| anyhow::anyhow!("could not encrypt backup"))?;
-    envelope.data = STANDARD.encode(&*data);
-    let bytes = nextjson::to_vec(&envelope).map_err(anyhow::Error::msg)?;
-    ensure!(
-        bytes.len() <= MAX_BACKUP,
-        "encrypted backup exceeds its size limit"
-    );
-    Ok(bytes)
+    let key = envelope.key(passphrase, &salt)?;
+    envelope.encrypt(&key, &salt, data)
 }
 
 #[derive(NsonSerialize)]
@@ -924,6 +1040,9 @@ fn restore_providers(
         let mut source: BackupProvider = nextjson::from_value(raw)
             .map_err(|_| anyhow::anyhow!("invalid backup provider definition: {id}"))?;
         let former = std::mem::take(&mut source.was);
+        if source.off {
+            cfg.disabled_providers.insert(id.clone());
+        }
         let provider = source.convert(key_envs.get(&id).cloned().unwrap_or_default())?;
         for alias in former {
             ensure!(
@@ -1001,6 +1120,10 @@ mod tests {
     const PASSPHRASE: &str = "fixture only 口令";
 
     fn seal(file: &Path, payload: Value) {
+        seal_bytes(file, nextjson::to_vec(&payload).unwrap());
+    }
+
+    fn seal_bytes(file: &Path, mut bytes: Vec<u8>) {
         let salt = [0x23; 16];
         let nonce = [0x45; 12];
         let mut key = [0; 32];
@@ -1012,7 +1135,6 @@ mod tests {
             &mut key,
         );
         let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
-        let mut bytes = nextjson::to_vec(&payload).unwrap();
         let format = format!("{}-backup", crate::config::LEGACY_FORMAT_PREFIX);
         let header = format!("{format}/1/pbkdf2-sha256/100000/{}", hex::encode(salt));
         key.seal_in_place_append_tag(
@@ -1025,6 +1147,30 @@ mod tests {
             "format": format, "version": 1, "kdf": "pbkdf2-sha256", "iterations": 100_000,
             "salt": STANDARD.encode(salt), "nonce": STANDARD.encode(nonce), "data": STANDARD.encode(bytes),
         }))).unwrap();
+    }
+
+    #[test]
+    fn backup_rejects_ambiguous_fields_before_merging_any_section() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("ambiguous.crabforge-backup");
+        seal_bytes(
+            &path,
+            br#"{"version":2,"library":{"mcp":[{"hidden":false,"hidd\u0065n":true}]}}"#.to_vec(),
+        );
+        assert!(
+            open_backup(&path, PASSPHRASE)
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous")
+        );
+        seal(
+            &path,
+            json!({"version":2,"memory":vec![0; crate::json::TREE_LIMIT + 1]}),
+        );
+        assert!(open_backup(&path, PASSPHRASE)?.contains_key("memory"));
+        let envelope = fs::read_to_string(&path)?.replacen('{', "{\"version\":1,", 1);
+        assert!(decode_backup(envelope.as_bytes(), PASSPHRASE).is_err());
+        Ok(())
     }
 
     #[test]
@@ -1046,6 +1192,7 @@ mod tests {
                      "modelsURL":"http://127.0.0.1:1/v1/models", "countFree":true,
                      "decide":"http://127.0.0.1:1/v1"},
                      {"id":"off", "off":true, "chat":"http://127.0.0.1:1/v1", "models":["m"]},
+                     {"id":"custom", "thisDevice":true, "chat":"http://127.0.0.1:1/v1", "models":["m"]},
                      {"id":"google", "models":["gemini-decision-1"], "decide":"https://generativelanguage.googleapis.com/v1beta"},
                      {"id":"evaluation", "models":["typesafe-ai/jev"], "decide":"https://ai-gateway.vercel.sh/v4/ai"},
                      {"id":"workers", "models":["@cf/cloudflare/clef"], "decide":"https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run"}
@@ -1058,6 +1205,7 @@ mod tests {
             "google".into(),
             "evaluation".into(),
             "workers".into(),
+            "off".into(),
         ];
         let keys = BTreeMap::from([("lab".into(), "LAB_API_KEY".into())]);
         let run = |pass, selected: &[String], apply| {
@@ -1069,7 +1217,7 @@ mod tests {
         let preview = run(PASSPHRASE, &selected, false)?;
         assert_eq!(
             preview.providers,
-            ["backup", "lab", "google", "evaluation", "workers"]
+            ["backup", "lab", "google", "evaluation", "workers", "off"]
         );
         assert_eq!(preview.other_sections, ["groups"]);
         assert!(!preview.applied);
@@ -1078,6 +1226,7 @@ mod tests {
         let before = fs::read_to_string(&settings)?;
         assert!(!before.contains("fixture-api-key"));
         let cfg = Config::parse(&before)?;
+        assert!(cfg.disabled_providers.contains("off"));
         assert_eq!(cfg.renamed_model("previous/m").as_deref(), Some("lab/m"));
         let lab = &cfg.providers[1];
         assert_eq!(lab.id, "lab");

@@ -36,6 +36,18 @@ pub(crate) fn merge<T: Clone + NsonSerialize>(
     base: &Baseline,
     kind: &str,
 ) -> Result<BTreeMap<String, T>> {
+    merge_if(local, remote, base, kind, |_, _, _| true)
+}
+
+/// Filter before resolving conflicts. A protected destination can decline
+/// an incoming change while its own edits can still flow the other way.
+pub(crate) fn merge_if<T: Clone + NsonSerialize>(
+    local: &BTreeMap<String, T>,
+    remote: &BTreeMap<String, T>,
+    base: &Baseline,
+    kind: &str,
+    mut allowed: impl FnMut(&str, bool, bool) -> bool,
+) -> Result<BTreeMap<String, T>> {
     let left = fingerprint(local)?;
     let right = fingerprint(remote)?;
     let mut merged = BTreeMap::new();
@@ -43,6 +55,9 @@ pub(crate) fn merge<T: Clone + NsonSerialize>(
         let l = left.get(name);
         let r = right.get(name);
         let prev = base.get(name);
+        if l != r && !allowed(name, l != prev, r != prev) {
+            continue;
+        }
         let chosen = if l == r || r == prev {
             local.get(name)
         } else {

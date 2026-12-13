@@ -53,9 +53,14 @@ enum Command {
         #[command(subcommand)]
         command: RoutingPluginCommand,
     },
+    /// Synchronize portable gateway preferences.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
     /// Inspect, run, pause or remove a saved encrypted sync destination.
     SyncSchedule {
-        #[arg(value_parser=["memory","groups","profiles"])]
+        #[arg(value_parser=["memory","groups","profiles","settings","agents","mcp","providers","commands","subagents","rules","usage"])]
         section: String,
         #[arg(default_value="status",value_parser=["status","now","manual","3","15","30","60","off"])]
         action: String,
@@ -84,8 +89,11 @@ enum Command {
     },
     /// Print the API endpoint presets as JSON.
     Catalog,
-    /// List the agent-specific API roots accepted by this gateway.
-    Agents,
+    /// List agent-specific API roots or sync connected clients' current models.
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentsCommand>,
+    },
     /// Read the managed block in an agent's project file, edit it or undo the last edit.
     ProjectInstructions {
         project: PathBuf,
@@ -247,7 +255,10 @@ enum Command {
         client: agent::Agent,
         /// Gateway model ID. Omit for Antigravity CLI to use its own account.
         model: Option<String>,
-        /// Choose an Oh My Pi profile. Defaults to OMP_PROFILE, then PI_PROFILE.
+        /// Use the saved gateway profile for Antigravity CLI, Claude Code or Codex.
+        #[arg(long, conflicts_with_all = ["model", "web_run"])]
+        saved: bool,
+        /// Oh My Pi profile, or a Codex profile name or Claude settings path with --saved.
         #[arg(long)]
         profile: Option<String>,
         /// Use Codex's standalone web.run with the gateway for this launch.
@@ -258,7 +269,7 @@ enum Command {
     },
     /// Add or refresh Crabforge in a client's native configuration.
     ClientSetup {
-        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen", "antigravity"])]
+        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen", "antigravity", "agy"])]
         client: String,
         /// Native settings file to update. Omit to use the client's user configuration.
         #[arg(long)]
@@ -266,6 +277,9 @@ enum Command {
         /// Default catalog ID. For Antigravity, append :high or another starting effort.
         #[arg(long)]
         model: Option<String>,
+        /// Choose an advertised reasoning level for the exact agy model ID.
+        #[arg(long, requires = "model")]
+        effort: Option<String>,
         /// Set standalone web.run in a Codex profile. Omit to preserve its setting.
         #[arg(long, value_name = "live|cached|off")]
         web_run: Option<crabforge_core::client_setup::CodexWebRun>,
@@ -327,6 +341,12 @@ enum Command {
         /// Analyze images with auto, off or a qualified gateway model or group ID.
         #[arg(long)]
         vision: Option<String>,
+        /// Default image generator. Use auto, a qualified model or group ID, or off to disable generation.
+        #[arg(long)]
+        image_gen: Option<String>,
+        /// Default video generator. Use auto, a qualified model or group ID, or off.
+        #[arg(long)]
+        video_gen: Option<String>,
         /// Select auto, off, provider:ID, a qualified model or group ID, or search APIs (brave, tavily,
         /// exa, firecrawl, you, deepseek, ollama, volcengine, wsa, tinyfish, jina,
         /// contextdev, searxng). Use + to merge and comma to fall back, e.g. brave+exa,tavily.
@@ -375,12 +395,22 @@ enum Command {
         #[arg(long,num_args=0..=1,default_missing_value="1",value_parser=["1","full"])]
         models: Option<String>,
     },
-    /// Read the local gateway usage history or enable recording for the next start.
+    /// Exchange encrypted daily usage and quota readings with WebDAV or S3.
+    UsageSync(Box<backup_sync::UsageSync>),
+    /// Show remaining allowance over time, grouped by provider and window.
+    QuotaHistory {
+        #[arg(long)]
+        shared: bool,
+    },
+    /// Read gateway usage history or enable recording for the next start.
     Usage {
         #[arg(default_value="today", value_parser=["today","7d","30d","all","on","off"])]
         period: String,
-        #[arg(long,value_parser=["model","account","key","gateway-key","client","session","route","day"],conflicts_with="csv")]
+        #[arg(long,value_parser=["device","model","account","key","gateway-key","client","session","route","day"],conflicts_with="csv")]
         by: Option<String>,
+        /// Include downloaded usage. Supports device, model, client and day.
+        #[arg(long, conflicts_with = "csv")]
+        shared: bool,
         /// Export one row per upstream attempt.
         #[arg(long)]
         csv: bool,
@@ -416,6 +446,18 @@ enum SessionAgent {
     Grok,
     Omp,
     Pi,
+}
+
+#[derive(clap::Subcommand)]
+enum AgentsCommand {
+    /// Preview or merge current model selections for connected gateway clients.
+    Sync(Box<backup_sync::Sync>),
+}
+
+#[derive(clap::Subcommand)]
+enum SettingsCommand {
+    /// Preview or apply an encrypted merge of routing, media and search defaults.
+    Sync(Box<backup_sync::Sync>),
 }
 
 #[derive(clap::Subcommand)]
@@ -592,6 +634,8 @@ impl From<SessionAgent> for crabforge_core::agents::NativeAgent {
 
 #[derive(Subcommand)]
 enum ProviderCommand {
+    /// Merge API provider catalogs with an encrypted backup. New providers start disabled.
+    Sync(Box<backup_sync::Sync>),
     #[command(flatten)]
     Limits(provider_limits::Command),
     /// Show or update the provider multiplier and ordered UTC rate windows (JSON array).
@@ -934,18 +978,17 @@ fn parse_weight(input: &str) -> Result<(String, u32), String> {
 }
 
 pub fn run() -> Result<()> {
-    // Clap's generated command builders can exceed the Windows main thread's
-    // stack in unoptimized builds. Keep parsing off that stack before dispatch.
+    // Both generated Clap parsers and nested gateway dispatch can exhaust the
+    // 1 MiB Windows entry stack. Run them sequentially on the same stack.
     #[cfg(windows)]
-    let args = std::thread::Builder::new()
-        .name("crabforge-cli-args".into())
+    return std::thread::Builder::new()
+        .name("crabforge-cli".into())
         .stack_size(4 * 1024 * 1024)
-        .spawn(Args::parse)?
+        .spawn(|| dispatch(Args::parse()))?
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     #[cfg(not(windows))]
-    let args = Args::parse();
-    dispatch(args)
+    dispatch(Args::parse())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -955,6 +998,9 @@ async fn dispatch(args: Args) -> Result<()> {
         None => config::data_dir()?,
     };
     match args.command {
+        Command::Settings {
+            command: SettingsCommand::Sync(sync),
+        } => sync.execute(&dir, crabforge_core::backup_sync::Section::Settings)?,
         Command::SyncSchedule { section, action } => {
             let section = crabforge_core::backup_sync::Section::parse(&section)?;
             let status =
@@ -994,6 +1040,9 @@ async fn dispatch(args: Args) -> Result<()> {
                 nextjson::to_string_pretty(&report).map_err(anyhow::Error::msg)?
             );
         }
+        Command::Provider {
+            command: ProviderCommand::Sync(sync),
+        } => sync.execute(&dir, crabforge_core::backup_sync::Section::Providers)?,
         Command::Provider {
             command: ProviderCommand::Limits(command),
         } => provider_limits::run(&dir, command)?,
@@ -1063,12 +1112,22 @@ async fn dispatch(args: Args) -> Result<()> {
                 nextjson::to_string_pretty(&reports).map_err(anyhow::Error::msg)?
             );
         }
-        Command::Usage { period, by, csv } => {
+        Command::UsageSync(sync) => sync.execute(&dir)?,
+        Command::QuotaHistory { shared } => println!(
+            "{}",
+            crabforge_core::usage::history::quota_history(&dir, shared)?
+        ),
+        Command::Usage {
+            period,
+            by,
+            csv,
+            shared,
+        } => {
             use crabforge_core::usage::history;
             let days = match period.as_str() {
                 "on" | "off" => {
                     ensure!(
-                        by.is_none() && !csv,
+                        by.is_none() && !csv && !shared,
                         "usage on/off does not take report options"
                     );
                     let before = config::snapshot(&dir)?;
@@ -1088,7 +1147,12 @@ async fn dispatch(args: Args) -> Result<()> {
                     eprintln!("Skipped {skipped} incomplete usage records");
                 }
             } else {
-                let report = history::report(&dir, days, by.as_deref().unwrap_or("model"))?;
+                let report = history::report_with_shared(
+                    &dir,
+                    days,
+                    by.as_deref().unwrap_or("model"),
+                    shared,
+                )?;
                 println!(
                     "{}",
                     nextjson::to_string_pretty(&report).map_err(anyhow::Error::msg)?
@@ -1616,14 +1680,23 @@ async fn dispatch(args: Args) -> Result<()> {
         Command::Agent {
             client,
             model,
+            saved,
             profile,
             web_run,
             args,
-        } => client.launch(&dir, model.as_deref(), profile.as_deref(), web_run, args)?,
+        } => client.launch(
+            &dir,
+            model.as_deref(),
+            saved,
+            profile.as_deref(),
+            web_run,
+            args,
+        )?,
         Command::ClientSetup {
             client,
             file,
             model,
+            effort,
             web_run,
         } => {
             use crabforge_core::client_setup::{Client, Options, install_with_options};
@@ -1632,6 +1705,7 @@ async fn dispatch(args: Args) -> Result<()> {
                 Client::parse(&client)?,
                 Options {
                     model: model.as_deref(),
+                    effort: effort.as_deref(),
                     file: file.as_deref(),
                     web_run,
                 },
@@ -2111,7 +2185,10 @@ async fn dispatch(args: Args) -> Result<()> {
                 }
             }
         }
-        Command::Agents => {
+        Command::Agents {
+            command: Some(AgentsCommand::Sync(sync)),
+        } => sync.execute(&dir, crabforge_core::backup_sync::Section::Agents)?,
+        Command::Agents { command: None } => {
             let base = config::load(&dir)?.listen;
             for (id, name) in crabforge_core::agents::CLIENTS {
                 println!("{name}\thttp://{base}/agent/{id}");
@@ -2258,7 +2335,7 @@ async fn dispatch(args: Args) -> Result<()> {
             None,
             command,
         )?,
-        Command::ProjectMcp { command } => project_mcp::run(&dir, command)?,
+        Command::ProjectMcp { command } => Box::pin(project_mcp::run(&dir, command)).await?,
         Command::Sessions { agent, limit } => println!(
             "{}",
             nextjson::to_string_pretty(&crabforge_core::sessions::list(
@@ -2275,6 +2352,8 @@ async fn dispatch(args: Args) -> Result<()> {
             tools,
             sessions,
             vision,
+            image_gen,
+            video_gen,
             web_search,
             search_all,
             searcher_then,
@@ -2301,6 +2380,12 @@ async fn dispatch(args: Args) -> Result<()> {
             }
             if let Some(id) = &vision {
                 cfg.vision = id.trim().to_owned();
+            }
+            if let Some(id) = &image_gen {
+                cfg.image_gen = id.trim().to_owned();
+            }
+            if let Some(id) = &video_gen {
+                cfg.video_gen = id.trim().to_owned();
             }
             if let Some(id) = &web_search {
                 cfg.web_search = id.trim().to_owned();
@@ -2345,6 +2430,8 @@ async fn dispatch(args: Args) -> Result<()> {
                 || tools.is_some()
                 || change_sessions
                 || vision.is_some()
+                || image_gen.is_some()
+                || video_gen.is_some()
                 || web_search.is_some()
                 || search_all.is_some()
                 || change_alternatives
@@ -2363,6 +2450,8 @@ async fn dispatch(args: Args) -> Result<()> {
                 "{}",
                 nextjson::json!({"mcp_router":cfg.mcp_router,"mcp_all_tools":cfg.mcp_all_tools,"mcp_session_agents":cfg.mcp_session_agents,
                     "vision":if cfg.vision.is_empty() { "auto" } else { &cfg.vision },
+                    "image_gen":if cfg.image_gen.is_empty() { "auto" } else { &cfg.image_gen },
+                    "video_gen":if cfg.video_gen.is_empty() { "auto" } else { &cfg.video_gen },
                     "web_search":if cfg.web_search.is_empty() { "auto" } else { &cfg.web_search },
                     "search_all":cfg.search_all,"searcher_then":cfg.searcher_then,
                     "search_api_plan":cfg.search_api_plan,"search_first":cfg.search_first,

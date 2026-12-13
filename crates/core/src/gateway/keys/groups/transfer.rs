@@ -237,19 +237,10 @@ pub fn synchronize(
 
 pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     let server = &transfer.identity;
-    let passphrase = transfer.passphrase;
     let path = root.join(format!("gateway-group-sync-{server}.json"));
-    let document = transfer.store.read()?;
-    transfer.check()?;
-    let (format, mut bundle) = match &document {
-        Some(doc) => config::decode_backup(&doc.content, passphrase)?,
-        None => (
-            "crabforge-backup".into(),
-            BTreeMap::from([("version".into(), json!(2))]),
-        ),
-    };
+    let mut bundle = transfer.bundle()?;
     let base = named::baseline(&path, MAX_BYTES)?;
-    let mut archive = match bundle.remove(SECTION) {
+    let mut archive = match bundle.sections.remove(SECTION) {
         Some(value) => Archive::decode(value)?,
         None => {
             ensure!(base.is_empty(), "remote account group section disappeared");
@@ -264,16 +255,12 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     let download = merged != local;
     let portable = translate(root, &merged, &archive.salt, true)?;
     check_references(root, &merged)?;
-    let mut digest = Sha256::new()
+    let digest = Sha256::new()
         .chain_update(server)
         .chain_update(encode(&local)?)
         .chain_update(&bytes)
         .chain_update(nextjson::to_vec(&base).map_err(anyhow::Error::msg)?);
-    if let Some(doc) = &document {
-        digest.update(Sha256::digest(&doc.content));
-        digest.update(doc.version.as_deref().unwrap_or_default());
-    }
-    let revision = transfer.reviewed_revision(hex::encode(digest.finalize()));
+    let revision = bundle.revision(transfer, digest);
     let report = json!({"revision":revision,"applied":transfer.applying(),"upload":named::changed(&remote,&merged),"download":named::changed(&local,&merged),
         "localChanges":changes(&local,&merged),"remoteChanges":changes(&remote,&merged)});
     if !transfer.applying() {
@@ -288,9 +275,7 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     // Do not hold the settings lock while the network or KDF is active.
     if upload {
         archive.groups = portable;
-        bundle.insert(SECTION.into(), json!(archive));
-        let encrypted = config::encode_backup(&bundle, passphrase, format)?;
-        transfer.write(document.as_ref(), &encrypted)?;
+        bundle.upload(transfer, SECTION, json!(archive))?;
     }
     let _guard = config::settings_lock_while(root, transfer.active)?;
     ensure!(

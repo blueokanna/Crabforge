@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const KEY: &str = "${CRABFORGE_GATEWAY_KEY}";
+pub(super) const KEY: &str = "${CRABFORGE_GATEWAY_KEY}";
 const SHARE: &str = "autoCompactThreshold";
 
 // A missing or broken CLI must still allow an existing profile to be edited.

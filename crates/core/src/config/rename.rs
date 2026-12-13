@@ -236,9 +236,14 @@ impl Config {
         pattern: impl Fn(&str) -> Option<String>,
     ) -> Result<()> {
         self.rename_client_limits(rename)?;
-        for current in [&mut self.vision, &mut self.web_search]
-            .into_iter()
-            .chain(&mut self.searcher_then)
+        for current in [
+            &mut self.vision,
+            &mut self.image_gen,
+            &mut self.video_gen,
+            &mut self.web_search,
+        ]
+        .into_iter()
+        .chain(&mut self.searcher_then)
         {
             if let Some(id) = rename(current) {
                 *current = id;

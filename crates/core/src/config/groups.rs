@@ -464,9 +464,14 @@ impl Config {
         let old = format!("group/{from}");
         let new = format!("group/{to}");
         cfg.rename_client_limits(|id| (id == old).then(|| new.clone()))?;
-        for current in [&mut cfg.vision, &mut cfg.web_search]
-            .into_iter()
-            .chain(&mut cfg.searcher_then)
+        for current in [
+            &mut cfg.vision,
+            &mut cfg.image_gen,
+            &mut cfg.video_gen,
+            &mut cfg.web_search,
+        ]
+        .into_iter()
+        .chain(&mut cfg.searcher_then)
         {
             if *current == old {
                 current.clone_from(&new);

@@ -1,5 +1,5 @@
-//! Authenticated, stateless MCP endpoint for the local server library. Only
-//! tool operations cross the boundary. Never proxy arbitrary JSON-RPC methods.
+//! Authenticated MCP endpoints for the local server library. A server can
+//! ask questions only on the owning tool call's negotiated event stream.
 use super::{
     Gateway, failure, json_response,
     keys::{self, Access},
@@ -16,14 +16,17 @@ use std::{
     ops::ControlFlow,
     path::Path,
     sync::Arc,
-    time::Duration,
 };
 use tokio::time::timeout;
 
 mod about;
 mod builtin;
 mod discovery;
+mod elicitation;
 mod events;
+mod generation;
+pub use generation::generation_models;
+pub(super) use generation::{measured_images, video_allowed};
 mod memory;
 mod model;
 mod search;
@@ -32,6 +35,7 @@ mod transport;
 pub(super) mod vision;
 mod web;
 pub(super) use model::Policy;
+pub(super) const GENERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 pub(super) use session::Sessions;
 pub(super) use web::{Page, bearer, echoes, validate_headers};
 pub(super) use web::{SearchRoutes, alpha_search, hosted_search, search_refusal};
@@ -45,6 +49,7 @@ pub use web::search_providers;
 // never start granting a built-in tool when its display name collides.
 pub(super) const MEMORY: &str = "crabforge:memory";
 pub(super) const VISION: &str = "crabforge:vision";
+pub(super) const IMAGE: &str = "crabforge:image";
 pub(super) const WEB: &str = "crabforge:web-search";
 pub(super) const SMALL_FRAME: usize = 1024 * 1024;
 
@@ -60,6 +65,8 @@ struct Settings {
     mcp_all_tools: bool,
     mcp_session_agents: BTreeSet<String>,
     vision: String,
+    image_gen: String,
+    video_gen: String,
     web_search: String,
     search_all: bool,
     searcher_then: Vec<String>,
@@ -130,6 +137,17 @@ pub(super) fn grants(root: &Path, mut entries: Vec<String>) -> Result<BTreeSet<S
                 *entry = tool.map_or_else(|| WEB.into(), |tool| format!("{WEB}/{tool}"));
                 continue;
             }
+            if name == IMAGE
+                || (matches!(name, "magpie-image" | "crabforge-image")
+                    && !servers.contains_key(name))
+            {
+                ensure!(
+                    tool.is_none_or(generation::known),
+                    "unknown generation tool"
+                );
+                *entry = tool.map_or_else(|| IMAGE.into(), |tool| format!("{IMAGE}/{tool}"));
+                continue;
+            }
             if name == VISION
                 || (matches!(name, "magpie-vision" | "crabforge-vision")
                     && !servers.contains_key(name))
@@ -154,7 +172,7 @@ pub(super) fn grants(root: &Path, mut entries: Vec<String>) -> Result<BTreeSet<S
             }
             ensure!(
                 !matches!(name, "none" | "all")
-                    && servers.contains_key(name)
+                    && servers.get(name).is_some_and(|s| s.grant.is_none())
                     && tool.is_none_or(library::valid_tool),
                 "unknown MCP server or invalid tool"
             );
@@ -186,8 +204,11 @@ pub(super) enum Route<'a> {
     Builtins(&'static str),
     Memory(&'static str),
     Vision(&'static str),
+    Generation(&'static str),
+    ImageFile(&'a str),
     Web(&'static str),
     Sessions(&'static str),
+    Settings(&'static str),
     Hub(Option<&'a str>),
     Server(&'a str),
 }
@@ -203,11 +224,21 @@ impl<'a> Route<'a> {
             "mcp/magpie/memory" => return Some(Self::Memory("magpie")),
             "mcp/crabforge/vision" => return Some(Self::Vision("crabforge")),
             "mcp/magpie/vision" => return Some(Self::Vision("magpie")),
+            "mcp/crabforge/image" => return Some(Self::Generation("crabforge")),
+            "mcp/magpie/image" => return Some(Self::Generation("magpie")),
             "mcp/crabforge/web-search" => return Some(Self::Web("crabforge")),
             "mcp/magpie/web-search" => return Some(Self::Web("magpie")),
             "mcp/crabforge/sessions" => return Some(Self::Sessions("crabforge")),
             "mcp/magpie/sessions" => return Some(Self::Sessions("magpie")),
+            "mcp/crabforge/settings" => return Some(Self::Settings("crabforge")),
+            "mcp/magpie/settings" => return Some(Self::Settings("magpie")),
             _ => (),
+        }
+        if let Some(file) = path
+            .strip_prefix("mcp/crabforge/image/files/")
+            .or_else(|| path.strip_prefix("mcp/magpie/image/files/"))
+        {
+            return Some(Self::ImageFile(file));
         }
         let tail = path.strip_prefix("mcp/")?;
         for prefix in ["crabforge/hub", "magpie/hub"] {
@@ -248,7 +279,14 @@ fn request_key(access: &Access, parts: &Parts, id: &Value) -> [u8; 32] {
         .headers
         .get("mcp-session-id")
         .map_or(&[][..], |v| v.as_bytes());
-    let path = parts.uri.path();
+    Sha256::new()
+        .chain_update(client_key(access, parts.uri.path(), session))
+        .chain_update(id.to_string())
+        .finalize()
+        .into()
+}
+
+fn client_key(access: &Access, path: &str, session: &[u8]) -> [u8; 32] {
     Sha256::new()
         .chain_update(access.policy_id())
         .chain_update((access.id.len() as u64).to_be_bytes())
@@ -257,7 +295,6 @@ fn request_key(access: &Access, parts: &Parts, id: &Value) -> [u8; 32] {
         .chain_update(path)
         .chain_update((session.len() as u64).to_be_bytes())
         .chain_update(session)
-        .chain_update(id.to_string())
         .finalize()
         .into()
 }
@@ -273,12 +310,18 @@ pub(super) async fn serve(
         || matches!(route,Route::Server(name) if !access.server(name))
         || matches!(route, Route::Memory(_)) && !memory::allowed(parts, access)
         || matches!(route, Route::Vision(_)) && !vision::allowed(parts, access)
+        || matches!(route, Route::Generation(_) | Route::ImageFile(_))
+            && !generation::allowed(parts, access)
         || matches!(route, Route::Web(_)) && !web::allowed(parts, access)
-        || matches!(route, Route::Sessions(_)) && !builtin::local_owner(parts, access)
+        || matches!(route, Route::Sessions(_) | Route::Settings(_))
+            && !builtin::local_owner(parts, access)
     {
         return denied();
     }
     let busy = || failure(StatusCode::TOO_MANY_REQUESTS, "MCP router busy");
+    if let Route::ImageFile(path) = route {
+        return generation::download(gw, parts, access, path).await;
+    }
     let Ok(input_slot) = gw.mcp.capacity.inputs.try_acquire() else {
         return busy();
     };
@@ -298,8 +341,8 @@ pub(super) async fn serve(
             return failure(StatusCode::METHOD_NOT_ALLOWED, "POST required");
         }
         let limit = match route {
-            Route::Sessions(_) | Route::Web(_) => SMALL_FRAME,
-            Route::Vision(_) => {
+            Route::Sessions(_) | Route::Web(_) | Route::Settings(_) => SMALL_FRAME,
+            Route::Vision(_) | Route::Generation(_) => {
                 // Keep small requests, including cancellation, available when
                 // the large image upload slots are in use.
                 if parts
@@ -345,11 +388,10 @@ pub(super) async fn serve(
     if current.id != access.id || current.policy_id() != access.policy_id() {
         return denied();
     }
+    let network = parts.extensions.get::<crate::service::Connection>()
+        == Some(&crate::service::Connection::Network);
     let mut rpc = None;
     if let Some(input) = &parsed {
-        let Some(method) = crate::mcp_stdio::request_method(input) else {
-            return error(&Value::Null, -32600, "Invalid request");
-        };
         if transport::session_id(&parts.headers).is_err() {
             return error(
                 input.get("id").unwrap_or(&Value::Null),
@@ -357,6 +399,17 @@ pub(super) async fn serve(
                 "Invalid session ID",
             );
         }
+        // A question already holds its call's dispatch permit. Its reply
+        // must remain deliverable even when all eight calls are waiting.
+        if matches!(route, Route::Hub(_) | Route::Server(_)) && input.get("method").is_none() {
+            return gw
+                .mcp
+                .questions
+                .answer(access, parts, parsed.take().unwrap());
+        }
+        let Some(method) = crate::mcp_stdio::request_method(input) else {
+            return error(&Value::Null, -32600, "Invalid request");
+        };
         let params = input.get("params").unwrap_or(&Value::Null);
         let Some(id) = input.get("id") else {
             if method == "notifications/cancelled"
@@ -377,7 +430,7 @@ pub(super) async fn serve(
         return busy();
     };
     drop(input_slot);
-    if let Route::Vision(brand) = route {
+    if let Route::Vision(brand) | Route::Generation(brand) = route {
         let Some((method, _, id)) = rpc else {
             return denied();
         };
@@ -386,6 +439,17 @@ pub(super) async fn serve(
             .take()
             .and_then(|mut input| input.as_object_mut()?.remove("params"))
             .unwrap_or(Value::Null);
+        if matches!(route, Route::Generation(_)) {
+            return Box::pin(generation::serve(
+                gw,
+                parts,
+                access,
+                brand,
+                (&method, params, &id),
+                large_frame,
+            ))
+            .await;
+        }
         return vision::serve(
             gw,
             parts,
@@ -398,7 +462,11 @@ pub(super) async fn serve(
     }
     if matches!(
         route,
-        Route::Memory(_) | Route::Sessions(_) | Route::Builtins(_) | Route::Web(_)
+        Route::Memory(_)
+            | Route::Sessions(_)
+            | Route::Builtins(_)
+            | Route::Web(_)
+            | Route::Settings(_)
     ) {
         return builtin::serve(gw, parts, access, route, rpc, slot).await;
     }
@@ -408,9 +476,10 @@ pub(super) async fn serve(
     };
     let root = gw.root.clone();
     let filter = agent.map(str::to_owned);
-    let (mut servers, all_tools) = match tokio::task::spawn_blocking(move || {
+    let (mut servers, all_tools, share_lan) = match tokio::task::spawn_blocking(move || {
         settings(&root).map(|s| {
-            library::gateway_servers(&root, filter.as_deref()).map(|v| (v, s.mcp_all_tools))
+            library::gateway_servers(&root, filter.as_deref())
+                .map(|v| (v, s.mcp_all_tools, s.share_lan))
         })
     })
     .await
@@ -422,7 +491,15 @@ pub(super) async fn serve(
         }
         _ => return failure(StatusCode::SERVICE_UNAVAILABLE, "MCP library unavailable"),
     };
-    servers.retain(|name, _| access.server(name) && !matches!(route,Route::Server(id) if id!=name));
+    if network && !share_lan {
+        return denied();
+    }
+    let owner = builtin::local_owner(parts, access);
+    servers.retain(|name, server| {
+        (owner || server.grant.is_none())
+            && access.server(name)
+            && !matches!(route,Route::Server(id) if id!=name)
+    });
     if gw.mcp.shutdown.is_cancelled() {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "MCP gateway stopped");
     }
@@ -430,15 +507,17 @@ pub(super) async fn serve(
         return failure(StatusCode::NOT_FOUND, "unknown MCP server");
     }
     if subscribe {
-        return events::subscribe(gw, route, access, &servers, all_tools);
+        return events::subscribe(gw, route, access, &servers, all_tools, network, owner);
     }
     let Some((method, params, id)) = rpc else {
         return json_response(StatusCode::OK, &json!(servers.keys().collect::<Vec<_>>()));
     };
     let request = Dispatch {
-        gw,
-        access,
-        agent,
+        gw: gw.clone(),
+        access: access.clone(),
+        agent: agent.map(str::to_owned),
+        network,
+        client: None,
         servers,
         hub: matches!(route, Route::Hub(_)),
         on_demand: !all_tools
@@ -447,15 +526,31 @@ pub(super) async fn serve(
     };
     match method {
         "ping" | "logging/setLevel" => return result(id, json!({})),
-        "initialize" | "tools/list" | "tools/call" => (),
+        "initialize" => gw.mcp.questions.withdraw(access, parts),
+        "tools/list" | "tools/call" => (),
         _ => return error(id, -32601, "Method not found"),
     }
-    let pending = gw.mcp.begin(request_key(access, parts, id));
+    let key = request_key(access, parts, id);
+    if method == "tools/call"
+        && events::accepts(&parts.headers)
+        && let Some(client) = gw.mcp.questions.client(access, parts)
+    {
+        let id = id.clone();
+        let params = parsed
+            .take()
+            .and_then(|mut data| data.as_object_mut()?.remove("params"))
+            .unwrap_or(Value::Null);
+        return elicitation::run(request, client, key, params, id, slot).await;
+    }
+    let pending = gw.mcp.begin(key);
     tokio::select! {
         biased;
         _ = gw.mcp.shutdown.cancelled() => error(id, -32800, "Gateway stopped"),
         _ = pending.cancelled() => error(id, -32800, "Request cancelled"),
-        response = timeout(Duration::from_secs(120), request.execute(method, params, id)) => match response {
+        response = timeout(elicitation::CALL_WAIT, request.execute(method, params, id)) => match response {
+            Ok(Ok(response)) if method == "initialize" => builtin::with_session(parts, id, response, |sid| {
+                gw.mcp.questions.initialize(client_key(access, parts.uri.path(), sid.as_bytes()), params);
+            }),
             Ok(Ok(response)) => response,
             Ok(Err(_)) => error(id, -32603, "MCP server unavailable or invalid response"),
             Err(_) => error(id, -32000, "MCP server timed out"),
@@ -463,16 +558,18 @@ pub(super) async fn serve(
     }
 }
 
-struct Dispatch<'a> {
-    gw: &'a Gateway,
-    access: &'a Arc<Access>,
-    agent: Option<&'a str>,
+struct Dispatch {
+    gw: Arc<Gateway>,
+    access: Arc<Access>,
+    agent: Option<String>,
+    network: bool,
+    client: Option<elicitation::Client>,
     servers: BTreeMap<String, Config>,
     hub: bool,
     on_demand: bool,
 }
 
-impl Dispatch<'_> {
+impl Dispatch {
     async fn execute(&self, method: &str, params: &Value, id: &Value) -> Result<Response> {
         if method == "initialize" {
             let requested = params

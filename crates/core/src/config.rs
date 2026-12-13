@@ -38,8 +38,8 @@ pub use backup::{
     import_backup_providers, import_backup_routing,
 };
 pub(crate) use backup::{
-    MAX_BACKUP, decode_backup, encode_backup, library_section as backup_library_section,
-    open_backup as open_import_backup,
+    DataCipher, MAX_BACKUP, decode_backup, encode_backup,
+    library_section as backup_library_section, open_backup as open_import_backup, provider_catalog,
 };
 pub use groups::{ImportedGroup, MemberPattern, ResolvedGroups};
 pub use rename::rename_provider;
@@ -521,6 +521,11 @@ pub struct Config {
     /// Empty selects an image-capable route visible to the caller. `off` disables analysis.
     #[njson(skip_serializing_if = "String::is_empty")]
     pub vision: String,
+    /// Defaults for the generation MCP server. Turning off image_gen disables both tools.
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub image_gen: String,
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub video_gen: String,
     /// Empty selects a recognized native web search model. External services are opt-in.
     #[njson(skip_serializing_if = "String::is_empty")]
     pub web_search: String,
@@ -666,6 +671,8 @@ impl Default for Config {
             mcp_all_tools: false,
             mcp_session_agents: Default::default(),
             vision: String::new(),
+            image_gen: String::new(),
+            video_gen: String::new(),
             web_search: String::new(),
             search_all: false,
             searcher_then: Vec::new(),
@@ -748,7 +755,7 @@ fn disabled_patience() -> i32 {
     -1
 }
 
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 96
         && s.bytes()
@@ -1001,15 +1008,20 @@ impl Config {
                 .all(|id| crate::agents::NativeAgent::by_id(id).is_some()),
             "unsupported MCP session agent"
         );
-        ensure!(
-            matches!(self.vision.as_str(), "" | "off" | "auto")
-                || valid_model_ref(&self.vision)
-                || self
-                    .vision
-                    .strip_prefix("group/")
-                    .is_some_and(valid_group_name),
-            "image recognition requires auto, off or a qualified model or group ID"
-        );
+        for (name, selected) in [
+            ("image recognition", &self.vision),
+            ("image generation", &self.image_gen),
+            ("video generation", &self.video_gen),
+        ] {
+            ensure!(
+                matches!(selected.as_str(), "" | "off" | "auto")
+                    || valid_model_ref(selected)
+                    || selected
+                        .strip_prefix("group/")
+                        .is_some_and(valid_group_name),
+                "{name} requires auto, off or a qualified model or group ID"
+            );
+        }
         ensure!(
             matches!(self.web_search.as_str(), "" | "off" | "auto")
                 || search_plan(&self.web_search).is_some()
@@ -1948,13 +1960,17 @@ pub fn provider_key(dir: &Path, name: &str) -> Result<Option<String>> {
     Ok(env::var(name).ok().filter(|key| !key.is_empty()))
 }
 
-pub(crate) fn write_settings(dir: &Path, cfg: &Config) -> Result<()> {
+pub(crate) fn settings_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let bytes = cfg.formatted()?.into_bytes();
     ensure!(
         bytes.len() <= MAX_CONFIG,
         "formatted configuration exceeds 1 MiB"
     );
-    replace_contents(&dir.join("settings.json"), &bytes, None)
+    Ok(bytes)
+}
+
+pub(crate) fn write_settings(dir: &Path, cfg: &Config) -> Result<()> {
+    replace_contents(&dir.join("settings.json"), &settings_bytes(cfg)?, None)
 }
 
 pub(crate) fn replace_contents(

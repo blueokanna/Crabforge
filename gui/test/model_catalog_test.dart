@@ -223,6 +223,8 @@ void main() {
                   context: context,
                   builder: (_) => const NetworkEditor(
                     models: ['relay/sight'],
+                    imageModels: ['relay/draw'],
+                    videoModels: ['group/film'],
                     searchProviders: ['deepseek'],
                     config: {
                       'listen': '127.0.0.1:3330',
@@ -308,6 +310,26 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('relay/sight'));
       await tester.pumpAndSettle();
+      for (final (key, model) in [
+        ('mcp-image-model', 'relay/draw'),
+        ('mcp-video-model', 'group/film'),
+      ]) {
+        final picker = find.byKey(ValueKey(key));
+        await tester.ensureVisible(picker);
+        await tester.pumpAndSettle();
+        await tester.tap(picker);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(model));
+        await tester.pumpAndSettle();
+      }
+      final generation = find.byKey(const ValueKey('mcp-generation'));
+      await tester.ensureVisible(generation);
+      await tester.pumpAndSettle();
+      await tester.tap(generation);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mcp-video-model')), findsNothing);
+      await tester.tap(generation);
+      await tester.pumpAndSettle();
       final codex = find.widgetWithText(FilterChip, 'Codex');
       expect(tester.widget<FilterChip>(codex).selected, isFalse);
       expect(
@@ -330,6 +352,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(saved!['mcp_router'], isFalse);
       expect(saved!['vision'], 'relay/sight');
+      expect(saved!['image_gen'], 'relay/draw');
+      expect(saved!['video_gen'], 'group/film');
       expect(saved!['web_search'], 'brave+exa,tavily');
       expect(saved!['search_apis'], {
         'exa': {'pick': 'order', 'disabled': true},

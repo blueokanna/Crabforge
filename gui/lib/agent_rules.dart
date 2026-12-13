@@ -2,9 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
-import 'material_symbols.dart';
+import 'backup_dialog.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
+import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 const _agents = {
@@ -39,13 +41,22 @@ class _AgentRulesState extends State<AgentRules> {
       error = null;
     });
     try {
-      final result = jsonDecode(await work()) as _Json;
+      final result = await decodeLibraryResult(await work());
       if (mounted) setState(() => library = result);
     } catch (e) {
       if (mounted) setState(() => error = e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> syncDefinitions() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) =>
+          const BackupDialog(action: BackupAction.syncRuleDefinitions),
+    );
+    if (mounted) await load(api.agentRules);
   }
 
   Future<void> edit(_Json? entry) async {
@@ -146,8 +157,14 @@ class _AgentRulesState extends State<AgentRules> {
                     label: Text(strings.addRule),
                   ),
                   TextButton.icon(
-                    onPressed: busy ? null : () => load(api.syncAgentRules),
+                    key: const ValueKey('resource-sync-definitions'),
+                    onPressed: busy || library == null ? null : syncDefinitions,
                     icon: const Icon(CrabforgeSymbols.sync),
+                    label: Text(strings.syncRuleDefinitions),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy ? null : () => load(api.syncAgentRules),
+                    icon: const Icon(CrabforgeSymbols.checkCircle),
                     label: Text(strings.syncRules),
                   ),
                   IconButton(
@@ -284,7 +301,8 @@ class _RuleEditorState extends State<_RuleEditor> {
           'agents': agents.toList(),
         }),
       );
-      if (mounted) Navigator.pop(context, jsonDecode(result) as _Json);
+      final library = await decodeLibraryResult(result);
+      if (mounted) Navigator.pop(context, library);
     } catch (e) {
       if (mounted) {
         setState(() {

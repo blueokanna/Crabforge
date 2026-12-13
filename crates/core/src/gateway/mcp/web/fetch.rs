@@ -28,25 +28,16 @@ pub(in crate::gateway) struct Page {
     mask: bool,
 }
 
-fn public(mut url: Url, mask: bool) -> Result<Url> {
+pub(in crate::gateway::mcp) fn public(mut url: Url, mask: bool) -> Result<Url> {
     url.set_fragment(None);
     ensure!(
         fetchable(&url) && url.as_str().len() <= MAX_URL,
         "Expected a public HTTP(S) URL without credentials"
     );
-    let valid = match url.host() {
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.');
-            name.contains('.')
-                && ![".localhost", ".local", ".internal", ".home.arpa", ".onion"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-        }
-        Some(Host::Ipv4(ip)) => ForwardClient::public_ip(ip.into()),
-        Some(Host::Ipv6(ip)) => ForwardClient::public_ip(ip.into()),
-        None => false,
-    };
-    ensure!(valid, "Only public HTTP(S) addresses can be read");
+    ensure!(
+        ForwardClient::public_host(&url),
+        "Only public HTTP(S) addresses can be read"
+    );
     if mask {
         let decoded = percent_encoding::percent_decode_str(url.as_str()).decode_utf8_lossy();
         ensure!(

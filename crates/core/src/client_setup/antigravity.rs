@@ -29,7 +29,7 @@ pub(super) fn reserved(config: &Config, catalog: &Catalog, id: &str) -> bool {
         })
 }
 
-fn managed(value: &Value) -> Value {
+pub(super) fn managed(value: &Value) -> Value {
     json!({"gateway":value.get("gateway"), "list":value.pointer("/models/list"),
         "source":value.pointer("/models/listSource")})
 }
@@ -82,6 +82,52 @@ fn stage(data: &Path, file: PathBuf, gateway: &Value, models: &Value) -> Result<
     ])
 }
 
+pub(super) fn start_model(
+    config: &Config,
+    catalog: &Catalog,
+    id: &str,
+    requested: Option<&str>,
+) -> Result<String> {
+    let info = catalog
+        .get(id)
+        .filter(|p| p.text)
+        .context("unknown Antigravity model")?;
+    let list = menu(
+        std::iter::once(Item {
+            id,
+            label: id,
+            info: info.for_agent(config, "antigravity", id),
+        }),
+        Some(id),
+        |key| reserved(config, catalog, key),
+    );
+    let start = choose_start(&list, id, requested)?;
+    ensure!(
+        requested.is_none_or(|want| start == format!("{id}:{want}")),
+        "effort unavailable"
+    );
+    Ok(start)
+}
+
+fn choose_start(
+    list: &[crate::gateway::antigravity_catalog::Entry],
+    id: &str,
+    requested: Option<&str>,
+) -> Result<String> {
+    if list.iter().any(|e| e.model_id == id) {
+        return Ok(id.to_owned());
+    }
+    let mut levels = list
+        .iter()
+        .filter_map(|e| e.model_id.strip_prefix(id)?.strip_prefix(':'));
+    let picked = requested
+        .and_then(|want| crate::config::effort::fitted(want, levels.clone()))
+        .or_else(|| levels.clone().find(|&l| l == "medium"))
+        .or_else(|| levels.next())
+        .context("missing Antigravity start model")?;
+    Ok(format!("{id}:{picked}"))
+}
+
 pub(super) fn prepare(
     data: &Path,
     config: &Config,
@@ -119,19 +165,7 @@ pub(super) fn prepare(
     });
     if let Some(id) = selected {
         // A bare menu item wins over a real model named e.g. `id:medium`.
-        let start = if list.iter().any(|e| e.model_id == id) {
-            id.to_owned()
-        } else {
-            let mut levels = list
-                .iter()
-                .filter_map(|e| e.model_id.strip_prefix(id)?.strip_prefix(':'));
-            let picked = requested
-                .and_then(|want| crate::config::effort::fitted(want, levels.clone()))
-                .or_else(|| levels.clone().find(|&l| l == "medium"))
-                .or_else(|| levels.next())
-                .context("missing Antigravity start model")?;
-            format!("{id}:{picked}")
-        };
+        let start = choose_start(&list, id, requested)?;
         fields.insert("defaultModelId".into(), start.into());
     }
     if profile.is_some() || selected.is_some_and(|id| config.is_variant_id(id)) {
@@ -146,7 +180,7 @@ pub(super) fn prepare(
     }
     let primary = match file {
         Some(path) => path.to_owned(),
-        None => Client::Antigravity.default_path()?,
+        None => Client::Antigravity.default_path(data)?,
     };
     let mut targets = vec![native_settings::path(&primary)?];
     if file.is_none() {

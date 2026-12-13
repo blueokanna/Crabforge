@@ -109,7 +109,7 @@ async fn web_run_continues_through_native_and_translated_routes() -> Result<()> 
     let home = root.join("codex");
     fs::create_dir(&home)?;
     let mut cfg = json!({"listen":"127.0.0.1:0","web_search":"search/small","search_all":true,"redact_requests":true,"providers":[
-        {"id":"native","searches":true,"models":["m"],"endpoints":{"responses":format!("{endpoint}/native")}},
+        {"id":"native","searches":true,"models":["m"],"model_reasoning_levels":{"m":["low","medium","high"]},"endpoints":{"responses":format!("{endpoint}/native")}},
         {"id":"chat","models":["m"],"endpoints":{"chat":format!("{endpoint}/chat")}},
         {"id":"messages","models":["m"],"endpoints":{"anthropic":format!("{endpoint}/messages")}},
         {"id":"gemini","models":["m"],"endpoints":{"gemini":format!("{endpoint}/gemini")}},
@@ -151,10 +151,52 @@ async fn web_run_continues_through_native_and_translated_routes() -> Result<()> 
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            let mut command = isolated_command(Command::new("codex"), root);
-            command
-                .env("CRABFORGE_GATEWAY_KEY", &key)
-                .args(["-p", "crabforge"]);
+            if mode == "off" {
+                use tokio::io::AsyncWriteExt;
+                let mut picker = isolated_cli(root)
+                    .env("CODEX_HOME", &home)
+                    .args(["mcp", "settings"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                    "name":"set_agent_model","arguments":{"agent":"codex","field":"effort","value":"high"}}});
+                picker
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await?;
+                let reply = timeout(Duration::from_secs(10), picker.wait_with_output()).await??;
+                let reply: Value =
+                    nextjson::from_slice(&reply.stdout).map_err(anyhow::Error::msg)?;
+                assert_eq!(
+                    reply.pointer("/result/isError"),
+                    Some(&json!(false)),
+                    "{reply}"
+                );
+            }
+            let mut command = if matches!(launch, Launch::Profile) {
+                let mut command = isolated_cli(root);
+                command
+                    .env("OPENAI_API_KEY", "unrelated")
+                    .args(["agent", "codex", "--saved"]);
+                if mode == "off" {
+                    fs::rename(
+                        home.join("crabforge.config.toml"),
+                        home.join("work.config.toml"),
+                    )?;
+                    command.args(["--profile", "work"]);
+                }
+                command.arg("--");
+                command
+            } else {
+                let mut command = isolated_command(Command::new("codex"), root);
+                command
+                    .env("CRABFORGE_GATEWAY_KEY", &key)
+                    .args(["-p", "crabforge"]);
+                command
+            };
             if matches!(launch, Launch::Lite) {
                 // Exercise a separate client catalog without changing the managed profile.
                 let doc = fs::read_to_string(home.join("crabforge.config.toml"))?
@@ -205,6 +247,7 @@ async fn web_run_continues_through_native_and_translated_routes() -> Result<()> 
             assert_eq!(request.uri.path(), "/native/responses");
             assert!(!request.headers.contains_key("x-openai-actor-authorization"));
             let body: Value = nextjson::from_slice(&request.body).map_err(anyhow::Error::msg)?;
+            assert_eq!(body.pointer("/reasoning/effort"), Some(&json!("high")));
             assert!(body["tools"].as_array().unwrap().iter().all(|tool| {
                 tool.get("name") != Some(&json!("web"))
                     && tool.get("type") != Some(&json!("web_search"))

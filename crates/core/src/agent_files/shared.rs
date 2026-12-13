@@ -16,6 +16,10 @@ pub(super) struct Project {
 }
 
 impl Project {
+    pub(super) fn assigned_names(&self) -> impl Iterator<Item = &String> {
+        self.assignments.keys()
+    }
+
     pub(super) fn retire_assignments(&mut self) {
         for agents in self.assignments.values_mut() {
             agents.retain(|agent| agent != "gemini");

@@ -631,6 +631,22 @@ class AppLocalizationsKo extends AppLocalizations {
   String get mcpLibrary => 'MCP 라이브러리';
 
   @override
+  String get mcpOAuthClient => '공개 OAuth 클라이언트 ID(선택 사항)';
+
+  @override
+  String get mcpAccountLabel => '계정 이름';
+
+  @override
+  String get mcpAddAccount => '계정 추가';
+
+  @override
+  String get mcpExpired => '다시 로그인하여 액세스 권한을 복원하세요';
+
+  @override
+  String get mcpOAuthHelp =>
+      '브라우저에서 로그인하세요. 로그인 중에는 이 기기의 게이트웨이 소유자만 이 서버를 사용할 수 있습니다. 자동으로 등록하려면 ID를 비워 두세요.';
+
+  @override
   String get assignMcpServer => '이 프로젝트에 할당';
 
   @override
@@ -638,6 +654,30 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => '할당 동기화';
+
+  @override
+  String get syncMcpDefinitions => '서버 정의 동기화';
+
+  @override
+  String get syncCommands => '슬래시 명령 동기화';
+
+  @override
+  String get syncSubagents => '하위 에이전트 동기화';
+
+  @override
+  String get syncResourcesHelp =>
+      '사용자 라이브러리의 정의를 동기화합니다. 다운로드한 프롬프트를 확인한 후 클라이언트나 프로젝트에 할당하세요. 미리보기에 프롬프트 크기와 짧은 지문이 표시됩니다.';
+
+  @override
+  String get syncResourcesSkipped =>
+      '사용 중이거나 민감한 정보가 포함되었거나 호환되지 않거나 검토 대기 중인 정의를 건너뛰었습니다';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      '암호화된 백업의 서버 정의를 검토하세요. 다운로드한 서버는 기본적으로 비활성화됩니다. 로그인 정보와 프로젝트 할당은 이 기기에 유지됩니다. 인증 정보는 환경 변수를 참조하세요.';
+
+  @override
+  String get syncMcpDefinitionsSkipped => '로컬 설정이나 인증 정보를 보호하기 위해 건너뛴 서버';
 
   @override
   String get refreshSkill => '파일 다시 가져오기';
@@ -684,6 +724,13 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get syncRules => '규칙 적용';
+
+  @override
+  String get syncRuleDefinitions => '규칙 동기화';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Markdown 본문과 파일 패턴을 동기화합니다. 다운로드한 규칙은 할당되지 않습니다. 본문과 적용 범위를 검토한 후 클라이언트를 선택하세요. 패턴이 없는 규칙은 모든 대화에 적용됩니다.';
 
   @override
   String get noRules => '저장된 규칙이 없습니다';
@@ -891,6 +938,18 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP 이미지 인식';
+
+  @override
+  String get mcpGeneration => 'MCP 이미지 및 동영상 생성';
+
+  @override
+  String get mcpImageModel => '이미지 생성 모델';
+
+  @override
+  String get mcpVideo => '동영상 생성 허용';
+
+  @override
+  String get mcpVideoModel => '동영상 생성 모델';
 
   @override
   String get mcpWebSearch => '웹 검색 및 페이지 읽기';
@@ -1481,6 +1540,41 @@ class AppLocalizationsKo extends AppLocalizations {
   String get syncProfiles => '모델 프로필 동기화';
 
   @override
+  String get syncProviders => '공급자 동기화';
+
+  @override
+  String get syncProvidersHelp =>
+      'HTTPS API 주소와 모델 카탈로그를 동기화합니다. 새 공급자는 기본적으로 비활성화됩니다. 키와 로그인 정보는 이 기기에 유지됩니다. 다른 기기에서 주소를 변경하거나 공급자를 삭제해도 이 기기의 설정은 유지됩니다.';
+
+  @override
+  String get syncProvidersSkipped =>
+      '이 기기 전용이거나 호환되지 않거나 한쪽에서 삭제된 공급자를 건너뛰었습니다';
+
+  @override
+  String get syncSettings => '게이트웨이 설정 동기화';
+
+  @override
+  String get syncAgents => '현재 모델 동기화';
+
+  @override
+  String get syncAgentsHelp =>
+      '연결된 클라이언트에서 선택한 모델과 지원되는 추론 수준을 동기화합니다. 적용하기 전에 변경 사항을 확인하세요. 계정과 저장한 모델 목록은 별도로 관리합니다.';
+
+  @override
+  String get syncAgentsSkipped => '비공개이거나 사용할 수 없는 모델을 선택한 클라이언트를 건너뛰었습니다';
+
+  @override
+  String get agyGatewayHelp =>
+      'agent agy --saved 명령에 사용할 모델을 저장합니다. 옵션 없이 agent agy를 실행하면 Google 계정을 사용합니다. Antigravity CLI 설정은 이 기기에 유지됩니다.';
+
+  @override
+  String get syncSettingsHelp =>
+      '라우팅 제한 시간, 미디어 모델, 검색 환경설정을 동기화합니다. 인증 정보, 네트워크 접근 권한, 개인정보 보호 설정은 이 기기에 유지됩니다.';
+
+  @override
+  String get searchFallbacks => '대체 검색 제공업체 및 모델';
+
+  @override
   String get modelProfileName => '프로필 이름';
 
   @override
@@ -1879,6 +1973,28 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get usageHistory => '로컬 사용 기록';
+
+  @override
+  String get syncUsage => '사용량 동기화';
+
+  @override
+  String get syncUsageHelp =>
+      '먼저 로컬 사용 기록을 켜세요. WebDAV 또는 S3에 암호화된 일별 파일을 90일간 보관합니다. API 공급자, 모델, 클라이언트 이름, 시간, 상태, 토큰 수, 비용과 할당량을 공유합니다. 개인 구독, 프롬프트, 키와 세션은 이 기기에만 남습니다.';
+
+  @override
+  String get sharedUsage => '모든 기기의 사용량';
+
+  @override
+  String get byDevice => '기기별';
+
+  @override
+  String get thisDevice => '이 기기';
+
+  @override
+  String get quotaHistory => '할당량 기록';
+
+  @override
+  String get noQuotaHistory => '최근 45일간 할당량 기록이 없습니다.';
 
   @override
   String get usageHistoryHelp =>

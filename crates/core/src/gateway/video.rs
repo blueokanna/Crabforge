@@ -21,6 +21,8 @@ const MAX_VIDEO: usize = 512 * 1024 * 1024;
 
 #[derive(NsonSerialize, NsonDeserialize)]
 struct Job {
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    mcp: bool,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     group: Option<String>,
     provider: String,
@@ -95,8 +97,8 @@ async fn metadata_bytes(body: Body) -> Result<Bytes> {
 }
 
 fn metadata(bytes: &[u8]) -> Result<nextjson::Map> {
-    match nextjson::from_slice(bytes).map_err(anyhow::Error::msg)? {
-        Value::Object(object) => Ok(object),
+    match crate::json::unique_object(bytes) {
+        Some(Value::Object(object)) => Ok(object),
         _ => anyhow::bail!("video metadata must be an object"),
     }
 }
@@ -120,6 +122,7 @@ pub(super) async fn created(
     model: &str,
     kind: Kind,
     group: Option<&str>,
+    mcp: bool,
 ) -> Response {
     let status = response.status();
     let result = async {
@@ -135,6 +138,7 @@ pub(super) async fn created(
             .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
         let payload = URL_SAFE_NO_PAD.encode(
             nextjson::to_vec(&Job {
+                mcp,
                 group: group.map(str::to_owned),
                 provider: provider.id.clone(),
                 model: model.into(),
@@ -169,6 +173,46 @@ pub(super) async fn retrieve(
     parts: &Parts,
     request_body: impl Future<Output = Result<Bytes>>,
     access: &super::keys::Access,
+) -> Response {
+    let mut response = get(gateway, path, parts, request_body, access, None).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        http::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// An in-process poll carries the original authorization snapshot, never
+/// the caller's bearer token. Revalidate it under the same lane as HTTP.
+pub(super) async fn poll(
+    gateway: &Arc<Gateway>,
+    id: &str,
+    access: &super::keys::Access,
+    policy: &super::mcp::Policy<'_>,
+) -> Response {
+    let (parts, ()) = Request::new(()).into_parts();
+    get(
+        gateway,
+        id,
+        &parts,
+        async { Ok(Bytes::new()) },
+        access,
+        Some(policy),
+    )
+    .await
+}
+
+async fn get(
+    gateway: &Arc<Gateway>,
+    path: &str,
+    parts: &Parts,
+    request_body: impl Future<Output = Result<Bytes>>,
+    access: &super::keys::Access,
+    policy: Option<&super::mcp::Policy<'_>>,
 ) -> Response {
     let (id, content) = path
         .strip_suffix("/content")
@@ -236,6 +280,12 @@ pub(super) async fn retrieve(
     if hmac::verify(&signer, payload.as_bytes(), &signature).is_err() {
         return failure(StatusCode::NOT_FOUND, "unknown video ID");
     }
+    // A signed MCP download also depends on the original tool grant and
+    // retained job. Ordinary Videos API jobs remain valid across restarts.
+    let mcp_download = job.mcp && policy.is_none();
+    if mcp_download && (!content || !super::mcp::video_allowed(gateway, parts, access, id).await) {
+        return failure(StatusCode::NOT_FOUND, "unknown video ID");
+    }
     let mut url = kind.task_url(url, &job.upstream, content);
     if let Some(query) = parts.uri.query() {
         let mut pairs = url::form_urlencoded::parse(query.as_bytes());
@@ -265,7 +315,11 @@ pub(super) async fn retrieve(
             "video retrieval expects an empty body",
         );
     }
-    if access.named()
+    if let Some(policy) = policy {
+        if content || parts.uri.query().is_some() || !policy.current(gateway, access).await {
+            return super::keys::forbidden();
+        }
+    } else if access.named()
         && super::keys::authenticate(
             gateway,
             super::credential(&parts.headers).unwrap_or_default(),
@@ -276,7 +330,8 @@ pub(super) async fn retrieve(
         return super::keys::forbidden();
     }
     let api = Api::Chat(CREATE);
-    let scope = lanes::Scope::new(gateway, access, None, None);
+    let mut scope = lanes::Scope::new(gateway, access, None, None);
+    scope.tool_policy = policy;
     let lane = match scope.lane(provider) {
         Ok(lane) => lane,
         Err(reason) => return reason.response(api),
@@ -293,6 +348,9 @@ pub(super) async fn retrieve(
         lease: &lease,
         model,
     };
+    if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
+        return failure(StatusCode::NOT_FOUND, "unknown video ID");
+    }
     let mut request = Request::get(url.as_str());
     if content && kind == Kind::OpenAi {
         request = content_headers(request, &parts.headers);
@@ -317,10 +375,16 @@ pub(super) async fn retrieve(
             };
         }
     };
+    if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
+        return failure(StatusCode::NOT_FOUND, "unknown video ID");
+    }
     if response.status().is_redirection() {
         return failure(StatusCode::BAD_GATEWAY, "upstream video redirected");
     }
     if !response.status().is_success() {
+        if mcp_download {
+            return failure(response.status(), "video unavailable");
+        }
         return upstream_response(response, (permit, lease));
     }
     if content && kind == Kind::OpenAi {
@@ -358,7 +422,14 @@ pub(super) async fn retrieve(
         let request = content_headers(Request::get(asset.as_str()), &parts.headers)
             .body(Vec::new())
             .expect("validated video asset URL and HTTP headers");
-        return match client.send(request).await {
+        if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
+            return failure(StatusCode::NOT_FOUND, "unknown video ID");
+        }
+        let result = client.send(request).await;
+        if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
+            return failure(StatusCode::NOT_FOUND, "unknown video ID");
+        }
+        return match result {
             Ok(response)
                 if matches!(
                     response.status(),

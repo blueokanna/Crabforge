@@ -51,6 +51,8 @@ pub(super) fn subscribe(
     access: &Arc<Access>,
     servers: &BTreeMap<String, Config>,
     all_tools: bool,
+    network: bool,
+    owner: bool,
 ) -> Response {
     let Ok(permit) = gw.mcp.capacity.subscriptions.clone().try_acquire_owned() else {
         return failure(StatusCode::TOO_MANY_REQUESTS, "MCP event streams busy");
@@ -62,6 +64,9 @@ pub(super) fn subscribe(
         | Route::Builtins(_)
         | Route::Memory(_)
         | Route::Sessions(_)
+        | Route::Settings(_)
+        | Route::ImageFile(_)
+        | Route::Generation(_)
         | Route::Web(_)
         | Route::Vision(_) => {
             unreachable!()
@@ -95,11 +100,11 @@ pub(super) fn subscribe(
                 // A client that connected during the monitor's registry read
                 // must wait for a tick that checked its credentials.
                 if !snapshot.checked(&subscriber) { continue; }
-                if subscriber.stopped.is_cancelled() { break; }
+                if subscriber.stopped.is_cancelled() || network && !snapshot.share_lan { break; }
                 let mut latest=revision;
                 let mut digest = Sha256::new();
                 digest.update([u8::from(snapshot.all_tools && single.is_none())]);
-                for (name, version) in snapshot.live.visible(scope.as_deref()) {
+                for (name, version) in snapshot.live.visible(scope.as_deref(),owner) {
                     if access.server(name) && single.as_deref().is_none_or(|id| id == name) {
                         add(&mut digest, name, version);
                         if !snapshot.revisions.is_empty() {

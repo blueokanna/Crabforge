@@ -133,6 +133,7 @@ impl WebRun<'_> {
             Default::default(),
             self.tool,
             number,
+            false,
         );
         if let Some(event) = &event
             && !key.is_empty()

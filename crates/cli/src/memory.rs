@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
 pub(super) enum McpCommand {
+    /// Inspect local settings and update supported routing and client model choices.
+    Settings,
     /// Serve search_sessions and read_session for the selected local agents.
     Sessions,
     /// Share scoped memories with a locally configured MCP client.
@@ -23,6 +25,13 @@ pub(super) enum McpCommand {
 }
 
 pub(super) fn serve(dir: &Path, command: McpCommand) -> Result<()> {
+    if matches!(command, McpCommand::Settings) {
+        return crabforge_core::settings_mcp::serve(
+            dir,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
     let McpCommand::Memory {
         agent,
         project_key,

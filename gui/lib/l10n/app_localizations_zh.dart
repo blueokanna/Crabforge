@@ -620,6 +620,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mcpLibrary => 'MCP 库';
 
   @override
+  String get mcpOAuthClient => 'OAuth 公共客户端 ID（可选）';
+
+  @override
+  String get mcpAccountLabel => '账号名称';
+
+  @override
+  String get mcpAddAccount => '添加账号';
+
+  @override
+  String get mcpExpired => '请重新登录以恢复访问';
+
+  @override
+  String get mcpOAuthHelp => '在浏览器中完成登录。登录期间，仅本机网关所有者可使用此服务。留空客户端 ID 可自动注册。';
+
+  @override
   String get assignMcpServer => '分配到此项目';
 
   @override
@@ -627,6 +642,29 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => '同步分配';
+
+  @override
+  String get syncMcpDefinitions => '同步服务器定义';
+
+  @override
+  String get syncCommands => '同步斜杠命令';
+
+  @override
+  String get syncSubagents => '同步子代理';
+
+  @override
+  String get syncResourcesHelp =>
+      '同步用户资源库中的定义。下载后默认不分配，请核对提示词后再分配给客户端或项目。预览显示提示词大小和内容指纹。';
+
+  @override
+  String get syncResourcesSkipped => '已跳过正在使用、包含敏感信息、不兼容或待核对的定义';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      '核对加密备份中的服务器定义。下载的服务器默认停用，登录信息和项目分配保留在本机。请通过环境变量引用凭据。';
+
+  @override
+  String get syncMcpDefinitionsSkipped => '为保留本机设置或凭据而跳过的服务器';
 
   @override
   String get refreshSkill => '重新导入文件';
@@ -672,6 +710,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get syncRules => '应用规则';
+
+  @override
+  String get syncRuleDefinitions => '同步规则';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      '同步 Markdown 正文和文件匹配模式。下载后默认不分配，请核对正文和适用范围后再选择客户端。没有匹配模式的规则适用于所有对话。';
 
   @override
   String get noRules => '暂无已保存的规则';
@@ -875,6 +920,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP 图像识别';
+
+  @override
+  String get mcpGeneration => 'MCP 图像与视频生成';
+
+  @override
+  String get mcpImageModel => '图像生成模型';
+
+  @override
+  String get mcpVideo => '允许生成视频';
+
+  @override
+  String get mcpVideoModel => '视频生成模型';
 
   @override
   String get mcpWebSearch => '网页搜索与读取';
@@ -1456,6 +1513,39 @@ class AppLocalizationsZh extends AppLocalizations {
   String get syncProfiles => '同步模型方案';
 
   @override
+  String get syncProviders => '同步供应商';
+
+  @override
+  String get syncProvidersHelp =>
+      '同步 HTTPS API 地址和模型目录。新增供应商默认停用，密钥和登录信息保留在本机。其他设备更改地址或删除供应商时，本机配置会保留。';
+
+  @override
+  String get syncProvidersSkipped => '已跳过仅限本机、配置不兼容或在一端被移除的供应商';
+
+  @override
+  String get syncSettings => '同步网关设置';
+
+  @override
+  String get syncAgents => '同步当前模型';
+
+  @override
+  String get syncAgentsHelp =>
+      '同步已连接客户端当前选择的模型和支持的推理强度。请在应用前核对变更。账号和已保存的模型方案单独管理。';
+
+  @override
+  String get syncAgentsSkipped => '已跳过未连接、模型不可用或涉及个人账号的客户端';
+
+  @override
+  String get agyGatewayHelp =>
+      '保存后可用 agent agy --saved 启动所选网关模型。直接运行 agent agy 仍使用 Google 账号。Antigravity CLI 的原生设置保留在本机。';
+
+  @override
+  String get syncSettingsHelp => '同步路由超时、图像与视频模型及搜索偏好。凭据、网络访问权限和隐私设置保留在本机。';
+
+  @override
+  String get searchFallbacks => '备用搜索服务商和模型';
+
+  @override
   String get modelProfileName => '方案名称';
 
   @override
@@ -1845,6 +1935,28 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageHistory => '本地用量历史';
+
+  @override
+  String get syncUsage => '同步用量';
+
+  @override
+  String get syncUsageHelp =>
+      '请先启用本地用量历史。WebDAV 或 S3 上的加密日文件保留 90 天。共享 API 供应商、模型、客户端名称、时间、状态、令牌数、费用和额度读数。个人订阅、提示词、密钥和会话保留在本机。';
+
+  @override
+  String get sharedUsage => '跨设备用量';
+
+  @override
+  String get byDevice => '按设备';
+
+  @override
+  String get thisDevice => '本机';
+
+  @override
+  String get quotaHistory => '额度历史';
+
+  @override
+  String get noQuotaHistory => '最近 45 天没有额度读数。';
 
   @override
   String get usageHistoryHelp => '保存 30 天的请求元数据和 token 用量。会话 ID 仅保留哈希值。';

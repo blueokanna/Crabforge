@@ -292,6 +292,9 @@ pub(crate) async fn image_reply(
         .as_secs();
     let mut response =
         crate::gateway::json_response(parts.status, &json!({"created":created,"data":data}));
+    response
+        .extensions_mut()
+        .insert(crate::usage::tokens::AdapterUsage::read(&reply));
     for name in ["x-request-id", "request-id"] {
         if let Some(value) = parts.headers.get(name) {
             response.headers_mut().insert(name, value.clone());

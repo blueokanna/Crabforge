@@ -19,12 +19,15 @@ use std::{
 };
 use toml_edit::{DocumentMut, value};
 
+pub mod agy;
 mod antigravity;
 mod codex;
 pub use codex::CodexWebRun;
 mod dsh;
 mod grok;
 mod limits;
+pub(crate) mod picker;
+pub use picker::saved_launch;
 mod qwen;
 use limits::ManagedLimits;
 pub mod profiles;
@@ -35,6 +38,7 @@ const OPENCODE_SCHEMA: &str = "https://opencode.ai/config.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Client {
+    Agy,
     Antigravity,
     Opencode,
     Codex,
@@ -47,6 +51,7 @@ pub enum Client {
 impl Client {
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "agy" => Self::Agy,
             "antigravity" => Self::Antigravity,
             "opencode" => Self::Opencode,
             "codex" => Self::Codex,
@@ -60,6 +65,7 @@ impl Client {
 
     fn id(self) -> &'static str {
         match self {
+            Self::Agy => "agy",
             Self::Antigravity => "antigravity",
             Self::Opencode => "opencode",
             Self::Codex => "codex",
@@ -70,12 +76,13 @@ impl Client {
         }
     }
 
-    fn default_path(self) -> Result<PathBuf> {
+    fn default_path(self, data: &Path) -> Result<PathBuf> {
         let home = || {
             env_path(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .context("cannot locate the user configuration directory")
         };
         Ok(match self {
+            Self::Agy => data.join("agy-gateway.json"),
             Self::Antigravity => home()?.join(".gemini/config/config.json"),
             Self::Opencode => {
                 if let Some(file) = env_path("OPENCODE_CONFIG") {
@@ -263,8 +270,26 @@ pub fn codex_catalog_entry(
     info: crate::gateway::NativeProtocols,
 ) -> Value {
     let mut entry = codex_entry(model, priority, info.context_window(), info.compact_at());
+    let levels = info.effort_levels().collect::<Vec<_>>();
+    let fields = entry.as_object_mut().unwrap();
+    fields.insert("supports_parallel_tool_calls".into(), true.into());
+    fields.insert(
+        "supports_reasoning_summaries".into(),
+        (!levels.is_empty()).into(),
+    );
+    if let Some(&first) = levels.first() {
+        let default = ["medium", "high"]
+            .into_iter()
+            .find(|v| levels.contains(v))
+            .unwrap_or(first);
+        fields.insert("default_reasoning_level".into(), default.into());
+        let choices = levels
+            .into_iter()
+            .map(|level| json!({"effort":level,"description":level}))
+            .collect();
+        fields.insert("supported_reasoning_levels".into(), Value::Array(choices));
+    }
     if let Some(tiers) = info.speeds() {
-        let fields = entry.as_object_mut().unwrap();
         fields.insert("service_tiers".into(), json!(tiers));
         if info.priority {
             fields.insert("additional_speed_tiers".into(), json!(["fast"]));
@@ -285,7 +310,7 @@ pub fn install(
         Options {
             model,
             file,
-            web_run: None,
+            ..Default::default()
         },
     )
 }
@@ -293,6 +318,7 @@ pub fn install(
 #[derive(Default)]
 pub struct Options<'a> {
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     pub file: Option<&'a Path>,
     pub web_run: Option<CodexWebRun>,
 }
@@ -300,6 +326,7 @@ pub struct Options<'a> {
 pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -> Result<PathBuf> {
     let Options {
         model,
+        effort,
         file,
         web_run,
     } = options;
@@ -307,11 +334,20 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
         client == Client::Codex || web_run.is_none(),
         "--web-run applies to Codex"
     );
+    ensure!(
+        effort.is_none() || client == Client::Agy && model.is_some(),
+        "explicit effort requires an agy model"
+    );
+    let _lock = native_settings::lock(data)?;
+    let _settings = config::settings_lock(data)?;
     let config = config::load(data)?;
     let groups = config.resolved_groups();
     let (mut models, base) = listed_models(&config, &groups)?;
     let (model, effort) = match (client, model) {
-        (Client::Antigravity, Some(id)) if !antigravity::reserved(&config, &base, id) => {
+        (Client::Agy, _) if effort.is_some() => (model, effort),
+        (Client::Antigravity | Client::Agy, Some(id))
+            if !antigravity::reserved(&config, &base, id) =>
+        {
             if let Some((name, effort)) = id.rsplit_once(':')
                 && crate::config::effort::rank(effort).is_some_and(|r| r > 0)
             {
@@ -332,8 +368,15 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
     {
         models.push(id.to_owned());
     }
-    let _lock = native_settings::lock(data)?;
-    let (path, edits) = if client == Client::Antigravity {
+    let (path, edits) = if client == Client::Agy {
+        ensure!(file.is_none(), "agy uses a Crabforge launch profile");
+        let id = model.context("select a gateway model for agy")?;
+        ensure!(
+            models.iter().any(|m| m == id),
+            "select a listed gateway model by its full ID"
+        );
+        agy::prepare(data, &config, &base, id, effort, None)?
+    } else if client == Client::Antigravity {
         ensure!(
             model.is_none_or(|id| models.iter().any(|m| m == id)),
             "select a listed gateway model by its full ID"
@@ -350,6 +393,7 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
                 model,
                 file,
                 web_run,
+                ..Default::default()
             },
             &models,
         )?
@@ -438,7 +482,7 @@ fn listed_models(
     Ok((models, catalog))
 }
 
-fn choices(
+pub(crate) fn choices(
     config: &config::Config,
     groups: &config::ResolvedGroups,
     catalog: &Catalog,
@@ -509,6 +553,7 @@ fn prepare(
         model,
         file,
         web_run,
+        ..
     } = options;
     if let Some(model) = model {
         ensure!(
@@ -519,9 +564,19 @@ fn prepare(
     if client == Client::Antigravity {
         return antigravity::prepare(data, config, catalog, model, None, file, Some(models));
     }
+    if client == Client::Agy {
+        return agy::prepare(
+            data,
+            config,
+            catalog,
+            model.context("missing agy model")?,
+            None,
+            Some(models),
+        );
+    }
     let file = match file {
         Some(file) => file.to_owned(),
-        None => client.default_path()?,
+        None => client.default_path(data)?,
     };
     let file = native_settings::path(&file)?;
     let before = native_settings::read(&file)?;
@@ -547,7 +602,7 @@ fn prepare(
         });
     }
     let updated = match client {
-        Client::Antigravity => unreachable!("handled as a paired installation"),
+        Client::Antigravity | Client::Agy => unreachable!("handled separately"),
         Client::Grok | Client::Qwen => {
             let list = ModelList {
                 config,
@@ -925,6 +980,21 @@ pub const CLAUDE_TRANSLATION_ENV: [(&str, &str); 2] = [
     ("CLAUDE_CODE_DISABLE_THINKING", "1"),
 ];
 
+const CODEX_MANAGED: &str = "# Crabforge gateway profile\n";
+
+fn set_toml(table: &mut toml_edit::Table, key: &str, mut next: toml_edit::Item) {
+    if let Some(existing) = table.get_mut(key) {
+        if let (Some(old), Some(new)) = (existing.as_value(), next.as_value_mut()) {
+            *new.decor_mut() = old.decor().clone();
+        }
+        // Replacing the key would drop its leading comments, including the
+        // ownership marker attached to the first key of a Codex profile.
+        *existing = next;
+    } else {
+        table.insert(key, next);
+    }
+}
+
 fn edit_codex(
     file: &Path,
     before: Option<&str>,
@@ -934,7 +1004,6 @@ fn edit_codex(
     metadata: &Catalog,
     web_run: Option<CodexWebRun>,
 ) -> Result<(String, Edit)> {
-    const MANAGED: &str = "# Crabforge gateway profile\n";
     ensure!(
         file.file_name()
             .and_then(|name| name.to_str())
@@ -952,18 +1021,29 @@ fn edit_codex(
             .display()
     );
     ensure!(
-        before.is_none_or(|text| text.starts_with(MANAGED)),
+        before.is_none_or(|text| text.starts_with(CODEX_MANAGED)),
         "this Codex profile already exists and is managed outside Crabforge"
     );
-    let mut doc: DocumentMut = before.map(str::parse).transpose()?.unwrap_or_default();
+    let mut doc: DocumentMut = before
+        .and_then(|text| text.strip_prefix(CODEX_MANAGED))
+        .map(str::parse)
+        .transpose()?
+        .unwrap_or_default();
     let selected = model
         .or_else(|| {
             doc.get("model")
                 .and_then(|value| value.as_str())
                 .filter(|id| models.iter().any(|model| model == id))
         })
-        .unwrap_or(&models[0]);
-    doc["model"] = value(selected.to_owned());
+        .unwrap_or(&models[0])
+        .to_owned();
+    let levels = metadata
+        .get(&selected)
+        .copied()
+        .unwrap_or_default()
+        .effort_levels()
+        .collect::<Vec<_>>();
+    codex::select(&mut doc, &selected, &levels)?;
     if before.is_none() {
         doc["model_provider"] = value("crabforge");
         doc["model_reasoning_summary"] = value("none");
@@ -975,27 +1055,9 @@ fn edit_codex(
         provider["wire_api"] = value("responses");
         provider["env_key"] = value(GATEWAY_KEY_ENV);
     } else {
-        let provider = doc
-            .get("model_providers")
-            .and_then(|providers| providers.get("crabforge"));
+        let url = codex::gateway_endpoint(&doc)?;
         ensure!(
-            doc.get("model_provider").and_then(|item| item.as_str()) == Some("crabforge")
-                && provider
-                    .and_then(|table| table.get("wire_api"))
-                    .and_then(|item| item.as_str())
-                    == Some("responses")
-                && provider
-                    .and_then(|table| table.get("env_key"))
-                    .and_then(|item| item.as_str())
-                    == Some(GATEWAY_KEY_ENV)
-                && provider
-                    .and_then(|table| table.get("base_url"))
-                    .and_then(|item| item.as_str())
-                    .is_some_and(|url| url == format!("{root}/v1")
-                        || url
-                            .strip_prefix("http://")
-                            .and_then(|url| url.strip_suffix("/agent/codex/v1"))
-                            .is_some_and(|addr| addr.parse::<SocketAddr>().is_ok())),
+            url == format!("{root}/v1") || gateway_url(url, "/agent/codex/v1"),
             "this Codex profile uses custom provider settings"
         );
     }
@@ -1030,11 +1092,7 @@ fn edit_codex(
             .to_str()
             .context("Codex catalog path must be UTF-8")?,
     );
-    let profile = if before.is_some() {
-        doc.to_string()
-    } else {
-        format!("{MANAGED}{doc}")
-    };
+    let profile = format!("{CODEX_MANAGED}{doc}");
     Ok((
         profile,
         Edit {

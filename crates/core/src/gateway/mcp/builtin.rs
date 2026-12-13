@@ -10,12 +10,12 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::OwnedSemaphorePermit;
 
 pub(super) fn local_owner(parts: &Parts, access: &Access) -> bool {
-    !access.named() && admin::source(parts) == Some(Connection::Local)
+    access.local_owner() && admin::source(parts) == Some(Connection::Local)
 }
 
 // Separate clients sharing a gateway key can reuse JSON-RPC request IDs.
 // Even stateless tools use the session header to scope cancellation.
-fn with_session(
+pub(super) fn with_session(
     parts: &Parts,
     id: &Value,
     mut response: Response,
@@ -111,8 +111,14 @@ pub(super) async fn serve(
         if memory::allowed(parts, access) {
             servers.push(server("memory", "Memory"));
         }
+        if super::generation::available(gw, parts, access, &cfg) {
+            servers.push(server("image", "Image and Video Generation"));
+        }
         if !cfg.mcp_session_agents.is_empty() && local_owner(parts, access) {
             servers.push(server("sessions", "Sessions"));
+        }
+        if local_owner(parts, access) {
+            servers.push(server("settings", "Settings"));
         }
         let body = if admin::source(parts).is_some() {
             json!({"servers":servers,"signedIn":[]})
@@ -126,6 +132,45 @@ pub(super) async fn serve(
     };
     if let Route::Memory(brand) = route {
         return memory::serve(gw, parts, access, brand, (method, params, id), slot).await;
+    }
+    if let Route::Settings(brand) = route {
+        if method == "initialize" {
+            return initialize(parts, params, id, &format!("{brand}-settings"), |_| {});
+        }
+        if method != "tools/call" {
+            return json_response(
+                StatusCode::OK,
+                &crate::settings_mcp::reply(&gw.root, (method, params, id), Some(gw), &|| true),
+            );
+        }
+        let pending = gw.mcp.begin(request_key(access, parts, id));
+        let cancel = pending.cancellation();
+        let shutdown = gw.mcp.shutdown.clone();
+        let request = id.clone();
+        let params = params.clone();
+        let app = gw.clone();
+        let call = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let active = || !cancel.is_cancelled() && !shutdown.is_cancelled();
+            let output = crate::settings_mcp::reply(
+                &app.root,
+                ("tools/call", &params, &request),
+                Some(&app),
+                &active,
+            );
+            (active() && settings(&app.root).is_some()).then_some(output)
+        });
+        return tokio::select! {
+            biased;
+            _ = gw.mcp.shutdown.cancelled() => error(id,-32800,"Gateway stopped"),
+            _ = pending.cancelled() => error(id,-32800,"Request cancelled"),
+            reply = tokio::time::timeout(Duration::from_secs(30), call) => match reply {
+                Ok(Ok(Some(v))) => json_response(StatusCode::OK,&v),
+                Ok(Ok(None)) => denied(),
+                Err(_) => error(id,-32000,"Settings request timed out"),
+                _ => error(id,-32603,"Settings unavailable"),
+            }
+        };
     }
     let Route::Sessions(brand) = route else {
         return denied();

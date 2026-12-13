@@ -106,14 +106,23 @@ impl Inbox {
         let reader = tokio::spawn(async move {
             while let Some(Ok(message)) = messages.next().await {
                 changes.observe(&message);
-                if let Some(id) = message.get("id").and_then(crate::json::unsigned)
-                    && id != 0
-                    && message.get("method").is_none()
-                    && current
-                        .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed)
-                        .is_ok()
-                    && tx.try_send(message).is_err()
-                {
+                // A server request can reuse the in-flight request's number.
+                // Only a response consumes the expectation. Bound the queue
+                // even if the server sends another frame before the answer.
+                let deliver = if message.get("method").is_some() {
+                    message.get("id").is_some() && current.load(Ordering::Acquire) != 0
+                } else {
+                    message
+                        .get("id")
+                        .and_then(crate::json::unsigned)
+                        .is_some_and(|id| {
+                            id != 0
+                                && current
+                                    .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed)
+                                    .is_ok()
+                        })
+                };
+                if deliver && tx.send(message).await.is_err() {
                     break;
                 }
                 tokio::task::consume_budget().await;

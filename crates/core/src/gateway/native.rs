@@ -70,6 +70,16 @@ impl NativeProtocols {
         self.compact.map(NonZeroU32::get)
     }
 
+    pub(crate) fn effort_levels(self) -> impl Iterator<Item = &'static str> {
+        [
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]
+        .into_iter()
+        .filter(move |level| {
+            crate::config::effort::rank(level).is_some_and(|rank| self.efforts & (1 << rank) != 0)
+        })
+    }
+
     // Apply client presentation only after folding the whole route tree. An
     // agent override for one leaf never changes the capacity of another route.
     pub(crate) fn for_agent(mut self, cfg: &Config, agent: &str, id: &str) -> Self {

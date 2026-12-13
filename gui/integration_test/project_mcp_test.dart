@@ -157,6 +157,52 @@ void main() {
             )['servers'].single['server']['config']
             as Map;
     expect((await policy())['idle_timeout'], 75);
+    final dav = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => dav.close(force: true));
+    List<int>? encrypted;
+    final conditions = <String?>[];
+    dav.listen((request) async {
+      if (request.method == 'PUT') {
+        conditions.add(request.headers.value(HttpHeaders.ifNoneMatchHeader));
+        encrypted = await request.fold<List<int>>(
+          [],
+          (all, data) => all..addAll(data),
+        );
+        request.response.statusCode = HttpStatus.created;
+      } else if (encrypted case final data?) {
+        request.response.headers.set(HttpHeaders.etagHeader, '"fixture"');
+        request.response.add(data);
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+      }
+      await request.response.close();
+    });
+    final beforeSync = config.readAsStringSync();
+    await tap(inLibrary(find.byKey(const ValueKey('mcp-sync-definitions'))));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'WebDAV collection or backup URL'),
+      'http://127.0.0.1:${dav.port}/dav/',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Backup passphrase'),
+      'project mcp sync fixture',
+    );
+    await tap(find.widgetWithText(TextButton, 'Preview'));
+    await waitFor(
+      find.byWidgetPredicate(
+        (w) =>
+            w is SelectableText &&
+            (w.data?.contains('stdio · shared-fixture') ?? false),
+      ),
+    );
+    expect(encrypted, isNull);
+    await tap(find.widgetWithText(FilledButton, 'Apply sync'));
+    await waitFor(find.text('Sync complete'));
+    expect(conditions, ['*']);
+    expect(utf8.decode(encrypted!), isNot(contains('DIAGNOSTICS_TOKEN')));
+    await tap(find.widgetWithText(TextButton, 'Close').last);
+    await waitFor(find.byTooltip('Unassign from this project'));
+    expect(config.readAsStringSync(), beforeSync);
     expect(
       servers()['shared-diagnostics'].containsKey('idle_timeout'),
       isFalse,
@@ -232,6 +278,67 @@ void main() {
     expect(tester.widget<CollectionTile>(retained).grid, isTrue);
     await tap(inLibrary(find.byTooltip('List view')));
     expect(tester.widget<CollectionTile>(retained).grid, isFalse);
+    expect(config.readAsStringSync(), edited);
+    await tap(inLibrary(find.text('Add MCP server')));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server name'),
+      'remote',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'JSON'),
+      r'{"transport":"http","url":"https://example.org/mcp"}',
+    );
+    await saveEditor();
+    final login = find.byKey(const ValueKey('mcp-oauth-remote'));
+    await waitFor(login);
+    await tap(login);
+    expect(find.text('https://example.org'), findsOneWidget);
+    expect(
+      find.widgetWithText(TextField, 'Public OAuth client ID (optional)'),
+      findsOneWidget,
+    );
+    await tap(find.widgetWithText(TextButton, 'Cancel'));
+    expect(config.readAsStringSync(), edited);
+
+    // Simulate account references restored on a device without their local
+    // credential files. Switching and removal must still work offline.
+    await tap(inLibrary(find.widgetWithText(TextButton, 'Close')));
+    final file = File('${home.path}/project-mcp/library.json');
+    final store = jsonDecode(file.readAsStringSync()) as Map;
+    final ids = ['a' * 43, 'b' * 43];
+    store['servers']['remote']['oauth'] = {
+      'active': ids.first,
+      'epoch': 'e' * 43,
+      'entries': [
+        {'id': ids.first, 'label': 'Work', 'at': 12345},
+        {'id': ids.last, 'label': 'Home', 'at': 23456},
+      ],
+    };
+    file.writeAsStringSync(jsonEncode(store));
+    await tap(find.text('MCP library'));
+    await tap(login);
+    await waitFor(find.text('Home'));
+    expect(find.text('Account status unavailable'), findsNWidgets(2));
+    await tap(find.text('Home'));
+    await waitFor(inLibrary(find.byTooltip('Switch account')));
+    await tap(login);
+    final active = find.byKey(ValueKey('mcp-account-${ids.last}'));
+    await waitFor(active);
+    expect(tester.widget<ListTile>(active).selected, isTrue);
+    await tap(find.text('Add account'));
+    await tap(find.widgetWithText(FilledButton, 'Web sign-in'));
+    await waitFor(find.text('This field is required.'));
+    await tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tap(login);
+    await tap(
+      find.descendant(of: active, matching: find.byTooltip('Sign out')),
+    );
+    await waitFor(inLibrary(find.byTooltip('Switch account')));
+    await tap(login);
+    await waitFor(find.text('Work'));
+    expect(find.text('Home'), findsNothing);
+    await tap(find.byTooltip('Sign out'));
+    await waitFor(inLibrary(find.byTooltip('Web sign-in')));
     expect(config.readAsStringSync(), edited);
   });
 }

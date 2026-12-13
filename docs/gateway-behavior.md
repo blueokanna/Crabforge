@@ -234,6 +234,8 @@ Reapplying a profile updates the selected files. Codex reads `context_window` an
 
 Crabforge records a SHA-256 digest of the generated OpenCode provider under the gateway data directory. If the provider was edited, refresh preserves existing model entries and adds missing ones. Claude Code, DeepSeek Harness, Grok Build and Qwen Code use receipts for generated settings so subsequent writes can preserve manual changes. Saved profile selections and receipts exclude gateway credentials.
 
+After setup, `crabforge-cli agent codex --saved`, `crabforge-cli agent claude --saved` and `crabforge-cli agent agy --saved` use the saved model and reasoning settings. The launcher passes the gateway credential through the child process environment. Codex accepts `--profile <name>` for a managed `<name>.config.toml` in `CODEX_HOME`. Claude Code accepts `--profile <path>` for a managed settings file. The launcher checks the gateway address and model menu before starting either client. The settings MCP and current model sync edit the default files only. Running `crabforge-cli agent agy` without a model or `--saved` uses the official CLI account.
+
 ## Provider limits
 
 Choose **Request limits** on a provider card or run `crabforge-cli provider` with one of the commands below. Replace `work` with the provider ID. Omit the value to inspect the saved settings. `account-concurrency work` also lists local account IDs or API key fingerprints without contacting the provider.
@@ -358,11 +360,44 @@ The gateway intersects the issuer and child permissions at authentication and re
 
 ### Encrypted sync
 
-`crabforge-cli memory sync <url>`, `crabforge-cli gateway-key groups sync <url>` and `crabforge-cli profile sync <url>` run on demand. The desktop provides the same destinations in the memory, account group and client model profile dialogs. All three operations can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
+The `provider sync`, `memory sync`, `gateway-key groups sync`, `profile sync`, `agents sync`, `settings sync` and `sync-definitions` commands can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
+
+**Providers → Sync providers** shares HTTPS API catalogs by provider ID. The preview identifies each endpoint by protocol and origin, shows up to 16 model names and includes a digest of the catalog. A new entry starts disabled. Review the full URL and add credentials on the receiving device before enabling it. A newly added local provider needs a reviewed merge before automatic upload.
+
+For an existing ID, every protocol URL, the model directory URL and the authentication header mode must match. Only the ordered model list, catalog ID and context limits merge. Crabforge backups also carry output limits and reasoning levels. Independent edits to the same catalog stop the merge. Deletions, keys, environment variable names, activation state, request limits and routing policies stay local. Existing Magpie credentials and unrelated fields are preserved in the encrypted file. Sync skips personal subscriptions, browser sessions, plugins, local models, remote gateways, unsupported mappings and URLs containing queries or embedded credentials.
 
 Profile sync compares each named profile against its last agreed version at that destination. Independent additions, changes and deletions merge automatically. Conflicting changes to one name stop the merge. The preview lists client IDs, positions and model IDs. The first selection is the default where supported. Downloads update `client-profiles.json`. Applying a profile separately checks the current model catalog and native settings before editing any client files.
 
 In a Magpie backup, profile sync reads explicit, nonempty selections (`only`, `picked` and `order`) for supported clients. It preserves other clients, library assignments and unrelated profile fields. A visibility filter that overlaps a local selection blocks the merge. The local library and its comparison file each have a 1 MiB limit.
+
+**Quick client setup → Sync current models** merges the `agents` section. Each client's model and reasoning level form one selection. On the first merge the preview proposes the remote selection if one exists. Subsequent merges compare each selection with the last one agreed at that destination. Conflicting edits stop the merge. A newly connected client needs a reviewed merge before scheduled sync can change it.
+
+Applying the preview updates existing managed client files. The preview lists skipped clients separately. A disconnected client, a private account route, an unavailable model or an incompatible pinned menu leaves both copies intact. Private routes include nested and mixed groups that reference personal ChatGPT accounts. Unknown client IDs, WSL entries, provider settings and unrelated Magpie fields are preserved. Credentials and project assignments stay local. For Antigravity CLI, the change takes effect on the next `crabforge-cli agent agy --saved` launch.
+
+**Project MCP → MCP library → Sync server definitions** merges `library.mcp` by server name. The preview shows the transport, executable name or URL origin and a short digest. Downloads are disabled and unassigned. Review the full command, arguments, endpoint and environment references in the local editor before enabling a server. Project assignments and OAuth sign-ins stay on this device. Run `project-mcp library sync` to retry local assignments.
+
+Sync skips OAuth-connected servers, unsupported transport fields, literal header or environment values, URLs with a query or fragment and detected credentials in arguments. Use references such as `${TOKEN}` or `Bearer ${TOKEN}`. Sync preserves enabled or assigned local entries and entries with pending or recorded project changes. Uploads create disabled definitions and preserve remote servers with notes, assignments or an enabled state. Newly added local servers require a reviewed merge before automatic upload. The local library, including comparison digests, is limited to 4 MiB.
+
+| User library command | Backup section | Shared fields |
+| --- | --- | --- |
+| `crabforge-cli project-mcp library sync-definitions <url>` | `library.mcp` | Supported transports, parameters and environment references |
+| `crabforge-cli commands sync-definitions <url>` | `library.commands` | Name, description and prompt |
+| `crabforge-cli subagents sync-definitions <url>` | `library.subagents` | Name, description, prompt, optional model and effort, skill names and MCP references |
+| `crabforge-cli rules sync-definitions <url>` | `library.rules` | Name, Markdown body and ordered file patterns |
+
+Commands, subagents and rules arrive unassigned. The preview shows the text size and a short digest, plus the model or file patterns where applicable. Review the full text in the editor before assigning clients. A rule without patterns applies to every conversation. A merge skips an invalid scope, unsupported tool restrictions, plugin-owned entries, detected sensitive text and personal model references. Each local library has a 16 MiB limit including comparison digests.
+
+Each destination tracks changes by name. New local names require a reviewed merge before automatic upload. A remote edit or deletion cannot replace a local definition with a client or project assignment, a publication record, a pending change or an import receipt. An assigned remote definition is protected from local changes. Conflicting edits to other entries stop the merge. Use `commands sync`, `subagents sync` or `rules sync` to retry local publication.
+
+**Gateway → Sync gateway settings** compares each preference with its last agreed value. Different edits to the same field stop the merge. A reset to the default propagates like any other edit. Search alternatives are compared as one ordered list. Incoming model choices must be available in the receiving device's catalog. The running gateway picks up changes to routing timeouts on its next catalog refresh, normally within five seconds.
+
+| Preferences | Fields in the encrypted `settings` object |
+| --- | --- |
+| Routing timeouts | `groupFirstToken`, `groupPatience`, `classifyTimeout` |
+| Media models | `vision`, `imageGen`, `videoGen` |
+| Search | `searcher`, `searcherThen`, `searchFirst`, `searchCount`, `searchApiPlan` |
+
+Other fields in the remote object are preserved. Provider credentials, network access, the MCP router, session grants, conversation search opt-in, masking and local history stay device-specific. Magpie stores its search API plan separately, so `searchApiPlan` stays local for Magpie backups. Magpie also lacks a separate video disable switch. A preview that would write `videoGen=off` to a Magpie backup reports the incompatibility before writing.
 
 | Storage | Destination | Credential and options |
 | --- | --- | --- |
@@ -383,9 +418,9 @@ WebDAV, S3 and Azure Blob use `If-None-Match: *` for creation and `If-Match` wit
 
 ### Scheduled sync
 
-Memory, account groups and model profiles have independent schedules. The initial `--apply <revision> --every <minutes>` verifies the preview and completes the merge before saving the destination. Accepted intervals are 3, 15, 30 and 60 minutes. Zero saves the destination for manual use. A one-off preview or apply leaves any saved schedule in place. Only the local CLI and desktop app manage these settings.
+Each section has an independent schedule. The initial `--apply <revision> --every <minutes>` verifies the preview and completes the merge before saving the destination. Accepted intervals are 3, 15, 30 and 60 minutes. Zero saves the destination for manual use. A one-off preview or apply leaves any saved schedule in place. Only the local CLI and desktop app manage these settings.
 
-`crabforge-cli sync-schedule <memory|groups|profiles> status` reports the destination without URL options, the interval, the most recent attempt and successful sync, and the earliest next attempt. Times are Unix seconds. `now` merges the saved section immediately, `manual` pauses automatic runs, a numeric interval resumes them and `off` forgets the destination. The remote object and local comparison files remain available. If the device cannot decrypt a saved record, status reports `unavailable`. One-off sync remains available. Forget the damaged record before saving a replacement.
+`crabforge-cli sync-schedule <providers|memory|groups|profiles|agents|mcp|commands|subagents|rules|settings> status` reports the destination without URL options, the interval, the most recent attempt and successful sync, and the earliest next attempt. Times are Unix seconds. `now` merges the saved section immediately, `manual` pauses automatic runs, a numeric interval resumes them and `off` forgets the destination. The remote object and local comparison files remain available. If the device cannot decrypt a saved record, status reports `unavailable`. One-off sync remains available. Forget the damaged record before saving a replacement.
 
 Saving a destination stores the storage credential and backup passphrase on this device. Windows protects the record with user-scoped DPAPI. Other platforms use AES-256-GCM with a separate private key file in the application data directory. Protect that directory as a unit. To rotate credentials, preview and apply the destination again with the new credentials and interval. GitHub schedules bind to the reviewed repository ID and branch.
 
@@ -499,7 +534,41 @@ The gateway selects a configured stdio, Streamable HTTP or SSE transport. Upstre
 
 `notifications/cancelled` cancels a matching active request. Match the original path, credential, request ID and `Mcp-Session-Id` when supplied. For concurrent callers sharing a key, distinct session headers or request IDs allow independent cancellation. A cancellation, timeout or disconnect can occur after the upstream tool has started work.
 
-`gateway-key add Reader --model none --mcp files/read_file` issues a tool-only key. `gateway-key mcp <id> files search/query` replaces its scope with every tool on `files` and just `query` on `search`. `all` clears the restriction. `none` rejects all MCP endpoints with `gateway_key_no_mcp`. Keys without an MCP restriction can use every library server when the router is enabled. Model budgets do not meter external tool operations.
+`gateway-key add Reader --model none --mcp files/read_file` issues a tool-only key. `gateway-key mcp <id> files search/query` replaces its scope with every tool on `files` and just `query` on `search`. `all` clears the restriction. `none` rejects all MCP endpoints with `gateway_key_no_mcp`. Unrestricted keys can use shared library servers when the router is enabled. Servers with a local OAuth sign-in require the owner key over loopback. Model budgets do not meter external tool operations.
+
+### Remote MCP sign-in
+
+In **Project MCP → MCP library**, select **Web sign-in** on a shared HTTPS server. Check the server origin and complete authorization in the system browser. For a service that requires a pre-registered public OAuth client, enter its client ID. Leave the field blank to register dynamically. Remove any manual `Authorization` header before signing in.
+
+The CLI uses the `revision` of the selected entry. Run `accounts` before each change to get the latest revision and local account IDs. This command reports labels, the active account and renewal status without displaying credentials.
+
+```sh
+crabforge-cli project-mcp library accounts files
+crabforge-cli project-mcp library sign-in files --revision <revision> --label Work
+crabforge-cli project-mcp library accounts files
+crabforge-cli project-mcp library use-account files <id> --revision <revision>
+crabforge-cli project-mcp library sign-out files --account <id> --revision <revision>
+```
+
+**Add account** or `sign-in --label <name>` adds and selects a new sign-in. Each server supports up to 32 names. Signing in again without a label replaces the active credentials. **Switch account** lets you select an existing account or sign out of one. Removing the active account selects the earliest remaining entry. The CLI command `sign-out` without `--account` removes every sign-in for that server. Each switch invalidates previous sessions, including when switching back.
+
+Use `--client-id <id>` for a registered public client. The provider must accept an ephemeral loopback redirect at `http://127.0.0.1:<port>/callback` and PKCE S256. Authorization discovery and token requests use direct public HTTPS connections. The browser callback expires after ten minutes. Gateway requests never launch an interactive sign-in.
+
+While signed in, only native clients using the local owner key over loopback can discover or call this server through the gateway. Tokens stay in encrypted records under `project-mcp/oauth`. Windows uses user-scoped DPAPI. Other platforms use AES-256-GCM with a separate private `mcp-oauth.key` file. Project assignments and settings sync contain no OAuth credentials.
+
+Before an upstream exchange, the gateway renews a token with at most two minutes left, or halfway through a shorter lifetime. Concurrent requests share the renewal. Temporary failures delay another attempt by 30 seconds to 15 minutes and honor a longer `Retry-After` up to 24 hours. On a 401 the gateway invalidates the rejected token. A submitted tool call is never repeated automatically. If a newly renewed token is rejected within 30 seconds, sign in again.
+
+Signing out forgets the local credentials and invalidates pooled sessions. Changing the server URL or transport also removes the local authorization. To revoke the application's access at the provider, use the provider's account settings.
+
+### Interactive tool confirmation
+
+A library tool can ask the caller for input using `elicitation/create` during `tools/call`. This works through server and hub endpoints with stdio, legacy SSE and Streamable HTTP upstreams. Crabforge prefixes the message with the server name. It rejects other server requests, including `sampling/createMessage` and `roots/list`.
+
+1. Declare `capabilities.elicitation` in `initialize`. Use `{"form":{},"url":{}}` for both modes or include just the supported mode. An empty object enables forms for older clients. URL mode requires an HTTPS URL without embedded credentials and a nonempty `elicitationId`.
+2. Reuse the returned `Mcp-Session-Id` and send `Accept: application/json, text/event-stream` with `tools/call`. A call without questions returns JSON. The first question opens an SSE response on that POST. Keep reading it for further questions and the final result.
+3. POST the JSON-RPC response with the question ID to the same path, using the same credential and session. Each ID is single-use. Respond with `accept`, `decline` or `cancel`. Only accepted forms can include `content`. HTTP 202 acknowledges receipt. The final result carries the original tool call ID.
+
+Each question allows ten minutes for an answer. The gateway sends a heartbeat every 25 seconds and restarts the 120-second tool timeout after an answer. Cancellation, disconnection, permission withdrawal or a change to the selected server invalidates the pending exchange. The gateway checks access again before sending an answer upstream and before returning the tool result.
 
 ### Codex web.run
 
@@ -629,6 +698,24 @@ Use `crabforge:vision` or `crabforge:vision/analyze_image` in an MCP allowlist. 
 
 Masking covers the prompt and remote URL. The gateway validates inline base64 in blocks and preserves its bytes. It does not redact text inside pixels. Use the `mcp-session-id` from initialization for cancellation when clients share a key.
 
+### Image and video generation over MCP
+
+Enable **MCP image and video generation** in **Network settings** and connect to `/mcp/crabforge/image` or `/mcp/magpie/image`. `crabforge-cli mcp-router on --image-gen auto --video-gen auto` selects available routes automatically. Each option also accepts a qualified model or group ID. `--video-gen off` disables video. `--image-gen off` disables the entire generation server. Image recognition has its own switch.
+
+`tools/list` shows the tools and models available to the caller. Each model menu lists up to 40 choices as an enum. Larger catalogs accept a string. `magpie/media_model` and `crabforge/media_model` resolve a `tool` and optional `model` without starting a job. A bare model ID must be unambiguous. If a configured default is inaccessible, select an authorized model explicitly.
+
+| Tool | Arguments |
+| --- | --- |
+| `generate_image` | Supply `prompt` and optionally `model`, `size`, `n` (1–4), `quality`, `complexity`, `background` and `resolution`. Add `reference_images` to edit images. |
+| `generate_video` | Supply `prompt` and optionally `model`, `size`, `seconds` (1–15), `image` for the first frame and `reference_images`. |
+| `generation_result` | Pass the pending job's `id`. Each call waits up to 20 seconds and returns the current result without submitting another generation. |
+
+Options depend on the selected provider. Use public HTTP(S) references or base64 image data URLs. Only the local owner can supply file paths. Each local file may contain up to 20 MiB. The request limit is 32 MiB. The server rejects browser and peer requests. Personal subscription profiles are excluded from generation.
+
+Grant the selected model or group and `crabforge:image`, or grant individual tools such as `crabforge:image/generate_image` and `crabforge:image/generation_result`. The gateway applies request masking, account queues and key budgets. It records token usage when reported by the provider. A timeout, transport failure or malformed success response after submission stops the job to avoid duplicate charges.
+
+With result access, a job still running after 20 seconds returns its ID in `_meta["usemagpie.ai/pending"]`. Otherwise the original request waits for completion. Jobs have a 15-minute deadline. `_meta["usemagpie.ai/files"]` lists download URLs. Resolve relative paths against the gateway and use the original gateway credential. The gateway includes up to 5 MiB of images inline and keeps temporary files for up to one hour. Restarting the gateway or reaching the 128-job or 256 MiB storage limit can remove older results sooner.
+
 ### Shared memory over MCP
 
 `GET /v1/crabforge/mcp/builtins` and `GET /v1/magpie/mcp` return an object with a `servers` array. Each visible entry gives its `name`, `title` and `path`. The memory server accepts JSON-RPC POST requests at `/mcp/crabforge/memory` and `/mcp/magpie/memory`. It uses the same local store as `crabforge-cli mcp memory`. The `signedIn` array is empty on eligible connections because the gateway has no managed MCP sign-ins.
@@ -645,6 +732,22 @@ The permission defaults to off for named keys, including on loopback. Browser re
 | `memory_forget` | Archives an entry in scope by `id`. Archived entries disappear from searches. |
 
 For owner requests, `X-Crabforge-Cwd` or the file URIs in `_meta["crabforge/roots"]` identify the project. A named key supplies a repository ID such as `github.com/org/repo` in `X-Crabforge-Memory-Project-Key`. Folder-only IDs beginning with `dir:` are isolated by key. Named callers cannot ask the gateway to inspect local folders. `X-Crabforge-Mcp-Client` identifies the agent. The corresponding `X-Magpie-` headers and `magpie/` metadata keys are accepted. Global entries are shared across authorized callers. Agent and repository identifiers select a scope and do not authenticate a client.
+
+### Local settings over MCP
+
+Run `crabforge-cli mcp settings` as a local stdio server. For HTTP, enable the MCP router and use the owner key on `/mcp/crabforge/settings` or `/mcp/magpie/settings` over loopback. The HTTP endpoint rejects browsers, named keys, LAN connections and peer tunnels. Requests are limited to 1 MiB. HTTP calls time out after 30 seconds. Cancelling a queued edit stops it from writing when the lock becomes available.
+
+| Tool | Use |
+| --- | --- |
+| `get_config` | Inspect provider counts, routing groups and local clients. Each connected client lists its editable fields. Credentials, sign-in details, native files and endpoint URLs are excluded. |
+| `list_models` | Search conversational model IDs and names with `query`. Every word must match, ignoring case. `limit` defaults to 100 and caps at 500. `more` counts additional matches. |
+| `list_settings` | Filter keys by substring with `query`. Each row reports the type, current value, default and `writable` flag. |
+| `set_setting` | Pass a `key` and a typed JSON `value`. A `null` value resets the preference. The result reports `previous`, `value`, `changed` and `restart`. |
+| `set_agent_model` | Supply `agent`, `value` and optionally `field` (`model` by default). Select an ID present in both `list_models` and the client's menu. Restart the client when `restart` is true. |
+
+Writable preferences are `vision`, `imageGen`, `videoGen`, `searcher`, `searcherThen`, `searchApiPlan`, `searchFirst`, `searchCount`, `groupFirstToken`, `groupPatience` and `classifyTimeout`. Vision, generation and search use the saved choices on the next request. HTTP applies routing defaults to the serving gateway. Restart a separately running gateway after changing routing defaults over stdio or if `restart` is true.
+
+Model selection requires a fixed gateway port and an existing Crabforge configuration for Codex, Claude Code, OpenCode, Antigravity CLI, Antigravity desktop, Grok Build or Qwen Code. The client keeps its existing model list. For Codex, Claude Code, Grok Build and both Antigravity clients, `field` can be `effort` when `get_config` offers it. Claude Code respects settings that disable thinking and model-specific limits. Antigravity desktop updates both settings files together. The `agy` field controls the saved gateway launch only.
 
 ### Local sessions over MCP
 
@@ -804,7 +907,7 @@ crabforge-cli usage 30d --by day
 crabforge-cli usage all --csv > usage.csv
 ```
 
-`today` is the default. `7d` and `30d` include today. `all` covers the retained 30-day interval. JSON reports accept `--by model|account|key|gateway-key|client|session|route|day`. `key` identifies the provider credential fingerprint and `gateway-key` identifies the client credential ID or `owner`. `model` identifies the answering or attempted upstream and `route` identifies the requested ID. Up to 4,096 distinct groups are reported individually. Additional groups contribute to `other` and the overall total.
+`today` is the default. `7d` and `30d` include today. `all` covers the retained 30-day interval. JSON reports accept `--by model|account|key|gateway-key|client|session|route|day|device`. `key` identifies the provider credential fingerprint and `gateway-key` identifies the client credential ID or `owner`. `model` identifies the answering or attempted upstream and `route` identifies the requested ID. Up to 4,096 distinct groups are reported individually. Additional groups contribute to `other` and the overall total.
 
 Each CSV row represents one gateway dispatch attempt. `handed_on` indicates that a later attempt took over. Only the final attempt contributes to the request count and outcome. `retried` counts requests recovered by a later attempt. A protocol error after HTTP 200 contributes to failures. An interrupted client connection can leave partial usage. Measured, priced and swapped counts include every attempt with the corresponding data. Requests rejected before dispatch have no usage record.
 
@@ -819,6 +922,20 @@ CSV ends with `credits,sent_model,web_searches,page_reads` after `upstream_stop`
 Daily files under `usage/YYYY-MM-DD.jsonl` use the local date of the attempt. Rows include the provider, model, plugin account ID, timing, status and available token counts. HMAC-SHA256 fingerprints of session IDs, unrecognized client products and provider credentials use separate domains and retain 128 bits. Changing the gateway key changes these fingerprints. Prompt text, response bodies, raw credentials and raw session IDs are excluded. The live Routes view can still display session IDs.
 
 Recording prunes files older than 30 local calendar days on startup and after a date change. Turning recording off leaves existing files in place. The writer accepts 256 queued jobs, up to 16 KiB per row and 32 MiB per day. Queue saturation and write failures increment `usage_failures` for the running gateway. Reports skip malformed or incomplete rows and return their count in `invalid_rows`. A process crash can lose queued records.
+
+### Shared usage and quota history
+
+Enable local history on each device. Open **Routes → Local usage history → Sync usage** or run `crabforge-cli usage-sync <folder>` with WebDAV `--user <name> --password-env DAV_PASSWORD` or S3 `--access-key-id <id> --secret-key-env AWS_SECRET_ACCESS_KEY`. Use the same folder and encryption passphrase on every device. The first run previews changes. Repeat with `--apply <revision>` for one exchange. Add `--every 0` to save a manual destination or `--every 3|15|30|60` to schedule exchanges while the gateway runs. The desktop suggests 15 minutes. Storage credentials and the passphrase are saved only on request after a successful apply.
+
+`sync-schedule usage status|now|manual|off` controls this destination independently of the setup backup. `off` forgets the saved credentials and removes the downloaded snapshot for that destination. Remote objects and local accounting remain intact. A one-off exchange with another destination switches the displayed snapshot. A subsequent scheduled exchange returns to the saved destination.
+
+Each installation creates a random ID in `usage-computer.json`. The device name in an upload is this ID. The storage service can see the ID, dates, sizes and access times. Files under `magpie/usage/` use Magpie's gzip-compressed `magpie-data` format with PBKDF2-SHA256 and AES-256-GCM. Daily objects are `<id>-YYYY-MM-DD.magpie-usage`. The latest quota series are in `<id>.magpie-quotas`. Keep `usage-publisher.key` with the installation. It authenticates the object name and contents inside the encrypted file. An installation can replace or expire only files it can verify as its own. Daily files expire on a successful sync by that installation after 90 local calendar days. An inactive device's files can remain on the server longer.
+
+Only API activity eligible both at dispatch and at export can leave the device. Older records without an eligibility marker remain local. Personal subscriptions, plugin accounts, browser services, relays, offline providers, credentials, session IDs, prompts, replies and raw errors are excluded. Eligible rows carry upstream provider and model IDs, client labels, times, status, retry information, token and web operation counts, credits and estimated costs. Downloaded rows retain the reporting device's cost. Shared input counts include cache reads and writes exactly once. Reported copies with the same request ID are suppressed if already served. Otherwise the copy with the largest cost wins, followed by total tokens and then the smallest device ID.
+
+`usage 7d --shared --by device` combines the local ledger with the last verified snapshot. `this` means the local device. Shared grouping also supports `model`, `client` and `day`. The report covers up to 30 days. Downloaded data stays separate from local CSV, key budgets, self-service totals, routing and uploads. A failed download or write verification leaves the previous snapshot visible. An interrupted run can leave verified files on the server. The next run compares their contents before uploading again.
+
+`quota-history` shows recent percentage readings already returned by supported API providers. `--shared` adds the downloaded series. Account labels use opaque identifiers. The history retains up to 45 days and 6,000 points per window. Flat stretches keep their endpoints. A new allowance cycle starts a separate line on the chart. Viewing history makes no provider requests.
 
 ## OpenTelemetry
 

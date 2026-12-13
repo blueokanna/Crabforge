@@ -24,6 +24,7 @@ mod alpha;
 pub(in crate::gateway) use alpha::alpha_search;
 mod external;
 mod fetch;
+pub(super) use fetch::public as public_url;
 mod hosted;
 pub(in crate::gateway) use hosted::hosted_search;
 mod provider;

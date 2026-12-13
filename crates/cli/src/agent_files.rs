@@ -57,10 +57,24 @@ pub(super) enum Command {
     },
     /// Retry publishing the current assignments.
     Sync,
+    /// Merge user definitions with an encrypted backup. Downloads start unassigned.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
 }
 
 pub(super) fn run(dir: &Path, kind: Kind, project: Option<&Path>, command: Command) -> Result<()> {
     let edit = match command {
+        Command::SyncDefinitions(sync) => {
+            use crabforge_core::backup_sync::Section;
+            ensure!(
+                project.is_none(),
+                "only the user library can sync definitions"
+            );
+            let section = match kind {
+                Kind::Command => Section::Commands,
+                Kind::Subagent => Section::Subagents,
+            };
+            return sync.execute(dir, section);
+        }
         Command::List => Edit::Read,
         Command::Discover => Edit::Discover,
         Command::ProbeSource { source } => Edit::ProbeSource { source },

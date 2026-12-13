@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 import 'backend_error.dart';
+import 'backup_dialog.dart';
 import 'client_profiles.dart';
 import 'integration_icon.dart';
 import 'language.dart';
@@ -91,6 +92,7 @@ typedef ClientLocation = ({String? executable, bool profile});
 
 const _nativeCliClients = {'codex', 'agy', 'claude', 'grok', 'qwen'};
 const _nativeSetupClients = {
+  'agy',
   'antigravity',
   'opencode',
   'codex',
@@ -249,7 +251,6 @@ class QuickClientSetup extends StatefulWidget {
     required this.canAdd,
     required this.running,
     required this.fixedPort,
-    required this.mcpRouter,
   });
 
   final Map<String, String> providers;
@@ -258,7 +259,6 @@ class QuickClientSetup extends StatefulWidget {
   final bool canAdd;
   final bool running;
   final bool fixedPort;
-  final bool mcpRouter;
 
   @override
   State<QuickClientSetup> createState() => _QuickClientSetupState();
@@ -331,23 +331,36 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           children: [
             Text(strings.quickClientSetupHelp),
             if (widget.fixedPort)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (_) => ClientProfiles(
-                      models: widget.models,
-                      clients: {
-                        for (final client in localClients)
-                          if (_nativeSetupClients.contains(client.id))
-                            client.id: client.name,
-                      },
+              Wrap(
+                spacing: MaterialSpacing.small,
+                children: [
+                  TextButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => ClientProfiles(
+                        models: widget.models,
+                        clients: {
+                          for (final client in localClients)
+                            if (_nativeSetupClients.contains(client.id))
+                              client.id: client.name,
+                        },
+                      ),
                     ),
+                    icon: const Icon(CrabforgeSymbols.devices),
+                    label: Text(strings.modelProfiles),
                   ),
-                  icon: const Icon(CrabforgeSymbols.devices),
-                  label: Text(strings.modelProfiles),
-                ),
+                  TextButton.icon(
+                    key: const ValueKey('agents-sync'),
+                    onPressed: () => showDialog<bool>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) =>
+                          const BackupDialog(action: BackupAction.syncAgents),
+                    ),
+                    icon: const Icon(CrabforgeSymbols.sync),
+                    label: Text(strings.syncAgents),
+                  ),
+                ],
               ),
             if (widget.models.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -551,8 +564,12 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
   Future<void> _nativeSetup(String client, String name, String model) async {
     var saving = false;
     String? installedPath;
+    var customFile = false;
     String? message;
     var webRun = '';
+    final agy = client == 'agy';
+    final levels = agy ? api.agyGatewayEfforts(model: model) : null;
+    var effort = '';
     Widget dialog(
       BuildContext dialogContext,
       String? executable,
@@ -575,13 +592,21 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     'grok',
                     'qwen',
                     'antigravity',
+                    'agy',
+                    'claude',
                   }.contains(client)
                   ? model
                   : null,
               file: file?.path,
+              effort: agy ? effort : null,
               webRun: webRun.isEmpty ? null : webRun,
             );
-            if (context.mounted) update(() => installedPath = path);
+            if (context.mounted) {
+              update(() {
+                installedPath = path;
+                customFile = chooseFile;
+              });
+            }
           } catch (error) {
             if (context.mounted) update(() => message = backendError(error));
           } finally {
@@ -594,7 +619,6 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
         final harnessDesktop = client == 'dsh' && filename == 'settings.yaml';
         final variable = switch (client) {
           'antigravity' => 'AGY_LLM_GATEWAY_API_KEY',
-          'claude' => 'ANTHROPIC_AUTH_TOKEN',
           'dsh' when harnessDesktop => 'CRABFORGE_API_KEY',
           _ => 'CRABFORGE_GATEWAY_KEY',
         };
@@ -614,20 +638,19 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 keySetup,
               ].join('\n')
             : keySetup;
-        final claudeMcp = !widget.mcpRouter
+        final profile = !customFile
             ? ''
-            : Platform.isWindows
-            ? '\$env:CRABFORGE_GATEWAY_KEY = \$env:ANTHROPIC_AUTH_TOKEN\n'
-            : 'export CRABFORGE_GATEWAY_KEY="\$ANTHROPIC_AUTH_TOKEN"\n';
+            : switch ((client, filename)) {
+                ('codex', final String file) =>
+                  ' --profile ${_quote(file.substring(0, file.length - '.config.toml'.length))}',
+                ('claude', final String _) => ' --profile ${_quote(path!)}',
+                _ => '',
+              };
         final shellCommand = switch ((client, filename)) {
+          ('agy' || 'codex' || 'claude', _) =>
+            '${_gatewayCommand()} agent $client --saved$profile',
           ('antigravity', final String _) when executable != null =>
             '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
-          ('codex', final String filename) =>
-            '$credentials\ncodex -p '
-                '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',
-          ('claude', final String _) =>
-            '$credentials\n${claudeMcp}claude --settings ${_quote(path!)} '
-                '--model ${_quote(model)}',
           ('dsh', 'settings.yaml') when executable != null =>
             '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
           ('grok' || 'qwen', final String _) =>
@@ -646,7 +669,9 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    path == null
+                    agy
+                        ? strings.agyGatewayHelp
+                        : path == null
                         ? strings.configureClientHelp
                         : switch (client) {
                             'opencode' => strings.openCodeConfigured,
@@ -654,6 +679,61 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                             _ => strings.shellClientConfigured,
                           },
                   ),
+                  if (agy) ...[
+                    const SizedBox(height: MaterialSpacing.medium),
+                    SelectableText(
+                      model,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (path == null)
+                      FutureBuilder<List<String>>(
+                        future: levels,
+                        builder: (context, snapshot) {
+                          if (snapshot.hasError) {
+                            return Text(backendError(snapshot.error!));
+                          }
+                          final menu = snapshot.data;
+                          if (menu == null) {
+                            return const LinearProgressIndicator();
+                          }
+                          if (menu.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(
+                              top: MaterialSpacing.large,
+                            ),
+                            child: DropdownButtonFormField<String>(
+                              key: const ValueKey('agy-effort'),
+                              initialValue: effort,
+                              isExpanded: true,
+                              icon: const Icon(CrabforgeSymbols.arrowDropDown),
+                              decoration: InputDecoration(
+                                labelText: strings.thinkingLevels,
+                              ),
+                              items: [
+                                for (final value in ['', ...menu])
+                                  DropdownMenuItem(
+                                    value: value,
+                                    child: Text(switch (value) {
+                                      '' => strings.thinkingAuto,
+                                      'low' => strings.thinkingLow,
+                                      'medium' => strings.thinkingMedium,
+                                      'high' => strings.thinkingHigh,
+                                      'xhigh' => strings.thinkingExtraHigh,
+                                      'max' => strings.thinkingMax,
+                                      _ => value,
+                                    }),
+                                  ),
+                              ],
+                              onChanged: saving
+                                  ? null
+                                  : (v) => update(() => effort = v ?? ''),
+                            ),
+                          );
+                        },
+                      )
+                    else
+                      SelectableText(shellCommand),
+                  ],
                   if (client == 'codex' && path == null) ...[
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
@@ -722,13 +802,16 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 child: Text(MaterialLocalizations.of(context).closeButtonLabel),
               ),
               if (path == null) ...[
-                TextButton(
-                  onPressed: saving ? null : () => configure(chooseFile: true),
-                  child: Text(strings.chooseClientConfig),
-                ),
+                if (!agy)
+                  TextButton(
+                    onPressed: saving
+                        ? null
+                        : () => configure(chooseFile: true),
+                    child: Text(strings.chooseClientConfig),
+                  ),
                 FilledButton(
                   onPressed: saving ? null : () => configure(chooseFile: false),
-                  child: Text(strings.configureClient),
+                  child: Text(agy ? strings.save : strings.configureClient),
                 ),
               ],
             ],

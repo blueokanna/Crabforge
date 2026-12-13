@@ -2,6 +2,286 @@ use anyhow::{Result, ensure};
 use nextjson::{Value, json};
 use std::{fs, process::Command};
 
+#[test]
+fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Result<()> {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("settings.json"),json!({"listen":"127.0.0.1:39461","providers":[{
+        "id":"p","models":["m","n","outside"],"model_reasoning_levels":{"n":["low","medium","high"]},
+        "endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}).to_string())?;
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"));
+        cmd.arg("--data-dir")
+            .arg(root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEX_HOME", root)
+            .env("CLAUDE_CONFIG_DIR", root)
+            .env("OPENCODE_CONFIG", root.join("opencode.jsonc"))
+            .env("GROK_HOME", root.join("grok"))
+            .env("QWEN_HOME", root.join("qwen"))
+            .env("CRABFORGE_QWEN", root.join("uninstalled-qwen"))
+            .env("PATH", root);
+        cmd
+    };
+    let rpc = |name: &str, args: Value| -> Result<Value> {
+        let mut child = command()
+            .args(["mcp", "settings"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let req = json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":name,"arguments":args}});
+        writeln!(child.stdin.take().unwrap(), "{req}")?;
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Value = nextjson::from_slice(&output.stdout).map_err(anyhow::Error::msg)?;
+        ensure!(
+            reply.get("id") == Some(&json!(42)) && !reply.to_string().contains("private-fixture"),
+            "{reply}"
+        );
+        let result = &reply["result"];
+        if result["isError"].as_bool() == Some(true) {
+            return Ok(Value::Null);
+        }
+        nextjson::from_str(result["content"][0]["text"].as_str().unwrap())
+            .map_err(anyhow::Error::msg)
+    };
+    let pick =
+        |agent: &str, model: &str| rpc("set_agent_model", json!({"agent":agent,"value":model}));
+    let saved = rpc("set_setting", json!({"key":"groupFirstToken","value":12}))?;
+    assert_eq!(saved["restart"], json!(true));
+    let repeated = rpc("set_setting", json!({"key":"groupFirstToken","value":12}))?;
+    assert_eq!(repeated["restart"], json!(false));
+    let clients = [
+        "codex",
+        "claude",
+        "opencode",
+        "antigravity",
+        "agy",
+        "grok",
+        "qwen",
+    ];
+    let mut save = command();
+    save.args(["profile", "save", "office"]);
+    for client in clients {
+        assert!(pick(client, "p/n")?.is_null());
+        for id in ["m", "n"] {
+            save.arg("--client").arg(format!("{client}=p/{id}"));
+        }
+    }
+    let claude = root.join("crabforge.settings.json");
+    let codex = root.join("crabforge.config.toml");
+    let modern = root.join(".gemini/config/config.json");
+    let legacy = root.join(".antigravity/settings.json");
+    assert!(!claude.exists() && !codex.exists() && !modern.exists());
+    fs::write(&claude, "{\n // private-fixture\n \"theme\":\"dark\"\n}\n")?;
+    for output in [
+        save.output()?,
+        command().args(["profile", "use", "office"]).output()?,
+    ] {
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let original = fs::read(root.join("client-profiles.json"))?;
+    let status = rpc("get_config", json!({}))?;
+    for client in clients {
+        let row = status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"].as_str() == Some(client))
+            .unwrap();
+        assert_eq!(row["connected"], json!(true), "{row}");
+        assert_eq!(row["fields"][0]["value"], json!("p/m"), "{row}");
+        assert!(pick(client, "p/outside")?.is_null(), "{client}");
+        let result = pick(client, "p/n")?;
+        assert_eq!(
+            result.get("changed"),
+            Some(&json!(true)),
+            "{client}: {result}"
+        );
+        assert_eq!(
+            pick(client, "p/n")?.get("changed"),
+            Some(&json!(false)),
+            "{client}"
+        );
+    }
+    let status = rpc("get_config", json!({}))?;
+    assert!(
+        status["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["fields"][0]["value"] == json!("p/n")),
+        "{status}"
+    );
+    let effort = |level: &str| {
+        rpc(
+            "set_agent_model",
+            json!({"agent":"antigravity","value":level,"field":"effort"}),
+        )
+    };
+    assert!(effort("max")?.is_null());
+    assert_eq!(effort("high")?["changed"], json!(true));
+    let agy = |level: &str| {
+        rpc(
+            "set_agent_model",
+            json!({"agent":"agy","value":level,"field":"effort"}),
+        )
+    };
+    assert!(agy("max")?.is_null());
+    assert_eq!(agy("high")?["changed"], json!(true));
+    let grok = |level: &str| {
+        rpc(
+            "set_agent_model",
+            json!({"agent":"grok","value":level,"field":"effort"}),
+        )
+    };
+    assert!(grok("max")?.is_null());
+    assert_eq!(grok("high")?["changed"], json!(true));
+    assert_eq!(grok("high")?["changed"], json!(false));
+    assert_eq!(pick("grok", "p/m")?["changed"], json!(true));
+    assert!(
+        !fs::read_to_string(root.join("grok/config.toml"))?.contains("default_reasoning_effort")
+    );
+    let (session, selected) = crabforge_core::client_setup::agy::launch(
+        root,
+        &crabforge_core::config::load(root)?,
+        None,
+    )?;
+    assert_eq!(selected, "crabforge/p/n:high");
+    let menu: Value = nextjson::from_slice(&fs::read(session.path())?).unwrap();
+    let rows = &menu["customModelsConfig"]["customModels"];
+    assert_eq!(rows[&selected[..]]["thinkingLevel"], json!("high"));
+    assert_eq!(
+        rows["crabforge/p/n:low"]["modelName"],
+        json!("gemini-api://p/n")
+    );
+    assert!(rows.get("crabforge/p/outside").is_none());
+    assert_eq!(rows.as_object().unwrap().len(), 5);
+    assert!(!root.join(".gemini/antigravity-cli/settings.json").exists());
+    assert_eq!(pick("antigravity", "p/n")?["changed"], json!(false));
+    let reasoning = |level: &str| {
+        rpc(
+            "set_agent_model",
+            json!({"agent":"codex","value":level,"field":"effort"}),
+        )
+    };
+    assert!(reasoning("xhigh")?.is_null());
+    assert_eq!(reasoning("low")?["changed"], json!(true));
+    assert_eq!(reasoning("low")?["changed"], json!(false));
+    assert!(fs::read_to_string(&codex)?.contains("model_reasoning_effort = \"low\""));
+    assert_eq!(reasoning("")?["changed"], json!(true));
+    assert!(!fs::read_to_string(&codex)?.contains("model_reasoning_effort"));
+    for path in [&modern, &legacy] {
+        let config: Value = nextjson::from_slice(&fs::read(path)?).unwrap();
+        assert_eq!(config["models"]["defaultModelId"], json!("p/n:high"));
+        assert_eq!(config["models"]["list"].as_array().unwrap().len(), 4);
+    }
+    assert_eq!(fs::read(root.join("client-profiles.json"))?, original);
+    let claude_text = fs::read_to_string(&claude)?;
+    assert!(claude_text.contains("private-fixture"));
+    let code = fs::read_to_string(&codex)?;
+    assert!(code.starts_with("# Crabforge gateway profile\n"));
+    assert!(code.contains("model = \"p/n\""));
+    let profile = code.parse::<toml_edit::DocumentMut>()?;
+    let catalog = profile["model_catalog_json"].as_str().unwrap();
+    let directory = fs::read(catalog)?;
+    fs::write(catalog, b"{\"models\":[{\"slug\":\"p/m\"}]}")?;
+    assert!(pick("codex", "p/m")?.is_null());
+    assert_eq!(fs::read_to_string(&codex)?, code);
+    fs::write(catalog, directory)?;
+    for conflict in [
+        "requires_openai_auth = true",
+        "experimental_bearer_token = 'private-fixture'",
+        "http_headers = { auTHOrization = 'private-fixture' }",
+        "env_http_headers = { X-Api-Key = 'PRIVATE_TOKEN' }",
+        "model_catalog_url = 'https://example.org/private-fixture'",
+    ] {
+        let mut custom = profile.clone();
+        let conflict = conflict.parse::<toml_edit::DocumentMut>()?;
+        let (field, item) = conflict.iter().next().unwrap();
+        custom["model_providers"]["crabforge"][field] = item.clone();
+        let custom = custom.to_string();
+        assert_ne!(custom, code);
+        fs::write(&codex, &custom)?;
+        assert!(pick("codex", "p/m")?.is_null());
+        let out = command()
+            .args(["client-setup", "codex", "--model", "p/m"])
+            .output()?;
+        assert!(!out.status.success());
+        assert_eq!(fs::read_to_string(&codex)?, custom);
+    }
+    fs::write(&codex, &code)?;
+    assert_eq!(reasoning("high")?["changed"], json!(true));
+    assert_eq!(pick("codex", "p/m")?["changed"], json!(true));
+    assert!(!fs::read_to_string(&codex)?.contains("model_reasoning_effort"));
+    assert_eq!(pick("codex", "p/n")?["changed"], json!(true));
+    assert_eq!(fs::read_to_string(&codex)?, code);
+    let ambiguous = claude_text.replacen("\"options\"", r#""opt\u0069ons":[],"options""#, 1);
+    assert_ne!(ambiguous, claude_text);
+    fs::write(&claude, &ambiguous)?;
+    assert!(pick("claude", "p/m")?.is_null());
+    assert_eq!(fs::read_to_string(&claude)?, ambiguous);
+    fs::write(&claude, &claude_text)?;
+    let qwen = root.join("qwen/settings.json");
+    fs::write(
+        &qwen,
+        r#"{"providers":{},"ui":{"theme":"private-fixture"}}"#,
+    )?;
+    let setup = command()
+        .args(["client-setup", "qwen", "--model", "p/m"])
+        .output()?;
+    ensure!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    let receipt = fs::read_dir(root)?
+        .filter_map(|v| v.ok())
+        .map(|v| v.path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("qwen-limits-")
+        })
+        .unwrap();
+    let old_receipt = fs::read(&receipt)?;
+    assert_eq!(pick("qwen", "p/n")?["changed"], json!(true));
+    let selected: Value = nextjson::from_slice(&fs::read(&qwen)?).unwrap();
+    assert_eq!(selected["model"]["name"], json!("crabforge/p/n"));
+    assert_eq!(selected["providers"]["crabforge"]["model"], json!("p/n"));
+    assert_eq!(selected["ui"]["theme"], json!("private-fixture"));
+    assert_ne!(fs::read(&receipt)?, old_receipt);
+    assert_eq!(pick("qwen", "p/m")?["changed"], json!(true));
+    assert_eq!(fs::read(&receipt)?, old_receipt);
+    let before = fs::read(&modern)?;
+    for path in [&legacy, &codex, &claude] {
+        let custom = fs::read_to_string(path)?.replace("39461", "39998");
+        fs::write(path, &custom)?;
+    }
+    for client in ["codex", "claude", "antigravity"] {
+        assert!(pick(client, "p/m")?.is_null());
+    }
+    assert_eq!(fs::read(&modern)?, before);
+    assert_eq!(fs::read_to_string(&codex)?, code.replace("39461", "39998"));
+    assert_eq!(
+        fs::read_to_string(&claude)?,
+        claude_text.replace("39461", "39998")
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_sync_preserves_names_and_batch_api_edits_are_atomic() -> Result<()> {
     use crabforge_test_support::server::{Router, get, serve};

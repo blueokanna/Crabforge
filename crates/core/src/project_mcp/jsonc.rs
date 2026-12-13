@@ -31,6 +31,7 @@ pub(crate) struct Array {
 struct Cursor<'a> {
     source: &'a str,
     index: usize,
+    check_nested_keys: bool,
 }
 
 impl Cursor<'_> {
@@ -192,6 +193,8 @@ impl Cursor<'_> {
                     value,
                     comma,
                 });
+            } else if self.check_nested_keys {
+                ensure!(keys.insert(key), "duplicate JSON configuration key");
             }
             if comma.is_none() {
                 break;
@@ -205,9 +208,29 @@ impl Cursor<'_> {
     }
 }
 
+// A picker relies on nested credentials, addresses and menu rows, including
+// objects in arrays. Validate every key before JSON5 collapses duplicates.
+pub(crate) fn unique_document(source: &str) -> Result<Value> {
+    let source = source.trim_start_matches('\u{feff}');
+    let mut cursor = Cursor {
+        source,
+        index: 0,
+        check_nested_keys: true,
+    };
+    cursor.skip()?;
+    cursor.object(0, false)?;
+    cursor.skip()?;
+    ensure!(
+        cursor.index == source.len(),
+        "unexpected content after JSON configuration object"
+    );
+    Json5.decode(source.as_bytes()).map_err(anyhow::Error::msg)
+}
+
 pub(crate) fn parse(source: &str, path: &[&str]) -> Result<Option<Object>> {
     let mut cursor = Cursor {
         source,
+        check_nested_keys: false,
         index: if source.starts_with('\u{feff}') { 3 } else { 0 },
     };
     cursor.skip()?;
@@ -267,6 +290,7 @@ pub(crate) fn sync_object(source: &str, path: &[&str], old: &Value, new: &Value)
 pub(crate) fn sync_document(source: &str, old: &Value, new: &Value) -> Result<String> {
     let mut cursor = Cursor {
         source,
+        check_nested_keys: false,
         index: if source.starts_with('\u{feff}') { 3 } else { 0 },
     };
     cursor.skip()?;
@@ -285,7 +309,12 @@ fn sync_value(source: &str, old: &Value, new: &Value, out: &mut String) -> Resul
         return Ok(());
     }
     if let (Some(before), Some(after)) = (old.as_array(), new.as_array()) {
-        let array = Cursor { source, index: 0 }.array(0, true)?;
+        let array = Cursor {
+            source,
+            index: 0,
+            check_nested_keys: false,
+        }
+        .array(0, true)?;
         ensure!(array.elements.len() == before.len(), "JSON array changed");
         if let Some(key) = ["model", "id"].into_iter().find(|key| {
             before
@@ -324,7 +353,12 @@ fn sync_value(source: &str, old: &Value, new: &Value, out: &mut String) -> Resul
         out.push_str(&Object::encode(new)?);
         return Ok(());
     };
-    let object = Cursor { source, index: 0 }.object(0, true)?;
+    let object = Cursor {
+        source,
+        index: 0,
+        check_nested_keys: false,
+    }
+    .object(0, true)?;
     let mut start = 0;
     let mut remaining = after.len();
     for member in object.members {
@@ -374,6 +408,7 @@ impl Object {
                 Cursor {
                     source,
                     index: member.value.start,
+                    check_nested_keys: false,
                 }
                 .array(0, true)
             })

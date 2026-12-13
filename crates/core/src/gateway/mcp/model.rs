@@ -1,6 +1,6 @@
 //! Built-in tools use the caller's normal admission, budgets and telemetry.
 //! A group may only fall back to a route that speaks the tool's wire format.
-use super::{Access, Gateway, Settings, tool_settings, vision, web};
+use super::{Access, Gateway, Settings, generation, tool_settings, vision, web};
 use crate::{
     gateway::{Api, Inbound, Route, Target, forward, session::Caller},
     redaction::Replacements,
@@ -15,6 +15,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub(super) enum Purpose<'a> {
     Vision,
+    Generation(generation::Kind),
     Web(web::Wire),
     // The client model asks for searches. A continuation stays on the
     // model which produced the call, including when it came from a group.
@@ -83,8 +84,16 @@ impl<'a> Policy<'a> {
             .map(|s| gw.picks_from(&s.saved.group_picks))
     }
 
-    pub(in crate::gateway) fn vision(self) -> bool {
-        matches!(self.purpose, Purpose::Vision)
+    pub(in crate::gateway) fn masks_input(self) -> bool {
+        matches!(self.purpose, Purpose::Vision | Purpose::Generation(_))
+    }
+
+    pub(in crate::gateway) fn generation(self) -> bool {
+        matches!(self.purpose, Purpose::Generation(_))
+    }
+
+    pub(in crate::gateway) fn web(self) -> bool {
+        matches!(self.purpose, Purpose::Web(_) | Purpose::Services(_))
     }
 
     pub(in crate::gateway) fn automatic_search(self) -> bool {
@@ -103,6 +112,7 @@ impl<'a> Policy<'a> {
         let auto = matches!(self.configured, "" | "auto");
         match self.purpose {
             Purpose::Vision => vision::accepts(gw, target, auto),
+            Purpose::Generation(kind) => kind.accepts(gw, target, self.configured),
             Purpose::Conversation(selected) => {
                 let p = &gw.config.providers[target.provider];
                 target.protocols.text
@@ -174,7 +184,7 @@ impl<'a> Policy<'a> {
     ) -> bool {
         // A plugin manifest can be withdrawn on disk before the active
         // catalog is replaced, including between queries in the same turn.
-        if !self.vision() && !replies.is_empty() {
+        if (self.web() || self.conversation()) && !replies.is_empty() {
             let plugins = replies
                 .iter()
                 .filter_map(|(target, _)| {
@@ -214,13 +224,16 @@ impl<'a> Policy<'a> {
                     return false;
                 }
                 if self.native && cfg.search_all != scope.saved.search_all
-                    || !self.vision() && !cfg.same_search(scope.saved)
+                    || (self.web() || self.conversation()) && !cfg.same_search(scope.saved)
                 {
                     return false;
                 }
             }
             match self.purpose {
                 Purpose::Vision => cfg.vision == self.configured,
+                Purpose::Generation(kind) => {
+                    cfg.image_gen != "off" && kind.setting(&cfg) == self.configured
+                }
                 Purpose::Web(_) => self.scope.is_some() || cfg.web_search == self.configured,
                 Purpose::Conversation(_) => cfg.search_all && self.scope.is_some(),
                 // A saved pause must stop retries, later stages and publication

@@ -200,7 +200,7 @@ impl Drawing {
                 drop(_guard);
                 let mut images = Vec::new();
                 for url in urls {
-                    if self.inline {
+                    if self.inline || client.generation() {
                         let bytes = download(client, &source, url, remaining).await?;
                         remaining -= bytes.len();
                         images.push(json!({"b64_json":STANDARD.encode(bytes)}));
@@ -259,11 +259,13 @@ async fn task(
         let (mut parts, body) = response.into_parts();
         let bytes = read(body, MAX_REPLY).await?;
         let busy = parts.status == StatusCode::TOO_MANY_REQUESTS
-            || (!parts.status.is_success()
+            || (parts.status.is_client_error()
+                && parts.status != StatusCode::REQUEST_TIMEOUT
                 && String::from_utf8_lossy(&bytes).contains("queue is full"));
         if busy {
             if let Some(seconds) = delays.next() {
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                let delay = gateway::retry_after(&parts.headers).max(Duration::from_secs(seconds));
+                tokio::time::sleep(delay.min(TASK_DEADLINE)).await;
                 continue;
             }
             parts.status = StatusCode::TOO_MANY_REQUESTS;
@@ -271,7 +273,7 @@ async fn task(
         if !parts.status.is_success() {
             return Ok(Err(Response::from_parts(parts, Body::from(bytes))));
         }
-        break nextjson::from_slice::<Value>(&bytes).map_err(anyhow::Error::msg)?;
+        break crate::json::unique_object(&bytes).context("Invalid ModelScope task reply")?;
     };
     let images = pictures(&start)?;
     if !images.is_empty() {
@@ -304,14 +306,29 @@ async fn task(
         poll.headers_mut()
             .insert(header::AUTHORIZATION, auth.clone());
     }
+    // The create request has already succeeded. A throttled status read is
+    // never a refusal to create, even when another provider is available.
+    let interval = Duration::from_secs(2);
+    let mut delay = interval;
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(delay.min(TASK_DEADLINE)).await;
         let response = client.send(poll.clone()).await?;
-        if !response.status().is_success() {
-            return Ok(Err(response));
+        if matches!(
+            response.status(),
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        ) {
+            delay = gateway::retry_after(response.headers())
+                .max((delay * 2).min(Duration::from_secs(30)));
+            continue;
         }
+        ensure!(
+            response.status().is_success(),
+            "ModelScope task status unavailable"
+        );
+        delay = interval;
         let bytes = read(response.into_body(), MAX_REPLY).await?;
-        let result: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
+        let result =
+            crate::json::unique_object(&bytes).context("Invalid ModelScope task status")?;
         let status = result
             .get("task_status")
             .and_then(Value::as_str)

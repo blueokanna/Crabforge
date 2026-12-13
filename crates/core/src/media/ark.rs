@@ -259,14 +259,23 @@ impl Drawing {
                     return Err(error);
                 }
                 Err(error) => {
+                    if client.generation() {
+                        if result.is_empty() {
+                            return Err(error);
+                        }
+                        break;
+                    }
                     first_failure.get_or_insert(Err(error));
                     continue;
                 }
             };
             let (parts, body) = upstream.into_parts();
             if !parts.status.is_success() {
-                if self.count == 1 {
+                if self.count == 1 || client.generation() && result.is_empty() {
                     return Ok(Response::from_parts(parts, body));
+                }
+                if client.generation() {
+                    break;
                 }
                 if first_failure.is_none() {
                     // Drain the failed exchange before starting the next one.
@@ -278,6 +287,12 @@ impl Drawing {
             let (fields, images, length) = match self.read_reply(body, remaining).await {
                 Ok(reply) => reply,
                 Err(error) => {
+                    if client.generation() {
+                        if result.is_empty() {
+                            return Err(error);
+                        }
+                        break;
+                    }
                     first_failure.get_or_insert(Err(error));
                     continue;
                 }

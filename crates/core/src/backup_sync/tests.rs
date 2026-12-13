@@ -7,6 +7,8 @@ use std::sync::{
 };
 use tokio::net::TcpListener;
 
+mod magpie;
+
 const PASSWORD: &str = "storage-password-fixture";
 const PASSPHRASE: &str = "encrypted-backup-fixture";
 
@@ -72,6 +74,371 @@ async fn unreadable_schedule_allows_one_off_sync_and_only_revision_checked_recov
         Ok(())
     })
     .await??;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_definitions_sync_disabled_without_logins_or_placements() -> Result<()> {
+    use crate::project_mcp::library::{Edit, edit, gateway_servers};
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let foreign = json!({"name":"existing","transport":"http","url":"https://example.org/mcp","agents":["claude"],"note":"keep remote note","disabledTools":["write"]});
+    let custom = json!({"name":"foreign","transport":"http","url":"https://private.example.org/mcp","auth":{"managed":true}});
+    let bundle = BTreeMap::from([
+        ("version".into(), json!(2)),
+        ("agents".into(), json!({"agy.model":"magpie/lab/m"})),
+        (
+            "library".into(),
+            json!({"skills":[{"name":"keep"}],"mcp":[foreign.clone(),custom.clone()]}),
+        ),
+    ]);
+    let backup = config::encode_backup(&bundle, PASSPHRASE, "magpie-backup".into())?;
+    let remote = Arc::new(Mutex::new(backup));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().fallback(any({
+        let remote = remote.clone();
+        let writes = writes.clone();
+        let root = first.path().to_owned();
+        move |Incoming { body, headers, .. }| {
+            let (remote, writes, root) = (remote.clone(), writes.clone(), root.clone());
+            async move {
+                let mut bytes = remote.lock().unwrap();
+                if body.is_empty() {
+                    return ([("etag", r#""current""#)], bytes.clone()).into_response();
+                }
+                assert_eq!(headers[header::IF_MATCH], r#""current""#);
+                *bytes = body.to_vec();
+                if writes.fetch_add(1, Ordering::SeqCst) == 0 {
+                    edit(
+                        &root,
+                        Edit::Save {
+                            name: "during".into(),
+                            source: json!({"transport":"stdio","command":"second","hidden":true})
+                                .to_string(),
+                            expected: None,
+                        },
+                    )
+                    .unwrap();
+                }
+                StatusCode::OK.into_response()
+            }
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/shared.magpie-backup", listener.local_addr()?);
+    let server = tokio::spawn(serve(listener, router));
+    let exercise = move || -> Result<()> {
+        let a = first.path();
+        let b = second.path();
+        let save =
+            |root: &Path, id: &str, config: Value, expected: Option<String>| -> Result<Value> {
+                let result = edit(
+                    root,
+                    Edit::Save {
+                        name: id.into(),
+                        source: config.to_string(),
+                        expected,
+                    },
+                )?;
+                nextjson::from_str(&result).map_err(anyhow::Error::msg)
+            };
+        let read = |root: &Path| -> Result<Value> {
+            nextjson::from_str(&edit(root, Edit::Read)?).map_err(anyhow::Error::msg)
+        };
+        let entry = |report: &Value, id: &str| {
+            report["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"].as_str() == Some(id))
+                .cloned()
+                .unwrap()
+        };
+        let definition = |idle: u32| json!({"transport":"stdio","command":"diagnostics","args":["--format","json"],"env":{"TOKEN":"${FIXTURE_TOKEN}"},"disabled_tools":["write"],"idle_timeout":idle});
+        config::write_settings(
+            a,
+            &config::Config::parse(r#"{"listen":"127.0.0.1:3330","mcp_router":true}"#)?,
+        )?;
+        let initial = save(a, "tools", definition(75), None)?;
+        edit(
+            a,
+            Edit::Assign {
+                name: "tools".into(),
+                project: a.into(),
+                agent: "claude".into(),
+                enabled: true,
+                expected: entry(&initial, "tools")["revision"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            },
+        )?;
+        let project = fs::read(a.join(".mcp.json"))?;
+        for (id, definition) in [
+            (
+                "dotenv",
+                json!({"transport":"stdio","command":"worker","env":{"VALUE":"private-fixture"}}),
+            ),
+            (
+                "argument",
+                json!({"transport":"stdio","command":"worker","args":["--api-key","private-fixture"],"hub":"direct"}),
+            ),
+            (
+                "url",
+                json!({"transport":"http","url":"https://example.org/?sig=private-fixture"}),
+            ),
+            (
+                "header",
+                json!({"transport":"http","url":"https://example.org/","headers":{"Authorization":"Bearer private-fixture"}}),
+            ),
+        ] {
+            save(a, id, definition, None)?;
+        }
+        let path = a.join("project-mcp/library.json");
+        let mut data: Value = nextjson::from_slice(&fs::read(&path)?).unwrap();
+        let account = json!({"active":"login","epoch":"epoch","entries":[{"id":"login","label":"private-fixture","at":12}]});
+        data.get_mut("servers").unwrap().as_object_mut().unwrap().insert("personal".into(),json!({"config":{"transport":"http","url":"https://example.org/mcp"},"assignments":[],"oauth":account.clone()}));
+        fs::write(&path, data.to_string())?;
+        let mcp = Section::Mcp;
+        let preview = |root: &Path| mcp.synchronize(root, options(&url, None), None);
+        let apply = |root: &Path, preview: &Value, interval| {
+            mcp.synchronize(root, options(&url, preview["revision"].as_str()), interval)
+        };
+        let plan = preview(a)?;
+        assert_eq!(plan["upload"], json!(["tools"]));
+        assert_eq!(plan["download"], json!(["existing"]));
+        assert_eq!(
+            plan["skipped"],
+            json!(["argument", "dotenv", "foreign", "header", "personal", "url"])
+        );
+        assert!(!plan.to_string().contains("private-fixture"));
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        assert!(
+            apply(a, &plan, None)
+                .unwrap_err()
+                .to_string()
+                .contains("changed during sync")
+        );
+        assert!(apply(a, &plan, None).is_err());
+        let data: Value = nextjson::from_slice(&fs::read(&path)?).unwrap();
+        assert!(data.get("sync_baselines").is_none() && data["servers"].get("existing").is_none());
+        assert_eq!(data["servers"]["personal"]["oauth"], account);
+        let result = apply(a, &preview(a)?, Some(0))?;
+        assert_eq!(result["upload"], json!(["during"]));
+        assert_eq!(fs::read(a.join(".mcp.json"))?, project);
+        let (format, merged) = config::decode_backup(&remote.lock().unwrap(), PASSPHRASE)?;
+        assert_eq!(format, "magpie-backup");
+        assert_eq!(merged["agents"], bundle["agents"]);
+        assert_eq!(merged["library"]["skills"], bundle["library"]["skills"]);
+        let entries = &merged["library"]["mcp"];
+        assert_eq!(entries[0], foreign);
+        assert_eq!(entries[1], custom);
+        assert_eq!(entries[2]["hidden"], json!(true));
+        assert_eq!(entries[2]["idleTimeout"], json!(75));
+        assert!(
+            entries[2].get("agents").is_none() && !entries.to_string().contains("private-fixture")
+        );
+        let imported = apply(b, &preview(b)?, Some(0))?;
+        assert_eq!(imported["download"], json!(["during", "existing", "tools"]));
+        assert!(gateway_servers(b, None)?.is_empty());
+        assert!(!b.join(".mcp.json").exists());
+        let copy = entry(&read(b)?, "tools");
+        assert_eq!(copy["server"]["assignments"], json!([]));
+        assert_eq!(
+            copy["server"]["config"]["env"]["TOKEN"],
+            json!("${FIXTURE_TOKEN}")
+        );
+        assert_eq!(copy["server"]["config"]["disabled_tools"], json!(["write"]));
+        let edited = save(
+            b,
+            "tools",
+            definition(80),
+            Some(copy["revision"].as_str().unwrap().into()),
+        )?;
+        assert_eq!(
+            entry(&edited, "tools")["server"]["config"]["idle_timeout"],
+            json!(80)
+        );
+        save(
+            b,
+            "new",
+            json!({"transport":"stdio","command":"unreviewed"}),
+            None,
+        )?;
+        let sent = mcp.manage(b, "now", None)?;
+        assert_eq!(sent["report"]["upload"], json!(["tools"]));
+        assert_eq!(sent["report"]["skipped"], json!(["foreign", "new"]));
+        let kept = mcp.manage(a, "now", None)?;
+        assert!(
+            kept["report"]["skipped"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("tools"))
+        );
+        assert_eq!(
+            entry(&read(a)?, "tools")["server"]["config"]["idle_timeout"],
+            json!(75)
+        );
+        assert_eq!(fs::read(a.join(".mcp.json"))?, project);
+        // A conflict on a server in active use must not prevent an
+        // independent download or remove an incompatible remote record.
+        let tools = entry(&read(a)?, "tools");
+        save(
+            a,
+            "tools",
+            definition(95),
+            Some(tools["revision"].as_str().unwrap().into()),
+        )?;
+        let mut bundle = config::decode_backup(&remote.lock().unwrap(), PASSPHRASE)?.1;
+        let rows = bundle
+            .get_mut("library")
+            .unwrap()
+            .get_mut("mcp")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        rows.push(json!({"name":"fresh","transport":"stdio","command":"fixture","hidden":true}));
+        rows.push(json!({"name":"ambiguous","transport":"stdio","command":"fixture","idleTimeout":5,"idle_timeout":10}));
+        rows.push(json!({"name":"oversized","transport":"stdio","command":"fixture","note":"n".repeat(65536)}));
+        *remote.lock().unwrap() = config::encode_backup(&bundle, PASSPHRASE, format)?;
+        let kept = mcp.manage(a, "now", None)?;
+        assert_eq!(kept["report"]["download"], json!(["fresh"]));
+        let skipped = kept["report"]["skipped"].as_array().unwrap();
+        for name in ["tools", "oversized", "ambiguous"] {
+            assert!(skipped.contains(&json!(name)));
+        }
+        assert_eq!(
+            entry(&read(a)?, "tools")["server"]["config"]["idle_timeout"],
+            json!(95)
+        );
+        assert_eq!(fs::read(a.join(".mcp.json"))?, project);
+        assert_eq!(writes.load(Ordering::SeqCst), 3);
+        Ok(())
+    };
+    tokio::task::spawn_blocking(exercise).await??;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn magpie_settings_preserve_foreign_sections_and_detect_edits_during_upload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_owned();
+    let remote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback(any({
+        let remote = remote.clone();
+        let writes = writes.clone();
+        move |Incoming { body, headers, .. }| {
+            let (remote, root, writes) = (remote.clone(), root.clone(), writes.clone());
+            async move {
+                let mut bytes = remote.lock().unwrap();
+                if body.is_empty() {
+                    return ([("etag", r#""current""#)], bytes.clone()).into_response();
+                }
+                assert_eq!(headers[header::IF_MATCH], r#""current""#);
+                *bytes = body.to_vec();
+                if writes.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _lock = config::settings_lock(&root).unwrap();
+                    let mut cfg = config::load(&root).unwrap();
+                    cfg.default_group_first_content = 13;
+                    config::write_settings(&root, &cfg).unwrap();
+                }
+                StatusCode::OK.into_response()
+            }
+        }
+    }));
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/shared.magpie-backup", socket.local_addr()?);
+    let server = tokio::spawn(serve(socket, app));
+    let exercise = move || -> Result<()> {
+        let root = dir.path();
+        let mut bundle = BTreeMap::from([
+            ("version".into(), json!(2)),
+            (
+                "searches".into(),
+                json!({"plan":"other","keys":["remote-key"]}),
+            ),
+            ("profiles".into(), json!({"personal":{"keep":true}})),
+            (
+                "settings".into(),
+                json!({"vision":"auto","searchFirst":"model","searchCount":0,"lan":true,"proxy":"remote-private","searcherThen":["lab/b","lab/a"],"imageGen":"unknown/image"}),
+            ),
+        ]);
+        let prepare = |bundle: &BTreeMap<String, Value>| -> Result<()> {
+            *remote.lock().unwrap() =
+                config::encode_backup(bundle, PASSPHRASE, "magpie-backup".into())?;
+            Ok(())
+        };
+        prepare(&bundle)?;
+        let cfg = config::Config::parse(
+            r#"{"providers":[{"id":"lab","models":["a","b"],"endpoints":{"chat":"https://example.org"}}],"classify_timeout":17,"redact_requests":true,"search_api_plan":"tavily"}"#,
+        )?;
+        config::write_settings(root, &cfg)?;
+        let sync = |revision: Option<&str>| {
+            Section::Settings.synchronize(root, options(&url, revision), None)
+        };
+        assert!(sync(None).is_err());
+        bundle
+            .get_mut("settings")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("imageGen");
+        prepare(&bundle)?;
+        let preview = sync(None)?;
+        assert!(!preview.to_string().contains("remote-private"));
+        assert_eq!(
+            preview["download"],
+            json!(["groupPatience", "searcherThen"])
+        );
+        assert_eq!(preview["upload"], json!(["classifyTimeout"]));
+        let error = sync(preview["revision"].as_str()).unwrap_err();
+        assert!(
+            error.to_string().contains("local settings changed"),
+            "{error}"
+        );
+        let local = config::load(root)?;
+        assert!(local.searcher_then.is_empty());
+        assert_eq!(local.default_group_patience, -1);
+        assert_eq!(local.default_group_first_content, 13);
+        assert!(!fs::read_dir(root)?.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings-sync-")
+        }));
+        let preview = sync(None)?;
+        sync(preview["revision"].as_str())?;
+        let local = config::load(root)?;
+        assert_eq!(local.default_group_patience, 0);
+        assert_eq!(local.searcher_then, ["lab/b", "lab/a"]);
+        assert_eq!(local.search_api_plan, "tavily");
+        assert!(local.redact_requests && !local.share_lan);
+        let (format, merged) = config::decode_backup(&remote.lock().unwrap(), PASSPHRASE)?;
+        assert_eq!(format, "magpie-backup");
+        for key in ["searches", "profiles"] {
+            assert_eq!(merged[key], bundle[key]);
+        }
+        let settings = &merged["settings"];
+        assert_eq!(settings["groupFirstToken"], json!(13));
+        assert_eq!(settings["classifyTimeout"], json!(17));
+        assert!(settings.get("searchApiPlan").is_none());
+        for field in [
+            "lan",
+            "proxy",
+            "searchFirst",
+            "searchCount",
+            "vision",
+            "searcherThen",
+        ] {
+            assert_eq!(settings.get(field), bundle["settings"].get(field));
+        }
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
+        Ok(())
+    };
+    tokio::task::spawn_blocking(exercise).await??;
     server.abort();
     Ok(())
 }

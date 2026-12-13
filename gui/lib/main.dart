@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'material_symbols.dart';
 import 'appearance.dart';
 import 'backend_error.dart';
+import 'backup_dialog.dart';
 import 'subscription_connection.dart';
 import 'subscription_plugins.dart';
 import 'agent_environment.dart';
@@ -286,6 +287,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Map<String, String> catalogGroupRefs = const {};
   List<String>? cachedClientModels;
   List<String>? cachedSearchProviders;
+  (List<String>, List<String>)? cachedGenerationModels;
   JsonMap groups = {};
   List<MapEntry<String, dynamic>> groupRows = const [];
   JsonMap expandedGroups = {};
@@ -587,6 +589,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     if (snapshot != saved) {
       cachedClientModels = null;
       cachedSearchProviders = null;
+      cachedGenerationModels = null;
     }
     snapshot = saved;
     settings = jsonDecode(saved);
@@ -747,24 +750,33 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final saved = snapshot;
     if (saved == null || busy) return null;
     if (cachedClientModels != null &&
-        (!search || cachedSearchProviders != null)) {
+        (!search ||
+            (cachedSearchProviders != null &&
+                cachedGenerationModels != null))) {
       return cachedClientModels;
     }
     await act(() async {
-      final (models, providers) = await (
+      final (models, providers, generation) = await (
         cachedClientModels == null
             ? api.clientModels(configuration: saved)
             : Future.value(cachedClientModels!),
         search
             ? api.searchProviders(configuration: saved)
             : Future.value(cachedSearchProviders),
+        search
+            ? api.generationModels(configuration: saved)
+            : Future.value(cachedGenerationModels),
       ).wait;
       if (mounted && saved == snapshot) {
         cachedClientModels = models;
         cachedSearchProviders = providers;
+        cachedGenerationModels = generation;
       }
     });
-    return search && cachedSearchProviders == null ? null : cachedClientModels;
+    return search &&
+            (cachedSearchProviders == null || cachedGenerationModels == null)
+        ? null
+        : cachedClientModels;
   }
 
   Future<void> quickClientSetup() async {
@@ -783,7 +795,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         canAdd: !busy,
         running: running,
         fixedPort: Uri.parse('http://${settings['listen']}').port != 0,
-        mcpRouter: settings['mcp_router'] == true,
       ),
     );
     if (!mounted || selection == null) return;
@@ -1326,6 +1337,14 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     );
   });
 
+  Future<void> syncConfiguration(BackupAction action) async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => BackupDialog(action: action),
+    );
+    if (mounted) await act(reloadConfiguration);
+  }
+
   Future<void> network() async {
     final models = await clientModelChoices(search: true);
     if (!mounted || models == null) return;
@@ -1335,6 +1354,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         config: settings,
         models: models,
         searchProviders: cachedSearchProviders!,
+        imageModels: cachedGenerationModels!.$1,
+        videoModels: cachedGenerationModels!.$2,
       ),
     );
     if (data == null || !mounted) return;
@@ -1445,6 +1466,27 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                                   ? null
                                   : CollectionLayout.of(context).toggle,
                             ),
+                            if (page == 0 || page == 3)
+                              FilledButton.tonalIcon(
+                                key: ValueKey(
+                                  page == 0
+                                      ? 'providers-sync'
+                                      : 'settings-sync',
+                                ),
+                                onPressed: busy
+                                    ? null
+                                    : () => syncConfiguration(
+                                        page == 0
+                                            ? BackupAction.syncProviders
+                                            : BackupAction.syncSettings,
+                                      ),
+                                icon: const Icon(CrabforgeSymbols.sync),
+                                label: Text(
+                                  page == 0
+                                      ? context.strings.syncProviders
+                                      : context.strings.syncSettings,
+                                ),
+                              ),
                             if (page == 0 || page == 2) ...[
                               FilledButton.icon(
                                 onPressed:

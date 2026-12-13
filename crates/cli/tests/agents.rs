@@ -487,17 +487,25 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     let initialized = AtomicBool::new(false);
     let tools_listed = AtomicBool::new(false);
     let marker_seen = AtomicBool::new(false);
+    let high = std::sync::Arc::new(AtomicBool::new(false));
+    let observed = high.clone();
     let app = Router::new()
-        .route("/v1beta/models/m:streamGenerateContent", post(move |Incoming { body, .. }| async move {
+        .route("/v1beta/models/m:streamGenerateContent", post(move |Incoming { body, .. }| {
+            let observed=observed.clone();
+            async move {
             let prompt = String::from_utf8_lossy(&body);
             assert!(prompt.contains("CRABFORGE_PROJECT_INSTRUCTIONS"));
+            let request:Value=nextjson::from_slice(&body).unwrap();
+            if request.pointer("/generationConfig/thinkingConfig/thinkingLevel").and_then(Value::as_str).is_some_and(|s|s.eq_ignore_ascii_case("high")) {
+                observed.store(true,Ordering::Relaxed);
+            }
             if prompt.contains("CRABFORGE_TRIGGER_UPSTREAM_ERROR") {
                 return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":400,"status":"INVALID_ARGUMENT","message":"CRABFORGE_FIXTURE_REJECTION"}}))).into_response();
             }
             let first = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"CRABFORGE_"}]}}]});
             let last = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"FIXTURE_REPLY"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}});
             ([ ("content-type", "text/event-stream") ], format!("data: {first}\n\ndata: {last}\n\n")).into_response()
-        }));
+        }}));
     let flags = std::sync::Arc::new((initialized, tools_listed, marker_seen));
     let app = app.route("/mcp", post({
         let flags = flags.clone();
@@ -541,21 +549,51 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     let mcp_body = json!({"mcpServers":{"fixture":{"serverUrl": format!("http://{upstream}/mcp"), "headers":{"x-crabforge-fixture":"project-mcp"}}}}).to_string();
     fs::write(&mcp, &mcp_body)?;
 
-    let mut cfg = config::Config::parse(&json!({"listen":"127.0.0.1:0", "providers":[{"id":"local", "models":["m"], "endpoints":{"gemini":format!("http://{upstream}/v1beta")}}]}).to_string())?;
+    let mut cfg = config::Config::parse(&json!({"listen":"127.0.0.1:0", "providers":[{"id":"local", "models":["m","m:low"],"model_reasoning_levels":{"m":["low","high"]}, "endpoints":{"gemini":format!("http://{upstream}/v1beta")}}]}).to_string())?;
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
     let gateway = Service::start(root).await?;
     cfg.listen = gateway.addr;
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
 
-    for (prompt, expected, success) in [
-        ("Please say hello.", "CRABFORGE_FIXTURE_REPLY", true),
+    let setup = isolated_cli(root)
+        .args(["client-setup", "agy", "--model", "local/m:high"])
+        .output()
+        .await?;
+    ensure!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    let (settings, selected) = crabforge_core::client_setup::agy::launch(root, &cfg, None)?;
+    let menu: Value = nextjson::from_slice(&fs::read(settings.path())?).unwrap();
+    let choices = &menu["customModelsConfig"]["customModels"];
+    assert_eq!(
+        choices["crabforge/local/m:low"]["modelName"],
+        json!("gemini-api://local/m:low")
+    );
+    assert_eq!(selected, "crabforge/local/m:high");
+    drop(settings);
+    for (selection, prompt, expected, success) in [
         (
+            "local/m",
+            "Please say hello.",
+            "CRABFORGE_FIXTURE_REPLY",
+            true,
+        ),
+        (
+            "local/m",
             "CRABFORGE_TRIGGER_UPSTREAM_ERROR",
             "CRABFORGE_FIXTURE_REJECTION",
             false,
         ),
-        ("Please say hello again.", "CRABFORGE_FIXTURE_REPLY", true),
+        (
+            "--saved",
+            "Please say hello again.",
+            "CRABFORGE_FIXTURE_REPLY",
+            true,
+        ),
     ] {
+        high.store(false, Ordering::Relaxed);
         let out = timeout(
             Duration::from_secs(45),
             isolated_cli(root)
@@ -567,7 +605,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
                 .args([
                     "agent",
                     "antigravity",
-                    "local/m",
+                    selection,
                     "--",
                     "--print",
                     prompt,
@@ -585,6 +623,10 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             "{stdout}\n{stderr}"
         );
     }
+    assert!(
+        high.load(Ordering::Relaxed),
+        "saved effort was not sent by agy"
+    );
     assert!(flags.0.load(Ordering::Relaxed));
     assert!(flags.1.load(Ordering::Relaxed));
     assert!(flags.2.load(Ordering::Relaxed));
@@ -635,17 +677,166 @@ async fn claude_receives_text_through_the_gateway() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires the Claude Code CLI on PATH"]
+async fn claude_saved_profile_sends_the_selected_effort() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream = listener.local_addr()?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = observed_messages(move |req| {
+        let _ = tx.send(req.clone());
+    });
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let mut cfg = json!({"listen":"127.0.0.1:0","providers":[{
+        "id":"local", "models":["claude-opus-4-6","m"],
+        "model_reasoning_levels":{"claude-opus-4-6":["low","medium","high","max"],"m":["low","high"]},
+        "endpoints":{"anthropic":format!("http://{upstream}/v1")}
+    }]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let service = Service::start(root).await?;
+    cfg.as_object_mut()
+        .unwrap()
+        .insert("listen".into(), json!(service.addr.to_string()));
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    fs::create_dir_all(root.join("project/.claude"))?;
+    fs::write(
+        root.join("project/.claude/settings.json"),
+        r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1","ANTHROPIC_API_KEY":"project-fixture"}}"#,
+    )?;
+    let setup = isolated_cli(root)
+        .args(["client-setup", "claude", "--model", "local/claude-opus-4-6"])
+        .output()
+        .await?;
+    ensure!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    for (model, effort) in [
+        ("claude-opus-4-6", "low"),
+        ("claude-opus-4-6", "max"),
+        ("m", "high"),
+        ("m", "low"),
+    ] {
+        for (field, value) in [
+            ("model", format!("local/{model}")),
+            ("effort", effort.to_owned()),
+        ] {
+            let mut picker = isolated_cli(root)
+                .args(["mcp", "settings"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_agent_model","arguments":{"agent":"claude","field":field,"value":value}}});
+            picker
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("{request}\n").as_bytes())
+                .await?;
+            let reply = timeout(Duration::from_secs(10), picker.wait_with_output()).await??;
+            let reply: Value = nextjson::from_slice(&reply.stdout).map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                reply.pointer("/result/isError"),
+                Some(&json!(false)),
+                "{field} {value}: {reply}"
+            );
+        }
+        let mut profile = root.join(".claude/crabforge.settings.json");
+        let inherited = model == "m" && effort == "low";
+        if inherited {
+            // A changed catalog may no longer offer the saved global level.
+            let mut doc = nextjson::from_slice::<Value>(&fs::read(&profile)?).unwrap();
+            *doc.get_mut("effortLevel").unwrap() = json!("medium");
+            fs::write(&profile, doc.to_string())?;
+        }
+        let mut launch = isolated_cli(root);
+        launch
+            .current_dir(root.join("project"))
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "unrelated")
+            .args(["agent", "claude", "--saved"]);
+        if inherited {
+            let custom = root.join("custom profile.json");
+            fs::rename(&profile, &custom)?;
+            launch.arg("--profile").arg(&custom);
+            profile = custom;
+        }
+        let before = fs::read(&profile)?;
+        let out = timeout(
+            Duration::from_secs(60),
+            launch
+                .args(["--", "-p", "Please say hello.", "--tools", ""])
+                .output(),
+        )
+        .await??;
+        ensure!(
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("CRABFORGE_FIXTURE_REPLY"),
+            "{} {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(before, fs::read(profile)?);
+        let mut requests = Vec::new();
+        while let Ok(req) = rx.try_recv() {
+            requests.push((
+                req.get("model").cloned(),
+                req.pointer("/output_config/effort").cloned(),
+            ));
+        }
+        assert!(
+            requests.contains(&(Some(json!(model)), Some(json!(effort)))),
+            "{model} {effort} got {requests:?}"
+        );
+    }
+    server.abort();
+    Ok(())
+}
+
 fn messages_stream() -> Router {
-    Router::new().route("/v1/messages",post(|Incoming {body: bytes, ..}|async move {
-        let req:Value=nextjson::from_slice(&bytes).unwrap();
-        let part=json!({"type":"text","text":"CRABFORGE_FIXTURE_REPLY"});
-        let mut message=json!({"id":"msg_fixture","type":"message","role":"assistant","model":"m","content":[part],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}});
-        if req["stream"]!=json!(true){return ([("content-type","application/json")],message.to_string());}
-        message.as_object_mut().unwrap().insert("content".into(), json!([]));message.as_object_mut().unwrap().insert("stop_reason".into(), Value::Null);message.get_mut("usage").unwrap().as_object_mut().unwrap().insert("output_tokens".into(), json!(0));
-        let mut frames=String::new();
-        for event in [json!({"type":"message_start","message":message}),json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"CRABFORGE_FIXTURE_REPLY"}}),json!({"type":"content_block_stop","index":0}),json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}),json!({"type":"message_stop"})]{frames.push_str(&format!("event: {}\ndata: {event}\n\n",event["type"].as_str().unwrap()));}
-        ([("content-type","text/event-stream")],frames)
-    }))
+    observed_messages(|_| {})
+}
+
+fn observed_messages(observe: impl Fn(&Value) + Send + Sync + Clone + 'static) -> Router {
+    let handler = move |Incoming { body, .. }| {
+        let req: Value = nextjson::from_slice(&body).unwrap();
+        observe(&req);
+        async move {
+            let mut message = json!({
+                "id":"msg_fixture", "type":"message", "role":"assistant", "model":"m",
+                "content":[{"type":"text","text":"CRABFORGE_FIXTURE_REPLY"}],
+                "stop_reason":"end_turn", "stop_sequence":null, "usage":{"input_tokens":3,"output_tokens":2}
+            });
+            if req["stream"] != json!(true) {
+                return ([("content-type", "application/json")], message.to_string());
+            }
+            *message.get_mut("content").unwrap() = json!([]);
+            *message.get_mut("stop_reason").unwrap() = Value::Null;
+            *message
+                .get_mut("usage")
+                .unwrap()
+                .get_mut("output_tokens")
+                .unwrap() = json!(0);
+            let mut frames = String::new();
+            for event in [
+                json!({"type":"message_start","message":message}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"CRABFORGE_FIXTURE_REPLY"}}),
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}),
+                json!({"type":"message_stop"}),
+            ] {
+                let name = event["type"].as_str().unwrap();
+                frames.push_str(&format!("event: {name}\ndata: {event}\n\n"));
+            }
+            ([("content-type", "text/event-stream")], frames)
+        }
+    };
+    Router::new().route("/v1/messages", post(handler))
 }
 
 #[tokio::test]

@@ -26,8 +26,10 @@ const MAX_GROUPS: usize = 4096;
 
 pub(crate) mod clients;
 pub(crate) mod served;
+pub(crate) mod shared;
+pub use shared::quotas::quota_history;
 
-#[derive(NsonDeserialize, NsonSerialize)]
+#[derive(Default, NsonDeserialize, NsonSerialize)]
 struct Row {
     at: u64,
     // A delayed fallback can start in a different billing window from admission.
@@ -35,6 +37,12 @@ struct Row {
     billing: Option<config::BillingTime>,
     request: String,
     attempt: u64,
+    // Capture the provider kind at dispatch. A personal route may later be
+    // removed and its ID reused by a completely different API provider.
+    #[njson(default)]
+    shareable: bool,
+    #[njson(default)]
+    tries: u32,
     retried: bool,
     agent: Option<String>,
     session: Option<String>,
@@ -173,6 +181,7 @@ fn append(dir: &Path, day: Date, row: &Row) -> Result<()> {
 
 enum Job {
     Append(Box<Row>),
+    Quota(shared::quotas::Sample),
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -227,6 +236,13 @@ impl Writer {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
                     match job {
+                        Job::Quota(sample) => {
+                            if let Err(error) = sample.save(&dir)
+                                && errors.fetch_add(1, Ordering::Relaxed) == 0
+                            {
+                                eprintln!("quota history write: {error}");
+                            }
+                        }
                         Job::Flush(ack) => {
                             sync();
                             let _ = ack.send(());
@@ -262,6 +278,19 @@ impl Writer {
         self.failed.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn quota(&self, report: &super::Report, credential: &str) {
+        if let Some(sample) = shared::quotas::Sample::new(report, credential)
+            && self
+                .sender
+                .as_ref()
+                .unwrap()
+                .try_send(Job::Quota(sample))
+                .is_err()
+        {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) async fn flush(&self) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let sender = self.sender.as_ref().unwrap().clone();
@@ -292,6 +321,7 @@ pub(crate) struct Event {
     writer: Option<Arc<Writer>>,
     observers: Option<crate::routing_plugins::Observers>,
     operation: &'static str,
+    shareable: bool,
     tries: u32,
     time_ms: u64,
     billing: config::BillingTime,
@@ -308,6 +338,7 @@ impl Event {
         billing: config::BillingTime,
         operation: &'static str,
         tries: u32,
+        shareable: bool,
     ) -> Option<Box<Self>> {
         if writer.is_none() && observers.is_none() {
             return None;
@@ -321,6 +352,7 @@ impl Event {
             },
             observers,
             operation,
+            shareable,
             tries,
             billing,
             record: OnceLock::new(),
@@ -359,6 +391,8 @@ impl Event {
                 .map(|w| format!("{}-{}", w.instance, a.request_id))
                 .unwrap_or_default(),
             attempt: a.id,
+            shareable: self.shareable,
+            tries: self.tries,
             retried,
             // Unknown User-Agent product strings are supplied by the client.
             agent: a.agent.as_ref().and_then(|agent| match agent {
@@ -642,11 +676,31 @@ pub struct Report {
 }
 
 pub fn report(root: &Path, days: u8, by: &str) -> Result<Report> {
+    report_with_shared(root, days, by, false)
+}
+
+/// Only the local CLI and desktop can opt into the downloaded snapshot. The
+/// gateway's accounting, per-key totals and CSV always read the local ledger.
+pub fn report_with_shared(root: &Path, days: u8, by: &str, shared: bool) -> Result<Report> {
+    let end = today();
+    let first = first_day(end, days)?;
     ensure!(
-        matches!(
-            by,
-            "model" | "account" | "session" | "day" | "client" | "route" | "key" | "gateway-key"
-        ),
+        if shared {
+            matches!(by, "device" | "model" | "client" | "day")
+        } else {
+            matches!(
+                by,
+                "model"
+                    | "account"
+                    | "session"
+                    | "day"
+                    | "client"
+                    | "route"
+                    | "device"
+                    | "key"
+                    | "gateway-key"
+            )
+        },
         "invalid usage dimension"
     );
     let mut report = Report {
@@ -654,7 +708,7 @@ pub fn report(root: &Path, days: u8, by: &str) -> Result<Report> {
         by: by.to_owned(),
         ..Default::default()
     };
-    report.invalid_rows = visit(root, days, |day, row, aliases| {
+    let mut count = |day: Date, row: Row, aliases: &config::UsageAliases, device: &str| {
         report.total.add(&row);
         let alias = (by == "model")
             .then(|| aliases.get(&row.upstream_model))
@@ -685,6 +739,7 @@ pub fn report(root: &Path, days: u8, by: &str) -> Result<Report> {
             "client" => row.agent.clone().unwrap_or_else(|| "—".into()),
             "gateway-key" => row.gateway_key_id.as_deref().unwrap_or("owner").into(),
             "route" => row.model.clone(),
+            "device" => device.to_owned(),
             _ => day.to_string(),
         };
         if report.groups.len() >= MAX_GROUPS && !report.groups.contains_key(&label) {
@@ -696,8 +751,18 @@ pub fn report(root: &Path, days: u8, by: &str) -> Result<Report> {
                 group.tokens.estimated_usd = None;
             }
         }
+    };
+    let invalid = visit_at(root, end, days, |day, row, aliases| {
+        count(day, row, aliases, "this");
         Ok(())
     })?;
+    if shared {
+        let aliases = config::UsageAliases::compile(&config::load(root)?)?;
+        shared::visit(root, first, end, |day, device, row| {
+            count(day, row, &aliases, device)
+        })?;
+    }
+    report.invalid_rows = invalid;
     Ok(report)
 }
 
@@ -786,6 +851,8 @@ mod tests {
             billing: None,
             request: "req".into(),
             attempt: 1,
+            shareable: true,
+            tries: 1,
             retried: false,
             agent: None,
             session: None,

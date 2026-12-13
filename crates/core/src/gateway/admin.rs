@@ -15,6 +15,7 @@ mod routing;
 mod signin;
 mod visibility;
 pub(super) use signin::Signins;
+pub(crate) use visibility::PrivateRoutes;
 
 fn forbidden() -> Response {
     json_response(

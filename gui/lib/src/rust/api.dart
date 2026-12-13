@@ -538,6 +538,44 @@ Future<String> adoptAgentSkill({
 Future<String> projectMcpLibrary() =>
     RustLib.instance.api.crateApiProjectMcpLibrary();
 
+Future<void> signInMcpServer({
+  required String name,
+  required String revision,
+  String? clientId,
+  String? label,
+}) => RustLib.instance.api.crateApiSignInMcpServer(
+  name: name,
+  revision: revision,
+  clientId: clientId,
+  label: label,
+);
+
+Future<void> cancelMcpSignIn({required String revision}) =>
+    RustLib.instance.api.crateApiCancelMcpSignIn(revision: revision);
+
+Future<String> mcpServerAccounts({required String name}) =>
+    RustLib.instance.api.crateApiMcpServerAccounts(name: name);
+
+Future<void> selectMcpServerAccount({
+  required String name,
+  required String revision,
+  required String id,
+}) => RustLib.instance.api.crateApiSelectMcpServerAccount(
+  name: name,
+  revision: revision,
+  id: id,
+);
+
+Future<void> signOutMcpServer({
+  required String name,
+  required String revision,
+  required String id,
+}) => RustLib.instance.api.crateApiSignOutMcpServer(
+  name: name,
+  revision: revision,
+  id: id,
+);
+
 Future<String> saveMcpLibraryServer({
   required String name,
   required String source,
@@ -954,8 +992,18 @@ Future<List<String>> subscriptionUsageProviders({
 Future<String> providerSubscriptionUsage({required String id}) =>
     RustLib.instance.api.crateApiProviderSubscriptionUsage(id: id);
 
-Future<String> usageHistory({required int days, required String by}) =>
-    RustLib.instance.api.crateApiUsageHistory(days: days, by: by);
+Future<String> quotaHistory({required bool shared}) =>
+    RustLib.instance.api.crateApiQuotaHistory(shared: shared);
+
+Future<String> usageHistory({
+  required int days,
+  required String by,
+  required bool shared,
+}) => RustLib.instance.api.crateApiUsageHistory(
+  days: days,
+  by: by,
+  shared: shared,
+);
 
 Future<String> gatewayKey() => RustLib.instance.api.crateApiGatewayKey();
 
@@ -1017,6 +1065,11 @@ Future<String> manageGatewayKeys({
 Future<List<String>> clientModels({required String configuration}) =>
     RustLib.instance.api.crateApiClientModels(configuration: configuration);
 
+Future<(List<String>, List<String>)> generationModels({
+  required String configuration,
+}) =>
+    RustLib.instance.api.crateApiGenerationModels(configuration: configuration);
+
 Future<List<String>> searchProviders({required String configuration}) =>
     RustLib.instance.api.crateApiSearchProviders(configuration: configuration);
 
@@ -1041,14 +1094,19 @@ Future<List<String>> applyClientProfile({
   name: name,
 );
 
+Future<List<String>> agyGatewayEfforts({required String model}) =>
+    RustLib.instance.api.crateApiAgyGatewayEfforts(model: model);
+
 Future<String> configureGatewayClient({
   required String client,
   String? model,
+  String? effort,
   String? file,
   String? webRun,
 }) => RustLib.instance.api.crateApiConfigureGatewayClient(
   client: client,
   model: model,
+  effort: effort,
   file: file,
   webRun: webRun,
 );

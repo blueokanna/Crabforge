@@ -16,6 +16,7 @@ static SUBSCRIPTION_LOGIN: Mutex<Option<SubscriptionLogin>> = Mutex::const_new(N
 static ANTIGRAVITY_LOGIN: Mutex<Option<tokio::task::JoinHandle<Result<()>>>> =
     Mutex::const_new(None);
 static PLUGIN_LOGIN: Mutex<Option<Arc<Notify>>> = Mutex::const_new(None);
+static MCP_LOGIN: Mutex<Option<(String, Arc<Notify>)>> = Mutex::const_new(None);
 
 struct SubscriptionLogin {
     authorization: crabforge_core::codex_subscription::Authorization,
@@ -1242,6 +1243,62 @@ pub fn project_mcp_library() -> Result<String> {
     library::edit(&config::data_dir()?, Edit::Read)
 }
 
+pub async fn sign_in_mcp_server(
+    name: String,
+    revision: String,
+    client_id: Option<String>,
+    label: Option<String>,
+) -> Result<()> {
+    let dir = config::data_dir()?;
+    let cancel = Arc::new(Notify::new());
+    {
+        let mut login = MCP_LOGIN.lock().await;
+        ensure!(login.is_none(), "an MCP sign-in is already in progress");
+        *login = Some((revision.clone(), cancel.clone()));
+    }
+    let result = Box::pin(crabforge_core::project_mcp::library::oauth::sign_in(
+        &dir,
+        &name,
+        &revision,
+        client_id.as_deref(),
+        label.as_deref(),
+        &cancel,
+    ))
+    .await;
+    *MCP_LOGIN.lock().await = None;
+    result.map(|_| ())
+}
+
+pub async fn cancel_mcp_sign_in(revision: String) {
+    if let Some((expected, cancel)) = MCP_LOGIN.lock().await.as_ref()
+        && *expected == revision
+    {
+        cancel.notify_one();
+    }
+}
+
+pub fn mcp_server_accounts(name: String) -> Result<String> {
+    crabforge_core::project_mcp::library::oauth::accounts(&config::data_dir()?, &name)
+}
+
+pub fn select_mcp_server_account(name: String, revision: String, id: String) -> Result<()> {
+    crabforge_core::project_mcp::library::oauth::select_account(
+        &config::data_dir()?,
+        &name,
+        &revision,
+        &id,
+    )
+}
+
+pub fn sign_out_mcp_server(name: String, revision: String, id: String) -> Result<()> {
+    crabforge_core::project_mcp::library::oauth::remove_account(
+        &config::data_dir()?,
+        &name,
+        &revision,
+        &id,
+    )
+}
+
 pub fn save_mcp_library_server(
     name: String,
     source: String,
@@ -1880,15 +1937,26 @@ pub async fn provider_subscription_usage(id: String) -> Result<String> {
     encode(&crabforge_core::usage::provider(&config::data_dir()?, &id).await?)
 }
 
-pub async fn usage_history(days: u8, by: String) -> Result<String> {
+pub async fn quota_history(shared: bool) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        encode(&crabforge_core::usage::history::quota_history(
+            &config::data_dir()?,
+            shared,
+        )?)
+    })
+    .await?
+}
+
+pub async fn usage_history(days: u8, by: String, shared: bool) -> Result<String> {
     if let Some(service) = SERVER.lock().await.as_ref() {
         service.flush_usage().await;
     }
     tokio::task::spawn_blocking(move || {
-        encode(&crabforge_core::usage::history::report(
+        encode(&crabforge_core::usage::history::report_with_shared(
             &config::data_dir()?,
             days,
             &by,
+            shared,
         )?)
     })
     .await?
@@ -2061,6 +2129,10 @@ pub fn client_models(configuration: String) -> Result<Vec<String>> {
     crabforge_core::client_setup::available_models(&config::Config::parse(&configuration)?)
 }
 
+pub fn generation_models(configuration: String) -> Result<(Vec<String>, Vec<String>)> {
+    crabforge_core::gateway::generation_models(&config::Config::parse(&configuration)?)
+}
+
 pub fn search_providers(configuration: String) -> Result<Vec<String>> {
     Ok(crabforge_core::gateway::search_providers(
         &config::Config::parse(&configuration)?,
@@ -2107,9 +2179,17 @@ pub async fn apply_client_profile(previous: String, name: String) -> Result<Vec<
     .await?
 }
 
+pub async fn agy_gateway_efforts(model: String) -> Result<Vec<String>> {
+    tokio::task::spawn_blocking(move || {
+        crabforge_core::client_setup::agy::gateway_efforts(&config::data_dir()?, &model)
+    })
+    .await?
+}
+
 pub async fn configure_gateway_client(
     client: String,
     model: Option<String>,
+    effort: Option<String>,
     file: Option<String>,
     web_run: Option<String>,
 ) -> Result<String> {
@@ -2122,6 +2202,7 @@ pub async fn configure_gateway_client(
             client,
             Options {
                 model: model.as_deref(),
+                effort: effort.as_deref(),
                 file: file.as_deref().map(std::path::Path::new),
                 web_run: web_run.as_deref().map(str::parse).transpose()?,
             },

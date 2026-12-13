@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
+import 'backup_dialog.dart';
 import 'language.dart';
 import 'library_query.dart';
 import 'material_symbols.dart';
+import 'quota_history.dart';
 import 'route_activity.dart';
 import 'src/rust/api.dart' as api;
 
@@ -21,6 +24,7 @@ class _UsageHistoryState extends State<UsageHistory> {
   int days = 7;
   String dimension = 'model';
   bool busy = true;
+  bool shared = false;
   String? error;
   _Row? total;
   int skipped = 0;
@@ -39,7 +43,11 @@ class _UsageHistoryState extends State<UsageHistory> {
       error = null;
     });
     try {
-      final raw = await api.usageHistory(days: days, by: dimension);
+      final raw = await api.usageHistory(
+        days: days,
+        by: dimension,
+        shared: shared,
+      );
       final data = await decodeLibraryResult(raw);
       if (!mounted) return;
       final rows = (data['groups'] as _Row).entries.toList(growable: false);
@@ -63,90 +71,151 @@ class _UsageHistoryState extends State<UsageHistory> {
     }
   }
 
+  Future<void> syncUsage() async {
+    final applied = await showDialog<bool>(
+      context: context,
+      builder: (_) => const BackupDialog(action: BackupAction.syncUsage),
+    );
+    if (!mounted) return;
+    if (applied == true) {
+      shared = true;
+      dimension = 'device';
+    }
+    await load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.strings;
     final material = MaterialLocalizations.of(context);
     final missing = skipped + widget.failedWrites;
     final dimensions = {
+      if (shared) 'device': s.byDevice,
       'model': s.byModel,
-      'account': s.byAccount,
-      'key': s.byProviderKey,
-      'gateway-key': s.gatewayKeys,
-      'session': s.bySession,
+      if (!shared) ...{
+        'account': s.byAccount,
+        'key': s.byProviderKey,
+        'gateway-key': s.gatewayKeys,
+        'session': s.bySession,
+        'route': s.routes,
+      },
       'client': s.clients,
-      'route': s.routes,
       'day': s.byDay,
     };
+    final theme = Theme.of(context);
+    final daysPicker = DropdownButtonFormField<int>(
+      key: ValueKey(days),
+      icon: const Icon(CrabforgeSymbols.arrowDropDown),
+      decoration: const InputDecoration(
+        prefixIcon: Icon(CrabforgeSymbols.history),
+      ),
+      isExpanded: true,
+      initialValue: days,
+      items: [
+        for (final n in [1, 7, 30])
+          DropdownMenuItem(
+            value: n,
+            child: Text(
+              n == 1
+                  ? material.formatShortDate(DateTime.now())
+                  : s.usageDays(n),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: busy
+          ? null
+          : (value) {
+              days = value!;
+              load();
+            },
+    );
+    final grouping = DropdownButtonFormField<String>(
+      key: ValueKey((dimension, shared)),
+      icon: const Icon(CrabforgeSymbols.arrowDropDown),
+      decoration: const InputDecoration(
+        prefixIcon: Icon(CrabforgeSymbols.tune),
+      ),
+      isExpanded: true,
+      initialValue: dimension,
+      items: [
+        for (final entry in dimensions.entries)
+          DropdownMenuItem(
+            value: entry.key,
+            child: Text(entry.value, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: busy
+          ? null
+          : (value) {
+              dimension = value!;
+              load();
+            },
+    );
     return AlertDialog(
-      title: Text(s.usageHistory),
-      content: SizedBox(
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(
+              shared ? s.sharedUsage : s.usageHistory,
+              style: theme.textTheme.headlineSmall,
+            ),
+          ),
+          IconButton.filledTonal(
+            isSelected: shared,
+            tooltip: shared ? s.usageHistory : s.sharedUsage,
+            onPressed: busy
+                ? null
+                : () {
+                    shared = !shared;
+                    dimension = shared ? 'device' : 'model';
+                    load();
+                  },
+            icon: const Icon(CrabforgeSymbols.devices),
+          ),
+          IconButton(
+            tooltip: s.reload,
+            onPressed: busy ? null : load,
+            icon: const Icon(CrabforgeSymbols.refresh),
+          ),
+        ],
+      ),
+      content: Container(
         width: 670,
-        height: 500,
+        constraints: const BoxConstraints(maxHeight: 500),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButton<int>(
-                    icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                    isExpanded: true,
-                    value: days,
-                    items: [
-                      for (final n in [1, 7, 30])
-                        DropdownMenuItem(
-                          value: n,
-                          child: Text(
-                            n == 1
-                                ? material.formatShortDate(DateTime.now())
-                                : s.usageDays(n),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (value) {
-                            days = value!;
-                            load();
-                          },
-                  ),
-                ),
-                IconButton(
-                  tooltip: s.reload,
-                  onPressed: busy ? null : load,
-                  icon: const Icon(CrabforgeSymbols.refresh),
-                ),
-              ],
-            ),
-            DropdownButton<String>(
-              icon: const Icon(CrabforgeSymbols.arrowDropDown),
-              isExpanded: true,
-              value: dimension,
-              items: [
-                for (final entry in dimensions.entries)
-                  DropdownMenuItem(
-                    value: entry.key,
-                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
-                  ),
-              ],
-              onChanged: busy
-                  ? null
-                  : (value) {
-                      dimension = value!;
-                      load();
-                    },
-            ),
-            Expanded(
+            if (MediaQuery.sizeOf(context).width < 600 ||
+                MediaQuery.textScalerOf(context).scale(16) > 20)
+              Column(
+                spacing: MaterialSpacing.small,
+                children: [daysPicker, grouping],
+              )
+            else
+              Row(
+                spacing: MaterialSpacing.medium,
+                children: [
+                  Expanded(child: daysPicker),
+                  Expanded(child: grouping),
+                ],
+              ),
+            const SizedBox(height: MaterialSpacing.large),
+            Flexible(
               child: busy
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const SizedBox(
+                      height: 144,
+                      child: Center(child: CircularProgressIndicator()),
+                    )
                   : error != null
                   ? SingleChildScrollView(child: SelectableText(error!))
                   : ListView.separated(
-                      key: ValueKey((days, dimension)),
+                      key: ValueKey((days, dimension, shared)),
+                      shrinkWrap: true,
                       itemCount: 1 + groups.length + (other == null ? 0 : 1),
-                      separatorBuilder: (_, _) => const Divider(height: 28),
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: MaterialSpacing.small),
                       itemBuilder: (context, index) {
                         if (index == 0) {
                           return Column(
@@ -159,7 +228,11 @@ class _UsageHistoryState extends State<UsageHistory> {
                                     color: Theme.of(context).colorScheme.error,
                                   ),
                                 ),
-                              _Summary(label: s.usageBreakdown, totals: total!),
+                              _Summary(
+                                label: s.usageBreakdown,
+                                totals: total!,
+                                overall: true,
+                              ),
                             ],
                           );
                         }
@@ -168,7 +241,9 @@ class _UsageHistoryState extends State<UsageHistory> {
                         }
                         final entry = groups[index - 1];
                         return _Summary(
-                          label: entry.key,
+                          label: dimension == 'device' && entry.key == 'this'
+                              ? s.thisDevice
+                              : entry.key,
                           totals: entry.value as _Row,
                         );
                       },
@@ -178,6 +253,21 @@ class _UsageHistoryState extends State<UsageHistory> {
         ),
       ),
       actions: [
+        TextButton.icon(
+          icon: const Icon(CrabforgeSymbols.timeline),
+          label: Text(s.quotaHistory),
+          onPressed: busy
+              ? null
+              : () => showDialog<void>(
+                  context: context,
+                  builder: (_) => QuotaHistory(shared: shared),
+                ),
+        ),
+        FilledButton.tonalIcon(
+          icon: const Icon(CrabforgeSymbols.sync),
+          label: Text(s.syncUsage),
+          onPressed: busy ? null : syncUsage,
+        ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(material.closeButtonLabel),
@@ -188,7 +278,12 @@ class _UsageHistoryState extends State<UsageHistory> {
 }
 
 class _Summary extends StatelessWidget {
-  const _Summary({required this.label, required this.totals});
+  const _Summary({
+    required this.label,
+    required this.totals,
+    this.overall = false,
+  });
+  final bool overall;
   final String label;
   final _Row totals;
 
@@ -196,57 +291,81 @@ class _Summary extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.strings;
     final t = routeUsage(totals['tokens'])!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SelectableText(label, style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        Text(
-          s.usageCounts(
-            totals['requests'],
-            totals['retried'],
-            totals['failed'],
-            totals['cancelled'],
-          ),
-        ),
-        if (totals['credits'] case final num credits)
-          Text(
-            '${s.usageCredits} · ${totals['credit_provider']} ${formatCredits(credits)} (${totals['credited']}/${totals['attempts']})',
-          )
-        else if ((totals['credited'] as int? ?? 0) > 0)
-          Text(
-            '${s.usageCredits} (${totals['credited']}/${totals['attempts']})',
-          ),
-        if ((totals['web_searches'] as int? ?? 0) > 0 ||
-            (totals['page_reads'] as int? ?? 0) > 0)
-          Wrap(
-            spacing: 16,
-            runSpacing: 4,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ink = overall ? colors.onSecondaryContainer : colors.onSurface;
+    return Card.filled(
+      color: overall
+          ? colors.secondaryContainer
+          : colors.surfaceContainerLowest,
+      child: Padding(
+        padding: const EdgeInsets.all(MaterialSpacing.large),
+        child: DefaultTextStyle(
+          style: theme.textTheme.bodyMedium!.copyWith(color: ink),
+          child: Column(
+            spacing: MaterialSpacing.compact,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('${s.usageWebSearches} ${totals['web_searches'] ?? 0}'),
-              Text('${s.usagePageReads} ${totals['page_reads'] ?? 0}'),
-            ],
-          ),
-        if (totals['measured'] != 0)
-          Wrap(
-            spacing: 16,
-            runSpacing: 4,
-            children: [
-              Text(
-                '${s.reportedTokens} (${totals['measured']}/${totals['attempts']})',
+              SelectableText(
+                label,
+                style:
+                    (overall
+                            ? theme.textTheme.titleLarge
+                            : theme.textTheme.titleMedium)
+                        ?.copyWith(color: ink),
               ),
-              Text('${s.tokenInput} ${t.input ?? '—'}'),
-              Text('${s.tokenOutput} ${t.output ?? '—'}'),
-              Text('${s.tokenCache} ${t.read} / ${t.write}'),
-              if (t.writeHour != 0) Text('${s.cacheWriteHour} ${t.writeHour}'),
-              Text('${s.tokenReasoning} ${t.reasoning}'),
-              if (t.usd case final cost?)
+              Text(
+                s.usageCounts(
+                  totals['requests'],
+                  totals['retried'],
+                  totals['failed'],
+                  totals['cancelled'],
+                ),
+              ),
+              if (totals['credits'] case final num credits)
                 Text(
-                  '${s.estimatedCost} (${totals['priced']}/${totals['measured']}) USD ${cost.toStringAsFixed(6)}',
+                  '${s.usageCredits} · ${totals['credit_provider']} ${formatCredits(credits)} (${totals['credited']}/${totals['attempts']})',
+                )
+              else if ((totals['credited'] as int? ?? 0) > 0)
+                Text(
+                  '${s.usageCredits} (${totals['credited']}/${totals['attempts']})',
+                ),
+              if ((totals['web_searches'] as int? ?? 0) > 0 ||
+                  (totals['page_reads'] as int? ?? 0) > 0)
+                Wrap(
+                  spacing: MaterialSpacing.large,
+                  runSpacing: MaterialSpacing.compact,
+                  children: [
+                    Text(
+                      '${s.usageWebSearches} ${totals['web_searches'] ?? 0}',
+                    ),
+                    Text('${s.usagePageReads} ${totals['page_reads'] ?? 0}'),
+                  ],
+                ),
+              if (totals['measured'] != 0)
+                Wrap(
+                  spacing: MaterialSpacing.large,
+                  runSpacing: MaterialSpacing.compact,
+                  children: [
+                    Text(
+                      '${s.reportedTokens} (${totals['measured']}/${totals['attempts']})',
+                    ),
+                    Text('${s.tokenInput} ${t.input ?? '—'}'),
+                    Text('${s.tokenOutput} ${t.output ?? '—'}'),
+                    Text('${s.tokenCache} ${t.read} / ${t.write}'),
+                    if (t.writeHour != 0)
+                      Text('${s.cacheWriteHour} ${t.writeHour}'),
+                    Text('${s.tokenReasoning} ${t.reasoning}'),
+                    if (t.usd case final cost?)
+                      Text(
+                        '${s.estimatedCost} (${totals['priced']}/${totals['measured']}) USD ${cost.toStringAsFixed(6)}',
+                      ),
+                  ],
                 ),
             ],
           ),
-      ],
+        ),
+      ),
     );
   }
 }

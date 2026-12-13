@@ -648,6 +648,22 @@ class AppLocalizationsDe extends AppLocalizations {
   String get mcpLibrary => 'MCP-Bibliothek';
 
   @override
+  String get mcpOAuthClient => 'Öffentliche OAuth-Client-ID (optional)';
+
+  @override
+  String get mcpAccountLabel => 'Kontoname';
+
+  @override
+  String get mcpAddAccount => 'Konto hinzufügen';
+
+  @override
+  String get mcpExpired => 'Erneut anmelden, um den Zugriff wiederherzustellen';
+
+  @override
+  String get mcpOAuthHelp =>
+      'Melde dich im Browser an. Während der Anmeldung kann nur der Gateway-Inhaber auf diesem Gerät den Server verwenden. Lass die ID für die automatische Registrierung leer.';
+
+  @override
   String get assignMcpServer => 'Diesem Projekt zuweisen';
 
   @override
@@ -655,6 +671,31 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => 'Zuweisungen synchronisieren';
+
+  @override
+  String get syncMcpDefinitions => 'Serverdefinitionen synchronisieren';
+
+  @override
+  String get syncCommands => 'Slash-Befehle synchronisieren';
+
+  @override
+  String get syncSubagents => 'Unteragenten synchronisieren';
+
+  @override
+  String get syncResourcesHelp =>
+      'Definitionen der Benutzerbibliothek synchronisieren. Prüfen Sie die heruntergeladenen Prompts vor der Zuweisung zu einem Client oder Projekt. Die Vorschau zeigt die Größe und einen kurzen Fingerabdruck.';
+
+  @override
+  String get syncResourcesSkipped =>
+      'Verwendete, vertrauliche, inkompatible oder ungeprüfte Definitionen wurden übersprungen';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      'Prüfe die Serverdefinitionen in der verschlüsselten Sicherung. Heruntergeladene Server sind zunächst deaktiviert. Anmeldungen und Projektzuweisungen bleiben auf diesem Gerät. Verweise für Zugangsdaten auf Umgebungsvariablen.';
+
+  @override
+  String get syncMcpDefinitionsSkipped =>
+      'Zum Schutz lokaler Einstellungen oder Zugangsdaten übersprungene Server';
 
   @override
   String get refreshSkill => 'Dateien neu importieren';
@@ -703,6 +744,13 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get syncRules => 'Regeln anwenden';
+
+  @override
+  String get syncRuleDefinitions => 'Regeln synchronisieren';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Markdown und Dateimuster synchronisieren. Heruntergeladene Regeln sind zunächst nicht zugewiesen. Prüfen Sie Text und Geltungsbereich vor der Clientauswahl. Regeln ohne Dateimuster gelten für alle Gespräche.';
 
   @override
   String get noRules => 'Keine Regeln gespeichert';
@@ -914,6 +962,18 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get mcpVision => 'MCP-Bilderkennung';
+
+  @override
+  String get mcpGeneration => 'Bild- und Videoerstellung über MCP';
+
+  @override
+  String get mcpImageModel => 'Modell zur Bilderstellung';
+
+  @override
+  String get mcpVideo => 'Videoerstellung zulassen';
+
+  @override
+  String get mcpVideoModel => 'Modell zur Videoerstellung';
 
   @override
   String get mcpWebSearch => 'Websuche und Seitenabruf';
@@ -1521,6 +1581,42 @@ class AppLocalizationsDe extends AppLocalizations {
   String get syncProfiles => 'Modellprofile synchronisieren';
 
   @override
+  String get syncProviders => 'Anbieter synchronisieren';
+
+  @override
+  String get syncProvidersHelp =>
+      'HTTPS-API-Adressen und Modellkataloge synchronisieren. Neue Anbieter sind zunächst deaktiviert. Schlüssel und Anmeldungen bleiben auf diesem Gerät. Änderungen der Adresse und Löschungen auf anderen Geräten werden nicht übernommen.';
+
+  @override
+  String get syncProvidersSkipped =>
+      'Lokale, inkompatible oder auf einem Gerät entfernte Anbieter wurden übersprungen';
+
+  @override
+  String get syncSettings => 'Gateway-Einstellungen synchronisieren';
+
+  @override
+  String get syncAgents => 'Aktuelle Modelle synchronisieren';
+
+  @override
+  String get syncAgentsHelp =>
+      'Modell und unterstützte Denkstufe verbundener Clients synchronisieren. Prüfe die Änderungen vor dem Anwenden. Konten und gespeicherte Modelllisten bleiben getrennt.';
+
+  @override
+  String get syncAgentsSkipped =>
+      'Clients mit nicht verfügbarer oder privater Auswahl wurden übersprungen';
+
+  @override
+  String get agyGatewayHelp =>
+      'Speichere dieses Modell für agent agy --saved. Mit agent agy ohne Optionen verwendest du dein Google-Konto. Die Einstellungen der Antigravity CLI bleiben auf diesem Gerät.';
+
+  @override
+  String get syncSettingsHelp =>
+      'Zeitlimits für das Routing, Medienmodelle und Sucheinstellungen synchronisieren. Zugangsdaten, Netzwerkzugriff und Datenschutzeinstellungen bleiben auf diesem Gerät.';
+
+  @override
+  String get searchFallbacks => 'Alternative Suchanbieter und Modelle';
+
+  @override
   String get modelProfileName => 'Profilname';
 
   @override
@@ -1929,6 +2025,28 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get usageHistory => 'Lokaler Verbrauchsverlauf';
+
+  @override
+  String get syncUsage => 'Verbrauch synchronisieren';
+
+  @override
+  String get syncUsageHelp =>
+      'Aktivieren Sie zuerst den lokalen Verbrauchsverlauf. WebDAV oder S3 speichert verschlüsselte Tagesdateien 90 Tage lang. Geteilt werden API-Anbieter, Modelle, Clientnamen, Zeiten, Status, Tokenzahlen, Kosten und Kontingentwerte. Persönliche Abos, Prompts, Schlüssel und Sitzungen bleiben lokal.';
+
+  @override
+  String get sharedUsage => 'Geräteübergreifender Verbrauch';
+
+  @override
+  String get byDevice => 'Nach Gerät';
+
+  @override
+  String get thisDevice => 'Dieses Gerät';
+
+  @override
+  String get quotaHistory => 'Kontingentverlauf';
+
+  @override
+  String get noQuotaHistory => 'Keine Kontingentwerte in den letzten 45 Tagen.';
 
   @override
   String get usageHistoryHelp =>

@@ -155,12 +155,38 @@ fn inline_argument(arg: &str) -> bool {
 }
 
 impl Config {
+    pub(super) fn portable(&self) -> bool {
+        self.opencode_protocol.is_none()
+            && !self.inline_credentials()
+            && self
+                .env
+                .iter()
+                .flatten()
+                .all(|(_, value)| value.is_empty() || reference(value).is_some())
+            && self
+                .command
+                .as_deref()
+                .is_none_or(|command| !inline_value(command))
+            && self
+                .url
+                .as_deref()
+                .is_none_or(|url| !url.contains(['?', '#']))
+    }
+
     // A shared server may have been configured exclusively for the router.
     // Disabling it must not silently copy embedded credentials to a project.
     pub(super) fn check_direct(&self) -> Result<()> {
         if self.hub == "direct" {
             return Ok(());
         }
+        ensure!(
+            !self.inline_credentials(),
+            "shared MCP server has literal headers or credentials. Use environment references or explicitly select direct placement"
+        );
+        Ok(())
+    }
+
+    fn inline_credentials(&self) -> bool {
         let safe = |v: &str| {
             v.is_empty()
                 || reference(v).is_some()
@@ -169,19 +195,14 @@ impl Config {
                         && reference(v).is_some()
                 })
         };
-        let inline = self.headers.iter().flatten().any(|(_, v)| !safe(v))
+        self.headers.iter().flatten().any(|(_, v)| !safe(v))
             || self
                 .env
                 .iter()
                 .flatten()
                 .any(|(k, v)| !safe(v) && (credential(k) || inline_value(v)))
             || self.url.as_deref().is_some_and(inline_value)
-            || self.args.iter().flatten().any(|arg| inline_argument(arg));
-        ensure!(
-            !inline,
-            "shared MCP server has literal headers or credentials. Use environment references or explicitly select direct placement"
-        );
-        Ok(())
+            || self.args.iter().flatten().any(|arg| inline_argument(arg))
     }
 
     pub(super) fn opencode_fields(

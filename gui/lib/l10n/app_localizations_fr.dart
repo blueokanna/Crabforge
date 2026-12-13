@@ -651,6 +651,22 @@ class AppLocalizationsFr extends AppLocalizations {
   String get mcpLibrary => 'Bibliothèque MCP';
 
   @override
+  String get mcpOAuthClient => 'ID client OAuth public (facultatif)';
+
+  @override
+  String get mcpAccountLabel => 'Nom du compte';
+
+  @override
+  String get mcpAddAccount => 'Ajouter un compte';
+
+  @override
+  String get mcpExpired => 'Reconnectez-vous pour rétablir l’accès';
+
+  @override
+  String get mcpOAuthHelp =>
+      'Connectez-vous dans le navigateur. Pendant la session, seul le propriétaire de la passerelle sur cet appareil peut utiliser ce serveur. Laissez l’ID vide pour l’inscription automatique.';
+
+  @override
   String get assignMcpServer => 'Assigner à ce projet';
 
   @override
@@ -658,6 +674,31 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get syncMcpLibrary => 'Synchroniser les affectations';
+
+  @override
+  String get syncMcpDefinitions => 'Synchroniser les définitions des serveurs';
+
+  @override
+  String get syncCommands => 'Synchroniser les commandes slash';
+
+  @override
+  String get syncSubagents => 'Synchroniser les sous-agents';
+
+  @override
+  String get syncResourcesHelp =>
+      'Synchronisez les définitions de votre bibliothèque. Vérifiez les instructions téléchargées avant de les affecter à un client ou à un projet. L’aperçu indique leur taille et une empreinte abrégée.';
+
+  @override
+  String get syncResourcesSkipped =>
+      'Définitions utilisées, sensibles, incompatibles ou en attente de vérification ignorées';
+
+  @override
+  String get syncMcpDefinitionsHelp =>
+      'Vérifiez les définitions dans la sauvegarde chiffrée. Les serveurs téléchargés sont désactivés par défaut. Les connexions et les affectations aux projets restent sur cet appareil. Utilisez des références aux variables d’environnement pour les identifiants.';
+
+  @override
+  String get syncMcpDefinitionsSkipped =>
+      'Serveurs ignorés pour préserver les paramètres locaux ou les identifiants';
 
   @override
   String get refreshSkill => 'Réimporter les fichiers';
@@ -705,6 +746,13 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get syncRules => 'Appliquer les règles';
+
+  @override
+  String get syncRuleDefinitions => 'Synchroniser les règles';
+
+  @override
+  String get syncRuleDefinitionsHelp =>
+      'Synchronisez le texte Markdown et les motifs de fichiers. Les règles téléchargées restent sans affectation. Vérifiez le texte et la portée avant de choisir les clients. Les règles sans motif s’appliquent à toutes les conversations.';
 
   @override
   String get noRules => 'Aucune règle enregistrée';
@@ -916,6 +964,18 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get mcpVision => 'Reconnaissance d’images par MCP';
+
+  @override
+  String get mcpGeneration => 'Génération d’images et de vidéos par MCP';
+
+  @override
+  String get mcpImageModel => 'Modèle de génération d’images';
+
+  @override
+  String get mcpVideo => 'Autoriser la génération de vidéos';
+
+  @override
+  String get mcpVideoModel => 'Modèle de génération de vidéos';
 
   @override
   String get mcpWebSearch => 'Recherche et lecture de pages web';
@@ -1527,6 +1587,43 @@ class AppLocalizationsFr extends AppLocalizations {
   String get syncProfiles => 'Synchroniser les profils de modèles';
 
   @override
+  String get syncProviders => 'Synchroniser les fournisseurs';
+
+  @override
+  String get syncProvidersHelp =>
+      'Synchronisez les adresses des API HTTPS et les catalogues de modèles. Les nouveaux fournisseurs sont désactivés par défaut. Les clés et les connexions restent sur cet appareil. Les changements d’adresse et les suppressions sur un autre appareil ne sont pas appliqués ici.';
+
+  @override
+  String get syncProvidersSkipped =>
+      'Fournisseurs locaux, incompatibles ou supprimés sur un appareil ignorés';
+
+  @override
+  String get syncSettings => 'Synchroniser les paramètres de la passerelle';
+
+  @override
+  String get syncAgents => 'Synchroniser les modèles actuels';
+
+  @override
+  String get syncAgentsHelp =>
+      'Synchronisez le modèle et le niveau de raisonnement pris en charge pour chaque client connecté. Vérifiez les modifications avant de les appliquer. Les comptes et les listes de modèles sont gérés séparément.';
+
+  @override
+  String get syncAgentsSkipped =>
+      'Les clients dont la sélection est privée ou indisponible ont été ignorés';
+
+  @override
+  String get agyGatewayHelp =>
+      'Enregistrez ce modèle pour agent agy --saved. Exécutez agent agy sans option pour utiliser votre compte Google. Les paramètres d’Antigravity CLI restent sur cet appareil.';
+
+  @override
+  String get syncSettingsHelp =>
+      'Synchronisez les délais de routage, les modèles multimédias et les préférences de recherche. Les identifiants, l’accès réseau et les paramètres de confidentialité restent sur cet appareil.';
+
+  @override
+  String get searchFallbacks =>
+      'Fournisseurs et modèles de recherche de secours';
+
+  @override
   String get modelProfileName => 'Nom du profil';
 
   @override
@@ -1934,6 +2031,28 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get usageHistory => 'Historique local de consommation';
+
+  @override
+  String get syncUsage => 'Synchroniser la consommation';
+
+  @override
+  String get syncUsageHelp =>
+      'Activez d’abord l’historique local. WebDAV ou S3 conserve les fichiers quotidiens chiffrés pendant 90 jours. Le partage inclut les fournisseurs d’API, modèles, noms des clients, horaires, états, nombres de jetons, coûts et quotas. Les abonnements personnels, instructions, clés et sessions restent sur cet appareil.';
+
+  @override
+  String get sharedUsage => 'Consommation sur tous les appareils';
+
+  @override
+  String get byDevice => 'Par appareil';
+
+  @override
+  String get thisDevice => 'Cet appareil';
+
+  @override
+  String get quotaHistory => 'Historique des quotas';
+
+  @override
+  String get noQuotaHistory => 'Aucun relevé de quota ces 45 derniers jours.';
 
   @override
   String get usageHistoryHelp =>

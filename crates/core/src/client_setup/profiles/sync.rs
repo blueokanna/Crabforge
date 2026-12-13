@@ -174,22 +174,7 @@ fn changes(previous: &Library, next: &Library) -> Vec<Value> {
 }
 
 pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
-    let document = transfer.store.read()?;
-    transfer.check()?;
-    let (format, mut bundle) = match &document {
-        Some(doc) => config::decode_backup(&doc.content, transfer.passphrase)?,
-        None => {
-            let prefix = if transfer.store.legacy() {
-                config::LEGACY_FORMAT_PREFIX
-            } else {
-                "crabforge"
-            };
-            (
-                format!("{prefix}-backup"),
-                BTreeMap::from([("version".into(), json!(2))]),
-            )
-        }
-    };
+    let mut bundle = transfer.bundle()?;
     let path = native_settings::path(&root.join("client-profiles.json"))?;
     let comparison =
         native_settings::path(&root.join(format!("profile-sync-{}.json", transfer.identity)))?;
@@ -204,7 +189,7 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         (local, original, base)
     };
     check(&local)?;
-    let mut profiles = match bundle.remove("profiles") {
+    let mut profiles = match bundle.sections.remove("profiles") {
         Some(Value::Object(map)) => map,
         None | Some(Value::Null) if base.is_empty() => Map::new(),
         _ => anyhow::bail!("missing or invalid remote profiles section"),
@@ -222,17 +207,13 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         state.len() <= config::MAX_CONFIG,
         "profile sync baseline exceeds 1 MiB"
     );
-    let mut digest = Sha256::new()
+    let digest = Sha256::new()
         .chain_update(b"crabforge/profiles/v1\0")
         .chain_update(&transfer.identity)
         .chain_update(encode(&local)?)
         .chain_update(&text)
         .chain_update(nextjson::to_vec(&base).map_err(anyhow::Error::msg)?);
-    if let Some(doc) = &document {
-        digest.update(Sha256::digest(&doc.content));
-        digest.update(doc.version.as_deref().unwrap_or_default());
-    }
-    let revision = transfer.reviewed_revision(hex::encode(digest.finalize()));
+    let revision = bundle.revision(transfer, digest);
     ensure!(
         transfer.revision.is_none_or(|v| v == revision),
         "client profiles changed, preview the sync again"
@@ -245,9 +226,7 @@ pub(crate) fn sync(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
         return Ok(report);
     }
     if remote != merged {
-        bundle.insert("profiles".into(), Value::Object(profiles));
-        let bytes = config::encode_backup(&bundle, transfer.passphrase, format)?;
-        transfer.write(document.as_ref(), &bytes)?;
+        bundle.upload(transfer, "profiles", Value::Object(profiles))?;
     }
     let _lock = native_settings::lock_while(root, transfer.active)?;
     ensure!(

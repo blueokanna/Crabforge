@@ -6,6 +6,80 @@ use toml_edit::{DocumentMut, InlineTable, value};
 
 const ACTOR: &str = "x-openai-actor-authorization";
 const MARKER: &str = "crabforge-web-run";
+pub(super) const EFFORT: &str = "model_reasoning_effort";
+
+pub(super) fn gateway_endpoint(doc: &DocumentMut) -> Result<&str> {
+    let provider = doc
+        .get("model_providers")
+        .and_then(|p| p.get("crabforge"))
+        .context("missing Codex provider")?;
+    let setting = |key: &str| provider.get(key).and_then(|v| v.as_str());
+    ensure!(
+        doc.get("model_provider").and_then(|v| v.as_str()) == Some("crabforge")
+            && setting("wire_api") == Some("responses")
+            && setting("env_key") == Some(super::GATEWAY_KEY_ENV)
+            && provider
+                .get("requires_openai_auth")
+                .is_none_or(|v| v.as_bool() == Some(false))
+            && ["experimental_bearer_token", "auth", "model_catalog_url"]
+                .iter()
+                .all(|field| provider.get(field).is_none()),
+        "this Codex profile uses custom provider settings"
+    );
+    for table in ["http_headers", "env_http_headers"] {
+        if let Some(headers) = provider.get(table) {
+            for (name, item) in headers
+                .as_table_like()
+                .context("invalid Codex headers")?
+                .iter()
+            {
+                ensure!(
+                    ![
+                        "authorization",
+                        "proxy-authorization",
+                        "x-api-key",
+                        "x-goog-api-key",
+                        "cookie"
+                    ]
+                    .iter()
+                    .any(|header| name.eq_ignore_ascii_case(header)),
+                    "this Codex profile supplies separate credentials"
+                );
+                ensure!(
+                    !name.eq_ignore_ascii_case(ACTOR)
+                        || (table == "http_headers"
+                            && name == ACTOR
+                            && item.as_str() == Some(MARKER)),
+                    "this Codex profile has a custom actor header"
+                );
+            }
+        }
+    }
+    setting("base_url").context("missing Codex gateway address")
+}
+
+// Carry an explicit preference across model changes only when the new
+// model has an effort menu. Leave the client's default implicit otherwise.
+pub(super) fn select(doc: &mut DocumentMut, model: &str, levels: &[&str]) -> Result<()> {
+    if let Some(value) = doc.get(EFFORT) {
+        let current = value.as_str().context("invalid Codex reasoning effort")?;
+        if !levels.contains(&current) {
+            ensure!(
+                crate::config::effort::rank(current).is_some(),
+                "unknown Codex reasoning effort"
+            );
+            if let Some(level) = crate::config::effort::fitted(current, levels.iter().copied())
+                .or_else(|| levels.first().copied())
+            {
+                super::set_toml(doc.as_table_mut(), EFFORT, toml_edit::value(level));
+            } else {
+                doc.remove(EFFORT);
+            }
+        }
+    }
+    super::set_toml(doc.as_table_mut(), "model", value(model));
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodexWebRun {
@@ -53,23 +127,6 @@ impl CodexWebRun {
     pub(super) fn apply(self, doc: &mut DocumentMut) -> Result<()> {
         let enabled = self != Self::Off;
         let provider = &mut doc["model_providers"]["crabforge"];
-        for table in ["http_headers", "env_http_headers"] {
-            if let Some(headers) = provider.get(table) {
-                for (name, item) in headers
-                    .as_table_like()
-                    .context("invalid Codex headers")?
-                    .iter()
-                {
-                    ensure!(
-                        !name.eq_ignore_ascii_case(ACTOR)
-                            || (table == "http_headers"
-                                && name == ACTOR
-                                && item.as_str() == Some(MARKER)),
-                        "this Codex profile has a custom actor header"
-                    );
-                }
-            }
-        }
         if enabled {
             provider["http_headers"][ACTOR] = value(MARKER);
         } else if let Some(headers) = provider

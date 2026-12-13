@@ -84,13 +84,14 @@ fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("--acp-check") {
         return Ok(());
     }
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(async {
-            hosted_search().await?;
-            exercise().await
-        })?;
+        .build()?;
+    // Keep the large independent test futures off the Windows main stack.
+    runtime.block_on(Box::pin(hosted_search()))?;
+    let pool = tempfile::tempdir()?;
+    runtime.block_on(Box::pin(exercise(pool.path())))?;
+    runtime.block_on(Box::pin(exercise_limits(pool.path())))?;
     println!("Native subscription pool checks passed");
     Ok(())
 }
@@ -577,9 +578,7 @@ async fn revoke_during_directory_read(
     Ok(())
 }
 
-async fn exercise() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
+async fn exercise(root: &std::path::Path) -> Result<()> {
     let register = |plugin: &str, ids: &[&str]| -> Result<()> {
         let manifest = root.join("manifest.json");
         let accounts = ids.iter().map(|id| json!({"id":id})).collect::<Vec<_>>();
@@ -1288,6 +1287,14 @@ async fn exercise() -> Result<()> {
         Some(config::ModelTier::Ultrafast)
     );
     register("primary", &["full", "early"])?;
+    Ok(())
+}
+
+async fn exercise_limits(root: &std::path::Path) -> Result<()> {
+    let profile = root.join("subscription-accounts/primary/early");
+    let full = root.join("subscription-accounts/primary/full");
+    let client = crabforge_test_support::Client::default();
+    let token = config::token(root)?;
     fs::write(profile.join("inspection-unavailable"), "")?;
     crabforge_core::catalog::refresh_provider(root, "primary").await?;
     let partial = config::load(root)?;

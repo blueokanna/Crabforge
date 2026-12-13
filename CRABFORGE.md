@@ -240,6 +240,28 @@ Codex CLI 0.177.4 通过实验性功能 `standalone_web_search` 提供此工具�
 
 请求上限为 1 MiB，最多包含 20 条查询，每条上限为 64 KiB。回复上限为 2 MiB。单次中转请求限时 30 秒，全部查询共用 120 秒执行时间。批量返回前，网关会再次核验各条查询使用的供应商和分组手选项。撤销已使用的路由或修改相关手选项后，整批结果都不会返回。响应包含 `Cache-Control: no-store`。
 
+### 登录远程 MCP 服务
+
+在「项目 MCP → MCP 库」中，选择共享 HTTPS 服务的网页登录按钮。核对服务地址后，在系统浏览器中授权。服务支持动态注册时，OAuth 公共客户端 ID 留空即可。已配置 `Authorization` 请求头的服务需先移除该请求头。服务端需支持 PKCE S256 和随机端口的 `http://127.0.0.1:<端口>/callback` 回调，授权窗口有效期为十分钟。
+
+运行 `crabforge-cli project-mcp library accounts files` 查看条目版本号、账号 ID、名称和续期状态。每次修改前重新读取版本号。执行 `crabforge-cli project-mcp library sign-in files --revision <版本号> --label Work` 添加并选用新账号。省略 `--label` 会更新当前账号的授权。使用已注册的公共客户端时追加 `--client-id <ID>`。
+
+在「切换账号」中可添加、选用或退出单个账号。每个服务最多保存 32 个账号。命令行使用 `crabforge-cli project-mcp library use-account files <ID> --revision <版本号>` 切换。`crabforge-cli project-mcp library sign-out files --account <ID> --revision <版本号>` 只移除指定账号。移除当前账号后会选用最早保存的剩余账号。省略 `--account` 会移除此服务的所有本机授权。
+
+登录期间，只有通过回环地址使用所有者密钥的本机原生客户端能在网关中发现和调用该服务。令牌在本机加密保存，项目配置和同步备份均不包含这些令牌。网关按需续期，并发请求共用一次续期。收到 HTTP 401 后，网关会停用被拒绝的令牌，已提交的工具调用不会自动重放。
+
+退出登录、更改服务地址或传输协议会移除本机授权并使旧会话失效。若需撤销服务端的授权，请在服务提供方的账号设置中操作。
+
+### 通过 MCP 确认工具操作
+
+服务库中的工具可在 `tools/call` 期间通过 `elicitation/create` 向调用者提问。独立服务入口和聚合入口均支持此功能，上游可使用标准输入输出、传统 SSE 或 Streamable HTTP。网关会在问题开头标明服务名，并拒绝 `sampling/createMessage`、`roots/list` 等其他反向请求。
+
+1. 在 `initialize` 中声明 `capabilities.elicitation`。同时支持表单和链接时，填写 `{"form":{},"url":{}}`，也可以只声明支持的模式。旧版客户端可用空对象声明支持表单。链接模式要求提供不含凭据的 HTTPS 地址和非空的 `elicitationId`。
+2. 调用 `tools/call` 时，复用初始化返回的 `Mcp-Session-Id`，并发送 `Accept: application/json, text/event-stream`。无需确认时直接返回 JSON。出现第一个问题时，该 POST 请求转为 SSE 响应。保持连接以接收后续问题和最终结果。
+3. 使用同一密钥和会话，将带有问题 ID 的 JSON-RPC 答复 POST 到原路径。每个问题 ID 只能使用一次。可选操作为 `accept`、`decline` 或 `cancel`。只有接受表单时才能附带 `content`。HTTP 202 表示已收到答复，最终结果使用原工具调用的 ID。
+
+每个问题最多等待 10 分钟。网关每 25 秒发送一次心跳，收到答复后重新开始计算 120 秒的工具执行时限。取消调用、连接断开、权限撤销或服务配置变更会使等待中的交互失效。网关会在转发答复和返回工具结果前分别复核权限。
+
 ### 通过 MCP 搜索和读取网页
 
 执行 `crabforge-cli mcp-router on --web-search auto --search-count 6`，或在「网络设置」中同时启用 MCP 路由和「网页搜索与读取」。客户端用网关密钥连接 `/mcp/crabforge/web-search` 或 `/mcp/magpie/web-search`。有可用后端且至少获准使用一项工具时，内置目录会显示该服务。执行 `--web-search off` 可关闭两项工具。浏览器和对等连接无法访问该服务。
@@ -335,6 +357,24 @@ crabforge-cli mcp-router --web-search work/mini --search-api-plan 'brave+exa,tav
 
 脱敏范围包括提示词和远程 URL。网关分块验证内联 Base64 并保留图像原始数据，图片中的文字不会被遮盖。多个客户端共用密钥时，请使用初始化返回的 `mcp-session-id` 区分取消请求。
 
+### 通过 MCP 生成图像与视频
+
+在「网络设置」中启用「MCP 图像与视频生成」，连接 `/mcp/crabforge/image` 或 `/mcp/magpie/image`。执行 `crabforge-cli mcp-router on --image-gen auto --video-gen auto` 自动选择可用路由，也可分别指定完整模型 ID 或路由组。`--video-gen off` 仅关闭视频，`--image-gen off` 关闭整个生成服务。图像识别使用独立开关。
+
+`tools/list` 按调用者权限列出工具。可选模型不超过 40 个时，参数中会列出所有选项，超过时接受字符串。通过 `magpie/media_model` 或 `crabforge/media_model` 传入 `tool` 和可选的 `model` 可查询实际选择，无需启动任务。只填写模型名时必须能唯一匹配。如果无权使用已配置的默认模型，请显式选择已获授权的模型。
+
+| 工具 | 参数 |
+| --- | --- |
+| `generate_image` | 必填 `prompt`，可选 `model`、`size`、`n`（1–4）、`quality`、`complexity`、`background` 和 `resolution`。传入 `reference_images` 可编辑图像。 |
+| `generate_video` | 必填 `prompt`，可选 `model`、`size`、`seconds`（1–15）、首帧 `image` 和参考图 `reference_images`。 |
+| `generation_result` | 传入待处理任务的 `id`，每次最多等待 20 秒。查询不会重新提交生成请求。 |
+
+各供应商支持的选项有所不同。参考图可使用公开 HTTP(S) 地址或 Base64 图像数据 URL。仅本机所有者可指定文件路径。单个本地文件上限 20 MiB，整个请求上限 32 MiB。浏览器和对等连接无法访问该服务。个人订阅配置不参与生成。
+
+密钥需获准使用所选模型或组，并具有 `crabforge:image` 权限。也可按工具授权，例如 `crabforge:image/generate_image` 和 `crabforge:image/generation_result`。网关执行请求脱敏、账号排队和密钥预算检查，并记录供应商返回的令牌用量。请求提交后遇到超时、连接中断或成功响应格式错误时，网关会停止任务，避免重复计费。
+
+有结果查询权限时，超过 20 秒仍未完成的任务会在 `_meta["usemagpie.ai/pending"]` 中返回任务 ID。无此权限时，原请求会等待任务结束。任务总时限为 15 分钟。`_meta["usemagpie.ai/files"]` 列出下载地址。相对路径以网关地址为基准，下载时使用原网关密钥。回复最多内嵌 5 MiB 图像。临时文件最多保留一小时，重启网关或达到 128 个任务、256 MiB 存储上限时，旧结果可能提前清除。
+
 ### 通过 MCP 访问共享记忆
 
 开启 `mcp-router` 后，`GET /v1/crabforge/mcp` 返回已授权的服务库名称，`GET /v1/crabforge/mcp/builtins` 返回可用的内置服务。兼容路径 `GET /v1/magpie/mcp` 返回含 `servers` 数组的对象。内置记忆入口为 `/mcp/crabforge/memory`，兼容 `/mcp/magpie/memory`。
@@ -346,6 +386,22 @@ crabforge-cli mcp-router --web-search work/mini --search-api-plan 'brave+exa,tav
 命名密钥通过 `X-Crabforge-Memory-Project-Key` 传递项目标识。仓库项目可按 `主机/组织/仓库` 跨客户端共享。以 `dir:` 开头的本地目录标识按密钥隔离。网关不会根据命名密钥提交的目录路径读取主机文件。全局记忆对所有获得相应工具权限的调用方可见。
 
 记忆调用超时为 30 秒。取消操作可中断等待文件锁和扫描记录，已经提交的写入会保留。写入前网关会在持有存储锁和设置锁时复查授权。
+
+### 通过 MCP 管理本机设置
+
+执行 `crabforge-cli mcp settings` 启动本机标准输入输出服务。使用 HTTP 时需开启 MCP 路由，并使用所有者密钥通过回环地址访问 `/mcp/crabforge/settings` 或 `/mcp/magpie/settings`。浏览器、命名密钥、局域网和对等隧道均无法访问该入口。单次请求上限为 1 MiB，HTTP 调用超时为 30 秒。等待文件锁时取消请求，锁释放后不会继续写入。
+
+| 工具 | 用法 |
+| --- | --- |
+| `get_config` | 查看供应商的模型和账号数量、路由组及已连接客户端的可编辑字段。结果中省略凭据、登录详情、原生配置文件和服务地址。 |
+| `list_models` | 用 `query` 搜索对话模型的 ID 和名称。所有关键词均需匹配，忽略大小写。`limit` 默认 100，最多 500。`more` 表示其余匹配数。 |
+| `list_settings` | 用 `query` 匹配设置名称，查看类型、当前值、默认值和 `writable` 标记。 |
+| `set_setting` | 传入 `key` 和对应类型的 JSON `value`。传入 `null` 恢复默认值。返回原值、新值、是否发生变化以及是否需要重启。 |
+| `set_agent_model` | 传入 `agent`、`value` 和可选的 `field`，默认字段为 `model`。模型 ID 必须同时存在于 `list_models` 和客户端菜单中。若返回 `restart: true`，请重启客户端。 |
+
+可写设置包括 `vision`、`imageGen`、`videoGen`、`searcher`、`searcherThen`、`searchApiPlan`、`searchFirst`、`searchCount`、`groupFirstToken`、`groupPatience` 和 `classifyTimeout`。图像识别、生成与搜索设置在下一次请求时生效。通过 HTTP 修改路由默认值会更新当前网关。通过标准输入输出修改路由默认值后，或工具返回 `restart: true` 时，请重启已在运行的网关。
+
+切换模型需要固定网关端口，并已通过 Crabforge 连接 Codex、Claude Code、OpenCode、Antigravity CLI、Antigravity 桌面端、Grok Build 或 Qwen Code。现有模型列表会保留。Codex、Claude Code、Grok Build 和两个 Antigravity 客户端在 `get_config` 列出推理强度时支持 `field=effort`。Claude Code 会保留禁用思考的设置和模型专属上限。Antigravity 同时更新新旧版桌面配置。`agy` 的设置只用于 `crabforge-cli agent agy --saved`。
 
 ### 通过 MCP 搜索本机会话
 
@@ -537,6 +593,54 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 ```
 
 客户端首先校验两个地址指向相同的服务端身份。在首选地址拨号失败后才尝试预约地址。中继中断时，已经升级的直连仍可接受新的 HTTP 请求；中继恢复后，网关自动尝试重新预约。IPv6 回环专项可用 `cargo test --locked -p crabforge-core --test relay` 和 `cargo test --locked -p crabforge-core --lib dcutr_upgrades` 复现。跨机 IPv6 和不同 NAT 后的成功率仍需独立网络实测。
+
+### 同步供应商目录
+
+在「供应商 → 同步供应商」中预览，或运行 `crabforge-cli provider sync <地址> --user <用户名> --password-env DAV_PASSWORD`。核对 API 地址、模型列表和跳过的供应商后，加上 `--apply <版本号>`。首次上传本机新增的供应商需要手动核对。用 `crabforge-cli sync-schedule providers status` 查看计划。
+
+新建的供应商默认停用。请在接收设备核对完整地址并配置凭据后再启用。同名供应商的各协议地址、模型目录地址和认证头模式全部匹配时，才能合并模型列表、目录标识和上下文限制。Crabforge 格式还支持输出上限和推理档位。两端独立修改同一目录时会报告冲突。删除供应商、更改地址和切换启用状态只影响当前设备。
+
+个人订阅、网页登录、订阅插件、本地模型和不兼容的模型映射会跳过。已有密钥及其环境变量名、账号、请求限制和路由策略保留在原设备。Magpie 备份中已有的密钥及无关字段会原样保留。
+
+### 同步当前模型
+
+在「快速连接客户端 → 同步当前模型」中预览，或运行 `crabforge-cli agents sync <地址> --user <用户名> --password-env DAV_PASSWORD`。首次合并优先展示远端选择。核对后加上 `--apply <版本号>`，即可更新已连接客户端的默认模型和推理强度。两者作为一项比较，双端改动冲突时停止合并。用 `crabforge-cli sync-schedule agents status` 查看计划。新增客户端须先手动预览并应用一次。
+
+未连接的客户端、菜单中缺失的选项和涉及个人账号的路由会跳过，保留两端现有选择。Magpie 备份中其他客户端、WSL 发行版和无关字段会原样保留。`profile sync` 独立同步已保存的模型列表，执行 `profile use <名称>` 才会应用方案。
+
+通过 `crabforge-cli agent codex --saved`、`crabforge-cli agent claude --saved` 或 `crabforge-cli agent agy --saved` 启动时，启动器会读取对应客户端的本机选择，并通过子进程环境变量传入网关密钥。Codex 可用 `--profile <方案名>` 指定 `CODEX_HOME` 下的 `<方案名>.config.toml`，Claude Code 可用 `--profile <路径>` 指定已配置的文件。当前模型同步只管理默认配置文件。
+
+### 同步 MCP 服务器定义
+
+运行 `crabforge-cli project-mcp library sync-definitions <地址> --user <用户名> --password-env DAV_PASSWORD` 预览，核对后加上 `--apply <版本号>`。使用 `crabforge-cli sync-schedule mcp status` 查看计划。新增的本机服务器需要先核对并应用一次，才能自动上传。
+
+下载的服务器默认停用，且未分配项目。核对可执行文件、参数和服务地址后，再在本机启用。已启用、已分配或仍有项目配置记录的本机服务器不会被远端覆盖。`project-mcp library sync` 只负责发布项目分配。
+
+使用 `${TOKEN}` 或 `Bearer ${TOKEN}` 引用环境变量。同步会跳过已登录 OAuth 的服务器、带有查询参数或片段的地址、含明文请求头或环境变量值的配置，以及检测到凭据的命令行参数。备份保留其他资源库内容。预览只显示服务器名、传输方式、程序名或服务来源及配置摘要。
+
+### 同步用户资源库
+
+在「客户端连接」中打开「斜杠命令」「子代理」或「规则」，选择对应的同步操作。命令行使用 `crabforge-cli commands sync-definitions <地址>`、`crabforge-cli subagents sync-definitions <地址>` 或 `crabforge-cli rules sync-definitions <地址>`。三类资源分别预览和应用，可单独设定同步计划。首次上传新增的本机定义需要核对预览并添加 `--apply <版本号>`。
+
+下载的资源保存在用户资源库中，默认不分配。预览显示名称、正文大小和内容指纹，还会列出子代理模型或规则的路径模式。请在本机编辑器中核对正文、技能和 MCP 引用，再分配给客户端或项目。没有路径模式的规则适用于所有对话。`commands sync`、`subagents sync` 和 `rules sync` 用于重新发布本机分配。
+
+远端修改和删除会跳过已分配、已发布、等待发布或关联导入来源的本机定义。同步不会上传项目路径、分配记录和原生文件备份。插件附带的子代理、无法保留的工具限制、涉及个人账号的模型和检测到敏感信息的定义会跳过。
+
+### 同步网关设置
+
+在「网关 → 同步网关设置」中预览变更，或运行 `crabforge-cli settings sync <地址> --user <用户名> --password-env DAV_PASSWORD`。核对上传、下载和重置的字段后，在原命令末尾加上 `--apply <版本号>`。添加 `--every 0` 保存为手动同步，或选用 3、15、30、60 分钟的自动同步间隔。
+
+记忆、账号组、模型方案、当前模型、MCP 服务器定义和网关设置可以共用一份加密备份，各自保存同步位置、比较记录和计划。网关设置按字段合并路由超时、媒体模型和搜索偏好。搜索备用项按有序列表整体比较。两台设备对同一字段做了不同修改，或接收设备缺少选定的模型时，合并会停止。凭据、局域网访问、MCP 授权、对话托管搜索、脱敏和用量历史开关均保留本机设置。
+
+执行 `crabforge-cli sync-schedule settings status` 查看计划。将 `status` 换成 `now` 可立即同步，`manual` 暂停自动同步，`off` 移除本机保存的同步位置和凭据。Magpie 的搜索 API 方案独立保存，设置同步会保留该方案。Magpie 不支持单独停用视频生成，尝试写入 `videoGen=off` 时，预览会提示不兼容。
+
+### 跨设备用量与额度历史
+
+在各设备启用「网关 → 本地用量历史」并重启网关。进入「路由 → 本地用量历史 → 同步用量」，为各设备指定同一 WebDAV 或 S3 目录和加密口令。也可以执行 `crabforge-cli usage-sync <地址> --user <用户名> --password-env DAV_PASSWORD` 预览，核对后加上 `--apply <版本号> --every 15`。`sync-schedule usage manual` 暂停定时同步，`sync-schedule usage off` 移除已保存的位置、凭据和对应的下载缓存，保留本机账本和远端文件。
+
+`crabforge-cli usage 30d --shared --by device` 按设备汇总，`this` 代表本机。也可按 `model`、`client` 或 `day` 分组。只有请求发生时和导出时均符合条件的 API 用量可以上传。个人订阅、旧版未标记记录、插件账号、网页服务、转发网关和离线模型的记录保留在本机。下载数据不参与路由、限额结算、CSV 导出或后续上传。
+
+设备标识保存在 `usage-computer.json`，发布校验密钥保存在 `usage-publisher.key`。这两个文件随本机保留。每台设备在成功同步时清理自己发布的超过 90 天的日文件。`crabforge-cli quota-history --shared` 展示最近 45 天的额度读数，读取历史不会额外请求供应商。
 
 ## 构建与验证
 

@@ -383,6 +383,7 @@ impl Drop for Completion {
 static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
 
 struct AttemptOptions {
+    shareable: bool,
     measure_speed: bool,
     tier_unsaid: OnceLock<()>,
     drain: OnceLock<Box<crate::quota::drain::Turn>>,
@@ -487,6 +488,7 @@ impl Gateway {
             started,
             attempt,
             AttemptOptions {
+                shareable: crate::usage::history::shared::api_provider(provider),
                 measure_speed: self.measure_speed
                     || caller.access.routing.builtin() == Some(super::keys::Routing::Fast),
                 tier_unsaid: if provider.subscription()
@@ -550,6 +552,7 @@ impl Gateway {
                     request.billing,
                     request.operation,
                     request.tries,
+                    options.shareable,
                 ),
                 span: self.exporter.as_ref().zip(request.trace.as_ref()).map(
                     |(exporter, trace)| {

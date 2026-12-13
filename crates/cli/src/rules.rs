@@ -47,6 +47,8 @@ pub enum Command {
     },
     /// Retry applying the library and print the resulting file statuses.
     Sync,
+    /// Merge rule definitions with an encrypted backup. Downloads start unassigned.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
 }
 
 pub fn run(dir: &Path, command: Command) -> Result<()> {
@@ -62,6 +64,9 @@ pub fn run(dir: &Path, command: Command) -> Result<()> {
             return Ok(());
         }
         Command::Sync => Edit::Sync,
+        Command::SyncDefinitions(sync) => {
+            return sync.execute(dir, crabforge_core::backup_sync::Section::Rules);
+        }
         Command::Save {
             name,
             from,

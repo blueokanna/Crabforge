@@ -9,6 +9,7 @@ use url::Url;
 
 pub(super) struct Bucket {
     pub(super) region: String,
+    pub(super) root: Url,
     credentials: Credentials,
 }
 
@@ -85,11 +86,14 @@ impl Bucket {
         }
         let client = client(&url)?;
         let mut path = String::new();
-        let prefix = url.path().trim_end_matches('/').split('/').skip(1);
-        for segment in prefix
-            .chain(path_style.then_some(bucket))
-            .chain(source.path()[1..].split('/'))
-        {
+        let prefix = url
+            .path()
+            .trim_end_matches('/')
+            .split('/')
+            .skip(1)
+            .chain(path_style.then_some(bucket));
+        let mut root = url.clone();
+        for segment in prefix.chain(source.path()[1..].split('/')) {
             let decoded = percent_decode_str(segment)
                 .decode_utf8()
                 .context("S3 object names must be UTF-8")?;
@@ -101,6 +105,13 @@ impl Bucket {
             path.extend(utf8_percent_encode(&decoded, ENCODE));
         }
         url.set_path(&path);
+        let key_segments = source.path()[1..].split('/').count();
+        let offset = path
+            .rmatch_indices('/')
+            .nth(key_segments - 1)
+            .context("invalid S3 object path")?
+            .0;
+        root.set_path(&path[..=offset]);
         let credentials = Credentials {
             access: access.into(),
             secret: password.to_owned().into(),
@@ -111,6 +122,7 @@ impl Bucket {
             client,
             backend: Backend::S3(Self {
                 region,
+                root,
                 credentials,
             }),
         })
@@ -127,7 +139,7 @@ impl Bucket {
             (&self.region, "s3"),
             method,
             url,
-            (url.path(), ""),
+            (url.path(), url.query().unwrap_or_default()),
             &hex::encode(Sha256::digest(bytes)),
             SystemTime::now(),
         )?;

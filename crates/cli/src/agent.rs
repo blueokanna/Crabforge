@@ -86,29 +86,28 @@ impl Agent {
         self,
         dir: &Path,
         model: Option<&str>,
+        saved: bool,
         profile: Option<&str>,
         web_run: Option<crabforge_core::client_setup::CodexWebRun>,
         args: Vec<OsString>,
     ) -> Result<()> {
         ensure!(
-            profile.is_none() || matches!(self, Self::Omp),
-            "--profile applies to Oh My Pi"
+            profile.is_none()
+                || matches!(self, Self::Omp)
+                || saved && matches!(self, Self::Codex | Self::Claude),
+            "--profile requires Oh My Pi or a saved Codex or Claude Code launch"
         );
         ensure!(
             web_run.is_none() || matches!(self, Self::Codex),
             "--web-run applies to Codex"
         );
-        let Some(model) = model else {
-            ensure!(
-                matches!(self, Self::Antigravity),
-                "a gateway model ID is required for this client"
-            );
-            let mut command = DesktopClient::Antigravity.command()?;
-            native::agy_account(&mut command, &args)?;
-            let status = command.args(args).status().context("start agy")?;
-            ensure!(status.success(), "agy exited with {status}");
-            return Ok(());
-        };
+        if matches!(self, Self::Antigravity) {
+            return native::agy(dir, model, saved, &args);
+        }
+        ensure!(
+            !saved || matches!(self, Self::Claude | Self::Codex),
+            "--saved applies to Antigravity CLI, Claude Code and Codex"
+        );
         let cfg = config::load(dir)?;
         ensure!(
             cfg.listen.port() != 0,
@@ -131,7 +130,7 @@ impl Agent {
             Self::Pi => "pi",
             Self::Goose => "goose",
             Self::Grok => "grok",
-            Self::Antigravity => "agy",
+            Self::Antigravity => unreachable!(),
             Self::Qwen => "qwen",
             Self::Vibe => "vibe",
         };
@@ -141,22 +140,32 @@ impl Agent {
             binary
         };
         let root = gateway_root(cfg.listen, agent_id);
-        let (
-            AgentCatalog {
-                ids,
-                protocols: catalog,
-            },
-            selected,
-        ) = AgentCatalog::for_launch(&cfg, agent_id, model)?;
+        let (menu, selected, saved_settings) = if saved {
+            use crabforge_core::client_setup::{Client, saved_launch};
+            saved_launch(dir, &cfg, Client::parse(agent_id)?, profile)?
+        } else {
+            let model = model.context("a gateway model ID is required for this client")?;
+            let (menu, selected) = AgentCatalog::for_launch(&cfg, agent_id, model)?;
+            (menu, selected, None)
+        };
+        let AgentCatalog {
+            ids,
+            protocols: catalog,
+        } = menu;
         let model = selected.as_str();
         let key = config::token(dir)?;
         let mut command = self.command(binary)?;
-        if matches!(self, Self::Antigravity | Self::Codex | Self::Claude) {
+        if matches!(self, Self::Codex | Self::Claude) {
             native::gateway_environment(&mut command, &cfg, &root)?;
         }
         let mut args = args;
         let claude_custom = if matches!(self, Self::Claude) {
-            native::claude_settings(&mut args)?
+            let custom = native::claude_settings(&mut args)?;
+            ensure!(
+                !saved || custom.is_none(),
+                "--settings conflicts with a saved Claude Code launch"
+            );
+            saved_settings.or(custom)
         } else {
             None
         };
@@ -232,6 +241,9 @@ impl Agent {
             }
             Self::Codex => {
                 native::check_codex(args.as_slice())?;
+                if saved {
+                    command.args(["-p", profile.unwrap_or("crabforge")]);
+                }
                 command.env("CRABFORGE_GATEWAY_KEY", key).args([
                     "-c",
                     "model_provider=\"crabforge\"",
@@ -245,7 +257,7 @@ impl Agent {
                     &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
                 ]);
                 let info = catalog[model];
-                if !info.responds_natively() || web_run.is_some() {
+                if !saved && (!info.responds_natively() || web_run.is_some()) {
                     // Known model names can otherwise enable Responses Lite and
                     // hosted tools from Codex's bundled catalog.
                     codex_catalog = tempfile::NamedTempFile::new()?;
@@ -269,10 +281,10 @@ impl Agent {
                     web_run
                         .unwrap_or(crabforge_core::client_setup::CodexWebRun::Off)
                         .configure(&mut command);
-                } else if let Some(window) = info.context_window() {
+                } else if !saved && let Some(window) = info.context_window() {
                     command.args(["-c", &format!("model_context_window={window}")]);
                 }
-                if let Some(limit) = info.compact_at() {
+                if !saved && let Some(limit) = info.compact_at() {
                     command.args(["-c", &format!("model_auto_compact_token_limit={limit}")]);
                 }
             }
@@ -307,7 +319,8 @@ impl Agent {
                         cfg.agent_compact_pct.get("claude").copied().map(u32::from),
                     ),
                 ] {
-                    if let Some(value) = value
+                    if !saved
+                        && let Some(value) = value
                         && std::env::var_os(name).is_none()
                     {
                         command.env(name, value.to_string());
@@ -394,16 +407,7 @@ impl Agent {
                     .env("GOOSE_MODEL", model)
                     .env("CRABFORGE_GATEWAY_KEY", key);
             }
-            Self::Antigravity => {
-                native::agy_gateway(
-                    &mut command,
-                    &root,
-                    &key,
-                    model,
-                    catalog[model],
-                    args.as_slice(),
-                )?;
-            }
+            Self::Antigravity => unreachable!(),
             Self::Grok | Self::Qwen => {
                 use crabforge_core::client_setup::{Client, launch_profile};
                 let (client, variable) = if matches!(self, Self::Grok) {
@@ -449,7 +453,6 @@ impl Agent {
             Self::Goose
                 | Self::Grok
                 | Self::Qwen
-                | Self::Antigravity
                 | Self::Vibe
                 | Self::Crush
                 | Self::Kimi

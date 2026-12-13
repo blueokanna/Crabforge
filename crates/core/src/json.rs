@@ -21,9 +21,13 @@ pub(crate) const TREE_LIMIT: usize = 32 * 1024;
 /// Small records need no scan. Large base64 fields only need the SIMD pass.
 /// Count delimiters outside strings when text contains lots of punctuation.
 pub(crate) fn within_tree_limit(bytes: &[u8]) -> bool {
-    if bytes.len() <= TREE_LIMIT
+    within_limit(bytes, TREE_LIMIT)
+}
+
+pub(crate) fn within_limit(bytes: &[u8], limit: usize) -> bool {
+    if bytes.len() <= limit
         || memchr::memchr3_iter(b'[', b'{', b',', bytes)
-            .nth(TREE_LIMIT)
+            .nth(limit)
             .is_none()
     {
         return true;
@@ -39,7 +43,7 @@ pub(crate) fn within_tree_limit(bytes: &[u8]) -> bool {
             b'"' => quoted = !quoted,
             b'[' | b'{' | b',' if !quoted => {
                 count += 1;
-                if count > TREE_LIMIT {
+                if count > limit {
                     return false;
                 }
             }
@@ -59,6 +63,10 @@ pub(crate) fn bounded_value(bytes: &[u8]) -> Option<Value> {
 /// The value decoder keeps the last occurrence of an object key. Reject
 /// ambiguous field names before accepting an authorization or RPC message.
 pub(crate) fn unique_object(bytes: &[u8]) -> Option<Value> {
+    unique_object_with_limit(bytes, TREE_LIMIT)
+}
+
+pub(crate) fn unique_object_with_limit(bytes: &[u8], limit: usize) -> Option<Value> {
     fn check(decoder: &mut nextjson::Decoder<'_>, value: &Value) -> nextjson::Result<()> {
         match value {
             Value::Object(fields) => {
@@ -67,7 +75,7 @@ pub(crate) fn unique_object(bytes: &[u8]) -> Option<Value> {
                 while let Some(key) = decoder.object_key()? {
                     let child = fields
                         .get(key.as_ref())
-                        .ok_or_else(|| nextjson::Error::custom("ambiguous RPC field"))?;
+                        .ok_or_else(|| nextjson::Error::custom("ambiguous JSON field"))?;
                     check(decoder, child)?;
                     count += 1;
                     if !decoder.object_entry_sep()? {
@@ -76,14 +84,14 @@ pub(crate) fn unique_object(bytes: &[u8]) -> Option<Value> {
                 }
                 decoder.end_object()?;
                 if count != fields.len() {
-                    return Err(nextjson::Error::custom("duplicate RPC field"));
+                    return Err(nextjson::Error::custom("duplicate JSON field"));
                 }
             }
             Value::Array(items) => {
                 decoder.begin_array()?;
                 for (i, child) in items.iter().enumerate() {
                     if i > 0 && !decoder.array_entry_sep()? {
-                        return Err(nextjson::Error::custom("invalid RPC array"));
+                        return Err(nextjson::Error::custom("invalid JSON array"));
                     }
                     check(decoder, child)?;
                 }
@@ -93,7 +101,10 @@ pub(crate) fn unique_object(bytes: &[u8]) -> Option<Value> {
         }
         Ok(())
     }
-    let value = bounded_value(bytes).filter(Value::is_object)?;
+    if !within_limit(bytes, limit) {
+        return None;
+    }
+    let value = nextjson::from_slice(bytes).ok().filter(Value::is_object)?;
     check(&mut nextjson::Decoder::new(bytes), &value).ok()?;
     Some(value)
 }

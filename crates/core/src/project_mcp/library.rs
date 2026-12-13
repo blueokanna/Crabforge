@@ -13,6 +13,8 @@ use toml_edit::{Array, DocumentMut, InlineTable, value};
 use url::Url;
 
 mod backup;
+pub mod oauth;
+pub(crate) mod sync;
 mod variables;
 pub use backup::import_backup;
 pub(crate) use variables::expand;
@@ -52,6 +54,8 @@ pub(crate) struct Config {
         skip_serializing_if = "std::ops::Not::not"
     )]
     keep_alive: bool,
+    #[njson(skip)]
+    pub(crate) grant: Option<oauth::Grant>,
 }
 
 pub(crate) fn valid_tool(name: &str) -> bool {
@@ -63,7 +67,11 @@ pub(crate) fn valid_tool(name: &str) -> bool {
 
 impl Config {
     pub(crate) fn fingerprint(&self) -> Result<[u8; 32]> {
-        Ok(Sha256::digest(encode(self)?).into())
+        let mut digest = Sha256::new().chain_update(encode(self)?);
+        if let Some(grant) = &self.grant {
+            digest.update(grant.epoch.as_bytes());
+        }
+        Ok(digest.finalize().into())
     }
 
     fn shared(&self) -> bool {
@@ -323,6 +331,10 @@ impl Assignment {
 struct Server {
     config: Config,
     assignments: BTreeSet<Assignment>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    oauth: Option<oauth::Accounts>,
+    #[njson(default, skip_serializing_if = "String::is_empty")]
+    instance: String,
 }
 
 #[derive(Clone, PartialEq, Eq, NsonDeserialize, NsonSerialize)]
@@ -347,6 +359,9 @@ struct Store {
     servers: BTreeMap<String, Server>,
     applied: Vec<Placement>,
     pending: Option<Pending>,
+    // Publish definitions and their comparison digests in the same replace.
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
 #[derive(NsonSerialize)]
@@ -354,6 +369,8 @@ struct Entry<'a> {
     name: &'a str,
     revision: String,
     server: &'a Server,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    sign_in: Option<&'static str>,
 }
 
 #[derive(Clone, NsonSerialize)]
@@ -594,27 +611,31 @@ impl Store {
 }
 
 /// A single read covers the entire pool, including project-specific sessions.
-pub(crate) struct LiveServers(BTreeMap<String, ([u8; 32], BTreeSet<String>)>);
+struct LiveServer {
+    fingerprint: [u8; 32],
+    assignments: BTreeSet<String>,
+    private: bool,
+}
+pub(crate) struct LiveServers(BTreeMap<String, LiveServer>);
 
 impl LiveServers {
     pub(crate) fn visible<'a>(
         &'a self,
         scope: Option<&'a str>,
+        owner: bool,
     ) -> impl Iterator<Item = (&'a str, &'a [u8; 32])> {
-        self.0
-            .iter()
-            .filter_map(move |(name, (fingerprint, assignments))| {
-                scope
-                    .is_none_or(|s| assignments.contains(s))
-                    .then_some((name.as_str(), fingerprint))
-            })
+        self.0.iter().filter_map(move |(name, server)| {
+            ((owner || !server.private) && scope.is_none_or(|s| server.assignments.contains(s)))
+                .then_some((name.as_str(), &server.fingerprint))
+        })
     }
 
     pub(crate) fn read(dir: &Path) -> Result<Self> {
         let store = Store::load(&dir.join("project-mcp/library.json"))?;
         let mut current = BTreeMap::new();
-        for (name, server) in store.servers {
+        for (name, mut server) in store.servers {
             if server.config.shared() && server.config.validate().is_ok() {
+                server.attach_grant(dir, &name)?;
                 // Do the path hashing once on the blocking reader. An event
                 // stream only needs to test membership in its own scope.
                 let mut scopes = BTreeSet::new();
@@ -626,15 +647,23 @@ impl LiveServers {
                     ));
                     scopes.insert(assignment.agent);
                 }
-                current.insert(name, (server.config.fingerprint()?, scopes));
+                current.insert(
+                    name,
+                    LiveServer {
+                        fingerprint: server.config.fingerprint()?,
+                        assignments: scopes,
+                        private: server.oauth.is_some(),
+                    },
+                );
             }
         }
         Ok(Self(current))
     }
 
     pub(crate) fn permits(&self, name: &str, scope: Option<&str>, fingerprint: &[u8; 32]) -> bool {
-        self.0.get(name).is_some_and(|(version, assignments)| {
-            fingerprint == version && scope.is_none_or(|scope| assignments.contains(scope))
+        self.0.get(name).is_some_and(|server| {
+            fingerprint == &server.fingerprint
+                && scope.is_none_or(|scope| server.assignments.contains(scope))
         })
     }
 }
@@ -643,7 +672,7 @@ impl LiveServers {
 pub(crate) fn gateway_servers(dir: &Path, agent: Option<&str>) -> Result<BTreeMap<String, Config>> {
     let store = Store::load(&dir.join("project-mcp/library.json"))?;
     let mut entries = BTreeMap::new();
-    for (id, server) in store.servers {
+    for (id, mut server) in store.servers {
         if !server.config.shared() {
             continue;
         }
@@ -657,12 +686,17 @@ pub(crate) fn gateway_servers(dir: &Path, agent: Option<&str>) -> Result<BTreeMa
         }
         name(&id)?;
         server.config.validate()?;
+        server.attach_grant(dir, &id)?;
         entries.insert(id, server.config);
     }
     Ok(entries)
 }
 
 fn lock_library(library: &Path) -> Result<File> {
+    lock_library_while(library, None)
+}
+
+fn lock_library_while(library: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(library)?;
     let lock = File::options()
         .create(true)
@@ -670,7 +704,7 @@ fn lock_library(library: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(library.join("library.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
     Ok(lock)
 }
 
@@ -684,6 +718,7 @@ pub fn edit(dir: &Path, edit: Edit) -> Result<String> {
                 name,
                 revision: revision(server)?,
                 server,
+                sign_in: server.sign_in_status(),
             })
         })
         .collect::<Result<_>>()?;
@@ -757,14 +792,31 @@ fn reconcile(dir: &Path, edit: Edit, router_only: bool) -> Result<(Store, Vec<St
             {
                 config.native(&assignment.agent)?;
             }
+            let previous = store.servers.get(&key);
+            let oauth = previous
+                .filter(|s| {
+                    s.config.url == config.url
+                        && s.config.transport == config.transport
+                        && oauth::compatible(&config)
+                })
+                .and_then(|s| s.oauth.clone());
+            let detached = previous
+                .and_then(|s| s.oauth.as_ref())
+                .filter(|_| oauth.is_none())
+                .cloned();
             store.servers.insert(
                 key,
                 Server {
                     config,
                     assignments,
+                    oauth,
+                    instance: oauth::random()?,
                 },
             );
             store.save(&path)?;
+            if let Some(accounts) = detached {
+                accounts.forget(dir)?;
+            }
         }
         Edit::Assign {
             name,
@@ -803,8 +855,11 @@ fn reconcile(dir: &Path, edit: Edit, router_only: bool) -> Result<(Store, Vec<St
         }
         Edit::Remove { name, expected } => {
             store.current(&name, &expected)?;
-            store.servers.remove(&name);
+            let removed = store.servers.remove(&name);
             store.save(&path)?;
+            if let Some(accounts) = removed.and_then(|s| s.oauth) {
+                accounts.forget(dir)?;
+            }
         }
     }
 

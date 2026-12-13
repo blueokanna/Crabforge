@@ -812,6 +812,7 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.101.0",
+ "xml-rs",
  "yaml-edit",
  "zeroize",
 ]

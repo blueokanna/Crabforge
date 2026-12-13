@@ -1,8 +1,11 @@
 //! Process-local authentication for the native clients. Never edit the
 //! caller's environment or copy an account token into a launch profile.
 use anyhow::{Context, Result, ensure};
-use crabforge_core::{config::Config, gateway::NativeProtocols};
-use nextjson::json;
+use crabforge_core::{
+    agents::DesktopClient,
+    client_setup::{agy, gateway_root},
+    config::{self, Config},
+};
 use std::{env, ffi::OsString, process::Command};
 
 fn clear_auth(command: &mut Command) {
@@ -51,7 +54,7 @@ fn clear_auth(command: &mut Command) {
     }
 }
 
-pub(super) fn agy_account(command: &mut Command, args: &[OsString]) -> Result<()> {
+fn agy_account(command: &mut Command, args: &[OsString]) -> Result<()> {
     for arg in args.iter().take_while(|arg| *arg != "--") {
         let arg = arg.to_string_lossy();
         ensure!(
@@ -212,14 +215,19 @@ pub(super) fn claude_settings(args: &mut Vec<OsString>) -> Result<Option<nextjso
     Ok(settings)
 }
 
-pub(super) fn agy_gateway(
-    command: &mut Command,
-    root: &str,
-    key: &str,
-    model: &str,
-    info: NativeProtocols,
+pub(super) fn agy(
+    dir: &std::path::Path,
+    model: Option<&str>,
+    saved: bool,
     args: &[OsString],
 ) -> Result<()> {
+    let mut command = DesktopClient::Antigravity.command()?;
+    if !saved && model.is_none() {
+        agy_account(&mut command, args)?;
+        let status = command.args(args).status().context("start agy")?;
+        ensure!(status.success(), "agy exited with {status}");
+        return Ok(());
+    }
     for arg in args.iter().take_while(|arg| *arg != "--") {
         let arg = arg.to_string_lossy();
         let name = arg.split('=').next().unwrap_or_default();
@@ -238,22 +246,23 @@ pub(super) fn agy_gateway(
             "{name} conflicts with a gateway launch. Run agy directly for native account options."
         );
     }
-    let mut entry = json!({"modelName": format!("gemini-api://{model}"), "label":model});
-    let fields = entry.as_object_mut().unwrap();
-    if let Some(window) = info.context_window() {
-        fields.insert("maxTokens".into(), json!(window));
-    }
-    if let Some(output) = info.max_output_tokens() {
-        fields.insert(
-            "maxOutputTokens".into(),
-            json!(output.min(info.context_window().unwrap_or(u32::MAX))),
-        );
-    }
-    let settings =
-        json!({"modelProvider":"gemini","customModelsConfig":{"customModels":{"crabforge":entry}}});
-    command
-        .env("GEMINI_API_KEY", key)
+    let cfg = config::load(dir)?;
+    ensure!(
+        cfg.listen.port() != 0,
+        "configure a fixed gateway port to launch an agent from the CLI"
+    );
+    let root = gateway_root(cfg.listen, "agy");
+    gateway_environment(&mut command, &cfg, &root)?;
+    let (settings, selected) = agy::launch(dir, &cfg, model)?;
+    let status = command
+        .env("GEMINI_API_KEY", config::token(dir)?)
         .env("GOOGLE_GEMINI_BASE_URL", root)
-        .args(["--settings", &settings.to_string(), "--model", "crabforge"]);
+        .arg("--settings")
+        .arg(settings.path())
+        .args(["--model", &selected])
+        .args(args)
+        .status()
+        .context("start agy")?;
+    ensure!(status.success(), "agy exited with {status}");
     Ok(())
 }

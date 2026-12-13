@@ -20,6 +20,7 @@ use url::Url;
 
 mod accounts;
 mod admin;
+pub(crate) use admin::PrivateRoutes;
 mod affinity;
 pub(crate) mod antigravity_catalog;
 mod classifier;
@@ -38,7 +39,7 @@ mod keepalive;
 pub mod keys;
 pub(crate) mod lanes;
 mod mcp;
-pub use mcp::search_providers;
+pub use mcp::{generation_models, search_providers};
 mod native;
 mod patience;
 mod portal;
@@ -75,8 +76,10 @@ pub(crate) const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) fn body_limit(path: &str) -> usize {
     let (path, _) = crate::agents::client_by_path(path.trim_start_matches('/'));
     match mcp::Route::parse(path) {
-        Some(mcp::Route::Vision(_)) => mcp::vision::FRAME,
-        Some(mcp::Route::Web(_) | mcp::Route::Sessions(_)) => mcp::SMALL_FRAME,
+        Some(mcp::Route::Vision(_) | mcp::Route::Generation(_)) => mcp::vision::FRAME,
+        Some(mcp::Route::Web(_) | mcp::Route::Sessions(_) | mcp::Route::Settings(_)) => {
+            mcp::SMALL_FRAME
+        }
         _ => BODY_LIMIT,
     }
 }
@@ -1334,7 +1337,14 @@ pub(crate) async fn dispatch(
             );
             response
         } else if let Some(route) = mcp::Route::parse(path) {
-            let mut response = mcp::serve(gw, route, &parts, body, &access).await;
+            // Only the root publishes changes to subsequent requests. Its
+            // snapshots share authorization, admission and MCP sessions.
+            let gateway = if matches!(route, mcp::Route::Settings(_)) {
+                root
+            } else {
+                gw
+            };
+            let mut response = Box::pin(mcp::serve(gateway, route, &parts, body, &access)).await;
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
                 http::HeaderValue::from_static("no-store"),
@@ -1573,7 +1583,7 @@ async fn serve_http(
         if parts.method != Method::POST {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "POST required");
         }
-        let mut response = mcp::alpha_search(gw, parts, caller, body).await;
+        let mut response = Box::pin(mcp::alpha_search(gw, parts, caller, body)).await;
         response.headers_mut().insert(
             header::CACHE_CONTROL,
             http::HeaderValue::from_static("no-store"),
@@ -1762,10 +1772,10 @@ async fn forward(
             gw.provider_sessions,
         )
     };
-    // Vision and managed search mask their structured requests. Restore
+    // Media tools and managed search mask their structured requests. Restore
     // their tags only at the outer boundary, never inside a private call.
     if matches!(input.origin, Origin::Conversation { .. })
-        || caller.tool_policy.is_some_and(mcp::Policy::vision)
+        || caller.tool_policy.is_some_and(mcp::Policy::masks_input)
         || !caller.access.masks(gw)
         || !gw.config.restore_redactions
         || input.api.format().is_none()
@@ -1915,7 +1925,7 @@ async fn dispatch_logged(
     };
     let mut native_tier = request_id.tier_asked;
     let bytes = if !matches!(origin, Origin::Conversation { .. })
-        && !caller.tool_policy.is_some_and(mcp::Policy::vision)
+        && !caller.tool_policy.is_some_and(mcp::Policy::masks_input)
         && caller.access.masks(gw)
         && (!gw.config.restore_redactions || api.format().is_none() || classifier)
     {
@@ -2802,6 +2812,7 @@ async fn dispatch_logged(
                 return failure(StatusCode::BAD_REQUEST, &error.to_string());
             }
         }
+        let generation = caller.tool_policy.is_some_and(mcp::Policy::generation);
         let media = match (api, native) {
             (
                 Api::Chat(path @ ("images/generations" | "images/edits")),
@@ -2823,7 +2834,7 @@ async fn dispatch_logged(
                 Some((
                     image.body,
                     media::Reply::DashScopeImage {
-                        inline: image.inline,
+                        inline: image.inline || generation,
                     },
                 ))
             }),
@@ -2932,9 +2943,7 @@ async fn dispatch_logged(
                 (rewritten.is_none() && requested != wire).then_some(&wire),
                 // Web MCP filters published links independently. A direct
                 // request relies on the upstream enforcing its restrictions.
-                caller
-                    .tool_policy
-                    .is_some_and(|policy| !policy.vision() && !policy.conversation()),
+                caller.tool_policy.is_some_and(mcp::Policy::web),
             )
         {
             match body {
@@ -3291,6 +3300,8 @@ async fn dispatch_logged(
         } else {
             send.await
         };
+        // A generation may already be billable when a transport drops or
+        // its reply cannot be decoded. Only fall back on a clear refusal.
         let upstream = match result {
             Ok(resp) => resp,
             Err(error) if error.is::<keys::budget::Refusal>() => {
@@ -3314,7 +3325,7 @@ async fn dispatch_logged(
             Err(_) => {
                 record(502);
                 drop(lane);
-                if candidates.advance().await {
+                if !generation && candidates.advance().await {
                     continue;
                 }
                 return failure(StatusCode::BAD_GATEWAY, "upstream transport failed");
@@ -3339,8 +3350,9 @@ async fn dispatch_logged(
         if !status.is_success() {
             let mut upstream = upstream;
             if status == StatusCode::TOO_MANY_REQUESTS
-                || status.is_server_error()
-                || status == StatusCode::REQUEST_TIMEOUT && retry_candidate.is_some()
+                || !generation
+                    && (status.is_server_error()
+                        || status == StatusCode::REQUEST_TIMEOUT && retry_candidate.is_some())
             {
                 if patience::retryable(status) {
                     upstream = candidates.observe(retry_candidate, upstream).await;
@@ -3369,6 +3381,8 @@ async fn dispatch_logged(
             return upstream_response(upstream, permit.clone());
         }
         if let Some((kind, signer)) = video {
+            origin.served(candidate.target);
+            let upstream = attempt.measure(gw, candidate.target, upstream, measurement, Some(&url));
             let response = video::created(
                 upstream,
                 &signer,
@@ -3376,6 +3390,7 @@ async fn dispatch_logged(
                 model,
                 kind,
                 group_id.filter(|_| caller.access.named()),
+                generation,
             )
             .await;
             attempt.hold(lane);
@@ -3384,6 +3399,8 @@ async fn dispatch_logged(
         }
         let upstream = if metered {
             attempt.measure(gw, candidate.target, upstream, measurement, Some(&url))
+        } else if generation {
+            upstream
         } else {
             gw.quotas[candidate.target.provider]
                 .traffic(p.original_id(model))
@@ -3417,6 +3434,9 @@ async fn dispatch_logged(
             Ok(upstream_response(upstream, permit.clone()))
         };
         let response = match (response, &ollama) {
+            (Ok(resp), _) if generation && resp.status().is_success() => mcp::measured_images(resp)
+                .await
+                .map(|reply| attempt.measure(gw, candidate.target, reply, None, Some(&url))),
             (Ok(resp), Some(out)) => out.clone().convert(resp).await,
             (result, _) => result,
         };
@@ -3430,7 +3450,7 @@ async fn dispatch_logged(
             Err(error) => {
                 record(502);
                 drop(lane);
-                if candidates.advance().await {
+                if !generation && candidates.advance().await {
                     continue;
                 }
                 return failure(StatusCode::BAD_GATEWAY, &error.to_string());

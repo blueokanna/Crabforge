@@ -20,7 +20,16 @@ Save a fixed port, start the gateway and copy a conversational model or group ID
 crabforge-cli agent agy '<model-id>'
 ```
 
-The launcher selects Gemini API key mode with `agy --settings`, maps the chosen model to a temporary `gemini-api://` entry and passes `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` to the child process. The gateway URL ends in `/agent/agy`. Extra CLI flags follow `--`. Options that change the selected model, settings or remote agent conflict with this mode. `antigravity` is an alias for `agy`.
+To save a default, open **Quick client setup → Antigravity CLI → Write client configuration** or run the commands below. Substitute a listed model or group. Omit `--effort high` to let the model decide.
+
+```powershell
+crabforge-cli client-setup agy --model group/review --effort high
+crabforge-cli agent agy --saved
+```
+
+`agy-gateway.json` in the Crabforge data directory holds the selection. Applying a named model profile pins its menu. Standalone setup follows the gateway catalog. The launcher checks the selection on every launch. A real model ID ending in `:high` takes precedence over a generated effort option. The saved choice applies only to `--saved`. Running `crabforge-cli agent agy` still opens Google account mode.
+
+The launcher passes a temporary, credential-free menu of `gemini-api://` entries to `agy --settings`. Each supported effort is a separate option with a `thinkingLevel`. The child receives `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` in its environment. The gateway URL ends in `/agent/agy`. Extra CLI flags follow `--`. Options that change the selected model, settings or remote agent conflict with this mode. `antigravity` is an alias for `agy` in the `agent` command.
 
 Project instructions use `AGENTS.md`. Project MCP servers, hooks and subagents use `.agents`. Global hooks, skills and subagents use `~/.gemini/config`. Use stdio or Streamable HTTP with `serverUrl` for new MCP entries. [Configuration discovery](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 
@@ -50,7 +59,16 @@ Google 对个人权益的使用范围有限制。Crabforge 将此类账号排除
 
 保存固定端口并启动网关，从「模型」复制对话模型或路由组的完整 ID，在项目目录中运行 `crabforge-cli agent agy '<模型 ID>'`。
 
-启动器通过 `agy --settings` 启用 Gemini API 密钥模式，为选定模型创建临时 `gemini-api://` 条目，通过子进程的 `GEMINI_API_KEY` 和 `GOOGLE_GEMINI_BASE_URL` 传入网关密钥与以 `/agent/agy` 结尾的地址。可在 `--` 后追加 CLI 参数。覆盖所选模型、设置或远程代理的参数会导致启动失败。`antigravity` 是 `agy` 的别名。
+在「快速连接客户端 → Antigravity CLI → 写入客户端配置」中保存默认模型，或运行以下命令。请将 `group/review` 换成本机已列出的模型或路由组。省略 `--effort high` 时由模型自行决定推理强度。
+
+```powershell
+crabforge-cli client-setup agy --model group/review --effort high
+crabforge-cli agent agy --saved
+```
+
+Crabforge 将选择保存到数据目录的 `agy-gateway.json`。应用命名方案会固定模型列表，单独设置则跟随网关目录。启动时会重新校验选择。真实模型 ID 以 `:high` 结尾时，优先保留其原义。只有 `--saved` 会使用已保存的选择。直接运行 `crabforge-cli agent agy` 仍会打开 Google 账号模式。
+
+启动器通过 `agy --settings` 传入不含凭据的临时 `gemini-api://` 模型菜单，每个支持的推理档位都有对应的 `thinkingLevel`。子进程通过 `GEMINI_API_KEY` 和 `GOOGLE_GEMINI_BASE_URL` 接收网关密钥与以 `/agent/agy` 结尾的地址。可在 `--` 后追加 CLI 参数。覆盖所选模型、设置或远程代理的参数会导致启动失败。在 `agent` 命令中，`antigravity` 是 `agy` 的别名。
 
 项目指令使用 `AGENTS.md`，项目 MCP、钩子和子代理使用 `.agents`，全局钩子、技能和子代理使用 `~/.gemini/config`。新建 MCP 条目可选 stdio 或使用 `serverUrl` 的 Streamable HTTP。[配置发现规则](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 

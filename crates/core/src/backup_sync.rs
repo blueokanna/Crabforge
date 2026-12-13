@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::ErrorKind,
     path::Path,
@@ -18,8 +19,10 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use zeroize::{Zeroize, Zeroizing};
 
+pub(crate) mod library;
 pub(crate) mod named;
-mod protection;
+mod providers;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -31,9 +34,29 @@ pub enum Section {
     Memory,
     Groups,
     Profiles,
+    Settings,
+    Agents,
+    Mcp,
+    Providers,
+    Commands,
+    Subagents,
+    Rules,
+    Usage,
 }
 
-const SECTIONS: [Section; 3] = [Section::Memory, Section::Groups, Section::Profiles];
+const SECTIONS: [Section; 11] = [
+    Section::Providers,
+    Section::Memory,
+    Section::Groups,
+    Section::Profiles,
+    Section::Settings,
+    Section::Agents,
+    Section::Mcp,
+    Section::Commands,
+    Section::Subagents,
+    Section::Rules,
+    Section::Usage,
+];
 
 pub struct Options<'a> {
     pub url: &'a str,
@@ -52,6 +75,31 @@ pub(crate) struct Transfer<'a> {
     // A saved destination can be paused or replaced between preview and
     // apply. Bind the preview to that configuration, independently of status.
     schedule: Option<String>,
+    // Identifies the protected credentials used for a saved snapshot. A
+    // one-off apply at the same URL may have an entirely different passphrase.
+    pub(crate) saved_revision: Option<String>,
+}
+
+pub(crate) struct Bundle {
+    document: Option<Document>,
+    pub format: String,
+    pub sections: BTreeMap<String, Value>,
+}
+
+impl Bundle {
+    pub fn revision(&self, transfer: &Transfer<'_>, mut digest: Sha256) -> String {
+        if let Some(doc) = &self.document {
+            digest.update(Sha256::digest(&doc.content));
+            digest.update(doc.version.as_deref().unwrap_or_default());
+        }
+        transfer.reviewed_revision(hex::encode(digest.finalize()))
+    }
+
+    pub fn upload(mut self, transfer: &Transfer<'_>, section: &str, value: Value) -> Result<()> {
+        self.sections.insert(section.into(), value);
+        let bytes = config::encode_backup(&self.sections, transfer.passphrase, self.format)?;
+        transfer.write(self.document.as_ref(), &bytes)
+    }
 }
 
 impl<'a> Transfer<'a> {
@@ -68,6 +116,7 @@ impl<'a> Transfer<'a> {
             revision: options.revision,
             active: None,
             schedule: None,
+            saved_revision: None,
         })
     }
 
@@ -90,6 +139,30 @@ impl<'a> Transfer<'a> {
     pub fn check(&self) -> Result<()> {
         ensure!(self.active.is_none_or(|check| check()), "sync cancelled");
         Ok(())
+    }
+
+    pub fn bundle(&self) -> Result<Bundle> {
+        let document = self.store.read()?;
+        self.check()?;
+        let (format, sections) = match &document {
+            Some(doc) => config::decode_backup(&doc.content, self.passphrase)?,
+            None => {
+                let prefix = if self.store.legacy() {
+                    config::LEGACY_FORMAT_PREFIX
+                } else {
+                    "crabforge"
+                };
+                (
+                    format!("{prefix}-backup"),
+                    BTreeMap::from([("version".into(), json!(2))]),
+                )
+            }
+        };
+        Ok(Bundle {
+            document,
+            format,
+            sections,
+        })
     }
 
     pub fn write(&self, previous: Option<&Document>, bytes: &[u8]) -> Result<()> {
@@ -161,7 +234,7 @@ impl Plan {
     fn seal(&self, root: &Path, section: Section) -> Result<Zeroizing<Vec<u8>>> {
         let plain = Zeroizing::new(nextjson::to_vec(self).map_err(anyhow::Error::msg)?);
         ensure!(plain.len() <= LIMIT / 2, "sync settings too large");
-        let bytes = protection::transform(root, section, &plain, true)?;
+        let bytes = crate::local_secret::transform(root, section.file(), &plain, true)?;
         ensure!(bytes.len() <= LIMIT, "protected sync settings too large");
         Ok(bytes)
     }
@@ -234,6 +307,14 @@ impl Section {
             "memory" => Ok(Self::Memory),
             "groups" => Ok(Self::Groups),
             "profiles" => Ok(Self::Profiles),
+            "settings" => Ok(Self::Settings),
+            "agents" => Ok(Self::Agents),
+            "mcp" => Ok(Self::Mcp),
+            "providers" => Ok(Self::Providers),
+            "commands" => Ok(Self::Commands),
+            "subagents" => Ok(Self::Subagents),
+            "rules" => Ok(Self::Rules),
+            "usage" => Ok(Self::Usage),
             _ => anyhow::bail!("unknown sync section"),
         }
     }
@@ -243,6 +324,14 @@ impl Section {
             Self::Memory => "backup-sync-memory.bin",
             Self::Groups => "backup-sync-groups.bin",
             Self::Profiles => "backup-sync-profiles.bin",
+            Self::Settings => "backup-sync-settings.bin",
+            Self::Agents => "backup-sync-agents.bin",
+            Self::Mcp => "backup-sync-mcp.bin",
+            Self::Providers => "backup-sync-providers.bin",
+            Self::Commands => "backup-sync-commands.bin",
+            Self::Subagents => "backup-sync-subagents.bin",
+            Self::Rules => "backup-sync-rules.bin",
+            Self::Usage => "backup-sync-usage.bin",
         }
     }
 
@@ -255,7 +344,7 @@ impl Section {
     }
 
     fn open(self, root: &Path, bytes: &[u8]) -> Result<Plan> {
-        let plain = protection::transform(root, self, bytes, false)?;
+        let plain = crate::local_secret::transform(root, self.file(), bytes, false)?;
         let plan: Plan = nextjson::from_slice(&plain)
             .map_err(|_| anyhow::anyhow!("invalid saved sync settings"))?;
         interval(plan.minutes)?;
@@ -282,12 +371,21 @@ impl Section {
     }
 
     fn merge(self, root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
+        use crate::agent_files::{Kind, sync};
         transfer.check()?;
         match self {
             Self::Memory => nextjson::to_value(&memory::sync::merge(root, transfer)?)
                 .map_err(anyhow::Error::msg),
             Self::Groups => account_groups::sync(root, transfer),
             Self::Profiles => crate::client_setup::profiles::sync(root, transfer),
+            Self::Settings => settings::sync(root, transfer),
+            Self::Agents => crate::client_setup::picker::sync(root, transfer),
+            Self::Mcp => crate::project_mcp::library::sync::merge(root, transfer),
+            Self::Providers => providers::sync(root, transfer),
+            Self::Commands => sync::merge(root, transfer, Kind::Command),
+            Self::Subagents => sync::merge(root, transfer, Kind::Subagent),
+            Self::Rules => crate::rules::sync::merge(root, transfer),
+            Self::Usage => crate::usage::history::shared::sync(root, transfer),
         }
     }
 
@@ -299,6 +397,17 @@ impl Section {
         options: Options<'_>,
         every: Option<u8>,
     ) -> Result<Value> {
+        // Initializing a repository backend can contact its API. Reject it
+        // before passing storage credentials to any unsupported backend.
+        if self == Self::Usage {
+            ensure!(
+                matches!(
+                    url::Url::parse(options.url.trim())?.scheme(),
+                    "https" | "http" | "s3"
+                ),
+                "usage sync requires WebDAV or S3"
+            );
+        }
         if let Some(minutes) = every {
             interval(minutes)?;
             ensure!(
@@ -339,6 +448,7 @@ impl Section {
         // Check local credential protection before making any remote change.
         // Start the first interval at completion, even on a slow connection.
         plan.seal(root, self)?;
+        transfer.saved_revision = Some(plan.revision.clone());
         let mut report = self.merge(root, &transfer)?;
         plan.finish(now(), None);
         let sealed = plan
@@ -378,10 +488,21 @@ impl Section {
                     "sync schedule changed"
                 );
             }
+            let destination = if self == Self::Usage {
+                self.load(root)
+                    .ok()
+                    .flatten()
+                    .map(|(plan, _)| plan.identity.clone())
+            } else {
+                None
+            };
             match fs::remove_file(root.join(self.file())) {
                 Ok(()) => (),
                 Err(e) if e.kind() == ErrorKind::NotFound => (),
                 Err(e) => return Err(e.into()),
+            }
+            if self == Self::Usage {
+                crate::usage::history::shared::forget(root, destination.as_deref())?;
             }
             return Ok(json!({"configured":false}));
         }
@@ -451,6 +572,7 @@ impl Section {
                 "saved backup destination changed"
             );
             transfer.active = Some(&active);
+            transfer.saved_revision = Some(plan.revision.clone());
             let result = self.merge(root, &transfer);
             // Retry only a definite failed precondition. Never replay an
             // ambiguous write, a changed preview, or a failed verification.

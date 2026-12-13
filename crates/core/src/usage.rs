@@ -162,7 +162,7 @@ pub async fn provider(dir: &Path, id: &str) -> Result<Report> {
         .iter()
         .find(|p| p.id == id)
         .context("provider not found")?;
-    read_provider(dir, provider, &ForwardClient::new()).await
+    read_provider(dir, provider, &ForwardClient::new(), cfg.usage_history).await
 }
 
 /// Query each registered pool once. A failing provider leaves the other reports usable.
@@ -188,7 +188,7 @@ pub async fn overview(dir: &Path) -> Result<Value> {
                         Err(error) => json!({"plugin":plugin, "error":error.to_string()}),
                     };
                 }
-                match read_provider(dir, p, client).await {
+                match read_provider(dir, p, client, cfg.usage_history).await {
                     Ok(report) => json!(report),
                     Err(error) => json!({"provider":p.id, "error":error.to_string()}),
                 }
@@ -210,6 +210,7 @@ pub(crate) async fn read_provider(
     dir: &Path,
     provider: &config::Provider,
     client: &ForwardClient,
+    record: bool,
 ) -> Result<Report> {
     if codex::available(provider) {
         let response = crate::codex_subscription::rate_limits(dir).await?;
@@ -223,7 +224,20 @@ pub(crate) async fn read_provider(
     let key = Zeroizing::new(
         config::provider_key(dir, &provider.key_env)?.context("provider API key is unavailable")?,
     );
-    report(provider, client, &key).await
+    let result = report(provider, client, &key).await?;
+    if record && !provider.owner_only() {
+        let dir = dir.to_owned();
+        let sample = history::shared::quotas::Sample::from_key(&dir, &result, &key);
+        if let Some(sample) = sample
+            && let Err(error) = tokio::task::spawn_blocking(move || {
+                sample.save(&config::private_subdirectories(&dir, &["usage"])?)
+            })
+            .await?
+        {
+            eprintln!("quota history write: {error}");
+        }
+    }
+    Ok(result)
 }
 
 pub(crate) fn supported(provider: &config::Provider) -> bool {

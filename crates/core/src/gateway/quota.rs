@@ -115,7 +115,7 @@ impl Cache {
         let report = timeout(Duration::from_secs(4), async {
             match key {
                 Some(key) => usage::report(provider, &gateway.client, &key).await,
-                None => usage::read_provider(&gateway.root, provider, &gateway.client).await,
+                None => usage::read_provider(&gateway.root, provider, &gateway.client, false).await,
             }
         })
         .await
@@ -123,6 +123,11 @@ impl Cache {
         .and_then(Result::ok)
         .map(Arc::new);
         if let Some(report) = &report {
+            if let (Some(journal), Some(id)) = (&gateway.journal, &credential)
+                && !provider.owner_only()
+            {
+                journal.quota(report, id);
+            }
             let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
             let meter = credential.as_ref().map(|id| {
                 let mut entry = self.meter.lock().unwrap_or_else(|e| e.into_inner());

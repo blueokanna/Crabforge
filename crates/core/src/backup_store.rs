@@ -1,9 +1,10 @@
-//! Single-object storage for reviewed, encrypted backup merges.
+//! Storage for reviewed, encrypted backup merges and per-device usage files.
 mod azure;
 mod github;
 mod s3;
 #[cfg(test)]
 mod tests;
+pub(crate) mod usage;
 
 use crate::config::MAX_BACKUP;
 use anyhow::{Context, Result, ensure};
@@ -84,6 +85,8 @@ fn client(url: &Url) -> Result<ureq::Agent> {
         "enter credentials separately and use an endpoint without a query or fragment"
     );
     let mut client = ureq::Agent::config_builder()
+        // WebDAV collection discovery and creation use PROPFIND and MKCOL.
+        .allow_non_standard_methods(true)
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(45)))
@@ -202,20 +205,25 @@ impl Store {
     fn authenticate<T>(
         &self,
         request: RequestBuilder<T>,
+        url: &Url,
         method: &str,
         bytes: &[u8],
     ) -> Result<RequestBuilder<T>> {
         Ok(match &self.backend {
             Backend::WebDav(Some(value)) => request.header(header::AUTHORIZATION, value.clone()),
             Backend::WebDav(None) => request,
-            Backend::S3(bucket) => bucket.sign(request, &self.url, method, bytes)?,
-            Backend::Azure(container) => container.sign(request, &self.url, method, bytes.len())?,
+            Backend::S3(bucket) => bucket.sign(request, url, method, bytes)?,
+            Backend::Azure(container) => container.sign(request, url, method, bytes.len())?,
             Backend::Github(repo) => repo.authenticate(request),
         })
     }
 
     pub(crate) fn read(&self) -> Result<Option<Document>> {
-        let mut request = self.authenticate(self.client.get(self.url.as_str()), "GET", &[])?;
+        self.read_at(&self.url)
+    }
+
+    fn read_at(&self, url: &Url) -> Result<Option<Document>> {
+        let mut request = self.authenticate(self.client.get(url.as_str()), url, "GET", &[])?;
         if let Backend::Github(repo) = &self.backend {
             request = request
                 .query("ref", &repo.branch)
@@ -273,11 +281,21 @@ impl Store {
         bytes: &[u8],
         active: Option<&dyn Fn() -> bool>,
     ) -> Result<()> {
+        self.write_at(&self.url, previous, bytes, active).map(drop)
+    }
+
+    fn write_at(
+        &self,
+        url: &Url,
+        previous: Option<&Document>,
+        bytes: &[u8],
+        active: Option<&dyn Fn() -> bool>,
+    ) -> Result<Option<String>> {
         ensure!(
             bytes.len() <= MAX_BACKUP,
             "encrypted backup exceeds its size limit"
         );
-        let request = self.client.put(self.url.as_str());
+        let request = self.client.put(url.as_str());
         let response = if let Backend::Github(repo) = &self.backend {
             repo.write(
                 &self.client,
@@ -299,7 +317,7 @@ impl Store {
             };
             // Azure Shared Key covers both the content type and the condition.
             let request = request.header(header::CONTENT_TYPE, "application/octet-stream");
-            let request = self.authenticate(request, "PUT", bytes)?;
+            let request = self.authenticate(request, url, "PUT", bytes)?;
             ensure!(active.is_none_or(|check| check()), "sync cancelled");
             request
                 .send(bytes)
@@ -321,12 +339,12 @@ impl Store {
             status.as_u16()
         );
         let stored = self
-            .read()?
+            .read_at(url)?
             .context("the server did not return the backup after writing it")?;
         ensure!(
             stored.content == bytes,
             "the server returned different bytes after writing, preview the sync again"
         );
-        Ok(())
+        Ok(stored.version)
     }
 }

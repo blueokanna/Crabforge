@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
 import 'appearance.dart';
+import 'backup_dialog.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'library_query.dart';
 import 'project_picker.dart';
 import 'src/rust/api.dart' as api;
 
@@ -65,19 +67,17 @@ class _AgentFilesState extends State<AgentFiles> {
     String? name,
     String? revision,
     String? source,
-  }) async {
+  }) =>
+      _accept(_request(action, name: name, revision: revision, source: source));
+
+  Future<void> _accept(Future<String> response) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final response = await _request(
-        action,
-        name: name,
-        revision: revision,
-        source: source,
-      );
-      if (mounted) setState(() => _view = jsonDecode(response) as _Json);
+      final view = await decodeLibraryResult(await response);
+      if (mounted) setState(() => _view = view);
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -92,7 +92,7 @@ class _AgentFilesState extends State<AgentFiles> {
     });
     final _Json discovery;
     try {
-      discovery = jsonDecode(await _request('discover')) as _Json;
+      discovery = await decodeLibraryResult(await _request('discover'));
     } catch (error) {
       if (mounted) setState(() => _error = error);
       return;
@@ -208,12 +208,19 @@ class _AgentFilesState extends State<AgentFiles> {
         save: (source) => _request('import-source', source: source),
       ),
     );
-    if (mounted && result != null) {
-      setState(() {
-        _view = jsonDecode(result) as _Json;
-        _error = null;
-      });
-    }
+    if (mounted && result != null) await _accept(Future.value(result));
+  }
+
+  Future<void> _syncDefinitions() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => BackupDialog(
+        action: widget.subagents
+            ? BackupAction.syncSubagents
+            : BackupAction.syncCommands,
+      ),
+    );
+    if (mounted) await _load('list');
   }
 
   void _scope(String? path) {
@@ -241,12 +248,7 @@ class _AgentFilesState extends State<AgentFiles> {
         ),
       ),
     );
-    if (mounted && response != null) {
-      setState(() {
-        _view = jsonDecode(response) as _Json;
-        _error = null;
-      });
-    }
+    if (mounted && response != null) await _accept(Future.value(response));
   }
 
   Future<void> _remove(String name, String revision) async {
@@ -390,9 +392,20 @@ class _AgentFilesState extends State<AgentFiles> {
                       icon: const Icon(CrabforgeSymbols.groupAdd),
                       label: Text(strings.sharedSubagents),
                     ),
+                  if (_project == null)
+                    TextButton.icon(
+                      key: const ValueKey('resource-sync-definitions'),
+                      onPressed: available ? _syncDefinitions : null,
+                      icon: const Icon(CrabforgeSymbols.sync),
+                      label: Text(
+                        subagents
+                            ? strings.syncSubagents
+                            : strings.syncCommands,
+                      ),
+                    ),
                   TextButton.icon(
                     onPressed: available ? () => _load('sync') : null,
-                    icon: const Icon(CrabforgeSymbols.sync),
+                    icon: const Icon(CrabforgeSymbols.checkCircle),
                     label: Text(strings.syncMcpLibrary),
                   ),
                   IconButton(
@@ -667,8 +680,9 @@ class _ImportResourcesState extends State<_ImportResources> {
       _selected.clear();
     });
     try {
-      final preview =
-          jsonDecode(await widget.scan(_source.text.trim())) as _Json;
+      final preview = await decodeLibraryResult(
+        await widget.scan(_source.text.trim()),
+      );
       if (mounted) setState(() => _preview = preview);
     } catch (error) {
       if (mounted) setState(() => _error = error);

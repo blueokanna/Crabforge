@@ -259,7 +259,14 @@ impl ImageFormat {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            crate::gateway::json_response(parts.status, &json!({"created":created,"data":data}))
+            let mut response = crate::gateway::json_response(
+                parts.status,
+                &json!({"created":created,"data":data}),
+            );
+            response
+                .extensions_mut()
+                .insert(crate::usage::tokens::AdapterUsage::read(&reply));
+            response
         } else {
             let (status, message) = match code {
                 1002 => (

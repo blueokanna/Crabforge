@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use ureq::{
     Agent, Proxy, RequestExt, SendBody,
     config::{AutoHeaderValue, Config},
@@ -72,6 +72,23 @@ impl ForwardClient {
         socket::public_ip(ip)
     }
 
+    /// Check a literal address or a reserved DNS suffix without resolving it.
+    pub(crate) fn public_host(url: &Url) -> bool {
+        match url.host() {
+            Some(url::Host::Domain(host)) => {
+                let name = host.trim_end_matches('.');
+                name.contains('.')
+                    && name != "home.arpa"
+                    && ![".localhost", ".local", ".internal", ".home.arpa", ".onion"]
+                        .iter()
+                        .any(|suffix| name.ends_with(suffix))
+            }
+            Some(url::Host::Ipv4(ip)) => Self::public_ip(ip.into()),
+            Some(url::Host::Ipv6(ip)) => Self::public_ip(ip.into()),
+            None => false,
+        }
+    }
+
     fn configured(deadline: Option<Duration>) -> Self {
         Self::with_resolver(
             Some(Self::environment_bypass()),
@@ -108,6 +125,44 @@ impl ForwardClient {
     }
 
     pub(crate) async fn send(&self, request: Request<Vec<Bytes>>) -> Result<Response> {
+        self.send_on(request, self.workers.clone().acquire_owned().await?, None)
+            .await
+    }
+
+    pub(crate) async fn send_with_read_timeout(
+        &self,
+        request: Request<Vec<Bytes>>,
+        timeout: Duration,
+    ) -> Result<Response> {
+        self.send_on(
+            request,
+            self.workers.clone().acquire_owned().await?,
+            Some(timeout),
+        )
+        .await
+    }
+
+    /// Duplex protocols can keep a response open while sending a reply on a
+    /// second connection. Their worker limits must allow both legs to run.
+    pub(crate) async fn send_on(
+        &self,
+        request: Request<Vec<Bytes>>,
+        worker_slot: OwnedSemaphorePermit,
+        read_timeout: Option<Duration>,
+    ) -> Result<Response> {
+        self.send_checked(request, worker_slot, read_timeout, || Ok(()))
+            .await
+    }
+
+    /// A blocking worker can start well after its permit was acquired. Check
+    /// revocable credentials on that worker immediately before submission.
+    pub(crate) async fn send_checked(
+        &self,
+        request: Request<Vec<Bytes>>,
+        worker_slot: OwnedSemaphorePermit,
+        read_timeout: Option<Duration>,
+        check: impl FnOnce() -> Result<()> + Send + 'static,
+    ) -> Result<Response> {
         let url = Url::parse(&request.uri().to_string())?;
         let proxy = self
             .bypass
@@ -116,7 +171,6 @@ impl ForwardClient {
             .and_then(|_| super::proxy_url(&url))
             .map(|address| Proxy::new(&address))
             .transpose()?;
-        let worker_slot = self.workers.clone().acquire_owned().await?;
         let agent = self
             .idle
             .lock()
@@ -131,6 +185,9 @@ impl ForwardClient {
         let (body_tx, mut body_rx) = mpsc::channel(1);
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
             let _slot = worker_slot;
+            if head_tx.is_closed() {
+                return Ok(());
+            }
             // A reader with unknown length uses chunked framing even when it
             // immediately returns EOF. Omit framing on bodyless GET and DELETE.
             let bodyless = matches!(*request.method(), http::Method::GET | http::Method::DELETE)
@@ -142,7 +199,15 @@ impl ForwardClient {
                     SendBody::from_owned_reader(Segments(parts.into()))
                 }
             });
-            let response = request.with_agent(&agent).configure().proxy(proxy).run()?;
+            let mut configured = request.with_agent(&agent).configure().proxy(proxy);
+            if let Some(timeout) = read_timeout {
+                configured = configured.timeout_per_read(Some(timeout));
+            }
+            check()?;
+            if head_tx.is_closed() {
+                return Ok(());
+            }
+            let response = configured.run()?;
             let (parts, body) = response.into_parts();
             if head_tx.send(parts).is_err() {
                 return Ok(());

@@ -14,6 +14,11 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+#[path = "gateway_mcp/elicitation.rs"]
+mod elicitation;
+#[path = "gateway_mcp/generation.rs"]
+mod generation;
+
 async fn data(reply: crabforge_test_support::Response) -> Result<Value> {
     nextjson::from_slice(&reply.error_for_status()?.bytes().await?).map_err(anyhow::Error::msg)
 }
@@ -1406,6 +1411,218 @@ async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelle
 }
 
 #[tokio::test]
+async fn settings_mcp_protects_the_local_catalog_and_validates_each_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let models = (0..512).map(|n| format!("chat-{n}")).collect::<Vec<_>>();
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"providers":[{
+        "id":"office","models":models,"endpoints":{"chat":"http://127.0.0.1:1/never-share/v1"},
+        "key_env":"PRIVATE_FIXTURE_KEY","contexts":{"chat-0":12345},
+        "model_reasoning_levels":{"chat-0":["low","high"]}}],
+        "groups":{"review":["office/chat-0"]},"group_labels":{"review":"Review Daily"},
+        "group_notes":{"review":"sensitive note"}});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let token = config::token(root)?;
+    let guest = keys::manage(root, "add", "", "guest", vec![], vec![])?;
+    let guest = guest["key"].as_str().unwrap();
+    let gateway = Service::start(root).await?;
+    let client = Client::default();
+    let request = |key: &str, brand: &str, body: Value| {
+        client
+            .post(format!("http://{}/mcp/{brand}/settings", gateway.addr))
+            .bearer_auth(key)
+            .body(body.to_string())
+    };
+    let call = |name: &str, args: Value| json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let payload = |v: &Value| -> Value {
+        assert_eq!(v.pointer("/result/isError"), Some(&json!(false)), "{v}");
+        nextjson::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    for key in [&token[..], guest] {
+        let inventory = data(
+            client
+                .get(format!("http://{}/v1/magpie/mcp", gateway.addr))
+                .bearer_auth(key)
+                .send()
+                .await?,
+        )
+        .await?;
+        assert_eq!(
+            inventory["servers"]
+                .to_string()
+                .contains("/mcp/magpie/settings"),
+            key == token
+        );
+    }
+    let edit = call("set_setting", json!({"key":"groupPatience","value":18}));
+    for blocked in [
+        request(guest, "magpie", edit.clone()),
+        request(&token, "crabforge", edit.clone()).header("origin", "app://obsidian.md"),
+        request(&token, "magpie", edit.clone()).header("sec-fetch-site", "same-origin"),
+    ] {
+        assert_eq!(blocked.send().await?.status(), StatusCode::FORBIDDEN);
+    }
+    let list = data(
+        request(
+            &token,
+            "crabforge",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )
+        .send()
+        .await?,
+    )
+    .await?;
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+    let invoke = |body| request(&token, "magpie", body).send();
+    let initial = config::snapshot(root)?;
+    let info = payload(&data(invoke(call("get_config", json!({}))).await?).await?);
+    assert_eq!(info["providers"][0]["models"], json!(512));
+    assert_eq!(info["groups"][0]["members"], json!(["office/chat-0"]));
+    for secret in [
+        "never-share",
+        "PRIVATE_FIXTURE_KEY",
+        "sensitive note",
+        &token,
+    ] {
+        assert!(!info.to_string().contains(secret));
+    }
+    for (args, count, more) in [
+        (json!({"query":"Chat OFfice"}), 100, 412),
+        (json!({"query":"CHAT office","limit":"900"}), 500, 12),
+        (json!({"query":"daily GROUP"}), 1, 0),
+    ] {
+        let page = payload(&data(invoke(call("list_models", args)).await?).await?);
+        assert_eq!(page["models"].as_array().unwrap().len(), count);
+        assert_eq!(page["more"], json!(more));
+        if count == 100 {
+            assert_eq!(page["models"][0]["context"], json!(12345));
+            assert_eq!(page["models"][0]["efforts"], json!(["low", "high"]));
+        }
+    }
+    let rows =
+        payload(&data(invoke(call("list_settings", json!({"query":"patience"}))).await?).await?);
+    assert_eq!(rows[0]["key"], json!("groupPatience"));
+    assert_eq!(rows[0]["default"], json!(-1));
+    for (key, value) in [
+        ("shareLan", json!(true)),
+        ("mcpRouter", json!(false)),
+        ("providers", json!([])),
+        ("vision", json!("office/hidden")),
+        ("searcherThen", json!(["office", "provider:office"])),
+        ("groupPatience", json!(241)),
+        ("classifyTimeout", json!(1.5)),
+        ("searchFirst", json!("bad")),
+    ] {
+        let reply =
+            data(invoke(call("set_setting", json!({"key":key,"value":value}))).await?).await?;
+        assert_eq!(
+            reply.pointer("/result/isError"),
+            Some(&json!(true)),
+            "{key}: {reply}"
+        );
+    }
+    let duplicate = edit
+        .to_string()
+        .replace("\"key\":", r#""key":"shareLan","k\u0065y":"#);
+    let rejected = data(
+        client
+            .post(format!("http://{}/mcp/crabforge/settings", gateway.addr))
+            .bearer_auth(&token)
+            .body(duplicate)
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(rejected["error"]["code"], json!(-32700));
+    let extra = call(
+        "set_setting",
+        json!({"key":"searchCount","value":5,"path":"private-fixture"}),
+    );
+    let rejected = data(invoke(extra).await?).await?;
+    assert_eq!(rejected["error"]["code"], json!(-32602));
+    assert!(!rejected.to_string().contains("private-fixture"));
+    assert_eq!(config::snapshot(root)?, initial);
+    let result = payload(&data(invoke(edit.clone()).await?).await?);
+    assert_eq!(result["changed"], json!(true));
+    assert_eq!(result["restart"], json!(false));
+    assert_eq!(config::load(root)?.default_group_patience, 18);
+    assert_eq!(
+        payload(&data(invoke(edit).await?).await?)["changed"],
+        json!(false)
+    );
+    let reset = call("set_setting", json!({"key":"groupPatience","value":null}));
+    assert_eq!(
+        payload(&data(invoke(reset).await?).await?)["value"],
+        json!(-1)
+    );
+    assert_eq!(config::snapshot(root)?, initial);
+    for (key, value) in [
+        ("searchApiPlan", json!("brave+tavily,exa")),
+        ("searchCount", json!(7)),
+        ("searchFirst", json!("api")),
+        ("vision", json!("group/review")),
+        ("searcherThen", json!(["office/chat-0", "group/review"])),
+    ] {
+        let reply =
+            data(invoke(call("set_setting", json!({"key":key,"value":value}))).await?).await?;
+        assert_eq!(payload(&reply)["value"], value);
+    }
+    let saved = config::load(root)?;
+    assert_eq!(saved.search_api_plan, "brave+tavily,exa");
+    assert_eq!(saved.search_count, Some(7));
+    assert_eq!(saved.searcher_then, ["office/chat-0", "group/review"]);
+    gateway.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_mcp_cancelled_writes_cannot_resume_after_unlock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    config::save(
+        root,
+        &config::snapshot(root)?,
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let key = config::token(root)?;
+    let service = Service::start(root).await?;
+    let lock = std::fs::File::open(root.join("settings.lock"))?;
+    lock.lock()?;
+    let client = Client::default();
+    let send = |body: Value| {
+        client
+            .post(format!("http://{}/mcp/crabforge/settings", service.addr))
+            .header("mcp-session-id", "editor")
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+    };
+    let edit = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"set_setting","arguments":{"key":"searchCount","value":10}}});
+    let saving = send(edit(4));
+    tokio::pin!(saving);
+    let cancelled = timeout(Duration::from_secs(5),async {
+        loop {
+            tokio::select! {
+                result=&mut saving => break result,
+                _=tokio::time::sleep(Duration::from_millis(30)) => {
+                    let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}});
+                    assert_eq!(send(cancel).await?.status(),202);
+                }
+            }
+        }
+    }).await??;
+    assert_eq!(data(cancelled).await?["error"]["code"], json!(-32800));
+    drop(lock);
+    let applied = data(send(edit(5)).await?).await?;
+    let result: Value =
+        nextjson::from_str(applied["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(result["previous"].is_null());
+    assert_eq!(result["changed"], json!(true));
+    service.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_mcp_messages_cannot_write_memory_over_http_or_stdio() -> Result<()> {
     use crabforge_core::memory;
     let dir = tempfile::tempdir()?;
@@ -2474,6 +2691,15 @@ async fn legacy_sse_uses_announced_endpoint_and_only_assigned_hubs() -> Result<(
             assert_eq!(uri.query(),Some("sid=abc"));
             let rpc:Value=nextjson::from_slice(&body).unwrap();
             if let Some(id)=rpc.get("id") {
+                if rpc.pointer("/params/arguments/confirm")==Some(&json!(true)) {
+                    tx.send(json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{"message":"Publish?","requestedSchema":{"type":"object","properties":{}}}}).to_string()).await.unwrap();
+                    return StatusCode::ACCEPTED;
+                }
+                if rpc.get("method").is_none() {
+                    assert_eq!(rpc["result"]["action"],json!("cancel"));
+                    tx.send(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"cancelled"}]}}).to_string()).await.unwrap();
+                    return StatusCode::ACCEPTED;
+                }
                 let result=match rpc["method"].as_str().unwrap(){
                     "initialize"=>json!({"protocolVersion":"2024-11-05"}),
                     "tools/list"=>json!({"tools":[{"name":"search","inputSchema":{"type":"object"}}]}),
@@ -2553,6 +2779,27 @@ async fn legacy_sse_uses_announced_endpoint_and_only_assigned_hubs() -> Result<(
             .await?
             .contains("legacy result")
     );
+    let interactive = |rpc: Value| {
+        client
+            .post(format!("http://{}/mcp/magpie/hub/claude", service.addr))
+            .bearer_auth(&key)
+            .header("mcp-session-id", "claude-test")
+            .header("accept", "text/event-stream, application/json")
+            .body(rpc.to_string())
+            .send()
+    };
+    let hello = interactive(json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"capabilities":{"elicitation":{}}}})).await?;
+    assert_eq!(hello.headers()["mcp-session-id"], "claude-test");
+    let mut stream = interactive(json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"legacy__search","arguments":{"confirm":true}}})).await?;
+    let question = elicitation::frame(&mut stream).await?;
+    assert_eq!(question["params"]["message"], json!("legacy: Publish?"));
+    let ack =
+        interactive(json!({"jsonrpc":"2.0","id":question["id"],"result":{"action":"cancel"}}))
+            .await?;
+    assert_eq!(ack.status(), 202);
+    let result = elicitation::frame(&mut stream).await?;
+    assert_eq!(result["id"], json!(11));
+    assert_eq!(result["result"]["content"][0]["text"], json!("cancelled"));
     service.stop().await;
     mock.abort();
     Ok(())

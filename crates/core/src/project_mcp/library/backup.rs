@@ -114,6 +114,8 @@ pub fn import_backup(
             Entry::Vacant(slot) => {
                 slot.insert(Server {
                     config,
+                    oauth: None,
+                    instance: super::oauth::random()?,
                     assignments: BTreeSet::new(),
                 });
                 changed = true;
@@ -164,6 +166,8 @@ mod tests {
             "fixture".into(),
             Server {
                 config,
+                oauth: None,
+                instance: String::new(),
                 assignments: BTreeSet::new(),
             },
         );
