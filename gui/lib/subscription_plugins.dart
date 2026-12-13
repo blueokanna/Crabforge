@@ -232,6 +232,7 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                     builder: (context) {
                       final status = row['status'] as Map<String, dynamic>?;
                       final connected = status?['connected'] == true;
+                      final legacy = widget.plugin == 'antigravity-plugin';
                       final disabled = row['disabled'] == true;
                       final quotas = status?['quotas'] as List? ?? [];
                       final quotaText = quotas
@@ -286,12 +287,12 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                               : strings.disconnected,
                         ),
                         trailing: TextButton(
-                          onPressed: busy || disabled
+                          onPressed: busy || (legacy ? status != null && !connected : disabled)
                               ? null
                               : () =>
-                                    authorize(row['id'] as String, !connected),
+                                    authorize(row['id'] as String, !(legacy || connected)),
                           child: Text(
-                            connected ? strings.disconnect : strings.connect,
+                            connected || legacy ? strings.disconnect : strings.connect,
                           ),
                         ),
                       );

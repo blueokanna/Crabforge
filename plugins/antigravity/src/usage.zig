@@ -13,9 +13,9 @@ pub const Quota = struct {
 
 pub fn quotas(allocator: std.mem.Allocator, report: Value, models: []const acp.Model) ![]const Quota {
     const command = field(report, "command");
-    if (!acp.is(field(report, "status"), "SUCCESS") or !acp.is(field(command, "name"), "usage")) return &.{};
+    const data = if (command == .null) report else if (acp.is(field(report, "status"), "SUCCESS") and acp.is(field(command, "name"), "usage")) field(command, "data") else return &.{};
     var result: std.ArrayList(Quota) = .empty;
-    for (acp.items(field(field(command, "data"), "groups"))) |group| {
+    for (acp.items(field(data, "groups"))) |group| {
         const description = text(field(group, "description"));
         const name = text(either(group, "displayName", "display_name", "name"));
         for (acp.items(field(group, "buckets"))) |bucket| {

@@ -1,9 +1,6 @@
 //! Resolve service tiers independently for each destination. Keep the original
 //! request for later fallbacks and preserve unrelated native JSON bytes.
-use super::{
-    Api, Conversation, Destination, Provider, keys::ServiceTier,
-    routing::Candidate,
-};
+use super::{Api, Conversation, Destination, Provider, keys::ServiceTier, routing::Candidate};
 use crate::config::ModelTier;
 use bytes::Bytes;
 use std::ops::Range;

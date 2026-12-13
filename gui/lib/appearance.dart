@@ -29,6 +29,24 @@ enum WorkspaceFont {
 const systemAccentChannel = 'com.blue.crabforge/system-accent';
 const workspaceWideBreakpoint = 820.0;
 
+abstract final class MaterialSpacing {
+  static const compact = 4.0;
+  static const small = 8.0;
+  static const medium = 12.0;
+  static const large = 16.0;
+  static const inset = 20.0;
+  static const section = 24.0;
+}
+
+abstract final class MaterialMotion {
+  static const fast = Duration(milliseconds: 150);
+  static const standard = Duration(milliseconds: 250);
+  static const spatial = Curves.easeInOutCubicEmphasized;
+
+  static Duration duration(BuildContext context, [Duration value = standard]) =>
+      MediaQuery.disableAnimationsOf(context) ? Duration.zero : value;
+}
+
 abstract final class MaterialShape {
   static const none = BorderRadius.zero;
   static const extraSmall = BorderRadius.all(Radius.circular(4));
@@ -93,6 +111,17 @@ ThemeData workspaceTheme(
       endDrawerButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.menu),
     ),
     cardTheme: const CardThemeData(margin: EdgeInsets.zero, shape: cardShape),
+    dividerTheme: DividerThemeData(
+      color: highContrast ? colors.outline : colors.outlineVariant,
+      thickness: 1,
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: colors.surfaceContainerLow,
+      modalBackgroundColor: colors.surfaceContainerLow,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+    ),
     listTileTheme: const ListTileThemeData(
       shape: RoundedRectangleBorder(borderRadius: MaterialShape.large),
     ),
@@ -121,6 +150,12 @@ ThemeData workspaceTheme(
       filled: true,
       fillColor: colors.surfaceContainerLowest,
       border: fieldBorder,
+      enabledBorder: fieldBorder.copyWith(
+        borderSide: BorderSide(color: highContrast ? colors.outline : colors.outlineVariant),
+      ),
+      focusedBorder: fieldBorder.copyWith(
+        borderSide: BorderSide(color: colors.primary, width: highContrast ? 3 : 2),
+      ),
     ),
     dropdownMenuTheme: const DropdownMenuThemeData(
       menuStyle: MenuStyle(shape: WidgetStatePropertyAll(menuShape)),
@@ -140,7 +175,12 @@ ThemeData workspaceTheme(
     chipTheme: const ChipThemeData(
       shape: RoundedRectangleBorder(borderRadius: MaterialShape.small),
     ),
-    snackBarTheme: const SnackBarThemeData(shape: menuItemShape),
+    snackBarTheme: SnackBarThemeData(
+      shape: cardShape,
+      elevation: 3,
+      backgroundColor: colors.inverseSurface,
+      actionTextColor: colors.inversePrimary,
+    ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(
       // Flutter still requires an explicit opt-in for the updated indicators.
       // ignore: deprecated_member_use
@@ -151,16 +191,25 @@ ThemeData workspaceTheme(
       preferBelow: false,
     ),
   );
-  final button = ButtonStyle(shape: buttonShape);
+  final button = ButtonStyle(
+    shape: buttonShape,
+    animationDuration: MaterialMotion.fast,
+    minimumSize: const WidgetStatePropertyAll(Size(64, 40)),
+  );
+  final emphasized = theme.textTheme.copyWith(
+    titleMedium: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+    labelLarge: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+  );
   return theme.copyWith(
+    textTheme: emphasized,
     elevatedButtonTheme: ElevatedButtonThemeData(style: button),
     filledButtonTheme: FilledButtonThemeData(style: button),
     outlinedButtonTheme: OutlinedButtonThemeData(style: button),
     textButtonTheme: TextButtonThemeData(
-      style: ButtonStyle(shape: roundButtonShape),
+      style: ButtonStyle(shape: roundButtonShape, animationDuration: MaterialMotion.fast),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: ButtonStyle(shape: roundButtonShape),
+      style: ButtonStyle(shape: roundButtonShape, animationDuration: MaterialMotion.fast),
     ),
     appBarTheme: theme.appBarTheme.copyWith(
       backgroundColor: colors.surfaceContainerLow,
@@ -170,6 +219,8 @@ ThemeData workspaceTheme(
       ),
     ),
     dialogTheme: theme.dialogTheme.copyWith(
+      backgroundColor: colors.surfaceContainerHigh,
+      elevation: 6,
       shape: const RoundedRectangleBorder(
         borderRadius: MaterialShape.extraLarge,
       ),

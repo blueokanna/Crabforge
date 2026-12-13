@@ -804,6 +804,21 @@ fn merge_opencode_provider(
     Ok((text, false))
 }
 
+/// Accept project customizations only when they leave the launcher's
+/// authentication and endpoint selection intact.
+pub fn claude_launch_settings(source: &str) -> Result<Value> {
+    let value = json_object(source)?;
+    ensure!(
+        value
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+            .is_none(),
+        "Claude Code settings override the gateway address"
+    );
+    check_claude_credentials(&value)?;
+    Ok(value)
+}
+
 fn edit_claude(
     source: &str,
     root: &str,
@@ -824,23 +839,7 @@ fn edit_claude(
             "Claude Code already has a different gateway in this file"
         );
     }
-    ensure!(
-        [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_CUSTOM_HEADERS",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-            "CLAUDE_CODE_USE_MANTLE",
-            "CLAUDE_CODE_USE_AWS"
-        ]
-        .into_iter()
-        .all(|key| env.and_then(|env| env.get(key)).is_none())
-            && value.get("apiKeyHelper").is_none(),
-        "Claude Code already has credential or provider settings in this file; use a separate settings file or the Crabforge launcher"
-    );
+    check_claude_credentials(&value)?;
     let mut text = source.to_owned();
     let url = json!(root);
     if env.and_then(|env| env.get("ANTHROPIC_BASE_URL")) != Some(&url) {
@@ -877,6 +876,37 @@ fn edit_claude(
         }
     }
     Ok(text)
+}
+
+pub const CLAUDE_AUTH_ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_AWS",
+];
+
+fn check_claude_credentials(value: &Value) -> Result<()> {
+    ensure!(
+        value
+            .get("env")
+            .is_none_or(
+                |env| env
+                    .as_object()
+                    .is_some_and(|vars| vars.keys().all(|name| !CLAUDE_AUTH_ENV
+                        .iter()
+                        .any(|key| key.eq_ignore_ascii_case(name))))
+            )
+            && value.get("apiKeyHelper").is_none(),
+        "Claude Code already has credential or provider settings in this file; use a separate settings file or the Crabforge launcher"
+    );
+    Ok(())
 }
 
 pub const CLAUDE_TRANSLATION_ENV: [(&str, &str); 2] = [

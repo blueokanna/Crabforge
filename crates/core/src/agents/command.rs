@@ -31,7 +31,9 @@ impl DesktopClient {
     pub fn open_installation(self) -> Result<()> {
         let url = match self {
             Self::Codex => "https://developers.openai.com/codex/cli",
-            Self::Antigravity => "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install",
+            Self::Antigravity => {
+                "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install"
+            }
             Self::Claude => "https://code.claude.com/docs/en/setup",
             Self::Grok => "https://docs.grok.com/build/overview",
             Self::Qwen => "https://github.com/QwenLM/qwen-code#installation",
@@ -252,8 +254,10 @@ fn find_command(
             .or_else(|| bin.as_str())
             .context("missing npm client entry point")?;
         ensure!(
-            Path::new(entry).components().all(|part| matches!(part,
-                std::path::Component::CurDir | std::path::Component::Normal(_))),
+            Path::new(entry).components().all(|part| matches!(
+                part,
+                std::path::Component::CurDir | std::path::Component::Normal(_)
+            )),
             "npm client entry must be relative to its package"
         );
         let script = package_dir.join(entry);

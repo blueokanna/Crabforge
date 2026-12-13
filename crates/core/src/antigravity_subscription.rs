@@ -1,9 +1,7 @@
 //! Inspect and disconnect existing Antigravity profiles through official ACP.
 
 use crate::{
-    agents::DesktopClient,
-    catalog::ModelCatalog,
-    config::valid_model_id,
+    agents::DesktopClient, catalog::ModelCatalog, config::valid_model_id,
     process_group::ProcessGroup,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -50,7 +48,9 @@ struct SignInRequired;
 
 impl std::fmt::Display for SignInRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("sign in to Antigravity in Crabforge's subscription panel")
+        f.write_str(
+            "this Antigravity profile is signed out. Run agy to sign in to the official client",
+        )
     }
 }
 
@@ -177,8 +177,18 @@ impl Client {
             crate::upstream::apply_antigravity_proxy(&mut command);
         }
         command
-            .args(["acp", "--agent", "crabforge", "--sandbox", "--disable-telemetry"])
-            .args(["--include-default-customizations=false", "--app-data-dir", APP_DIR])
+            .args([
+                "acp",
+                "--agent",
+                "crabforge",
+                "--sandbox",
+                "--disable-telemetry",
+            ])
+            .args([
+                "--include-default-customizations=false",
+                "--app-data-dir",
+                APP_DIR,
+            ])
             .arg("--log-file")
             .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
             .arg("--gemini-dir")
@@ -193,8 +203,9 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let (mut child, group) = ProcessGroup::spawn(&mut command)
-            .context("could not start official Antigravity CLI; install agy on PATH or set CRABFORGE_AGY")?;
+        let (mut child, group) = ProcessGroup::spawn(&mut command).context(
+            "could not start official Antigravity CLI; install agy on PATH or set CRABFORGE_AGY",
+        )?;
         let input = child
             .stdin
             .take()
@@ -238,8 +249,8 @@ impl Client {
             .map_while(|part| part.parse::<u32>().ok());
         ensure!(
             matches!((version.next(), version.next(), version.next()),
-            (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= (1, 5, 17)),
-            "Antigravity CLI 1.5.17 or later is required for an isolated account profile"
+            (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= (1, 5, 18)),
+            "Antigravity CLI 1.5.18 or later is required for an isolated account profile"
         );
         let has_method = |id| {
             result
@@ -291,15 +302,13 @@ impl Client {
                 }
                 continue;
             }
-            ensure!(frame.get("id").and_then(crate::json::unsigned) == Some(id)
-                && frame.get("error").is_some() != frame.get("result").is_some(),
-                "invalid Antigravity ACP response");
+            ensure!(
+                frame.get("id").and_then(crate::json::unsigned) == Some(id)
+                    && frame.get("error").is_some() != frame.get("result").is_some(),
+                "invalid Antigravity ACP response"
+            );
             if let Some(code) = frame.pointer("/error/code").and_then(Value::as_i64) {
-                if code == -32000
-                    && matches!(method, "session/new" | "authenticate")
-                    && frame.pointer("/error/message").and_then(Value::as_str)
-                        == Some("Authentication required")
-                {
+                if code == -32000 && matches!(method, "session/new" | "authenticate") {
                     return Err(SignInRequired.into());
                 }
                 if let Some(error) = Rejection::from_rpc(&frame) {
@@ -307,7 +316,9 @@ impl Client {
                 }
                 bail!("Antigravity {method} failed (RPC {code})");
             }
-            return frame.as_object_mut().and_then(|fields| fields.remove("result"))
+            return frame
+                .as_object_mut()
+                .and_then(|fields| fields.remove("result"))
                 .context("missing Antigravity ACP result");
         }
         bail!("Antigravity closed its ACP connection")
@@ -337,8 +348,9 @@ impl Client {
 fn prepare_settings(app: &Path) -> Result<()> {
     let path = app.join("settings.json");
     let mut settings: Value = match crate::config::read_limited(&path, 1024 * 1024) {
-        Ok(bytes) => crate::json::bounded_value(&bytes)
-            .context("invalid Antigravity profile settings")?,
+        Ok(bytes) => {
+            crate::json::bounded_value(&bytes).context("invalid Antigravity profile settings")?
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
         Err(error) => return Err(error.into()),
     };
@@ -461,153 +473,6 @@ pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
 
 pub async fn logout(root: &Path) -> Result<()> {
     Client::start(root).await?.sign_out().await
-}
-
-#[derive(Default)]
-pub(crate) struct Sessions(Mutex<Option<Runtime>>);
-
-struct Runtime {
-    client: Client,
-    sessions: VecDeque<Session>,
-}
-
-struct Session {
-    key: (String, String, String, String),
-    id: String,
-    selector: String,
-    prefix: Prefix,
-}
-
-impl Sessions {
-    pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
-        let mut state = self.0.lock().await;
-        match state.take() {
-            Some(runtime) => runtime.client.sign_out().await,
-            None => logout(root).await,
-        }
-    }
-
-    pub(crate) async fn answer(
-        &self,
-        root: &Path,
-        provider: &str,
-        model: &str,
-        session: Option<(&str, &str)>,
-        prompt: WebPrompt,
-        before_submit: impl AsyncFnOnce() -> Result<()>,
-    ) -> Result<axum_core::response::Response> {
-        timeout(TURN_TIMEOUT, async {
-            let mut state = self.0.lock().await;
-            let mut runtime = match state.take() {
-                Some(runtime) => runtime,
-                None => {
-                    let mut client = Client::start(root).await?;
-                    client.restore_login().await?;
-                    Runtime {
-                        client,
-                        sessions: VecDeque::new(),
-                    }
-                }
-            };
-            let key = session.map(|(agent, id)| {
-                (
-                    provider.to_owned(),
-                    model.to_owned(),
-                    agent.to_owned(),
-                    id.to_owned(),
-                )
-            });
-            let mut previous = None;
-            if let Some(key) = &key {
-                for (index, session) in runtime.sessions.iter().enumerate().rev() {
-                    if &session.key == key && prompt.continues(session.prefix)? {
-                        previous = runtime.sessions.remove(index);
-                        break;
-                    }
-                }
-            }
-            let text = prompt.text(previous.as_ref().map(|session| session.prefix))?;
-            let (id, selection) = match previous {
-                Some(session) => {
-                    // A conversation can outlive the selector's availability.
-                    let selected = runtime
-                        .client
-                        .set_model(&session.id, &session.selector, model)
-                        .await;
-                    (session.id, selected.map(|()| session.selector))
-                }
-                None => {
-                    if runtime.sessions.len() == MAX_SESSIONS
-                        && let Some(old) = runtime.sessions.pop_front()
-                    {
-                        runtime.client.close(&old.id).await?;
-                    }
-                    let session = runtime.client.session().await?;
-                    let selector = runtime.client.select(&session, model).await;
-                    (session_id(&session)?.to_owned(), selector)
-                }
-            };
-            // A complete selector rejection and a local admission failure leave
-            // the ACP stream synchronized. Retire only the affected session.
-            // Drop the process after I/O errors or interrupted exchanges.
-            let ready = match selection {
-                Ok(selector) => before_submit().await.map(|()| selector),
-                Err(error) if error.is::<SelectorUnavailable>() => Err(error),
-                Err(error) => return Err(error),
-            };
-            let selector = match ready {
-                Ok(selector) => selector,
-                Err(error) => {
-                    if runtime.client.close(&id).await.is_ok() {
-                        *state = Some(runtime);
-                    }
-                    return Err(error);
-                }
-            };
-            let mut output = String::new();
-            let result = runtime
-                .client
-                .exchange(
-                    "session/prompt",
-                    json!({"sessionId":id,"prompt":[{"type":"text","text":text}]}),
-                    Some((&id, &mut output)),
-                )
-                .await?;
-            let first = output.trim_start();
-            if first.starts_with('⚠')
-                && let Some(error) = Rejection::classify(first)
-            {
-                return Err(error.into());
-            }
-            let stop = result.get("stopReason").and_then(Value::as_str);
-            ensure!(
-                matches!(stop, Some("end_turn" | "max_tokens")),
-                "Antigravity did not complete the turn"
-            );
-            let (message, finish) = prompt.decode_reply(&output)?;
-            if let Some(key) = key {
-                runtime.sessions.push_back(Session {
-                    key,
-                    id,
-                    selector,
-                    prefix: prompt.prefix(&message)?,
-                });
-            } else {
-                runtime.client.close(&id).await?;
-            }
-            *state = Some(runtime);
-            prompt.response(
-                message,
-                if stop == Some("max_tokens") && finish == "stop" {
-                    "length"
-                } else {
-                    finish
-                },
-            )
-        })
-        .await
-        .context("Antigravity turn timed out")?
-    }
 }
 
 #[cfg(test)]

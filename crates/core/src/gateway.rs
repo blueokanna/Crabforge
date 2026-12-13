@@ -367,7 +367,9 @@ impl Gateway {
     pub(crate) async fn sign_out_subscription(&self, account: AccountSubscription) -> Result<()> {
         match account {
             AccountSubscription::Codex => self.subscriptions.logout(&self.root).await,
-            AccountSubscription::Antigravity => crate::antigravity_subscription::logout(&self.root).await,
+            AccountSubscription::Antigravity => {
+                crate::antigravity_subscription::logout(&self.root).await
+            }
         }
     }
 
@@ -482,6 +484,7 @@ fn build_routes(
 ) -> Result<Gateway> {
     config.validate()?;
     let source_config = config.clone();
+    let mut personal_routes = std::collections::BTreeSet::new();
     for p in &mut config.providers {
         if p.account_only() {
             config.disabled_providers.insert(p.id.clone());
@@ -509,6 +512,9 @@ fn build_routes(
     for (i, p) in config.providers.iter().enumerate() {
         for (j, m) in p.models.iter().enumerate() {
             let id = format!("{}/{m}", p.id);
+            if p.account_only() {
+                personal_routes.insert(id.clone());
+            }
             if config.disabled_providers.contains(&p.id) || p.delisted(m) {
                 delisted.insert(id.clone());
                 routes.insert(id, Route::Disabled);
@@ -580,6 +586,19 @@ fn build_routes(
     let mut group_ids = Vec::with_capacity(config.groups.len());
     for group in Config::group_order(&config.groups)? {
         let id = format!("group/{group}");
+        if !personal_routes.is_empty()
+            && config.groups[group]
+                .iter()
+                .any(|m| personal_routes.contains(m))
+            && config.groups[group]
+                .iter()
+                .all(|m| matches!(routes[m], Route::Disabled))
+        {
+            personal_routes.insert(id.clone());
+            hidden_aliases.insert(id.clone());
+            routes.insert(id, Route::Disabled);
+            continue;
+        }
         if config.disabled_groups.contains(group) {
             hidden_aliases.insert(id.clone());
             routes.insert(id, Route::Disabled);
@@ -803,7 +822,9 @@ impl<'a> Api<'a> {
                 .map(|format| Destination::Conversation(Conversation::Web(site), format));
         }
         if p.codex_subscription {
-            return self.format().map(|format| Destination::Conversation(Conversation::Codex, format));
+            return self
+                .format()
+                .map(|format| Destination::Conversation(Conversation::Codex, format));
         }
         if p.subscription_plugin.is_some() {
             return self.format().map(Destination::SubscriptionPlugin);
@@ -2142,6 +2163,14 @@ async fn dispatch_logged(
         group: group_id.is_some(),
     };
     while let Some(mut candidate) = candidates.next().await {
+        let codex_identity = if gw.config.providers[candidate.target.provider].codex_subscription {
+            match crate::codex_subscription::identity(&gw.root) {
+                Ok(identity) => identity,
+                Err(_) => return lanes::Refusal::Unavailable.response(api),
+            }
+        } else {
+            None
+        };
         let patience::Acquired {
             mut lane,
             account,
@@ -2475,50 +2504,52 @@ async fn dispatch_logged(
                     prompt.service_tier().and_then(crate::usage::outcome::tier),
                     (sent != model).then_some(sent),
                 );
-                if let Some(lane) = &lane
-                    && let Err(reason) = lane.submit(model)
-                {
+                let admit = async || -> Result<(), lanes::Refusal> {
+                    submission.revalidate().await?;
+                    if let Some(lane) = &lane {
+                        lane.submit(model)?;
+                    }
+                    submission.submitted();
+                    Ok(())
+                };
+                if !codex && let Err(reason) = admit().await {
                     let response = reason.response(api);
                     attempt.record(response.status().as_u16());
                     return response;
                 }
-                submission.submitted();
-                let convert = async |response: Result<Response>,
-                                     ollama: Option<ollama::Output>,
-                                     lane| {
-                    attempt.hold(lane);
-                    let response = response.map(|response| {
-                        attempt.measure(gw, candidate.target, response, None, None)
-                    });
-                    match response {
-                        Ok(resp) if format != Format::Chat => translate::convert_reply(
-                            resp,
-                            Format::Chat,
-                            format,
-                            asked,
-                            reply_options,
-                            permit.clone(),
-                        )
-                        .await
-                        .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
-                        Ok(resp) => match ollama {
-                            Some(out) => out.convert(resp).await.unwrap_or_else(|e| {
-                                failure(StatusCode::BAD_GATEWAY, &e.to_string())
-                            }),
-                            None => resp,
-                        },
-                        Err(e) if codex => {
-                            failure(crate::codex_subscription::status(&e), &format!("{e:#}"))
+                let convert =
+                    async |response: Result<Response>, ollama: Option<ollama::Output>, lane| {
+                        attempt.hold(lane);
+                        let response = response.map(|response| {
+                            attempt.measure(gw, candidate.target, response, None, None)
+                        });
+                        match response {
+                            Ok(resp) if format != Format::Chat => translate::convert_reply(
+                                resp,
+                                Format::Chat,
+                                format,
+                                asked,
+                                reply_options,
+                                permit.clone(),
+                            )
+                            .await
+                            .unwrap_or_else(|e| failure(StatusCode::BAD_GATEWAY, &e.to_string())),
+                            Ok(resp) => match ollama {
+                                Some(out) => out.convert(resp).await.unwrap_or_else(|e| {
+                                    failure(StatusCode::BAD_GATEWAY, &e.to_string())
+                                }),
+                                None => resp,
+                            },
+                            Err(e) if e.is::<lanes::Refusal>() => {
+                                e.downcast::<lanes::Refusal>().unwrap().response(api)
+                            }
+                            Err(e) if codex => {
+                                failure(crate::codex_subscription::status(&e), &format!("{e:#}"))
+                            }
+                            Err(e) => failure(crate::webchat::error_status(&e), &format!("{e:#}")),
                         }
-                        Err(e) => match e
-                            .downcast_ref::<crate::antigravity_subscription::Rejection>()
-                        {
-                            Some(rejection) => antigravity_failure(*rejection),
-                            None => failure(crate::webchat::error_status(&e), &format!("{e:#}")),
-                        },
-                    }
-                };
-                let response = match conversation {
+                    };
+                match conversation {
                     Conversation::Web(site) => {
                         let browser = match gw
                             .browsers
@@ -2553,6 +2584,7 @@ async fn dispatch_logged(
                             .map(str::to_owned);
                         let request = crate::codex_subscription::Request {
                             root: gw.root.clone(),
+                            identity: codex_identity,
                             provider: p.id.clone(),
                             model: sent.to_owned(),
                             session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
@@ -2561,7 +2593,7 @@ async fn dispatch_logged(
                         let attempt = attempt.clone();
                         let response = gw
                             .subscriptions
-                            .answer(request, prompt, permit.clone(), move |status| {
+                            .answer(request, prompt, permit.clone(), admit(), move |status| {
                                 attempt.record(status);
                             })
                             .await;
@@ -2574,11 +2606,7 @@ async fn dispatch_logged(
                         }
                         return convert(response, ollama, lane).await;
                     }
-                };
-                let response = convert(response, ollama, lane).await;
-                attempt.record(response.status().as_u16());
-                // The backend may already have submitted the turn when it failed.
-                return response;
+                }
             }
         };
         // Submission templates apply only to conversational model fields.

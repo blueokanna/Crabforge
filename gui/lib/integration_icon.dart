@@ -1,7 +1,34 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'appearance.dart';
 import 'material_symbols.dart';
+
+class IntegrationEmblem extends StatelessWidget {
+  const IntegrationEmblem({super.key, required this.child, this.active = false});
+  final Widget child;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: AnimatedContainer(
+        width: 48,
+        height: 48,
+        alignment: Alignment.center,
+        duration: MaterialMotion.duration(context),
+        curve: MaterialMotion.spatial,
+        decoration: BoxDecoration(
+          color: active ? colors.secondaryContainer : colors.surfaceContainerHighest,
+          borderRadius: active ? MaterialShape.large : MaterialShape.extraLarge,
+          border: MediaQuery.highContrastOf(context) ? Border.all(color: colors.outline) : null,
+        ),
+        child: child,
+      ),
+    );
+  }
+}
 
 /// Artwork for known integrations, with Material symbols for custom entries.
 class IntegrationIcon extends StatelessWidget {

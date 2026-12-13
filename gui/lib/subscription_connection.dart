@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
 import 'integration_icon.dart';
 import 'language.dart';
+import 'local_clients.dart';
 import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
@@ -99,12 +101,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
     poll = Timer(const Duration(seconds: 2), () async {
       poll = null;
       try {
-        if (widget.antigravity) {
-          final done = await api.pollAntigravityLogin();
-          if (done && mounted && revision == expected) await finish();
-        } else {
-          await read(api.pollChatgptLogin, expected);
-        }
+        await read(api.pollChatgptLogin, expected);
       } catch (failure) {
         if (mounted && revision == expected) {
           setState(() {
@@ -118,11 +115,6 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
   }
 
   Future<void> connect({required bool deviceCode}) => action(() async {
-    if (widget.antigravity) {
-      await api.connectAntigravity();
-      if (mounted) setState(() => browser = true);
-      return;
-    }
     await read(() => api.connectChatgpt(deviceCode: deviceCode), revision);
     if (mounted && browser) await api.openChatgptLogin();
   });
@@ -154,36 +146,48 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
   Widget build(BuildContext context) {
     final strings = context.strings;
     final theme = Theme.of(context);
-    return Card.outlined(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+    final configured = connected ?? widget.configured;
+    final colors = theme.colorScheme;
+    return Card.filled(
+      color: colors.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: MaterialShape.largeIncreased,
+        side: MediaQuery.highContrastOf(context) ? BorderSide(color: colors.outline) : BorderSide.none,
+      ),
+      child: AnimatedSize(
+        alignment: AlignmentDirectional.topStart,
+        duration: MaterialMotion.duration(context),
+        curve: MaterialMotion.spatial,
+        child: Padding(
+        padding: const EdgeInsets.all(MaterialSpacing.inset),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                IntegrationIcon.provider(
-                  widget.antigravity ? 'antigravity' : 'openai',
-                  size: 24,
+                IntegrationEmblem(
+                  active: cliAvailable == true,
+                  child: IntegrationIcon.provider(widget.antigravity ? 'antigravity' : 'openai', size: 26),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    widget.antigravity
-                        ? strings.antigravitySubscription
-                        : strings.chatgptSubscription,
-                    style: theme.textTheme.titleMedium,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(header: true, child: Text(widget.antigravity ? 'Antigravity CLI' : strings.chatgptSubscription, style: theme.textTheme.titleMedium)),
+                      if (cliAvailable != null) Text(cliAvailable! ? strings.clientCliReady : strings.clientNotDetected,
+                        style: theme.textTheme.labelMedium?.copyWith(color: cliAvailable! ? colors.primary : colors.onSurfaceVariant)),
+                    ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: MaterialSpacing.medium),
             Text(
-              (connected ?? widget.configured)
-                  ? strings.chatgptConnected
-                  : widget.antigravity
+              widget.antigravity
                   ? strings.antigravitySubscriptionHelp
-                  : strings.chatgptSubscriptionHelp,
+                  : configured ? strings.chatgptConnected : strings.chatgptSubscriptionHelp,
+              style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
             ),
             if (cliAvailable == false && error == null && !waiting) ...[
               const SizedBox(height: 8),
@@ -191,11 +195,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
             ],
             if (browser) ...[
               const SizedBox(height: 12),
-              Text(
-                widget.antigravity
-                    ? strings.antigravityBrowserHelp
-                    : strings.chatgptBrowserHelp,
-              ),
+              Semantics(liveRegion: true, child: Text(strings.chatgptBrowserHelp)),
             ],
             if (code case final String value) ...[
               const SizedBox(height: 12),
@@ -213,7 +213,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
               ),
               Row(
                 children: [
-                  SelectableText(value, style: theme.textTheme.titleLarge),
+                  Expanded(child: SelectableText(value, style: theme.textTheme.titleLarge)),
                   IconButton(
                     tooltip: strings.chatgptCopyCode,
                     onPressed: () =>
@@ -224,13 +224,18 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
               ),
             ],
             if (error case final String message)
-              SelectableText(
-                message,
-                style: TextStyle(color: theme.colorScheme.error),
-              ),
+              Semantics(liveRegion: true, child: Container(
+                margin: const EdgeInsets.only(top: MaterialSpacing.medium),
+                padding: const EdgeInsets.all(MaterialSpacing.medium),
+                decoration: BoxDecoration(color: colors.errorContainer,borderRadius: MaterialShape.medium),
+                child: SelectableText(message,style: theme.textTheme.bodyMedium?.copyWith(color: colors.onErrorContainer)),
+              )),
             if (busy || (cliAvailable == null && error == null))
-              const LinearProgressIndicator(),
-            const SizedBox(height: 8),
+              const Padding(
+                padding: EdgeInsets.only(top: MaterialSpacing.medium),
+                child: LinearProgressIndicator(),
+              ),
+            const SizedBox(height: MaterialSpacing.large),
             Wrap(
               spacing: 8,
               runSpacing: 4,
@@ -249,19 +254,19 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                       onPressed: busy ? null : retryDetection,
                       child: Text(strings.reload),
                     ),
-                  ] else if (cliAvailable == true) ...[
-                    FilledButton.tonal(
+                  ] else if (widget.antigravity && cliAvailable == true)
+                    FilledButton.tonalIcon(
+                      onPressed: busy ? null : () => showDialog<void>(context: context, builder: (_) => const AntigravityQuota()),
+                      icon: const Icon(CrabforgeSymbols.terminal),
+                      label: Text(strings.accountUsage),
+                    )
+                  else if (cliAvailable == true) ...[
+                    FilledButton.icon(
                       onPressed: busy ? null : () => connect(deviceCode: false),
-                      child: Text(
-                        (connected ?? widget.configured)
-                            ? strings.readModels
-                            : widget.antigravity
-                            ? strings.antigravityConnect
-                            : strings.chatgptConnect,
-                      ),
+                      icon: Icon(configured ? CrabforgeSymbols.sync : CrabforgeSymbols.login),
+                      label: Text(configured ? strings.readModels : strings.chatgptConnect),
                     ),
-                    if (!widget.antigravity &&
-                        !(connected ?? widget.configured))
+                    if (!configured)
                       TextButton(
                         onPressed: busy
                             ? null
@@ -270,8 +275,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                       ),
                   ],
                 ] else ...[
-                  if (!widget.antigravity)
-                    FilledButton.tonal(
+                  FilledButton.tonal(
                       onPressed: busy
                           ? null
                           : () => action(api.openChatgptLogin),
@@ -281,11 +285,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                     onPressed: busy
                         ? null
                         : () => action(() async {
-                            if (widget.antigravity) {
-                              await api.cancelAntigravityLogin();
-                            } else {
-                              await api.cancelChatgptLogin();
-                            }
+                            await api.cancelChatgptLogin();
                             if (mounted) setState(clearAuthorization);
                           }),
                     child: Text(strings.cancel),
@@ -293,7 +293,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                 ],
                 if (!waiting &&
                     cliAvailable == true &&
-                    (connected ?? widget.configured))
+                    configured)
                   TextButton(
                     onPressed: busy
                         ? null
@@ -305,13 +305,13 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                             }
                             if (mounted) setState(() => connected = false);
                           }),
-                    child: Text(strings.chatgptDisconnect),
+                    child: Text(widget.antigravity ? strings.agyDisconnectProfile : strings.chatgptDisconnect),
                   ),
               ],
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 }

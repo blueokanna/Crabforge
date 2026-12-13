@@ -3,6 +3,7 @@
 use crate::{
     agents::DesktopClient,
     catalog::ModelCatalog,
+    gateway::lanes::Refusal,
     process_group::ProcessGroup,
     webchat::{Completion, Prefix, WebPrompt},
 };
@@ -60,6 +61,13 @@ impl std::fmt::Display for Busy {
 impl std::error::Error for Busy {}
 
 pub(crate) fn status(error: &anyhow::Error) -> StatusCode {
+    if let Some(reason) = error.downcast_ref::<Refusal>() {
+        return match reason {
+            Refusal::Revoked => StatusCode::FORBIDDEN,
+            Refusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::TOO_MANY_REQUESTS,
+        };
+    }
     if error.is::<Busy>() {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -179,12 +187,38 @@ impl Server {
         // gateway credentials, model endpoints, shell hooks or developer keys.
         command.env_clear();
         for key in [
-            "PATH", "SystemRoot", "WINDIR", "SystemDrive", "COMSPEC", "PATHEXT",
-            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
-            "LANG", "LC_ALL", "LC_CTYPE", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY",
-            "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTP_PROXY", "HTTPS_PROXY",
-            "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-            "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE",
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "SystemDrive",
+            "COMSPEC",
+            "PATHEXT",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CODEX_CA_CERTIFICATE",
         ] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
@@ -291,6 +325,26 @@ impl Server {
             let frame = crate::json::bounded_value(line.as_bytes())
                 .filter(Value::is_object)
                 .context("invalid Codex App Server frame")?;
+            if frame.get("method").is_some() {
+                ensure!(
+                    frame
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        && frame.get("result").is_none()
+                        && frame.get("error").is_none(),
+                    "invalid Codex RPC method"
+                );
+            } else {
+                ensure!(
+                    frame
+                        .get("id")
+                        .and_then(crate::json::unsigned)
+                        .is_some_and(|id| id != 0 && id <= self.next_id)
+                        && frame.get("result").is_some() != frame.get("error").is_some(),
+                    "invalid Codex RPC response"
+                );
+            }
             if frame.get("method").is_some()
                 && let Some(id) = frame.get("id")
             {
@@ -321,7 +375,9 @@ impl Server {
                             .unwrap_or_default();
                         bail!("Codex {method} failed (RPC {code})");
                     }
-                    return frame.as_object_mut().and_then(|fields| fields.remove("result"))
+                    return frame
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("result"))
                         .context("Codex RPC result missing");
                 }
                 if let Some(wanted) = early_method
@@ -340,7 +396,9 @@ impl Server {
                         self.early.len() < 64,
                         "too many pending Codex notifications"
                     );
-                    remaining = remaining.checked_sub(size).context("pending Codex notifications exceed 4 MiB")?;
+                    remaining = remaining
+                        .checked_sub(size)
+                        .context("pending Codex notifications exceed 4 MiB")?;
                     self.early.push_back(frame);
                 }
             }
@@ -484,6 +542,27 @@ pub struct Login {
     _guard: std::fs::File,
 }
 
+// Kept separate from Codex's credentials. Refreshing an access token does
+// not change the identity, signing out or starting a new login does.
+pub(crate) fn identity(root: &Path) -> Result<Option<[u8; 16]>> {
+    match crate::config::read_limited(&root.join("codex-authorization.id"), 16) {
+        Ok(bytes) => {
+            Ok(Some(bytes.try_into().map_err(|_| {
+                anyhow::anyhow!("invalid Codex authorization revision")
+            })?))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn invalidate(root: &Path) -> Result<()> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("could not create Codex authorization revision"))?;
+    crate::config::replace_contents(&root.join("codex-authorization.id"), &bytes, None)
+}
+
 fn authorization_lock(root: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(root)?;
     let file = std::fs::File::options()
@@ -503,6 +582,7 @@ pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
     if server.signed_in().await? {
         return server.models().await.map(Connection::Ready);
     }
+    invalidate(root)?;
     let (kind, url_field, context) = if device_code {
         (
             "chatgptDeviceCode",
@@ -606,6 +686,7 @@ impl Login {
 
 pub async fn logout(root: &Path) -> Result<()> {
     let _guard = authorization_lock(root)?;
+    invalidate(root)?;
     logout_new_server(root).await
 }
 
@@ -626,6 +707,7 @@ pub(crate) struct Threads {
 }
 
 struct Runtime {
+    identity: Option<[u8; 16]>,
     server: Server,
     threads: VecDeque<Thread>,
 }
@@ -639,6 +721,7 @@ struct Thread {
 
 pub(crate) struct Request {
     pub root: PathBuf,
+    pub identity: Option<[u8; 16]>,
     pub provider: String,
     pub model: String,
     pub session: Option<(String, String)>,
@@ -677,7 +760,8 @@ impl LiveReply<'_> {
         if self.sent.is_empty() {
             return self.completion.events(message, finish);
         }
-        let remaining = message.get("content")
+        let remaining = message
+            .get("content")
             .and_then(Value::as_str)
             .and_then(|text| text.strip_prefix(&self.sent))
             .context("Codex completed with different text from its streamed answer")?;
@@ -706,8 +790,11 @@ impl Threads {
     pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
         let mut state = self.runtime.lock().await;
         let _guard = authorization_lock(root)?;
+        let previous = identity(root)?;
+        invalidate(root)?;
         *self.last_answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut runtime) = state.take()
+            && runtime.identity == previous
             && runtime
                 .server
                 .call("account/logout", json!({}), None)
@@ -724,11 +811,12 @@ impl Threads {
         request: Request,
         prompt: WebPrompt,
         permit: Arc<OwnedSemaphorePermit>,
+        admission: impl Future<Output = Result<(), Refusal>>,
         record: impl Fn(u16) + Send + 'static,
     ) -> Result<Response> {
         if !prompt.stream() {
             let response = self
-                .run(request, &prompt, None)
+                .run(request, &prompt, None, admission)
                 .await
                 .and_then(|(message, finish)| prompt.response(message, finish));
             record(
@@ -742,6 +830,10 @@ impl Threads {
         let completion = prompt.completion()?;
         let runtime = self.clone();
         let (output, mut events) = mpsc::channel(1);
+        // The gateway owns the borrowed lane and permissions. Ask it to
+        // commit only after the worker has a signed-in thread ready to send.
+        let (ready, prepared) = oneshot::channel();
+        let (approve, approved) = oneshot::channel();
         tokio::spawn(async move {
             let mut live = LiveReply {
                 completion,
@@ -751,7 +843,10 @@ impl Threads {
             let result = tokio::select! {
                 biased;
                 _ = output.closed() => return,
-                result = runtime.run(request, &prompt, Some(&mut live)) => result,
+                result = runtime.run(request, &prompt, Some(&mut live), async move {
+                    ready.send(()).map_err(|_| Refusal::Revoked)?;
+                    approved.await.unwrap_or(Err(Refusal::Revoked))
+                }) => result,
             };
             let result = result.and_then(|(message, finish)| live.finish(message, finish));
             record(
@@ -761,6 +856,9 @@ impl Threads {
             );
             let _ = output.send(result).await;
         });
+        if prepared.await.is_ok() {
+            let _ = approve.send(admission.await);
+        }
         let first = events
             .recv()
             .await
@@ -790,9 +888,11 @@ impl Threads {
         request: Request,
         prompt: &WebPrompt,
         live: Option<&mut LiveReply<'_>>,
+        admission: impl Future<Output = Result<(), Refusal>>,
     ) -> Result<(Value, &'static str)> {
         let Request {
             root,
+            identity: expected,
             provider,
             model,
             session,
@@ -802,7 +902,11 @@ impl Threads {
             .await
             .map_err(|_| Busy)?;
         timeout(TURN_TIMEOUT, async {
-            let mut runtime = match state.take() {
+            let _guard = authorization_lock(&root).map_err(|_| Busy)?;
+            if identity(&root)? != expected {
+                return Err(Refusal::Unavailable.into());
+            }
+            let mut runtime = match state.take().filter(|rt| rt.identity == expected) {
                 Some(rt) => rt,
                 None => {
                     let mut server = Server::start(&root).await?;
@@ -814,6 +918,7 @@ impl Threads {
                         .into());
                     }
                     Runtime {
+                        identity: expected,
                         server,
                         threads: VecDeque::new(),
                     }
@@ -843,6 +948,10 @@ impl Threads {
                 Some(thread) => (thread.id, thread.default_effort),
                 None => runtime.open_thread(&model).await?,
             };
+            if !runtime.server.signed_in().await? {
+                return Err(TurnFailure(StatusCode::UNAUTHORIZED, "ChatGPT is signed out").into());
+            }
+            admission.await?;
             let output = runtime
                 .turn(
                     &id,
@@ -1019,7 +1128,10 @@ impl Runtime {
                     if params.pointer("/turn/id").and_then(Value::as_str) == Some(id) =>
                 {
                     if params.pointer("/turn/status").and_then(Value::as_str) != Some("completed") {
-                        return Err(turn_failure(params.pointer("/turn/error").unwrap_or(&Value::Null)).into());
+                        return Err(turn_failure(
+                            params.pointer("/turn/error").unwrap_or(&Value::Null),
+                        )
+                        .into());
                     }
                     ensure!(
                         !output.is_empty(),
@@ -1027,7 +1139,10 @@ impl Runtime {
                     );
                     return Ok(output);
                 }
-                Some("error") if current_turn && params.get("willRetry").and_then(Value::as_bool) != Some(true) => {
+                Some("error")
+                    if current_turn
+                        && params.get("willRetry").and_then(Value::as_bool) != Some(true) =>
+                {
                     return Err(turn_failure(params.get("error").unwrap_or(&Value::Null)).into());
                 }
                 _ => {}
@@ -1096,6 +1211,7 @@ mod tests {
             command
         };
         let mut runtime = Runtime {
+            identity: None,
             server: Server::spawn(&mut command)?,
             threads: VecDeque::new(),
         };
@@ -1138,6 +1254,7 @@ mod tests {
             .run(
                 Request {
                     root: PathBuf::new(),
+                    identity: None,
                     provider: "fixture".into(),
                     model: "fixture".into(),
                     session: None,
@@ -1145,6 +1262,7 @@ mod tests {
                 },
                 &prompt,
                 None,
+                async { panic!("busy requests must not commit admission") },
             )
             .await
             .unwrap_err();

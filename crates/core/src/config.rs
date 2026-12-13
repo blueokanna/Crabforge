@@ -493,7 +493,8 @@ impl Provider {
     /// Personal Antigravity profiles remain available for inspection and
     /// logout. Their entitlements cannot serve as a raw inference backend.
     pub fn account_only(&self) -> bool {
-        self.antigravity_subscription || self.subscription_plugin.as_deref() == Some("antigravity-plugin")
+        self.antigravity_subscription
+            || self.subscription_plugin.as_deref() == Some("antigravity-plugin")
     }
 }
 

@@ -730,6 +730,7 @@ pub(super) struct Access {
     only_selected: bool,
     additional: BTreeSet<usize>,
     account_models: BTreeSet<usize>,
+    owner_only: BTreeSet<usize>,
     // An empty provider map means every selected identity is unavailable.
     accounts: Option<BTreeMap<usize, BTreeMap<String, String>>>,
 }
@@ -738,7 +739,7 @@ impl Access {
     pub(super) fn may_observe_routes(&self) -> bool {
         self.limits.is_empty()
             && self.models.is_empty()
-            && self.accounts.is_none()
+            && !self.restricted_accounts()
             && self.mcp.is_empty()
             && !self.chat_only
             && self.expires.is_none()
@@ -806,7 +807,12 @@ impl Access {
         !self.id.is_empty()
     }
     pub(super) fn restricted_accounts(&self) -> bool {
-        self.accounts.is_some() || self.issuer.as_ref().is_some_and(|p| p.accounts.is_some())
+        !self.owner_only.is_empty()
+            || self.accounts.is_some()
+            || self
+                .issuer
+                .as_ref()
+                .is_some_and(|p| p.restricted_accounts())
     }
     pub(super) fn accounts(&self, provider: usize) -> Option<&BTreeMap<String, String>> {
         self.accounts
@@ -821,9 +827,11 @@ impl Access {
                 .is_none_or(|ids| ids.contains_key(&pin.id))
     }
     pub(super) fn allowed_provider(&self, index: usize) -> bool {
-        self.issuer
-            .as_ref()
-            .is_none_or(|p| p.allowed_provider(index))
+        !self.owner_only.contains(&index)
+            && self
+                .issuer
+                .as_ref()
+                .is_none_or(|p| p.allowed_provider(index))
             && self
                 .accounts
                 .as_ref()

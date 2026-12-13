@@ -214,7 +214,7 @@ pub const Runtime = struct {
     }
 
     fn readUsage(self: Runtime) !Value {
-        var child = try self.spawn(&.{ self.executable, "--gemini_dir", self.profile, "--agent", "crabforge", "--sandbox", "--log-file", log_sink, "-p", "/usage", "--output-format", "json", "--print-timeout", "7s" }, .ignore);
+        var child = try self.spawn(&.{ self.executable, "usage", "--json" }, .ignore);
         defer child.kill(self.io);
         var buffer: [8192]u8 = undefined;
         var reader = child.stdout.?.readerStreaming(self.io, &buffer);
@@ -240,7 +240,7 @@ pub const Client = struct {
         const result = try self.call("initialize", .{
             .protocolVersion = 1,
             .clientInfo = .{ .name = "crabforge-antigravity", .version = "1.0.0" },
-            .clientCapabilities = .{ .auth = .{ .terminal = true } },
+            .clientCapabilities = .{},
         });
         const protocol = field(result, "protocolVersion");
         const version = text(field(field(result, "agentInfo"), "version"));
@@ -256,10 +256,6 @@ pub const Client = struct {
         return self.call("session/new", .{ .cwd = self.runtime.workspace, .mcpServers = [_]Value{} });
     }
 
-    pub fn call(self: *Client, method: []const u8, params: anytype) !Value {
-        return self.exchange(method, params, "", null);
-    }
-
     fn send(self: *Client, frame: anytype) !void {
         var buffer: [8192]u8 = undefined;
         var writer = self.input.writerStreaming(self.runtime.io, &buffer);
@@ -268,7 +264,7 @@ pub const Client = struct {
         try writer.interface.flush();
     }
 
-    pub fn exchange(self: *Client, method: []const u8, params: anytype, session_id: []const u8, sink: ?Sink) !Value {
+    pub fn call(self: *Client, method: []const u8, params: anytype) !Value {
         self.next_id += 1;
         try self.send(.{ .jsonrpc = "2.0", .id = self.next_id, .method = method, .params = params });
         var frame_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -288,23 +284,13 @@ pub const Client = struct {
                     } else {
                         try self.send(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "client capability unavailable" } });
                     }
-                } else if (sink) |output| {
-                    if (eql(u8, request, "session/update")) {
-                        const update_params = field(frame, "params");
-                        const update = field(update_params, "update");
-                        const content = field(update, "content");
-                        if (is(field(update_params, "sessionId"), session_id) and
-                            is(field(update, "sessionUpdate"), "agent_message_chunk") and
-                            is(field(content, "type"), "text"))
-                        {
-                            try output.write(output.context, text(field(content, "text")));
-                        }
-                    }
                 }
                 continue;
             }
-            if (id != .integer or id.integer != self.next_id) continue;
+            if (id != .integer or id.integer != self.next_id or frame.object.contains("result") == frame.object.contains("error")) return error.InvalidAcpFrame;
             const rpc_error = field(frame, "error");
+            const code = field(rpc_error, "code");
+            if (code == .integer and code.integer == -32000 and eql(u8, method, "session/new")) return error.SignInRequired;
             if (rpc_error != .null) return rpcFailure(rpc_error);
             // Parse the matched result into storage that outlives this frame.
             const result = field(try parse(self.runtime.allocator, line), "result");
@@ -331,11 +317,6 @@ fn readFrame(reader: *Io.Reader, arena: std.mem.Allocator, limit: usize) !?[]con
     if (line.len >= limit) return error.InvalidAcpFrame;
     return line;
 }
-
-pub const Sink = struct {
-    context: *anyopaque,
-    write: *const fn (*anyopaque, []const u8) anyerror!void,
-};
 
 test "ACP reads short and fragmented frames with a bounded spill buffer" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

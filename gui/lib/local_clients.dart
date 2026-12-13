@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
 import 'client_profiles.dart';
 import 'integration_icon.dart';
@@ -315,7 +316,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
       title: Text(strings.quickClientSetup),
       scrollable: true,
       content: SizedBox(
-        width: 520,
+        width: 560,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -372,14 +373,19 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     return const SizedBox.shrink();
                   }
                   return Card.filled(
+                    color: Theme.of(context).colorScheme.surfaceContainerLowest,
+                    margin: const EdgeInsets.only(bottom: MaterialSpacing.small),
+                    shape: const RoundedRectangleBorder(borderRadius: MaterialShape.large),
                     child: Padding(
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(MaterialSpacing.medium),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           ListTile(
-                            leading: IntegrationIcon.client(client.id),
+                            contentPadding: EdgeInsets.zero,
+                            leading: IntegrationEmblem(active: found?.executable != null,child: IntegrationIcon.client(client.id, size: 24)),
                             title: Text(client.name),
+                            titleTextStyle: Theme.of(context).textTheme.titleMedium,
                             subtitle: Text(switch (found) {
                               null when pending => '…',
                               (executable: final String path, profile: _)
@@ -400,7 +406,14 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                           ),
                           Wrap(
                             spacing: 8,
+                            runSpacing: MaterialSpacing.compact,
                             children: [
+                              if (client.id == 'agy' && found?.executable != null)
+                                FilledButton.tonalIcon(
+                                  onPressed: () => showDialog<void>(context: context, builder: (_) => const AntigravityQuota()),
+                                  icon: const Icon(CrabforgeSymbols.terminal),
+                                  label: Text(strings.accountUsage),
+                                ),
                               if (!pending &&
                                   _nativeCliClients.contains(client.id) &&
                                   found?.executable == null)
@@ -435,7 +448,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                               if (widget.fixedPort &&
                                   model != null &&
                                   _nativeSetupClients.contains(client.id))
-                                TextButton.icon(
+                                FilledButton.tonalIcon(
                                   key: ValueKey('configure-${client.id}'),
                                   onPressed: () => _nativeSetup(
                                     client.id,
@@ -786,6 +799,21 @@ class AntigravityQuota extends StatefulWidget {
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
   static const _accountSettings = '{"modelProvider":""}';
+  static const _overrides = {
+    'AGY_ADC_AUTH', 'AGY_LLM_GATEWAY_API_KEY', 'AGY_LLM_GATEWAY_BASE_URL',
+    'GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+    'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI',
+    'GOOGLE_GENAI_USE_ENTERPRISE', 'GOOGLE_VERTEX_BASE_URL',
+    'CRABFORGE_GATEWAY_KEY', 'CRABFORGE_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
+  };
+  static Map<String, String> get _accountEnvironment => {
+    for (final entry in Platform.environment.entries)
+      if (!_overrides.contains(entry.key.toUpperCase()) &&
+          !entry.key.toUpperCase().startsWith('AGY_LLM_GATEWAY_') &&
+          !RegExp(r'^CRABFORGE_.*_API_KEY$', caseSensitive: false).hasMatch(entry.key))
+        entry.key: entry.value,
+  };
   late final _executable = _nativeExecutable('agy');
   bool _launching = false;
   bool _failed = false;
@@ -811,10 +839,11 @@ Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USE
 ''',
           ],
           environment: {
+            ..._accountEnvironment,
             'CRABFORGE_AGY_EXECUTABLE': executable,
             'CRABFORGE_AGY_SETTINGS': _accountSettings,
-            'AGY_ADC_AUTH': '',
           },
+          includeParentEnvironment: false,
         ).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       } else if (Platform.isLinux) {
@@ -826,13 +855,13 @@ Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USE
 on run argv
   tell application "Terminal"
     activate
-    do script "/usr/bin/env -u AGY_ADC_AUTH " & quoted form of (item 1 of argv) & " --settings " & quoted form of (item 2 of argv)
+    do script "/usr/bin/env ${_overrides.map((key) => '-u $key').join(' ')} " & quoted form of (item 1 of argv) & " --settings " & quoted form of (item 2 of argv)
   end tell
 end run
 ''',
           executable,
           _accountSettings,
-        ]).timeout(const Duration(seconds: 10));
+        ], environment: _accountEnvironment, includeParentEnvironment: false).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       }
     } on Exception {
@@ -855,14 +884,15 @@ end run
           terminal,
           [
             ...arguments,
-            'env',
-            '-u',
-            'AGY_ADC_AUTH',
+            '/usr/bin/env',
+            for (final key in _overrides) ...['-u', key],
             executable,
             '--settings',
             _accountSettings,
           ],
           mode: ProcessStartMode.detached,
+          environment: _accountEnvironment,
+          includeParentEnvironment: false,
           workingDirectory: Platform.environment['HOME'],
         );
         return;
@@ -877,6 +907,7 @@ end run
   Widget build(BuildContext context) => FutureBuilder<String?>(
     future: _executable,
     builder: (context, snapshot) => AlertDialog(
+      icon: const IntegrationIcon.client('agy', size: 32),
       title: Text('Antigravity CLI · ${context.strings.subscriptionUsage}'),
       scrollable: true,
       content: Column(
@@ -890,7 +921,17 @@ end run
           Text(context.strings.agyUsageHelp),
           if (_failed) Text(context.strings.agyLaunchFailed),
           const SizedBox(height: 12),
-          const SelectableText('/usage\n/credits'),
+          Container(
+            decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerLowest, borderRadius: MaterialShape.medium),
+            padding: const EdgeInsets.all(MaterialSpacing.medium),
+            child: Row(children: [
+              const Icon(CrabforgeSymbols.terminal),
+              const SizedBox(width: MaterialSpacing.medium),
+              const Expanded(child: SelectableText('agy usage --json')),
+              IconButton(tooltip: context.strings.copyLaunchCommand, icon: const Icon(CrabforgeSymbols.contentCopy),
+                onPressed: () => _copy(context, 'agy usage --json', context.strings.clientCommandCopied)),
+            ]),
+          ),
         ],
       ),
       actions: [
@@ -898,6 +939,8 @@ end run
           onPressed: () => Navigator.pop(context),
           child: Text(MaterialLocalizations.of(context).closeButtonLabel),
         ),
+        if (snapshot.connectionState == ConnectionState.done && !snapshot.hasData)
+          FilledButton.tonal(onPressed: () => api.openClientInstallation(client: 'agy'), child: Text(context.strings.clientInstallGuide)),
         if (snapshot.data case final executable?)
           FilledButton(
             onPressed: _launching ? null : () => _launch(executable),

@@ -572,11 +572,12 @@ async fn start(
         &["subscription-accounts", plugin, &account.id],
     )?)?;
     let bundled_antigravity = Path::new(&manifest.command[0])
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"));
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("crabforge-antigravity"));
     ensure!(
-        !matches!(operation, Operation::Complete(..)) || (!bundled_antigravity && plugin != "antigravity-plugin"),
+        !matches!(operation, Operation::Complete(..))
+            || (!bundled_antigravity && plugin != "antigravity-plugin"),
         "Antigravity account credentials cannot serve gateway inference. Use agy directly or configure a Gemini API endpoint."
     );
     if bundled_antigravity {

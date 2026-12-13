@@ -16,8 +16,11 @@ fn main() -> Result<()> {
         Some("--adapter") => return adapter(),
         Some("--selectors") => return antigravity::plugin(),
         Some("acp") => return antigravity::adapter(),
-        Some("--gemini_dir") if env::args().any(|arg| arg == "/usage") => {
-            println!("{{}}");
+        Some("usage") if env::args().nth(2).as_deref() == Some("--json") => {
+            println!(
+                "{}",
+                json!({"groups":[{"displayName":"Flash","buckets":[{"id":"hour","remainingFraction":0.75}]}]})
+            );
             return Ok(());
         }
         Some("--zig-acp-check") => {

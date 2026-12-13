@@ -99,7 +99,10 @@ impl Agent {
             "--web-run applies to Codex"
         );
         let Some(model) = model else {
-            ensure!(matches!(self, Self::Antigravity), "a gateway model ID is required for this client");
+            ensure!(
+                matches!(self, Self::Antigravity),
+                "a gateway model ID is required for this client"
+            );
             let mut command = DesktopClient::Antigravity.command()?;
             native::agy_account(&mut command);
             let status = command.args(args).status().context("start agy")?;
@@ -151,6 +154,12 @@ impl Agent {
         if matches!(self, Self::Antigravity | Self::Codex | Self::Claude) {
             native::gateway_environment(&mut command, &cfg, &root)?;
         }
+        let mut args = args;
+        let claude_custom = if matches!(self, Self::Claude) {
+            native::claude_settings(&mut args)?
+        } else {
+            None
+        };
         let mut args = args.into_iter();
         let mut session_guard = None;
         let claude_settings;
@@ -222,6 +231,7 @@ impl Agent {
                 }
             }
             Self::Codex => {
+                native::check_codex(args.as_slice())?;
                 command.env("CRABFORGE_GATEWAY_KEY", key).args([
                     "-c",
                     "model_provider=\"crabforge\"",
@@ -322,17 +332,11 @@ impl Agent {
                 if cfg.mcp_router {
                     command.env(GATEWAY_KEY_ENV, key);
                 }
-                let custom_settings =
-                    args.as_slice()
-                        .iter()
-                        .take_while(|arg| *arg != "--")
-                        .any(|arg| {
-                            arg == "--settings" || arg.to_string_lossy().starts_with("--settings=")
-                        });
-                if !custom_settings {
+                {
                     // Discovery filters out IDs that don't contain Claude or Anthropic.
                     // Use the full gateway catalog so translated providers appear as well.
-                    let settings = json!({"modelPicker":claude_picker(&ids)});
+                    let settings =
+                        claude_custom.unwrap_or_else(|| json!({"modelPicker":claude_picker(&ids)}));
                     // A file keeps Windows command lines short, even with large model catalogs.
                     claude_settings = tempfile::Builder::new().suffix(".json").tempfile()?;
                     claude_settings
@@ -375,7 +379,14 @@ impl Agent {
                     .env("CRABFORGE_GATEWAY_KEY", key);
             }
             Self::Antigravity => {
-                native::agy_gateway(&mut command, &root, &key, model, catalog[model], args.as_slice())?;
+                native::agy_gateway(
+                    &mut command,
+                    &root,
+                    &key,
+                    model,
+                    catalog[model],
+                    args.as_slice(),
+                )?;
             }
             Self::Grok | Self::Qwen => {
                 use crabforge_core::client_setup::{Client, launch_profile};

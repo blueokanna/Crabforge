@@ -262,6 +262,16 @@ impl Access {
                 super::names::pins(cfg, members)?;
             }
         }
+        // Apply the same restriction when authorizing aliases, child keys
+        // and requests, including keys without explicit account filters.
+        for (index, p) in cfg.providers.iter().enumerate() {
+            if p.account_only()
+                || p.codex_subscription
+                || p.web_site == Some(crate::webchat::Site::ChatGPT)
+            {
+                self.owner_only.insert(index);
+            }
+        }
         if entry.accounts.is_empty() {
             return Ok(());
         }

@@ -166,7 +166,7 @@ void main() {
     final strings = lookupAppLocalizations(const Locale('en'));
     for (final (client, isAntigravity, connect) in [
       ('codex', false, strings.chatgptConnect),
-      ('agy', true, strings.antigravityConnect),
+      ('agy', true, strings.accountUsage),
     ]) {
       final card = find.byWidgetPredicate(
         (widget) =>

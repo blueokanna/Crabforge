@@ -57,7 +57,12 @@ void main() {
   runApp(const CrabforgeApp());
 }
 
+bool personalAntigravity(JsonMap provider) =>
+    provider['antigravity_subscription'] == true ||
+    provider['subscription_plugin'] == 'antigravity-plugin';
+
 Iterable<String> availableModels(JsonMap provider) {
+  if (personalAntigravity(provider)) return const [];
   final delisted = Set<String>.from(
     provider['model_directory']?['delisted'] ?? [],
   );
@@ -538,60 +543,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   'version': 1,
                   'command': [paths.$1, paths.$2],
                   'text_prompt': true,
-                  'accounts': [
-                    {'id': 'main'},
-                  ],
-                }),
-              );
-          await api.registerSubscriptionPlugin(id: id, manifest: manifest.path);
-          await reloadConfiguration();
-        } finally {
-          await directory.delete(recursive: true);
-        }
-      });
-    }
-    if (!mounted) return;
-    for (final provider in providers) {
-      if (provider['subscription_plugin'] == id) {
-        await openSubscriptionAccounts(provider);
-        break;
-      }
-    }
-  }
-
-  Future<void> connectAntigravityPlugin() async {
-    const id = 'antigravity-plugin';
-    if (!providers.any((p) => p['subscription_plugin'] == id)) {
-      final executable = File(Platform.resolvedExecutable);
-      final bundled = File(
-        '${executable.parent.path}/crabforge-antigravity${Platform.isWindows ? '.exe' : ''}',
-      );
-      final runtime = await api.desktopClientExecutable(client: 'agy');
-      if (!mounted) return;
-      if (runtime == null) {
-        await act(() => api.openClientInstallation(client: 'agy'));
-        return;
-      }
-      final adapter = await bundled.exists()
-          ? bundled.path
-          : (await openFile(
-              acceptedTypeGroups: [
-                if (Platform.isWindows)
-                  const XTypeGroup(label: 'EXE', extensions: ['exe']),
-              ],
-            ))?.path;
-      if (adapter == null || !mounted) return;
-      await act(() async {
-        final directory = await Directory.systemTemp.createTemp('crabforge-');
-        try {
-          final manifest = await File('${directory.path}/antigravity.json')
-              .writeAsString(
-                jsonEncode({
-                  'version': 1,
-                  'command': [adapter, runtime],
-                  'text_prompt': true,
-                  'reset_first': true,
-                  'session_affinity': true,
                   'accounts': [
                     {'id': 'main'},
                   ],
@@ -1767,23 +1718,26 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.only(bottom: 16),
-          child: SubscriptionConnection(
-            configured: providers.any((p) => p['codex_subscription'] == true),
-            onConnected: reloadConfiguration,
-          ),
-        ),
-      ),
-    if (desktop)
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: SubscriptionConnection(
-            antigravity: true,
-            configured: providers.any(
-              (p) => p['antigravity_subscription'] == true,
-            ),
-            onConnected: reloadConfiguration,
-          ),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            const gap = MaterialSpacing.medium;
+            final together = width >= 760 && MediaQuery.textScalerOf(context).scale(16) <= 20;
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final agy in [false, true])
+                  SizedBox(
+                    width: together ? (width - gap) / 2 : width,
+                    child: SubscriptionConnection(
+                      antigravity: agy,
+                      configured: providers.any((p) => p[agy ? 'antigravity_subscription' : 'codex_subscription'] == true),
+                      onConnected: reloadConfiguration,
+                    ),
+                  ),
+              ],
+            );
+          }),
         ),
       ),
     if (desktop)
@@ -1805,11 +1759,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   onPressed: busy ? null : connectCopilot,
                   icon: const IntegrationIcon.client('copilot', size: 18),
                   label: Text(context.strings.connectCopilot),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : connectAntigravityPlugin,
-                  icon: const IntegrationIcon.provider('antigravity', size: 18),
-                  label: Text(context.strings.antigravityPlugin),
                 ),
                 OutlinedButton.icon(
                   onPressed: busy ? null : browseNativePlugins,
@@ -1842,7 +1791,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           grid: grid,
           title: collectionTitle(p['id']),
           detail: Text(
-            models.isEmpty ? context.strings.noProviderModels : models,
+            personalAntigravity(p) ? context.strings.antigravitySubscriptionHelp : models.isEmpty ? context.strings.noProviderModels : models,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
