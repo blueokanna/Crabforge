@@ -40,7 +40,7 @@ pub(super) fn decisions_url(provider: &Provider, model: &str) -> Option<Url> {
         .filter_map(|base| url(base, DECISIONS))
         .find(|url| {
             config::azure(url)
-                || (model == LUNA
+                || (provider.original_id(model) == LUNA
                     && !provider.key_env.is_empty()
                     && url.host_str() == Some("api.openai.com"))
         })
@@ -59,33 +59,49 @@ pub(super) fn system_one_url(provider: &Provider, model: &str) -> Option<Url> {
         }
         return url(&endpoints.systemone, SYSTEM_ONE).filter(|url| !gemini::host(url));
     }
-    let base = match model {
+    let explicit = provider.model_apis.get(model) == Some(&config::ModelApi::Decide);
+    if (explicit || provider.original_id(model) == "doubao-seed-2-1-lite-260915")
+        && let Some(base) = ark_system_one(endpoints)
+    {
+        return Some(base);
+    }
+    let base = match provider.original_id(model) {
         "decision-model-preview" => [&endpoints.chat, &endpoints.responses]
             .into_iter()
             .filter_map(|base| config::endpoint(base).ok())
             .find(bailian)?,
-        "doubao-seed-2-1-lite-260915" => {
-            let mut url = [&endpoints.chat, &endpoints.responses]
-                .into_iter()
-                .filter_map(|base| config::endpoint(base).ok())
-                .find(|url| {
-                    crate::media::ark::host(url) && url.path().trim_end_matches('/') == "/api/v3"
-                })?;
-            url.set_path("/api/v1");
-            url
-        }
         _ => return None,
     };
     url(base.as_str(), SYSTEM_ONE)
 }
 
+fn ark_system_one(endpoints: &config::Endpoints) -> Option<Url> {
+    let mut base = [&endpoints.chat, &endpoints.responses]
+        .into_iter()
+        .filter_map(|base| config::endpoint(base).ok())
+        .find(|url| {
+            crate::media::ark::host(url) && url.path().trim_end_matches('/') == "/api/v3"
+        })?;
+    base.set_path("/api/v1/systemone");
+    Some(base)
+}
+
+pub(crate) fn has_system_one(endpoints: &config::Endpoints) -> bool {
+    !endpoints.systemone.is_empty()
+        || ark_system_one(endpoints).is_some()
+        || gemini_decision_base(endpoints).is_some()
+}
+
 pub(super) fn only(provider: &Provider, model: &str) -> bool {
-    match model {
+    if let Some(api) = provider.model_apis.get(model) {
+        return *api == config::ModelApi::Decide;
+    }
+    match provider.original_id(model) {
         GEMINI_MODEL => gemini_url(provider, model).is_some(),
         VERCEL_EVALUATION_MODEL => {
             system_one_url(provider, model).is_some_and(|url| vercel_evaluation(&url))
         }
-        model if CLOUDFLARE_DECISION_MODELS.contains(&model) => {
+        own if CLOUDFLARE_DECISION_MODELS.contains(&own) => {
             system_one_url(provider, model).is_some_and(|url| workers_ai(&url))
         }
         _ => false,
@@ -93,6 +109,9 @@ pub(super) fn only(provider: &Provider, model: &str) -> bool {
 }
 
 fn advertised(provider: &Provider, model: &str, endpoint: RelayEndpoint) -> bool {
+    if let Some(api) = provider.model_apis.get(model) {
+        return *api == config::ModelApi::Decide && endpoint == RelayEndpoint::SystemOne;
+    }
     provider
         .model_protocols
         .get(model)

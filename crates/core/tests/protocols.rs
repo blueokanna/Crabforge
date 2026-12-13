@@ -353,7 +353,12 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                 no_stand_in: false,
                 model_protocols: Default::default(),
                 model_reasoning_levels: Default::default(),
+                model_variants: Default::default(),
                 upstream_names: Default::default(),
+                model_ids: Default::default(),
+                former_models: Default::default(),
+                model_apis: Default::default(),
+                fast_offered: Default::default(),
                 catalog_specs: Default::default(),
                 price_rate: None,
                 rate_windows: Vec::new(),
@@ -379,6 +384,8 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                 refresh_every: String::new(),
                 auto_include: vec![],
                 remote_gateway: false,
+                searches: false,
+                native_fetch: false,
                 model_directory: None,
                 endpoints: nextjson::from_value::<Endpoints>(nextjson::json!({(*name): &base}))
                     .unwrap(),
@@ -857,10 +864,10 @@ async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
         {"id":"chat","models":["m"],"endpoints":{"chat":&base},"model_reasoning_levels":{"m":["none","low","high"]}},
         {"id":"response","models":["m"],"endpoints":{"responses":&base},"model_reasoning_levels":{"m":["low","medium","high"]}},
-        {"id":"anthropic","models":["claude-sonnet-4-6"],"endpoints":{"anthropic":&base},"model_reasoning_levels":{"claude-sonnet-4-6":["low","medium","high"]}},
-        {"id":"google","models":["gemini-2.5-flash"],"endpoints":{"gemini":&base}},
-    ],"groups":{"gemini":["google/gemini-2.5-flash"]},"group_rules":{"gemini":[{
-        "use":"google/gemini-2.5-flash","useEffort":"xhigh","where":[{"field":"message","op":"starts","value":"city"}]
+        {"id":"anthropic","models":["local"],"model_ids":{"local":"claude-sonnet-4-6"},"endpoints":{"anthropic":&base},"model_reasoning_levels":{"local":["low","medium","high"]}},
+        {"id":"google","models":["local"],"model_ids":{"local":"gemini-2.5-flash"},"endpoints":{"gemini":&base}},
+    ],"groups":{"gemini":["google/local"]},"group_rules":{"gemini":[{
+        "use":"google/local","useEffort":"xhigh","where":[{"field":"message","op":"starts","value":"city"}]
     }]}});
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
@@ -894,7 +901,7 @@ async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled
         ),
         (
             "responses",
-            "anthropic/claude-sonnet-4-6",
+            "anthropic/local",
             json!({"reasoning":{"effort":"medium"}}),
             "/output_config/effort",
             json!("medium"),
@@ -944,6 +951,83 @@ async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled
     assert!(reject.text().await?.contains("reasoning summaries"));
     assert_eq!(captures.lock().unwrap().len(), 6);
     service.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn translated_search_rejects_unknown_hosts_and_recovers_before_visible_output() -> Result<()>
+{
+    const SCOPED: &str = r#"{ "model":"group/search", "messages":[{"role":"user","content":"query"}], "web_search_options":{"search_context_size":"low"}, "tools":[{"type":"function","function":{"name":"lookup","parameters":{"maximum":1.20e+4}}}] }"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let upstream = Router::new().fallback(post(move |Incoming {uri, body, ..}| {
+        let path = uri.path().to_owned();
+        tx.send((path.clone(),body)).unwrap();
+        async move {
+            if path=="/backup/chat/completions" {
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":"backup"},"finish_reason":"stop"}]})).into_response();
+            }
+            let chunks = async_stream::stream! {
+                yield Ok::<_,Infallible>("data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.web_search_call.searching\",\"output_index\":0}\n\n");
+                if path=="/stall/responses" {std::future::pending::<()>().await;}
+                yield Ok("data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"web_search_call\",\"status\":\"failed\",\"action\":{\"query\":\"private\"}}}\n\n");
+            };
+            ([("content-type","text/event-stream")],Body::from_stream(chunks)).into_response()
+        }
+    }));
+    let server = tokio::spawn(crabforge_test_support::server::serve(listener, upstream));
+    let dir = tempfile::tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[
+        {"id":"relay","models":["gpt-4.1"],"endpoints":{"responses":format!("http://{addr}/relay")}},
+        {"id":"stall","models":["m"],"endpoints":{"responses":format!("http://{addr}/stall")}},
+        {"id":"good","models":["backup"],"endpoints":{"chat":format!("http://{addr}/backup")}}],
+        "groups":{"search":["relay/gpt-4.1","good/backup"],"timeout":["stall/m","good/backup"]},"group_first_content":{"timeout":1}});
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
+    let svc = Service::start(dir.path()).await?;
+    let client = crabforge_test_support::Client::with_timeout(Duration::from_secs(6));
+    let key = config::token(dir.path())?;
+    let ask = |body: String| {
+        client
+            .post(format!("http://{}/v1/chat/completions", svc.addr))
+            .bearer_auth(&key)
+            .body(body)
+            .send()
+    };
+    assert_eq!(
+        ask(SCOPED.replace("group/search", "relay/gpt-4.1"))
+            .await?
+            .status(),
+        400
+    );
+    ask(SCOPED.into())
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let (path, body) = received.try_recv()?;
+    assert_eq!(path, "/backup/chat/completions");
+    assert_eq!(body, SCOPED.replace("group/search", "backup"));
+    for (model, first) in [
+        ("group/search", "/relay/responses"),
+        ("group/timeout", "/stall/responses"),
+    ] {
+        let (_, request) = request("chat", model, true);
+        let answer = ask(request.to_string())
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(
+            answer.contains("backup") && !answer.contains("private"),
+            "{answer}"
+        );
+        assert_eq!(received.try_recv()?.0, first);
+        assert_eq!(received.try_recv()?.0, "/backup/chat/completions");
+    }
+    assert!(received.try_recv().is_err());
+    svc.stop().await;
     server.abort();
     Ok(())
 }

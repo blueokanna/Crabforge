@@ -1,7 +1,8 @@
-use super::{Gateway, Target};
+use super::{Gateway, routing::Candidate};
 use crate::{
     config::QuotaStrategy,
     quota::{Allowance, Recent, Speed},
+    routing_plugins::Seat,
     usage,
 };
 use futures_util::{StreamExt, stream};
@@ -195,6 +196,17 @@ pub(super) struct Rank {
 }
 
 impl Rank {
+    fn seat(allowance: Allowance, provider: &crate::config::Provider, model: usize) -> Seat {
+        Seat::new(
+            format!(
+                "{}/{}",
+                provider.id,
+                provider.original_id(&provider.models[model])
+            ),
+            provider.subscription_plugin.is_some() || provider.subscription().is_some(),
+            allowance,
+        )
+    }
     pub(super) fn remaining(self) -> Option<f64> {
         self.allowance.remaining
     }
@@ -250,11 +262,12 @@ impl Gateway {
     /// shared between members. A slow quota endpoint must not stall group dispatch.
     pub(super) async fn quota_ranks(
         &self,
-        mode: QuotaStrategy,
-        targets: Vec<(usize, Target)>,
+        requested: Option<QuotaStrategy>,
+        targets: Vec<(usize, &Candidate<'_>)>,
         group: usize,
         request: super::routing::RequestRoute<'_>,
-    ) -> BTreeMap<usize, Rank> {
+    ) -> (BTreeMap<usize, Rank>, Vec<Seat>) {
+        let mode = requested.unwrap_or(QuotaStrategy::Smart);
         let tokens = request.facts.map_or(0, |f| f.tokens);
         let pin = request.pin.map(|pin| pin.id.as_str());
         let access = request.access;
@@ -265,8 +278,18 @@ impl Gateway {
             None
         };
         let retained = retained.as_ref();
-        let mut by_provider = BTreeMap::<usize, Vec<usize>>::new();
-        for (_, target) in targets.iter().filter(|_| mode.accounts().is_some()) {
+        let mut by_provider = BTreeMap::<usize, Vec<_>>::new();
+        for (position, (_, candidate)) in targets
+            .iter()
+            .enumerate()
+            .filter(|_| mode.accounts().is_some())
+        {
+            let target = candidate.target;
+            // A custom strategy can observe a suspended route. Do not send
+            // a quota request through a provider that is asking us to wait.
+            if requested.is_none() && candidate.cooldown(self).is_some() {
+                continue;
+            }
             if mode == QuotaStrategy::Fast
                 && self.config.providers[target.provider]
                     .subscription_plugin
@@ -277,94 +300,144 @@ impl Gateway {
             by_provider
                 .entry(target.provider)
                 .or_default()
-                .push(target.model);
+                .push((target.model, position));
         }
-        let reads = stream::iter(by_provider)
-            .map(|(index, models)| async move {
-                let provider = &self.config.providers[index];
-                let grants = access.accounts(index);
-                let readings = if let Some(plugin) = &provider.subscription_plugin {
-                    let ids: Vec<_> = models
-                        .iter()
-                        .map(|&i| provider.models[i].as_str())
-                        .collect();
-                    let free: Vec<_> = ids
-                        .iter()
-                        .map(|model| {
-                            matches!(mode, QuotaStrategy::Expiring | QuotaStrategy::FreeCheap)
-                                && self.config.free_model(provider, model)
-                        })
-                        .collect();
-                    self.subscription_plugins
-                        .allowances(
-                            &self.root,
-                            plugin,
-                            &ids,
-                            crate::subscription_plugins::Ranking {
-                                free: &free,
-                                strategy: mode.accounts().unwrap_or(QuotaStrategy::Smart),
-                                pin,
-                                grants,
-                                retained,
-                                provider: &provider.id,
-                            },
-                        )
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    let pin = pin.or_else(|| grants?.keys().next().map(String::as_str));
-                    let allowance = self.quotas[index].read(self, index, false, pin).await.0;
-                    let retained = retained.filter(|pick| {
-                        if pick.account().is_some()
-                            || !models
-                                .iter()
-                                .any(|&i| pick.matches(&provider.id, &provider.models[i]))
-                        {
-                            return false;
-                        }
-                        if provider.key_env.is_empty() {
-                            return pick.credential.is_none();
-                        }
-                        let Some(id) = pick.credential.as_deref() else {
-                            return false;
-                        };
-                        crate::config::provider_key(&self.root, &provider.key_env)
-                            .ok()
-                            .flatten()
-                            .map(zeroize::Zeroizing::new)
-                            .is_some_and(|key| super::accounts::key_id(self, &key) == id)
-                    });
-                    models
-                        .iter()
-                        .map(|&model| crate::subscription_plugins::Rating {
-                            allowance,
-                            retained: (mode == QuotaStrategy::Drain
-                                || allowance.remaining != Some(0.0))
-                                && retained.is_some_and(|p| {
-                                    p.matches(&provider.id, &provider.models[model])
-                                }),
-                            seconds: None,
-                        })
-                        .collect()
-                };
-                (index, models, readings)
-            })
-            .buffer_unordered(4);
-        tokio::pin!(reads);
         let mut quotas = BTreeMap::new();
-        let _ = timeout(Duration::from_secs(12), async {
-            while let Some((provider, models, readings)) = reads.next().await {
-                for (model, value) in models.into_iter().zip(readings) {
-                    quotas.insert((provider, model), value);
+        {
+            let candidates = targets.as_slice();
+            let reads = stream::iter(by_provider)
+                .map(|(index, models)| async move {
+                    let provider = &self.config.providers[index];
+                    let grants = access.accounts(index);
+                    let readings = if let Some(plugin) = &provider.subscription_plugin {
+                        let ids: Vec<_> = models
+                            .iter()
+                            .map(|&(i, position)| {
+                                candidates[position]
+                                    .1
+                                    .selector
+                                    .unwrap_or_else(|| provider.original_id(&provider.models[i]))
+                            })
+                            .collect();
+                        let free: Vec<_> = models
+                            .iter()
+                            .map(|&(i, _)| self.config.free_model(provider, &provider.models[i]))
+                            .collect();
+                        self.subscription_plugins
+                            .allowances(
+                                &self.root,
+                                plugin,
+                                &ids,
+                                crate::subscription_plugins::Ranking {
+                                    orders: request.orders,
+                                    plugin_group: requested.is_none(),
+                                    free: &free,
+                                    strategy: mode.accounts().unwrap_or(QuotaStrategy::Smart),
+                                    pin,
+                                    grants,
+                                    retained,
+                                    provider: &provider.id,
+                                },
+                            )
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        let pin = pin.or_else(|| grants?.keys().next().map(String::as_str));
+                        let (allowance, report) =
+                            self.quotas[index].read(self, index, false, pin).await;
+                        let with_windows = |model| {
+                            report
+                                .as_ref()
+                                .filter(|_| requested.is_none())
+                                .map(|report| {
+                                    let mut seat = Rank::seat(allowance, provider, model);
+                                    seat.windows(
+                                        report.windows.iter().filter(|w| !w.aside).map(|w| {
+                                            crate::quota::Window {
+                                                span: w.duration_seconds,
+                                                reset: w
+                                                    .resets_at
+                                                    .as_deref()
+                                                    .and_then(|v| {
+                                                        OffsetDateTime::parse(v, &Rfc3339).ok()
+                                                    })
+                                                    .map(|t| t.unix_timestamp().max(0) as u64),
+                                                ..Default::default()
+                                            }
+                                        }),
+                                        OffsetDateTime::now_utc().unix_timestamp().max(0) as u64,
+                                    );
+                                    Box::new(seat)
+                                })
+                        };
+                        let retained = retained.filter(|pick| {
+                            if pick.account().is_some()
+                                || !models.iter().any(|&(i, _)| {
+                                    pick.matches(
+                                        &provider.id,
+                                        provider.original_id(&provider.models[i]),
+                                    )
+                                })
+                            {
+                                return false;
+                            }
+                            if provider.key_env.is_empty() {
+                                return pick.credential.is_none();
+                            }
+                            let Some(id) = pick.credential.as_deref() else {
+                                return false;
+                            };
+                            crate::config::provider_key(&self.root, &provider.key_env)
+                                .ok()
+                                .flatten()
+                                .map(zeroize::Zeroizing::new)
+                                .is_some_and(|key| super::accounts::key_id(self, &key) == id)
+                        });
+                        models
+                            .iter()
+                            .map(|&(model, _)| crate::subscription_plugins::Rating {
+                                seat: with_windows(model),
+                                allowance,
+                                retained: (mode == QuotaStrategy::Drain
+                                    || allowance.remaining != Some(0.0))
+                                    && retained.is_some_and(|p| {
+                                        p.matches(
+                                            &provider.id,
+                                            provider.original_id(&provider.models[model]),
+                                        )
+                                    }),
+                                seconds: None,
+                            })
+                            .collect()
+                    };
+                    (index, models, readings)
+                })
+                .buffer_unordered(4);
+            tokio::pin!(reads);
+            let _ = timeout(Duration::from_secs(12), async {
+                while let Some((provider, models, readings)) = reads.next().await {
+                    for ((model, _), value) in models.into_iter().zip(readings) {
+                        quotas.insert((provider, model), value);
+                    }
                 }
-            }
-        })
-        .await;
+            })
+            .await;
+        }
         let now = Instant::now();
         let mut ranks = BTreeMap::<usize, Rank>::new();
-        for (branch, target) in targets {
+        let mut seats = Vec::new();
+        let name = &self.group_ids[group]["group/".len()..];
+        let weights = self
+            .config
+            .group_weights
+            .get(name)
+            .or_else(|| self.config.group_last_weights.get(name));
+        let known = requested.is_none() && quotas.values().any(|v| v.allowance.remaining.is_some());
+        for (branch, candidate) in targets {
+            let target = candidate.target;
             let key = (target.provider, target.model);
-            let rating = quotas.get(&key).copied().unwrap_or_default();
+            let mut missing = crate::subscription_plugins::Rating::default();
+            let rating = quotas.get_mut(&key).unwrap_or(&mut missing);
             let mut rank = Rank {
                 allowance: rating.allowance,
                 retained: rating.retained,
@@ -398,21 +471,39 @@ impl Gateway {
                         .speeds
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .get(model)
+                        .get(provider.original_id(model))
                         .and_then(|s| s.seconds(now));
                 }
                 _ => (),
             }
             if provider.subscription_plugin.is_none()
-                && (mode == QuotaStrategy::Usage || mode.by_pace())
+                && (requested.is_none() || mode == QuotaStrategy::Usage || mode.by_pace())
             {
                 let traffic = self.quotas[target.provider]
                     .traffic
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if let Some(recent) = traffic.get(&provider.models[target.model]) {
+                if let Some(recent) = traffic.get(provider.original_id(model)) {
                     rank.allowance.recent = recent.at(now);
                 }
+            }
+            if requested.is_none() {
+                let mut seat = rating
+                    .seat
+                    .take()
+                    .map(|s| *s)
+                    .unwrap_or_else(|| Rank::seat(rank.allowance, provider, target.model));
+                seat.tokens = rank.allowance.recent;
+                seat.resting |= candidate.cooldown(self).is_some();
+                seat.weight = weights
+                    .and_then(|w| w.get(self.config.groups[name].get(branch)?))
+                    .copied()
+                    .unwrap_or(1);
+                seat.learns = provider.codex_subscription
+                    && known
+                    && !seat.known
+                    && self.subscriptions.learns(now);
+                seats.push(seat);
             }
             let best = ranks.entry(branch).or_insert(rank);
             let retained = rank.retained || best.retained;
@@ -453,6 +544,6 @@ impl Gateway {
                 rank.seconds = Some(crate::quota::speed_rank(rank.seconds, top));
             }
         }
-        ranks
+        (ranks, seats)
     }
 }

@@ -1,4 +1,12 @@
-# Connect Antigravity CLI
+# Connect Antigravity
+
+## Connect Antigravity desktop
+
+Save a fixed gateway port and choose a listed conversational model. For example, `crabforge-cli client-setup antigravity --model group/review:high` selects the `review` group and requests high effort. Omit the suffix to start at medium or, when unavailable, the lowest displayed level. The gateway fits an explicit effort to the nearest available level. Exact model names and key aliases take precedence over suffixes.
+
+The command stages `~/.gemini/config/config.json` for 2.30 and later and `~/.antigravity/settings.json` for 2.29 and earlier. `--file <path>` targets only that file. Setup preserves unrelated settings and JSONC comments. It checks ownership before replacing a gateway or model list. The new file is shared with `agy`. Organization policy and `AGY_LLM_GATEWAY_*` environment overrides may take precedence.
+
+Set `AGY_LLM_GATEWAY_API_KEY` in the desktop process environment and restart the app. The settings files contain the gateway URL, OpenAI wire protocol and model selection. `models.listSource` reads `/agent/antigravity/v1/models?format=antigravity` using the caller's key. `start` reserves the startup model's complete menu within the 32-entry limit. Other menus expand only when every level fits. Groups expose the image support and reasoning levels common to their conversational members. Saved profile subsets and exact legacy selectors use `models.list` instead.
 
 ## Use an Antigravity account as an upstream
 
@@ -13,6 +21,8 @@ The gateway returns `antigravity_unsupported_location` when Google refuses a loc
 **Read models** uses the ACP selector directly. Account usage and quota-aware routing use `/usage` with an eight-second budget. Missing usage is treated as unknown, while ACP models remain available. Magpie documents accounts for which the two official `agy` modes return different eligibility results. [Magpie quota behavior](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
 
 Both account adapters supply `agy` with a dedicated profile and an allowlist of desktop and transport environment variables. They discard ACP diagnostic logs. The Zig adapter also discards logs from its usage check. Managed account directories reject symbolic links and Windows junctions. Unix account directories are restricted to their owner. Windows account files inherit the data directory’s access controls. Malformed ACP frames terminate the operation and return a generic gateway error.
+
+The dedicated `antigravity-subscription` route combines matching ACP selectors into one effort menu. Complete, unique effort labels override suffixes. With no requested effort, the gateway uses an unlabelled bare selector, then high, then the strongest available level. A standalone selector such as `-tiered` keeps its exact ID and has no separate effort menu. The gateway selects the model again before a continued prompt. A rejected selector permits fallback before submission. An interrupted submitted prompt ends the turn.
 
 ## Use Antigravity CLI with a Crabforge model
 
@@ -30,6 +40,14 @@ On Windows, Antigravity CLI 1.5.20 loaded `AGENTS.md`, initialized and listed to
 
 ## 简体中文
 
+### 连接 Antigravity 桌面端
+
+先保存固定的网关端口，再选择目录中的对话模型。例如，`crabforge-cli client-setup antigravity --model group/review:high` 使用 `review` 组，并请求高推理档位。未指定档位时默认选择中档，缺少中档时选择菜单中最低的一档。指定的档位不可用时，网关选择最接近的一档。完整模型名和密钥别名优先于档位后缀。
+
+命令会同时准备 2.30 及以后版本的 `~/.gemini/config/config.json` 和 2.29 及以前版本的 `~/.antigravity/settings.json`。指定 `--file <路径>` 则仅更新该文件。写入前会核对网关和模型列表的管理记录，保留其他设置和 JSONC 注释。新版本与 `agy` 共用配置文件，组织策略和 `AGY_LLM_GATEWAY_*` 环境变量可能覆盖文件中的设置。
+
+通过桌面进程的环境变量 `AGY_LLM_GATEWAY_API_KEY` 提供密钥，再重启应用。文件中保存网关地址、OpenAI 协议和模型选项。`models.listSource` 使用调用方密钥读取 `/agent/antigravity/v1/models?format=antigravity`。目录最多 32 项，`start` 为启动模型预留完整菜单，其他模型仅在空间足够时展开所有档位。路由组展示组内对话模型共同支持的图像输入能力和推理档位。保存的模型方案和精确指定的旧版选择器改用 `models.list`。
+
 ### 用 Antigravity 账号作为上游
 
 安装 `agy` 1.5.18 或更新版本，在「供应商 → Antigravity 插件」中点击「连接」，在浏览器中完成 Google 授权。完成后，从右上角网关菜单进入「模型」，复制带供应商前缀的完整 ID。已有的 `antigravity-subscription` 配置继续使用原来的专用配置和「使用 Google 登录」入口。[原生 Antigravity 适配器](subscription-plugins.md#google-antigravity-1) · [Antigravity ACP 授权](https://antigravity.google/docs/ide/extensions/acp/#authentication)
@@ -43,6 +61,8 @@ Google 拒绝当前地区时，网关返回 `antigravity_unsupported_location`�
 「读取模型」直接使用 ACP 的模型选择器。账号用量和额度路由另用 `/usage` 查询，最长等待 8 秒。缺少额度数据时按未知处理，ACP 模型仍可用。Magpie 也记录了官方 `agy` 两种运行模式返回不同资格结果的情况。[Magpie 额度读取行为](https://github.com/magpie-community/plugins/tree/main/packages/agy-cli#额度)
 
 两个账号适配器都为 `agy` 提供独立配置，只传递允许的桌面和网络环境变量，并丢弃 ACP 诊断日志。Zig 适配器也丢弃查额度时的日志。账号目录拒绝符号链接和 Windows 目录联接。Unix 上账号目录仅所有者可访问，Windows 上账号文件继承数据目录的访问控制。遇到无效 ACP 帧时，网关会终止当前操作并返回通用错误。
+
+内置 `antigravity-subscription` 路由会把同系列的 ACP 选择器合并为一个推理档位菜单。档位标签完整且互不重复时优先采用标签。未指定档位时，依次选择没有档位标签的基础 ID、高档、可用的最高档。单独提供的 `-tiered` 等选择器保留原始 ID，不显示独立的推理档位菜单。继续会话前会重新选择模型。提交前选择器被拒绝时可回退，提交后中断则结束该轮请求。
 
 ### 在 Antigravity CLI 中使用 Crabforge 模型
 

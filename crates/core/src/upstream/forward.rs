@@ -37,8 +37,8 @@ impl ForwardClient {
         Self::configured(Some(deadline))
     }
 
-    fn configured(deadline: Option<Duration>) -> Self {
-        let config = Agent::config_builder()
+    fn config(deadline: Option<Duration>) -> Config {
+        Agent::config_builder()
             .proxy(None)
             .http_status_as_error(false)
             .max_redirects(0)
@@ -55,10 +55,27 @@ impl ForwardClient {
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
-            .build();
+            .build()
+    }
+
+    /// Direct connections only. An environment proxy would resolve the
+    /// original hostname independently of our address checks.
+    pub(crate) fn public_web() -> Self {
+        Self::with_resolver(
+            None,
+            Self::config(Some(Duration::from_secs(30))),
+            socket::PublicResolver::default,
+        )
+    }
+
+    pub(crate) fn public_ip(ip: std::net::IpAddr) -> bool {
+        socket::public_ip(ip)
+    }
+
+    fn configured(deadline: Option<Duration>) -> Self {
         Self::with_resolver(
             Some(Self::environment_bypass()),
-            config,
+            Self::config(deadline),
             socket::UpstreamResolver::default,
         )
     }
@@ -114,7 +131,17 @@ impl ForwardClient {
         let (body_tx, mut body_rx) = mpsc::channel(1);
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
             let _slot = worker_slot;
-            let request = request.map(|parts| SendBody::from_owned_reader(Segments(parts.into())));
+            // A reader with unknown length uses chunked framing even when it
+            // immediately returns EOF. Omit framing on bodyless GET and DELETE.
+            let bodyless = matches!(*request.method(), http::Method::GET | http::Method::DELETE)
+                && request.body().is_empty();
+            let request = request.map(|parts| {
+                if bodyless {
+                    SendBody::none()
+                } else {
+                    SendBody::from_owned_reader(Segments(parts.into()))
+                }
+            });
             let response = request.with_agent(&agent).configure().proxy(proxy).run()?;
             let (parts, body) = response.into_parts();
             if head_tx.send(parts).is_err() {

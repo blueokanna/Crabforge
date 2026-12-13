@@ -42,6 +42,14 @@ struct Row {
     provider: String,
     upstream_model: String,
     #[njson(default, skip_serializing_if = "Option::is_none")]
+    sent_model: Option<String>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<f64>,
+    #[njson(default)]
+    web_searches: u64,
+    #[njson(default)]
+    page_reads: u64,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
     served_model: Option<String>,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     tier_asked: Option<String>,
@@ -62,6 +70,8 @@ struct Row {
     elapsed_ms: u64,
     handed_on: bool,
     tokens: Option<Tokens>,
+    #[njson(default, skip_serializing_if = "Vec::is_empty")]
+    rounds: Vec<super::tokens::PricedRound>,
 }
 
 fn today() -> Date {
@@ -279,24 +289,45 @@ impl Drop for Writer {
 /// The dispatch guard and the body observer may finish in either order. The
 /// request owns a third reference until it returns or starts another attempt.
 pub(crate) struct Event {
-    writer: Arc<Writer>,
+    writer: Option<Arc<Writer>>,
+    observers: Option<crate::routing_plugins::Observers>,
+    operation: &'static str,
+    tries: u32,
+    time_ms: u64,
     billing: config::BillingTime,
     record: OnceLock<Row>,
-    measurement: OnceLock<(Option<Tokens>, super::outcome::Reported)>,
+    measurement: OnceLock<(Option<Tokens>, super::outcome::Reported, Option<u64>)>,
     key: OnceLock<String>,
     handed_on: AtomicBool,
 }
 
 impl Event {
-    pub(crate) fn new(writer: &Arc<Writer>, billing: config::BillingTime) -> Self {
-        Self {
-            writer: writer.clone(),
+    pub(crate) fn new(
+        writer: Option<&Arc<Writer>>,
+        observers: Option<crate::routing_plugins::Observers>,
+        billing: config::BillingTime,
+        operation: &'static str,
+        tries: u32,
+    ) -> Option<Box<Self>> {
+        if writer.is_none() && observers.is_none() {
+            return None;
+        }
+        Some(Box::new(Self {
+            writer: writer.cloned(),
+            time_ms: if observers.is_some() {
+                Timestamp::now().as_millisecond().max(0) as u64
+            } else {
+                0
+            },
+            observers,
+            operation,
+            tries,
             billing,
             record: OnceLock::new(),
             measurement: OnceLock::new(),
             key: OnceLock::new(),
             handed_on: AtomicBool::new(false),
-        }
+        }))
     }
     pub(crate) fn handed_on(&self) {
         self.handed_on.store(true, Ordering::Relaxed);
@@ -304,30 +335,54 @@ impl Event {
     pub(crate) fn key(&self, id: String) {
         let _ = self.key.set(id);
     }
-    pub(crate) fn measurement(&self, tokens: Option<Tokens>, served: super::outcome::Reported) {
-        let _ = self.measurement.set((tokens, served));
+    pub(crate) fn search_key(&self, service: &str, key: &str) {
+        if let Some(writer) = &self.writer {
+            let domain = format!("usage:search-key\0{service}\0");
+            self.key(fingerprint(&writer.key, domain.as_bytes(), key));
+        }
     }
-    pub(crate) fn record(&self, a: &Attempt) {
+    pub(crate) fn measurement(
+        &self,
+        tokens: Option<Tokens>,
+        served: super::outcome::Reported,
+        ttft: Option<u64>,
+    ) {
+        let _ = self.measurement.set((tokens, served, ttft));
+    }
+    pub(crate) fn record(&self, a: &Attempt, retried: bool) {
         let _ = self.record.set(Row {
             at: a.at,
             billing: (config::BillingTime::at(a.at) != Some(self.billing)).then_some(self.billing),
-            request: format!("{}-{}", self.writer.instance, a.request_id),
-            attempt: a.id,
-            retried: a.id != a.request_id,
-            // Unknown User-Agent product strings are supplied by the client.
-            agent: a.agent.as_ref().map(|agent| match agent {
-                std::borrow::Cow::Borrowed(name) => (*name).to_owned(),
-                std::borrow::Cow::Owned(raw) => {
-                    fingerprint(&self.writer.key, b"usage:agent\0", raw)
-                }
-            }),
-            session: a
-                .session
+            request: self
+                .writer
                 .as_ref()
-                .map(|v| fingerprint(&self.writer.key, b"usage:session\0", v)),
+                .map(|w| format!("{}-{}", w.instance, a.request_id))
+                .unwrap_or_default(),
+            attempt: a.id,
+            retried,
+            // Unknown User-Agent product strings are supplied by the client.
+            agent: a.agent.as_ref().and_then(|agent| match agent {
+                std::borrow::Cow::Borrowed(name) => Some((*name).to_owned()),
+                std::borrow::Cow::Owned(raw) => Some(fingerprint(
+                    &self.writer.as_ref()?.key,
+                    b"usage:agent\0",
+                    raw,
+                )),
+            }),
+            session: a.session.as_ref().and_then(|v| {
+                Some(fingerprint(
+                    &self.writer.as_ref()?.key,
+                    b"usage:session\0",
+                    v,
+                ))
+            }),
             model: a.model.clone(),
             provider: a.provider.clone(),
             upstream_model: a.upstream_model.clone(),
+            sent_model: a.sent_model.clone(),
+            credits: None,
+            web_searches: 0,
+            page_reads: 0,
             served_model: None,
             tier_asked: a.tier_asked.map(str::to_owned),
             tier_sent: a.tier_sent.map(str::to_owned),
@@ -342,16 +397,29 @@ impl Event {
             elapsed_ms: a.elapsed_ms,
             handed_on: false,
             tokens: None,
+            rounds: Vec::new(),
         });
     }
     pub(crate) fn finish(mut self, error: Option<BodyError>, elapsed_ms: u64) {
         if let Some(mut row) = self.record.take() {
             row.elapsed_ms = elapsed_ms;
-            if (200..300).contains(&row.status) {
+            // A search can be cancelled between a refused exchange and the
+            // next dispatch, while waiting for capacity or a policy check.
+            if (200..300).contains(&row.status)
+                || (self.operation == "web_search" && error == Some(BodyError::Cancelled))
+            {
                 row.body_error = error;
             }
-            if let Some((tokens, served)) = self.measurement.take() {
+            let mut first = None;
+            if let Some((tokens, served, ttft)) = self.measurement.take() {
+                first = ttft;
                 row.tokens = tokens;
+                if served.rounds.len() > 1 {
+                    row.rounds = served.rounds;
+                }
+                row.credits = served.credits;
+                row.web_searches = served.web_searches;
+                row.page_reads = served.page_reads;
                 row.tier_served = served.tier.map(str::to_owned);
                 row.upstream_stop = served.stop.map(str::to_owned);
                 if let Some(model) = served.model {
@@ -360,14 +428,44 @@ impl Event {
                 }
             }
             row.handed_on = *self.handed_on.get_mut();
-            if self
-                .writer
+            if let Some(observers) = self.observers {
+                // Explicit projection. The local history can retain additional
+                // identifiers which must never reach a JavaScript callback.
+                let t = row.tokens.unwrap_or_default();
+                let mut value = nextjson::json!({
+                    "time":self.time_ms, "operation":self.operation, "agent":row.agent.as_deref().unwrap_or_default(),
+                    "provider":row.provider, "model":row.upstream_model, "requested":row.model,
+                    "input":t.input.unwrap_or_default(),"output":t.output.unwrap_or_default(),
+                    "cacheRead":t.cache_read,"cacheWrite":t.cache_write,"reasoning":t.reasoning,
+                    "ms":elapsed_ms,"ttftMs":first.unwrap_or_default(),"status":row.status,"rejected":false,
+                    "tries":self.tries,"cost":t.estimated_usd
+                });
+                let fields = value.as_object_mut().unwrap();
+                for (key, text) in [
+                    ("providerAccount", &row.account),
+                    ("providerKeyId", &row.provider_key_id),
+                    ("callerKeyId", &row.gateway_key_id),
+                    ("served", &row.served_model),
+                ] {
+                    if let Some(text) = text {
+                        fields.insert(key.into(), text.as_str().into());
+                    }
+                }
+                if let Some(error) = error {
+                    fields.insert("errType".into(), nextjson::json!(error));
+                }
+                observers.publish(&value);
+            }
+            let Some(writer) = self.writer else {
+                return;
+            };
+            if writer
                 .sender
                 .as_ref()
                 .unwrap()
                 .try_send(Job::Append(Box::new(row)))
                 .is_err()
-                && self.writer.failed.fetch_add(1, Ordering::Relaxed) == 0
+                && writer.failed.fetch_add(1, Ordering::Relaxed) == 0
             {
                 eprintln!("usage history queue is full or disconnected");
             }
@@ -436,14 +534,34 @@ fn visit_at(
                             && let Some(time) =
                                 row.billing.or_else(|| config::BillingTime::at(row.at))
                         {
-                            tokens.reprice(
-                                &cfg,
-                                p,
-                                time,
-                                &row.upstream_model,
-                                row.served_model.as_deref(),
-                                row.swapped,
-                            );
+                            let model = p
+                                .former_models
+                                .get(&row.upstream_model)
+                                .unwrap_or(&row.upstream_model);
+                            if row.rounds.is_empty() {
+                                tokens.reprice(
+                                    &cfg,
+                                    p,
+                                    time,
+                                    model,
+                                    row.served_model.as_deref(),
+                                    row.swapped,
+                                );
+                            } else {
+                                let mut total = Tokens::default();
+                                for part in &mut row.rounds {
+                                    part.tokens.reprice(
+                                        &cfg,
+                                        p,
+                                        time,
+                                        model,
+                                        part.model.as_ref().map(|m| m.id.as_str()),
+                                        part.model.as_ref().is_some_and(|m| m.swapped),
+                                    );
+                                    total.accumulate(part.tokens);
+                                }
+                                tokens.estimated_usd = total.estimated_usd;
+                            }
                         }
                         visit(day, row, &aliases)?
                     }
@@ -458,6 +576,8 @@ fn visit_at(
 
 #[derive(Clone, Default, NsonSerialize)]
 pub struct Totals {
+    pub web_searches: u64,
+    pub page_reads: u64,
     pub attempts: u64,
     pub requests: u64,
     pub failed: u64,
@@ -466,13 +586,33 @@ pub struct Totals {
     pub measured: u64,
     pub priced: u64,
     pub swapped: u64,
+    pub credited: u64,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub credit_provider: Option<String>,
     pub tokens: Tokens,
 }
 
 impl Totals {
     fn add(&mut self, row: &Row) {
         self.attempts += 1;
+        self.web_searches = self.web_searches.saturating_add(row.web_searches);
+        self.page_reads = self.page_reads.saturating_add(row.page_reads);
         self.swapped += u64::from(row.swapped);
+        // Providers define their own units. Mixed totals retain coverage only.
+        if let Some(value) = row.credits {
+            if self.credited == 0 {
+                self.credit_provider = Some(row.provider.clone());
+                self.credits = Some(value);
+            } else if self.credit_provider.as_deref() == Some(&row.provider) {
+                self.credits = self.credits.map(|n| n + value).filter(|n| n.is_finite());
+            } else {
+                self.credit_provider = None;
+                self.credits = None;
+            }
+            self.credited += 1;
+        }
         if !row.handed_on {
             self.requests += 1;
             if row.status == 0 || row.body_error == Some(BodyError::Cancelled) {
@@ -485,22 +625,8 @@ impl Totals {
         }
         if let Some(t) = row.tokens {
             self.measured += 1;
-            let sum = &mut self.tokens;
-            let add = |a: &mut Option<u64>, b: Option<u64>| {
-                if let Some(n) = b {
-                    *a = Some(a.unwrap_or_default().saturating_add(n));
-                }
-            };
-            add(&mut sum.input, t.input);
-            add(&mut sum.output, t.output);
-            sum.cache_read = sum.cache_read.saturating_add(t.cache_read);
-            sum.cache_write = sum.cache_write.saturating_add(t.cache_write);
-            sum.cache_write_1h = sum.cache_write_1h.saturating_add(t.cache_write_1h);
-            sum.reasoning = sum.reasoning.saturating_add(t.reasoning);
-            if let Some(cost) = t.estimated_usd {
-                self.priced += 1;
-                *sum.estimated_usd.get_or_insert(0.0) += cost;
-            }
+            self.tokens.accumulate(t);
+            self.priced += u64::from(t.estimated_usd.is_some());
         }
     }
 }
@@ -590,7 +716,7 @@ fn cell(value: &str) -> String {
 pub fn csv(root: &Path, days: u8, mut out: impl Write) -> Result<u64> {
     writeln!(
         out,
-        "at,request_id,attempt,agent,session,model,provider,upstream_model,account,provider_key_id,status,elapsed_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_usd,retried,handed_on,body_error,gateway_key_id,served_model,swapped,cache_write_1h_tokens,tier_asked,tier_sent,tier_served,upstream_stop\r"
+        "at,request_id,attempt,agent,session,model,provider,upstream_model,account,provider_key_id,status,elapsed_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_usd,retried,handed_on,body_error,gateway_key_id,served_model,swapped,cache_write_1h_tokens,tier_asked,tier_sent,tier_served,upstream_stop,credits,sent_model,web_searches,page_reads\r"
     )?;
     visit(root, days, |_, row, _| {
         let t = row.tokens.unwrap_or_default();
@@ -633,6 +759,10 @@ pub fn csv(root: &Path, days: u8, mut out: impl Write) -> Result<u64> {
             cell(row.tier_sent.as_deref().unwrap_or_default()),
             cell(row.tier_served.as_deref().unwrap_or_default()),
             cell(row.upstream_stop.as_deref().unwrap_or_default()),
+            row.credits.map(|n| n.to_string()).unwrap_or_default(),
+            cell(row.sent_model.as_deref().unwrap_or_default()),
+            row.web_searches.to_string(),
+            row.page_reads.to_string(),
         ]);
         writeln!(out, "{}\r", fields.join(","))?;
         Ok(())
@@ -662,6 +792,10 @@ mod tests {
             model: "m".into(),
             provider: "p".into(),
             upstream_model: "m".into(),
+            sent_model: None,
+            credits: None,
+            web_searches: 0,
+            page_reads: 0,
             served_model: None,
             tier_asked: None,
             tier_sent: None,
@@ -676,7 +810,35 @@ mod tests {
             elapsed_ms: 1,
             handed_on: false,
             tokens: None,
+            rounds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn mixed_credit_units_keep_coverage_and_per_provider_subtotals() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = config::private_subdirectories(root.path(), &["usage"])?;
+        let mut row = sample();
+        for (id, credits) in [
+            ("p", None),
+            ("p", Some(0.)),
+            ("q", Some(0.75)),
+            ("p", Some(0.125)),
+        ] {
+            row.provider = id.into();
+            row.credits = credits;
+            append(&dir, today(), &row)?;
+        }
+        let r = report(root.path(), 1, "model")?;
+        assert_eq!(
+            (r.total.attempts, r.total.credited, r.total.measured),
+            (4, 3, 0)
+        );
+        assert_eq!((r.total.credit_provider, r.total.credits), (None, None));
+        assert_eq!(r.groups["p/m"].credited, 2);
+        assert_eq!(r.groups["p/m"].credits, Some(0.125));
+        assert_eq!(r.groups["q/m"].credits, Some(0.75));
+        Ok(())
     }
 
     #[test]

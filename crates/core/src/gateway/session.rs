@@ -1,12 +1,15 @@
 use http::{HeaderMap, HeaderValue, header::USER_AGENT};
 use std::borrow::Cow;
 
+#[derive(Clone)]
 pub(super) struct Caller<'a> {
     pub access: std::sync::Arc<super::keys::Access>,
     partition: Option<String>,
     pub agent: Option<Cow<'static, str>>,
     pub session: Option<&'a str>,
     pub native_session: Option<&'a str>,
+    pub tool_policy: Option<super::mcp::Policy<'a>>,
+    pub vision_opening: Option<&'a [u8; 32]>,
 }
 
 impl<'a> Caller<'a> {
@@ -46,6 +49,8 @@ impl<'a> Caller<'a> {
                 .or_else(|| crate::agents::client_name(headers.get(USER_AGENT)?.to_str().ok()?)),
             session,
             native_session,
+            tool_policy: None,
+            vision_opening: None,
         }
     }
 

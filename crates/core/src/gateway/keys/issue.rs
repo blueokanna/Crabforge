@@ -52,7 +52,7 @@ impl Entry {
         self.enabled && self.expires.is_none_or(|end| end > now)
     }
 
-    fn permanent(&self) -> bool {
+    pub(super) fn permanent(&self) -> bool {
         self.issuer.is_none() && self.expires.is_none()
     }
 
@@ -142,12 +142,20 @@ impl Access {
         ensure!(key.active(now), "gateway key unavailable");
         let mut access = Self::default();
         access.resolve_accounts(&gw.root, &gw.config, &gw.token.value, &mut key)?;
-        if !gw.config.former_providers.is_empty() {
+        if !gw.config.former_providers.is_empty()
+            || !gw.config.former_groups.is_empty()
+            || gw
+                .config
+                .providers
+                .iter()
+                .any(|p| !p.former_models.is_empty())
+        {
             access.renamed = Some(gw.config.clone());
         }
         access.issues = key.may_issue();
         if key.permanent() && !key.read_only {
             access.admin = key.admin;
+            access.memory = key.memory;
         }
         access.id = key.id;
         access.name = key.name;
@@ -180,8 +188,8 @@ impl Access {
         let mut child = Self::single(gw, key, now)?;
         child.policy = combined(child.policy, parent.policy);
         child.quotas &= parent.quotas;
-        if child.routing == super::Routing::Follow {
-            child.routing = parent.routing;
+        if child.routing.follows() {
+            child.routing = parent.routing.clone();
         }
         child.read_only |= parent.read_only;
         if parent.redact == Masking::On {

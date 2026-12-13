@@ -46,7 +46,10 @@ pub(super) enum Command {
         #[arg(long,value_parser=["off","prefer","auto","session","strict"])]
         session_policy: Option<String>,
         /// Account order for direct calls and groups without their own quota policy.
-        #[arg(long,value_parser=["default","smart","usage","pace","drain","pace-drain","expiring","fast"])]
+        #[arg(
+            long,
+            value_name = "default|smart|usage|pace|drain|pace-drain|expiring|fast|PLUGIN/NAME"
+        )]
         routing: Option<String>,
     },
     /// Start the selected account's provider sign-in.

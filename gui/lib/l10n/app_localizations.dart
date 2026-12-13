@@ -1215,6 +1215,12 @@ abstract class AppLocalizations {
   /// **'Load tools on demand above 10 tools for clients without tool search'**
   String get mcpOnDemand;
 
+  /// No description provided for @mcpSessionAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow local MCP clients to search and read conversations and tool output from these agents'**
+  String get mcpSessionAgents;
+
   /// No description provided for @mcpKeepAlive.
   ///
   /// In en, this message translates to:
@@ -1586,6 +1592,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Session thinking level'**
   String get sessionThinking;
+
+  /// No description provided for @mcpVision.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP image recognition'**
+  String get mcpVision;
+
+  /// No description provided for @mcpWebSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'MCP web search and page reading'**
+  String get mcpWebSearch;
+
+  /// No description provided for @mcpSearchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Default search results'**
+  String get mcpSearchCount;
+
+  /// No description provided for @mcpMergeSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge results with…'**
+  String get mcpMergeSearch;
+
+  /// No description provided for @mcpFallbackSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Add fallback…'**
+  String get mcpFallbackSearch;
+
+  /// No description provided for @mcpOptionalKey.
+  ///
+  /// In en, this message translates to:
+  /// **'optional'**
+  String get mcpOptionalKey;
+
+  /// No description provided for @mcpKeySelection.
+  ///
+  /// In en, this message translates to:
+  /// **'API key selection'**
+  String get mcpKeySelection;
+
+  /// No description provided for @mcpRotateKeys.
+  ///
+  /// In en, this message translates to:
+  /// **'Rotate keys'**
+  String get mcpRotateKeys;
+
+  /// No description provided for @mcpOrderedKeys.
+  ///
+  /// In en, this message translates to:
+  /// **'Use keys in order'**
+  String get mcpOrderedKeys;
 
   /// No description provided for @thinkingAuto.
   ///
@@ -2199,6 +2259,18 @@ abstract class AppLocalizations {
   /// **'Anthropic API key header'**
   String get anthropicAuthHeader;
 
+  /// No description provided for @deepseekNativeFetch.
+  ///
+  /// In en, this message translates to:
+  /// **'Let DeepSeek Flash open pages during web searches'**
+  String get deepseekNativeFetch;
+
+  /// No description provided for @providerSearches.
+  ///
+  /// In en, this message translates to:
+  /// **'This provider runs web searches on Messages or Responses'**
+  String get providerSearches;
+
   /// No description provided for @automaticAuthHeader.
   ///
   /// In en, this message translates to:
@@ -2336,6 +2408,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sent tier'**
   String get routeTierSent;
+
+  /// No description provided for @sentModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model sent upstream'**
+  String get sentModel;
+
+  /// No description provided for @listedModelId.
+  ///
+  /// In en, this message translates to:
+  /// **'Catalog model ID'**
+  String get listedModelId;
+
+  /// No description provided for @modelApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Upstream API'**
+  String get modelApi;
+
+  /// No description provided for @modelSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Service tier'**
+  String get modelSpeed;
+
+  /// No description provided for @inheritTier.
+  ///
+  /// In en, this message translates to:
+  /// **'Inherit service tier'**
+  String get inheritTier;
+
+  /// No description provided for @offerFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Offer Fast to clients'**
+  String get offerFast;
+
+  /// No description provided for @offerFastHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Fast for a relay that supports it but omits it from the catalog. The default tier stays the same.'**
+  String get offerFastHelp;
+
+  /// No description provided for @clientSpeeds.
+  ///
+  /// In en, this message translates to:
+  /// **'Client overrides'**
+  String get clientSpeeds;
+
+  /// No description provided for @memberSpeeds.
+  ///
+  /// In en, this message translates to:
+  /// **'Member overrides'**
+  String get memberSpeeds;
+
+  /// No description provided for @tierUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable with this API'**
+  String get tierUnavailable;
+
+  /// No description provided for @listedModelIdHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Clients and route groups use this ID. Clear it to restore the provider’s original ID.'**
+  String get listedModelIdHelp;
+
+  /// No description provided for @sentModelHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use * for the catalog model ID. Clear this field to inherit the default. Applies to Chat, Responses and Messages, including token counts.'**
+  String get sentModelHelp;
+
+  /// No description provided for @usageCredits.
+  ///
+  /// In en, this message translates to:
+  /// **'Credits used'**
+  String get usageCredits;
+
+  /// No description provided for @usageWebSearches.
+  ///
+  /// In en, this message translates to:
+  /// **'Web searches'**
+  String get usageWebSearches;
+
+  /// No description provided for @usagePageReads.
+  ///
+  /// In en, this message translates to:
+  /// **'Pages read'**
+  String get usagePageReads;
+
+  /// No description provided for @creditRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Credits per request'**
+  String get creditRate;
 
   /// No description provided for @routeTierServed.
   ///
@@ -2502,7 +2670,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelLimits.
   ///
   /// In en, this message translates to:
-  /// **'Token limits and usage'**
+  /// **'Model settings'**
   String get modelLimits;
 
   /// No description provided for @contextWindow.
@@ -2708,6 +2876,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Allow local quota queries'**
   String get keyShareQuotas;
+
+  /// No description provided for @keyShareMemory.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow reading and writing shared memory via MCP'**
+  String get keyShareMemory;
 
   /// No description provided for @keyChatOnly.
   ///

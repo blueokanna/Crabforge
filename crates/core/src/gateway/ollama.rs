@@ -72,7 +72,7 @@ impl Endpoint {
 
     pub(super) async fn serve(
         self,
-        gw: &Gateway,
+        gw: &std::sync::Arc<Gateway>,
         caller: &Caller<'_>,
         parts: &Parts,
         body: impl Future<Output = Result<Bytes>>,
@@ -88,7 +88,7 @@ impl Endpoint {
                         Ok(tools) => tools,
                         Err(e) => return error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
                     };
-                    let models: Vec<_> = caller.access.catalog(gw).map(|(name,id)| json!({"name":name, "model":name, "size":0,
+                    let models: Vec<_> = caller.access.agent_catalog(gw).map(|(name,id)| json!({"name":name, "model":name, "size":0,
                         "modified_at":"1970-01-01T00:00:00Z", "digest":hex::encode(Sha256::digest(id.as_bytes())),
                         "details":details(), "capabilities":capabilities(gw, id, &tools)})).collect();
                     json_response(StatusCode::OK, &json!({"models":models}))
@@ -135,6 +135,9 @@ impl Endpoint {
             );
         }
         if self == Self::Show {
+            if !caller.access.conversational(gw, *route) {
+                return error(StatusCode::NOT_FOUND, "model does not support chat");
+            }
             let tools = match group_tools(gw).await {
                 Ok(tools) => tools,
                 Err(e) => return error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
@@ -168,11 +171,11 @@ impl Endpoint {
             headers: &parts.headers,
             bytes: Bytes::from(chat),
             ollama: Some(output),
-            classifier: false,
+            origin: super::Origin::Client(gw),
             parent_budget: None,
             web_only: false,
         };
-        let response = forward(gw, caller, input, permit).await;
+        let response = forward(caller, input, permit).await;
         if response.status().is_success() {
             response
         } else {

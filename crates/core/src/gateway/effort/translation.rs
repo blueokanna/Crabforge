@@ -8,6 +8,12 @@ enum Thinking<'a> {
     Enabled { level: &'a str, budget: Option<u64> },
 }
 
+// ACP encodes effort in the selector itself. Validate the original controls
+// without requiring a second effort field on an exact legacy selector.
+pub(in crate::gateway) fn selector(from: Format, input: &Value) -> Result<()> {
+    read(from, input).map(|_| ())
+}
+
 pub(in crate::gateway) fn apply(
     from: Format,
     to: Format,
@@ -183,13 +189,7 @@ fn read(format: Format, body: &Value) -> Result<Option<Thinking<'_>>> {
         }
         (None, Some(0)) => Ok(Some(Thinking::Disabled)),
         (None, Some(n @ -1..)) => {
-            let level = match n {
-                -1 => "medium",
-                1..=4096 => "low",
-                4097..=10_000 => "medium",
-                10_001..=24_000 => "high",
-                _ => "xhigh",
-            };
+            let level = super::budget_level(n).context("invalid reasoning budget")?;
             Ok(Some(Thinking::Enabled {
                 level,
                 budget: u64::try_from(n).ok(),

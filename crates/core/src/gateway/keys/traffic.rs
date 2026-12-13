@@ -28,6 +28,10 @@ impl Access {
     pub(super) fn effective_cap(&self, cap: fn(&Self) -> Option<u16>) -> Option<u16> {
         self.owners().filter_map(cap).min()
     }
+
+    pub(in crate::gateway) fn tracks_sessions(&self, provider_sessions: bool) -> bool {
+        provider_sessions || self.effective_cap(|k| k.max_sessions).is_some()
+    }
 }
 
 // Read only the opening turn. Never build a second JSON tree for long
@@ -92,6 +96,27 @@ fn message_content(item: &[u8]) -> nextjson::Result<Option<&[u8]>> {
     Ok(Some(content))
 }
 
+pub(in crate::gateway) fn named_session(
+    caller: &Caller<'_>,
+    headers: &HeaderMap,
+) -> Option<Session> {
+    let name = headers
+        .get("x-codex-parent-thread-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(caller.native_session)
+        .or(caller.session)?;
+    Some(
+        Sha256::new()
+            .chain_update(caller.agent.as_deref().unwrap_or_default())
+            .chain_update(b"\0id\0")
+            .chain_update(&name.as_bytes()[..name.len().min(128)])
+            .finalize()
+            .into(),
+    )
+}
+
 pub(in crate::gateway) fn conversation(
     caller: &Caller<'_>,
     api: Api<'_>,
@@ -99,7 +124,7 @@ pub(in crate::gateway) fn conversation(
     body: &[u8],
     provider_sessions: bool,
 ) -> Option<Session> {
-    if (!provider_sessions && caller.access.effective_cap(|k| k.max_sessions).is_none())
+    if !caller.access.tracks_sessions(provider_sessions)
         || api.format().is_none()
             && !matches!(
                 api,
@@ -108,17 +133,13 @@ pub(in crate::gateway) fn conversation(
     {
         return None;
     }
-    let named = headers
-        .get("x-codex-parent-thread-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(caller.native_session)
-        .or(caller.session);
+    if let Some(id) = named_session(caller, headers) {
+        return Some(id);
+    }
     let mut hash = Sha256::new().chain_update(caller.agent.as_deref().unwrap_or_default());
-    if let Some(name) = named {
-        hash.update(b"\0id\0");
-        hash.update(&name.as_bytes()[..name.len().min(128)]);
+    if let Some(opening) = caller.vision_opening {
+        hash.update(b"\0vision\0");
+        hash.update(opening);
     } else {
         hash.update(b"\0opening\0");
         let first = opening(body).unwrap_or(body);

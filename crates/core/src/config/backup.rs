@@ -136,6 +136,8 @@ struct BackupProvider {
     queue_limit: u16,
     queue_wait: u16,
     no_stand_in: bool,
+    searches: bool,
+    native_fetch: bool,
     count_free: bool,
     #[njson(flatten)]
     other: BTreeMap<String, Value>,
@@ -293,10 +295,17 @@ impl BackupProvider {
             fallback: self.fallback,
             patience: self.patience.unwrap_or_else(super::disabled_patience),
             no_stand_in: self.no_stand_in,
+            searches: self.searches,
+            native_fetch: self.native_fetch,
             free_models,
             model_protocols: BTreeMap::new(),
             model_reasoning_levels: BTreeMap::new(),
+            model_variants: BTreeMap::new(),
             upstream_names: BTreeMap::new(),
+            model_ids: BTreeMap::new(),
+            former_models: BTreeMap::new(),
+            model_apis: BTreeMap::new(),
+            fast_offered: BTreeSet::new(),
             catalog_specs: BTreeMap::new(),
             price_rate: None,
             rate_windows: Vec::new(),
@@ -508,6 +517,20 @@ struct BackupSettings {
     #[njson(default, skip_serializing_if = "Option::is_none")]
     model_same_as: Option<BTreeMap<String, String>>,
     #[njson(default, skip_serializing_if = "Option::is_none")]
+    model_wires: Option<BTreeMap<String, String>>,
+    #[njson(default, rename = "modelIDs", skip_serializing_if = "Option::is_none")]
+    model_ids: Option<BTreeMap<String, String>>,
+    #[njson(default, rename = "modelAPIs", skip_serializing_if = "Option::is_none")]
+    model_apis: Option<BTreeMap<String, super::ModelApi>>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    model_fast_offered: Option<BTreeMap<String, bool>>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    model_tiers: Option<BTreeMap<String, super::ModelTier>>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    fast_picks: Option<BTreeMap<String, BTreeSet<String>>>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    ultra_picks: Option<BTreeMap<String, BTreeSet<String>>>,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
     model_efforts: Option<BTreeMap<String, Vec<String>>>,
     #[njson(
         default,
@@ -577,7 +600,7 @@ pub fn import_backup(
     let mut bundle = open_backup(file, passphrase)?;
     let previous = snapshot(dir)?;
     let mut cfg = Config::parse(&previous)?;
-    let settings = if options.settings == BackupSettingsMode::Skip {
+    let mut settings = if options.settings == BackupSettingsMode::Skip {
         None
     } else {
         Some(restore_settings(&mut cfg, bundle.remove("settings"))?)
@@ -611,6 +634,162 @@ pub fn import_backup(
         };
         (providers, groups)
     };
+    // Resolve names after provider selection. A partial import must never
+    // install a dormant mapping for a provider that might be added later.
+    if let Some(settings) = &mut settings {
+        if let Some(entries) = &mut settings.imported.model_apis {
+            for (id, api) in std::mem::take(entries) {
+                let (provider, model) =
+                    id.split_once('/').context("invalid backup modelAPIs key")?;
+                let Some(p) = cfg.providers.iter_mut().find(|p| {
+                    p.id == provider
+                        && p.api_choices().contains(&api)
+                        && p.models.iter().any(|m| m == model)
+                }) else {
+                    settings.skipped_fields.push(format!("modelAPIs.{id}"));
+                    continue;
+                };
+                ensure!(
+                    p.model_apis.get(model).is_none_or(|saved| *saved == api),
+                    "conflicting modelAPIs entry for {id:?}"
+                );
+                p.model_apis.insert(model.into(), api);
+                entries.insert(id, api);
+            }
+        }
+        for (field, entries) in [
+            ("modelIDs", &mut settings.imported.model_ids),
+            ("modelWires", &mut settings.imported.model_wires),
+        ] {
+            let Some(entries) = entries else { continue };
+            for (id, name) in std::mem::take(entries) {
+                let (provider, model) = id
+                    .split_once('/')
+                    .with_context(|| format!("invalid backup {field} key"))?;
+                let Some(p) = cfg.providers.iter_mut().find(|p| {
+                    p.id == provider
+                        && if field == "modelIDs" {
+                            p.supports_model_ids()
+                        } else {
+                            p.supports_wire_names()
+                        }
+                }) else {
+                    settings.skipped_fields.push(format!("{field}.{id}"));
+                    continue;
+                };
+                if !(field == "modelWires" && model == "*" || p.models.iter().any(|m| m == model)) {
+                    settings.skipped_fields.push(format!("{field}.{id}"));
+                    continue;
+                }
+                let map = if field == "modelIDs" {
+                    &mut p.model_ids
+                } else {
+                    &mut p.upstream_names
+                };
+                ensure!(
+                    map.get(model).is_none_or(|old| old == &name),
+                    "conflicting {field} entry for {id:?}"
+                );
+                map.insert(model.into(), name.clone());
+                if field == "modelIDs" {
+                    ensure!(
+                        p.former_models.get(&name).is_none_or(|v| v == model),
+                        "conflicting former model for {id:?}"
+                    );
+                    p.former_models.insert(name.clone(), model.into());
+                }
+                entries.insert(id, name);
+            }
+        }
+        if let Some(entries) = &mut settings.imported.model_fast_offered {
+            for (id, offered) in std::mem::take(entries) {
+                let (pid, model) = id
+                    .split_once('/')
+                    .context("invalid backup modelFastOffered key")?;
+                if offered
+                    && let Some(p) = cfg.providers.iter_mut().find(|p| {
+                        p.id == pid && p.can_offer_fast() && p.models.iter().any(|m| m == model)
+                    })
+                {
+                    p.set_fast_offered(model, true)?;
+                    entries.insert(id, true);
+                } else {
+                    settings
+                        .skipped_fields
+                        .push(format!("modelFastOffered.{id}"));
+                }
+            }
+        }
+        // Use the imported original IDs and API choices to resolve service tiers.
+        let mut restore_tier = |agent: Option<&str>,
+                                id: &str,
+                                tier: super::ModelTier|
+         -> Result<bool> {
+            let (pid, model) = id
+                .split_once('/')
+                .context("invalid backup model tier target")?;
+            if !cfg.providers.iter().any(|p| {
+                p.id == pid && p.models.iter().any(|m| m == model) && p.supports_tier(model, tier)
+            }) {
+                return Ok(false);
+            }
+            ensure!(
+                cfg.model_tier(id, agent).is_none_or(|old| old == tier),
+                "conflicting tier for {id:?}"
+            );
+            cfg.set_model_tier(id, agent, Some(tier))?;
+            Ok(true)
+        };
+        if let Some(entries) = &mut settings.imported.model_tiers {
+            for (id, tier) in std::mem::take(entries) {
+                if restore_tier(None, &id, tier)? {
+                    entries.insert(id, tier);
+                } else {
+                    settings.skipped_fields.push(format!("modelTiers.{id}"));
+                }
+            }
+        }
+        if let Some(ultra) = &settings.imported.ultra_picks {
+            for (agent, ids) in ultra {
+                ensure!(
+                    ids.is_empty()
+                        || settings
+                            .imported
+                            .fast_picks
+                            .as_ref()
+                            .and_then(|p| p.get(agent))
+                            .is_some_and(|fast| ids.is_subset(fast)),
+                    "invalid ultrafast picks for {agent}"
+                );
+            }
+        }
+        if let Some(picks) = &mut settings.imported.fast_picks {
+            for (agent, ids) in picks {
+                let mut ultra = settings
+                    .imported
+                    .ultra_picks
+                    .as_mut()
+                    .and_then(|p| p.get_mut(agent));
+                for id in std::mem::take(ids) {
+                    let tier = if ultra.as_ref().is_some_and(|p| p.contains(&id)) {
+                        super::ModelTier::Ultrafast
+                    } else {
+                        super::ModelTier::Priority
+                    };
+                    if restore_tier(Some(agent), &id, tier)? {
+                        ids.insert(id);
+                    } else {
+                        if let Some(p) = &mut ultra {
+                            p.remove(&id);
+                        }
+                        settings
+                            .skipped_fields
+                            .push(format!("fastPicks.{agent}.{id}"));
+                    }
+                }
+            }
+        }
+    }
     ensure!(
         !providers.is_empty() || !groups.is_empty() || settings.is_some(),
         "encrypted backup has no providers or groups to import"
@@ -637,6 +816,12 @@ fn restore_settings(cfg: &mut Config, raw: Option<Value>) -> Result<BackupSettin
         imported.port.is_some()
             || imported.cors_origins.is_some()
             || imported.model_same_as.is_some()
+            || imported.model_wires.is_some()
+            || imported.model_ids.is_some()
+            || imported.model_apis.is_some()
+            || imported.model_tiers.is_some()
+            || imported.model_fast_offered.is_some()
+            || imported.fast_picks.is_some()
             || imported.model_efforts.is_some()
             || imported.group_first_content.is_some()
             || imported.group_patience.is_some()
@@ -1136,12 +1321,17 @@ mod tests {
         let file = dir.path().join("routes.crabforge-backup");
         seal(
             &file,
-            json!({"version":2, "settings":{"modelSameAs":{"lab/wire-name":"canonical"}},
+            json!({"version":2, "settings":{"modelSameAs":{"lab/wire-name":"canonical"},
+                "modelIDs":{"lab/wire-name":"vendor-id","direct/m":"gpt-6-astra"},
+                "modelFastOffered":{"lab/wire-name":true,"skipped/m":true},
+                "modelTiers":{"direct/m":"priority","lab/wire-name":"fast","skipped/m":"fast"},"fastPicks":{"codex":["direct/m","skipped/m"]},"ultraPicks":{"codex":["direct/m"]},
+                "modelAPIs":{"direct/m":"responses","skipped/m":"chat"},
+                "modelWires":{"lab/*":"relay/*", "direct/m":"explicit/*", "skipped/m":"other"}},
                 "providers":[
                     {"id":"lab","chat":"http://127.0.0.1:1","models":["wire-name"]},
-                    {"id":"direct","chat":"http://127.0.0.1:1","models":["m"],
+                    {"id":"direct","chat":"http://127.0.0.1:1","responses":"http://127.0.0.1:1","models":["m"],
                      "fallback":["auto/canonical"]}
-                ], "groups":[{"id":"work","members":["lab/wire-name"]}]}),
+                ], "groups":[{"id":"work","members":["lab/wire-name","direct/m"],"speed":"priority","fast":["direct/m"],"ultra":["direct/m"],"standard":["lab/wire-name"]}]}),
         );
         let apply = |settings| {
             import_backup(
@@ -1162,8 +1352,33 @@ mod tests {
         let report = apply(BackupSettingsMode::Include)?;
         assert!(report.applied && report.other_sections.is_empty());
         assert_eq!(report.providers, ["lab", "direct"]);
+        assert_eq!(
+            report.settings.unwrap().skipped_fields,
+            [
+                "modelAPIs.skipped/m",
+                "modelWires.skipped/m",
+                "modelFastOffered.skipped/m",
+                "modelTiers.skipped/m",
+                "fastPicks.codex.skipped/m"
+            ]
+        );
         assert_eq!(report.groups, ["work"]);
         let cfg = super::super::load(dir.path())?;
+        assert_eq!(cfg.providers[0].wire_name("wire-name"), "relay/vendor-id");
+        assert_eq!(cfg.providers[1].wire_name("m"), "explicit/m");
+        assert_eq!(cfg.model_tiers["direct/m"].id(), "priority");
+        assert_eq!(cfg.model_tiers["lab/wire-name"].id(), "priority");
+        assert!(cfg.providers[0].fast_offered.contains("wire-name"));
+        assert_eq!(cfg.agent_tiers["codex"]["direct/m"].id(), "ultrafast");
+        let (copy, report) = cfg.import_group(&cfg.share_group("work")?, false)?;
+        let tiers = &copy.group_tiers[&report.id];
+        assert_eq!(tiers.speed.unwrap().id(), "priority");
+        assert_eq!(tiers.members["direct/m"].unwrap().id(), "ultrafast");
+        assert_eq!(tiers.members["lab/wire-name"], None);
+        assert_eq!(
+            cfg.providers[1].model_apis["m"],
+            super::super::ModelApi::Responses
+        );
         assert_eq!(
             cfg.auto_stand_in("auto/canonical").as_deref(),
             Some("lab/wire-name")

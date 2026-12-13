@@ -14,6 +14,7 @@ mod builtin;
 pub use builtin::fixed_models;
 mod refresh;
 mod specs;
+mod variants;
 pub use refresh::sync_subscription_models;
 pub use refresh::{ModelDirectory, RefreshedModels, refresh_provider};
 pub(crate) use refresh::{
@@ -22,7 +23,8 @@ pub(crate) use refresh::{
     write_directory_locked,
 };
 pub(crate) use specs::TokenRates;
-pub use specs::{Modalities, ModelSpec};
+pub use specs::{CreditRate, Modalities, ModelSpec};
+pub use variants::EffortVariants;
 
 /// Include the local lists in the catalog shown by both the CLI and Flutter.
 pub fn presets() -> Result<String> {
@@ -68,6 +70,8 @@ struct Entry {
     native_endpoints: Option<nextjson::Value>,
     preferred_endpoint: Option<nextjson::Value>,
     reasoning_levels: Option<nextjson::Value>,
+    #[njson(alias = "serviceTiers")]
+    service_tiers: Option<nextjson::Value>,
     #[njson(rename = "supportedGenerationMethods")]
     methods: Option<Vec<String>>,
     #[njson(flatten)]
@@ -376,6 +380,12 @@ pub struct ModelCatalog {
     pub model_protocols: BTreeMap<String, RelayProtocols>,
     pub model_reasoning_levels: BTreeMap<String, Vec<String>>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_variants: BTreeMap<String, EffortVariants>,
+    // ACP labels can disagree with the suffixes of the selector values.
+    // Only the resolved effort-to-value mapping belongs in saved settings.
+    #[njson(skip)]
+    pub(crate) antigravity_labels: BTreeMap<String, String>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) model_service_tiers: BTreeMap<String, Vec<ServiceTier>>,
     #[njson(skip)]
     pub learned_auth: Option<crate::config::AuthHeader>,
@@ -383,11 +393,137 @@ pub struct ModelCatalog {
     pub(crate) partial: bool,
 }
 
+impl ModelCatalog {
+    /// Rewrite a fresh vendor directory once. A vendor entry whose ID is
+    /// already a local name must not overwrite the renamed model's metadata.
+    pub fn listed_as(mut self, provider: &crate::config::Provider) -> Self {
+        if provider.supports_wire_names() || provider.antigravity_selectors() {
+            self.fold_variants(&provider.endpoints, provider.remote_gateway, Some(provider));
+        }
+        if provider.model_ids.is_empty() && provider.former_models.is_empty() {
+            return self;
+        }
+        let names: BTreeMap<_, _> = provider
+            .model_ids
+            .iter()
+            .map(|(id, own)| (own.as_str(), id.as_str()))
+            .collect();
+        let listed = |id: String| {
+            if let Some(name) = names.get(id.as_str()) {
+                Some((*name).to_owned())
+            } else if provider.model_ids.contains_key(&id)
+                || provider.former_models.contains_key(&id)
+            {
+                None
+            } else {
+                Some(id)
+            }
+        };
+        fn remap<T>(
+            map: BTreeMap<String, T>,
+            listed: impl Fn(String) -> Option<String>,
+        ) -> BTreeMap<String, T> {
+            map.into_iter()
+                .filter_map(|(key, value)| Some((listed(key)?, value)))
+                .collect()
+        }
+        self.models = self.models.into_iter().filter_map(listed).collect();
+        self.free_models = self.free_models.into_iter().filter_map(listed).collect();
+        self.catalog_specs = remap(self.catalog_specs, listed);
+        self.model_protocols = remap(self.model_protocols, listed);
+        self.model_reasoning_levels = remap(self.model_reasoning_levels, listed);
+        self.model_variants = remap(self.model_variants, listed);
+        self.model_service_tiers = remap(self.model_service_tiers, listed);
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, nextjson::NsonDeserialize, nextjson::NsonSerialize)]
 pub(crate) struct ServiceTier {
     pub id: String,
+    #[njson(default)]
     pub name: String,
+    #[njson(default)]
     pub description: String,
+}
+
+impl ServiceTier {
+    pub(crate) fn maximum(tiers: &[Self]) -> Option<crate::config::ModelTier> {
+        use crate::config::ModelTier;
+        tiers
+            .iter()
+            .filter_map(|tier| match tier.id.as_str() {
+                "priority" => Some(ModelTier::Priority),
+                "ultrafast" => Some(ModelTier::Ultrafast),
+                _ => None,
+            })
+            .max()
+    }
+
+    pub(crate) fn speeds(max: crate::config::ModelTier) -> &'static [Self] {
+        static SPEEDS: std::sync::LazyLock<[ServiceTier; 2]> = std::sync::LazyLock::new(|| {
+            [
+                ServiceTier::named("priority"),
+                ServiceTier::named("ultrafast"),
+            ]
+        });
+        match max {
+            crate::config::ModelTier::Priority => &SPEEDS[..1],
+            crate::config::ModelTier::Ultrafast => &SPEEDS[..],
+        }
+    }
+
+    pub(crate) fn named(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: match id {
+                "priority" => "Fast",
+                "ultrafast" => "Ultrafast",
+                _ => id,
+            }
+            .into(),
+            description: String::new(),
+        }
+    }
+
+    pub(crate) fn read(value: Option<&nextjson::Value>) -> Vec<Self> {
+        use nextjson::Value;
+        let mut seen = HashSet::new();
+        value
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|tier| {
+                let id = tier.as_str().or_else(|| tier.get("id")?.as_str())?.trim();
+                if id.is_empty()
+                    || id.len() > 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    || !seen.insert(id)
+                {
+                    return None;
+                }
+                let mut entry = Self::named(id);
+                if let Some(name) = tier
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.len() <= 128)
+                {
+                    entry.name = name.to_owned();
+                }
+                if let Some(description) = tier
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.len() <= 1024)
+                {
+                    entry.description = description.to_owned();
+                }
+                Some(entry)
+            })
+            .take(16)
+            .collect()
+    }
 }
 
 pub async fn discover_catalog(bases: &Endpoints, key_env: &str) -> Result<ModelCatalog> {
@@ -399,7 +535,9 @@ pub async fn discover_directory(
     key_env: &str,
     remote: bool,
 ) -> Result<ModelCatalog> {
-    discover_with_key(&crate::config::data_dir()?, bases, key_env, remote, None).await
+    let catalog =
+        discover_with_key(&crate::config::data_dir()?, bases, key_env, remote, None).await?;
+    Ok(catalog.for_endpoints(bases, remote))
 }
 
 pub async fn discover_with_key(
@@ -498,6 +636,9 @@ pub async fn discover_with_key(
                     .models
                     .extend(page.models.into_iter().filter(|m| seen.insert(m.clone())));
                 catalog.free_models.extend(page.free_models);
+                for (id, tiers) in page.model_service_tiers {
+                    catalog.model_service_tiers.entry(id).or_insert(tiers);
+                }
                 for (id, spec) in page.catalog_specs {
                     catalog.catalog_specs.entry(id).or_default().merge(spec);
                 }
@@ -545,10 +686,14 @@ pub async fn discover_provider(
     if let Some(plugin) = &provider.subscription_plugin {
         return Ok(crate::subscription_plugins::models(dir, plugin)
             .await?
+            .listed_as(provider)
             .models);
     }
     if let Some(account) = provider.subscription() {
-        return Ok(discover_account(dir, account).await?.models);
+        return Ok(discover_account(dir, account)
+            .await?
+            .listed_as(provider)
+            .models);
     }
     let catalog = discover_with_key(
         dir,
@@ -561,7 +706,7 @@ pub async fn discover_provider(
     if let Some(mode) = catalog.learned_auth {
         let _ = crate::config::remember_auth(dir, provider, mode);
     }
-    Ok(catalog.models)
+    Ok(catalog.listed_as(provider).models)
 }
 
 async fn discover_account(root: &Path, account: AccountSubscription) -> Result<ModelCatalog> {
@@ -765,6 +910,13 @@ async fn fetch(source: &Source, auth: &mut CatalogAuth<'_>) -> Result<ModelCatal
                     }
                     if entry.free.as_ref().and_then(nextjson::Value::as_bool) == Some(true) {
                         catalog.free_models.insert(id.to_owned());
+                    }
+                    let tiers = ServiceTier::read(entry.service_tiers.as_ref());
+                    if !tiers.is_empty() {
+                        catalog
+                            .model_service_tiers
+                            .entry(id.to_owned())
+                            .or_insert(tiers);
                     }
                     if let Some(hints) = entry.relay_protocols() {
                         catalog

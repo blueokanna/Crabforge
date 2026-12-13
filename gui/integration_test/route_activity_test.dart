@@ -31,13 +31,15 @@ void main() {
     final release = Completer<void>();
     final finish = Completer<void>();
     final abortUpstream = Completer<void>();
+    final submitted = <(String, String)>[];
     upstream.listen((request) async {
-      await request.drain<void>();
+      final payload = jsonDecode(await utf8.decoder.bind(request).join());
       if (request.uri.path.startsWith('/busy/')) {
         request.response.statusCode = HttpStatus.serviceUnavailable;
       } else if (request.uri.path.startsWith('/cancel/')) {
         await abortUpstream.future;
       } else {
+        submitted.add((request.uri.path, payload['model'] as String));
         await release.future;
         request.response.headers.contentType = ContentType(
           'text',
@@ -50,7 +52,7 @@ void main() {
         await request.response.flush();
         await finish.future;
         request.response.write(
-          'data: {"service_tier":"default","choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4}}\n\ndata: [DONE]\n\n',
+          'data: {"service_tier":"default","choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4,"credit":0.01}}\n\ndata: [DONE]\n\n',
         );
       }
       await request.response.close();
@@ -79,7 +81,19 @@ void main() {
             {
               'id': id,
               'models': ['review-model'],
-              'endpoints': {'chat': 'http://127.0.0.1:${upstream.port}/$path'},
+              if (id == 'deepseek') ...{
+                'upstream_names': {'*': 'relay/*'},
+                'catalog_specs': {
+                  'review-model': {
+                    'credits': {'rate': 0.03, 'rate_was': 0.29},
+                  },
+                },
+              },
+              'endpoints': {
+                'chat': 'http://127.0.0.1:${upstream.port}/$path',
+                if (id == 'deepseek')
+                  'responses': 'http://127.0.0.1:${upstream.port}/responses',
+              },
             },
         ],
         'groups': {
@@ -177,6 +191,60 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    await gatewayAction(strings.models);
+    await waitFor(find.text('deepseek/review-model'));
+    await tester.enterText(find.byType(TextField), 'deepseek/review-model');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(strings.modelLimits));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(strings.modelLimits).first);
+    final wire = find.byKey(const ValueKey('model-wire'));
+    await waitFor(wire);
+    await tester.pumpAndSettle();
+    expect(find.text('${strings.creditRate} 0.29 → 0.03'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(wire).decoration?.hintText,
+      'relay/review-model',
+    );
+    await screenshot('model-settings');
+    tester.view.physicalSize = const Size(560, 760);
+    await tester.pumpAndSettle();
+    final api = find.byKey(const ValueKey('model-api'));
+    await tester.ensureVisible(api);
+    await tester.pumpAndSettle();
+    await tester.tap(api);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chat Completions').last);
+    await tester.pumpAndSettle();
+    final offer = find.byKey(const ValueKey('offer-fast'));
+    await tester.ensureVisible(offer);
+    await tester.pumpAndSettle();
+    await tester.tap(offer);
+    await tester.pumpAndSettle();
+    final speed = find.byKey(const ValueKey('model-tier'));
+    await tester.ensureVisible(speed);
+    await tester.pumpAndSettle();
+    await tester.tap(speed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fast').last);
+    await tester.pumpAndSettle();
+    await screenshot('model-tier-narrow');
+    final listed = find.byKey(const ValueKey('model-listed-id'));
+    await tester.ensureVisible(listed);
+    await tester.enterText(listed, 'review-local');
+    await tester.ensureVisible(wire);
+    await tester.enterText(wire, 'relay/*-fast');
+    await tester.pumpAndSettle();
+    await screenshot('model-settings-narrow');
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text(strings.save));
+    await tester.pumpAndSettle();
+    expect(wire, findsNothing);
+    final renamed = jsonDecode(await native.configuration());
+    expect(renamed['providers'][1]['fast_offered'], ['review-local']);
+    expect(renamed['model_tiers']['deepseek/review-local'], 'priority');
+    tester.view.physicalSize = const Size(1280, 880);
+    await tester.pumpAndSettle();
     await gatewayAction(strings.start);
     await tester.tap(
       find.widgetWithText(NavigationDrawerDestination, strings.gateway),
@@ -250,10 +318,18 @@ void main() {
     await tester.enterText(alias, 'Daily');
     await tester.pumpAndSettle();
     await screenshot('key-aliases');
+    tester.view.physicalSize = const Size(560, 760);
+    await tester.pumpAndSettle();
+    await screenshot('key-aliases-narrow');
+    expect(tester.takeException(), isNull);
     await tester.tap(saveAlias);
     await tester.pumpAndSettle();
     await waitFor(find.text('Daily'));
     await tester.ensureVisible(access);
+    await tester.pumpAndSettle();
+    await screenshot('key-access-narrow');
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(1280, 880);
     await tester.pumpAndSettle();
     await screenshot('key-access');
     for (final (label, value) in [
@@ -453,6 +529,7 @@ void main() {
     release.complete();
     final response = await routed.timeout(const Duration(seconds: 15));
     expect(response.statusCode, HttpStatus.ok);
+    expect(submitted, [('/ready/chat/completions', 'relay/review-local-fast')]);
     await waitFor(inGraph(strings.routeReceiving));
     expect(inGraph('200 OK'), findsNothing);
     await screenshot('routes-receiving');
@@ -461,6 +538,11 @@ void main() {
     await waitFor(inGraph('200 OK'));
     await waitFor(find.textContaining(strings.routeFirstToken));
     await waitFor(find.textContaining('${strings.routeTierServed} default'));
+    expect(
+      find.textContaining('${strings.sentModel} relay/review-local-fast'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('${strings.usageCredits} 0.01'), findsOneWidget);
     expect(
       find.textContaining('${strings.routeTierAsked} priority'),
       findsWidgets,
@@ -477,8 +559,17 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
     await tester.tap(find.widgetWithText(TextButton, strings.usageHistory));
     await waitFor(find.text(strings.usageCounts(1, 1, 0, 0)));
-    expect(find.text('deepseek/review-model'), findsOneWidget);
+    expect(find.text('deepseek/review-local'), findsOneWidget);
     final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.textContaining(
+          '${strings.usageCredits} · deepseek 0.01',
+        ),
+      ),
+      findsNWidgets(2),
+    );
     expect(
       find.descendant(
         of: dialog,
@@ -492,6 +583,20 @@ void main() {
     dispatcher.localesTestValue = [const Locale('zh')];
     await tester.pumpAndSettle();
     await screenshot('routes-zh');
+    tester.view.physicalSize = const Size(560, 760);
+    await tester.pumpAndSettle();
+    await screenshot('routes-zh-narrow');
+    final scrollable = Scrollable.of(tester.element(graph));
+    await tester.scrollUntilVisible(
+      find.textContaining('relay/review-local-fast'),
+      220,
+      scrollable: find.byWidget(scrollable.widget),
+    );
+    await tester.pumpAndSettle();
+    await screenshot('routes-zh-details');
+    expect(tester.takeException(), isNull);
+    scrollable.position.jumpTo(0);
+    tester.view.physicalSize = const Size(1280, 880);
     dispatcher.localesTestValue = [const Locale('en')];
     dispatcher.platformBrightnessTestValue = Brightness.dark;
     await tester.pumpAndSettle();

@@ -15,6 +15,7 @@ pub(super) fn list(cfg: &config::Config) -> Response {
             json!({
                 "id":id,"name":cfg.group_labels.get(id).unwrap_or(id),
                 "members":resolved.display_members(cfg,id),"routing":cfg.group_strategy(id),
+                "tiers":cfg.group_tiers.get(id),
                 "disabled":cfg.disabled_groups.contains(id),"auto":!cfg.groups.contains_key(id),
                 "template":cfg.group_templates.get(id).map(|v|v.kind.as_str())
             })
@@ -28,6 +29,25 @@ pub(super) fn edit(root: &Path, action: &str, body: Value) -> Result<Response> {
     let mut cfg = current.clone();
     let group = |cfg: &config::Config| -> Result<String> { Ok(cfg.group_name(text(&body, "id")?)) };
     let response = match action {
+        "tier" => {
+            ensure!(
+                body.as_object()
+                    .context("expected group tier fields")?
+                    .keys()
+                    .all(|key| matches!(key, "id" | "tier" | "member")),
+                "unexpected group tier field"
+            );
+            let id = group(&cfg)?;
+            let member = body
+                .get("member")
+                .map(|_| text(&body, "member"))
+                .transpose()?;
+            let tier: Option<String> =
+                nextjson::from_value(body.get("tier").context("missing tier")?.clone())
+                    .map_err(anyhow::Error::msg)?;
+            cfg.set_group_tier(&id, member, tier.as_deref())?;
+            cfg.group_definition(&id)?
+        }
         "template" => {
             ensure!(
                 body.as_object()

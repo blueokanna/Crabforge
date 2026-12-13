@@ -1,3 +1,4 @@
+use super::search::{ResponseSearches, ServerCalls, citations::Citations};
 use super::{Format, Part, array, field, read_reply_parts, read_turn, responses_finish, text};
 use crate::json::unsigned;
 use anyhow::{Context, Result, bail, ensure};
@@ -35,8 +36,13 @@ impl Function {
 #[derive(Default)]
 pub(super) struct Decoder {
     functions: BTreeMap<u64, Function>,
+    server_tool: Option<(u64, Option<super::ServerInput>)>,
+    server_calls: ServerCalls,
+    searches: ResponseSearches,
+    pub(super) citations: Citations,
     response_text: HashSet<(u64, u64)>,
     response_items: HashSet<u64>,
+    gemini_usage: crate::usage::Tokens,
     pub input: u64,
     pub output: u64,
     pub reason: Option<String>,
@@ -48,6 +54,13 @@ fn index(v: &Value, key: &str) -> Result<u64> {
 }
 
 impl Decoder {
+    pub(super) fn new(sources: bool) -> Self {
+        Self {
+            citations: Citations::new(sources),
+            ..Self::default()
+        }
+    }
+
     fn usage(&mut self, v: &Value, input: &str, output: &str) {
         if let Some(n) = unsigned(field(v, input)) {
             self.input = n;
@@ -74,6 +87,11 @@ impl Decoder {
 
     fn chat(&mut self, v: &Value) -> Result<Vec<Part>> {
         self.usage(field(v, "usage"), "prompt_tokens", "completion_tokens");
+        // Some relays omit the empty choices array on a usage-only chunk.
+        // end() still requires a finish reason on a real choice.
+        if v.get("choices").is_none() && field(v, "usage").is_object() {
+            return Ok(Vec::new());
+        }
         let mut parts = vec![];
         for choice in array(v, "choices")? {
             ensure!(
@@ -81,6 +99,7 @@ impl Decoder {
                 "multiple stream choices"
             );
             let delta = field(choice, "delta");
+            self.citations.openai(delta);
             ensure!(
                 field(delta, "refusal").is_null(),
                 "upstream refused the request"
@@ -122,6 +141,16 @@ impl Decoder {
             ),
             "content_block_start" => {
                 let block = field(v, "content_block");
+                ensure!(self.server_tool.is_none(), "overlapping server tool blocks");
+                let pending = super::ServerInput::start(block);
+                let server = pending.is_some() || self.server_calls.block(block)?;
+                self.citations.message(block);
+                if server {
+                    let i = index(v, "index")?;
+                    ensure!(!self.functions.contains_key(&i), "duplicate tool block");
+                    self.server_tool = Some((i, pending));
+                    return Ok(parts);
+                }
                 match text(block, "type")? {
                     "text" => parts.push(Part::Text(text(block, "text")?.into())),
                     "thinking" | "redacted_thinking" => (),
@@ -142,8 +171,19 @@ impl Decoder {
             }
             "content_block_delta" => {
                 let delta = field(v, "delta");
+                if let Some((i, pending)) = &mut self.server_tool {
+                    ensure!(
+                        index(v, "index")? == *i && text(delta, "type")? == "input_json_delta",
+                        "invalid server tool delta"
+                    );
+                    if let Some(input) = pending {
+                        input.push(delta)?;
+                    }
+                    return Ok(parts);
+                }
                 match text(delta, "type")? {
                     "text_delta" => parts.push(Part::Text(text(delta, "text")?.into())),
+                    "citations_delta" => self.citations.anthropic(field(delta, "citation")),
                     "thinking_delta" | "signature_delta" => (),
                     "input_json_delta" => self
                         .functions
@@ -155,7 +195,13 @@ impl Decoder {
                 }
             }
             "content_block_stop" => {
-                if let Some(f) = self.functions.remove(&index(v, "index")?) {
+                let index = index(v, "index")?;
+                if let Some((i, pending)) = self.server_tool.take() {
+                    ensure!(index == i, "mismatched server tool block");
+                    if let Some(input) = pending {
+                        self.server_calls.start(&input.id, input.action())?;
+                    }
+                } else if let Some(f) = self.functions.remove(&index) {
                     parts.push(f.finish()?);
                 }
             }
@@ -171,7 +217,12 @@ impl Decoder {
     }
 
     fn completed_item(&mut self, i: u64, item: &Value, parts: &mut Vec<Part>) -> Result<()> {
-        if !self.response_items.insert(i) || field(item, "type").as_str() == Some("reasoning") {
+        if field(item, "type").as_str() == Some("web_search_call") {
+            self.searches.observe(i, item.get("id"), true)?;
+        } else {
+            self.searches.check_other(i)?;
+        }
+        if self.citations.response_item(item)? || !self.response_items.insert(i) {
             return Ok(());
         }
         let turn = read_turn(Format::Responses, item)?;
@@ -194,18 +245,36 @@ impl Decoder {
             "response.output_item.done" => {
                 self.completed_item(index(v, "output_index")?, field(v, "item"), &mut parts)?
             }
+            "response.output_text.annotation.added" => {
+                self.citations.annotation(field(v, "annotation"))
+            }
+            "response.web_search_call.in_progress" | "response.web_search_call.searching" => {
+                self.searches
+                    .observe(index(v, "output_index")?, v.get("item_id"), false)?;
+            }
+            "response.web_search_call.completed" => {
+                self.searches
+                    .observe(index(v, "output_index")?, v.get("item_id"), true)?;
+            }
+            "response.output_item.added" => {
+                let item = field(v, "item");
+                if field(item, "type").as_str() == Some("web_search_call") {
+                    self.searches
+                        .observe(index(v, "output_index")?, item.get("id"), false)?;
+                }
+            }
             "response.completed" | "response.incomplete" => {
                 let reply = field(v, "response");
                 for (i, item) in array(reply, "output")?.iter().enumerate() {
                     self.completed_item(i as u64, item, &mut parts)?;
                 }
+                self.searches.finish()?;
                 self.usage(field(reply, "usage"), "input_tokens", "output_tokens");
                 self.reason = Some(responses_finish(reply)?.into());
                 self.done = true;
             }
             "response.created"
             | "response.in_progress"
-            | "response.output_item.added"
             | "response.content_part.added"
             | "response.content_part.done"
             | "response.output_text.done"
@@ -222,33 +291,104 @@ impl Decoder {
         Ok(parts)
     }
 
-    fn gemini(&mut self, v: &Value) -> Result<Vec<Part>> {
-        self.usage(
-            field(v, "usageMetadata"),
-            "promptTokenCount",
-            "candidatesTokenCount",
+    pub(super) fn gemini(&mut self, v: &Value) -> Result<Vec<Part>> {
+        ensure!(
+            v.is_object() && v.get("error").is_none(),
+            "invalid Gemini frame"
         );
-        let mut parts = vec![];
-        if let Some(candidates) = field(v, "candidates").as_array() {
-            for candidate in candidates {
-                ensure!(
-                    unsigned(field(candidate, "index")).unwrap_or(0) == 0,
-                    "multiple Gemini candidates"
-                );
-                if let Some(content) = candidate.pointer("/content/parts") {
-                    parts.extend(read_reply_parts(Format::Gemini, content)?);
-                }
-                if let Some(reason) = field(candidate, "finishReason").as_str() {
-                    self.reason = Some(reason.into());
-                }
-            }
+        let usage = v.get("usageMetadata");
+        if let Some(usage) = usage {
+            ensure!(usage.is_object(), "invalid Gemini usage");
+            self.gemini_usage.read_gemini(usage);
+            self.input = self.gemini_usage.input.unwrap_or_default();
+            self.output = self.gemini_usage.output.unwrap_or_default();
         }
+        let candidates = match v.get("candidates") {
+            Some(c) => c
+                .as_array()
+                .context("invalid Gemini candidates")?
+                .as_slice(),
+            None => &[],
+        };
+        let mut parts = Vec::new();
+        if let Some(block) = v.pointer("/promptFeedback/blockReason") {
+            ensure!(
+                block.as_str().is_some_and(|s| !s.is_empty())
+                    && candidates.is_empty()
+                    && self.reason.is_none(),
+                "invalid Gemini block response"
+            );
+            self.reason = Some("SAFETY".into());
+            self.done = true;
+            return Ok(parts);
+        }
+        if let Some(candidate) = candidates.first() {
+            ensure!(
+                candidates.len() == 1
+                    && candidate.is_object()
+                    && candidate
+                        .get("index")
+                        .is_none_or(|i| unsigned(i) == Some(0)),
+                "expected one Gemini candidate at index zero"
+            );
+            ensure!(self.reason.is_none(), "Gemini candidate after finish");
+            self.citations.gemini(candidate);
+            if let Some(reason) = candidate.get("finishReason") {
+                let reason = match reason.as_str() {
+                    Some(s @ ("STOP" | "MAX_TOKENS")) => s,
+                    Some(
+                        "SAFETY"
+                        | "RECITATION"
+                        | "BLOCKLIST"
+                        | "PROHIBITED_CONTENT"
+                        | "SPII"
+                        | "IMAGE_SAFETY"
+                        | "IMAGE_PROHIBITED_CONTENT"
+                        | "IMAGE_RECITATION"
+                        | "MODEL_ARMOR",
+                    ) => "SAFETY",
+                    _ => bail!("invalid Gemini finish reason"),
+                };
+                self.reason = Some(reason.into());
+            }
+            if let Some(content) = candidate.get("content") {
+                ensure!(
+                    content.is_object()
+                        && content
+                            .get("role")
+                            .is_none_or(|r| r.as_str() == Some("model")),
+                    "invalid Gemini content"
+                );
+                if let Some(blocks) = content.get("parts") {
+                    ensure!(blocks.is_array(), "invalid Gemini parts");
+                    parts = read_reply_parts(Format::Gemini, blocks)?;
+                    parts.retain(|part| !matches!(part,Part::Text(s) if s.is_empty()));
+                } else {
+                    ensure!(self.reason.is_some(), "missing Gemini parts");
+                }
+            } else {
+                ensure!(self.reason.is_some(), "empty Gemini candidate");
+            }
+        } else {
+            ensure!(
+                usage.is_some() || field(v, "promptFeedback").is_object(),
+                "empty Gemini frame"
+            );
+        }
+        // Some relays place the final counters in a separate event. A finish
+        // with its own output count is complete even if HTTP stays open.
+        self.done = self.reason.is_some()
+            && v.pointer("/usageMetadata/candidatesTokenCount")
+                .and_then(unsigned)
+                .is_some();
         Ok(parts)
     }
 
     pub fn end(&self, from: Format) -> Result<&str> {
+        self.server_calls.finish()?;
         ensure!(
             self.functions.is_empty()
+                && self.server_tool.is_none()
                 && (self.done || matches!(from, Format::Gemini | Format::Chat)),
             "upstream stream interrupted"
         );

@@ -85,6 +85,23 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    pub(crate) fn accumulate(&mut self, t: Self) {
+        let add = |a: &mut Option<u64>, b: Option<u64>| {
+            if let Some(n) = b {
+                *a = Some(a.unwrap_or_default().saturating_add(n));
+            }
+        };
+        add(&mut self.input, t.input);
+        add(&mut self.output, t.output);
+        self.cache_read = self.cache_read.saturating_add(t.cache_read);
+        self.cache_write = self.cache_write.saturating_add(t.cache_write);
+        self.cache_write_1h = self.cache_write_1h.saturating_add(t.cache_write_1h);
+        self.reasoning = self.reasoning.saturating_add(t.reasoning);
+        if let Some(cost) = t.estimated_usd {
+            *self.estimated_usd.get_or_insert(0.0) += cost;
+        }
+    }
+
     pub(super) fn reprice(
         &mut self,
         cfg: &crate::config::Config,
@@ -104,23 +121,31 @@ impl Tokens {
         self.estimated_usd = quote.and_then(|q| q.for_input(self.input?).estimate(self));
     }
 
+    pub(crate) fn read_gemini(&mut self, usage: &Value) {
+        let number = |key| usage.get(key).and_then(unsigned);
+        self.input = number("promptTokenCount").or(self.input);
+        self.cache_read = number("cachedContentTokenCount").unwrap_or(self.cache_read);
+        let candidates =
+            number("candidatesTokenCount").or_else(|| self.output?.checked_sub(self.reasoning));
+        self.reasoning = number("thoughtsTokenCount").unwrap_or(self.reasoning);
+        self.output = candidates.and_then(|n| n.checked_add(self.reasoning));
+    }
+
     fn read_value(&mut self, body: &Value) {
+        if let Some(usage) = body.get("usageMetadata") {
+            self.read_gemini(usage);
+            return;
+        }
         let Some(usage) = body
             .get("usage")
             .or_else(|| body.pointer("/message/usage"))
             .or_else(|| body.pointer("/response/usage"))
-            .or_else(|| body.get("usageMetadata"))
         else {
             return;
         };
         let number = |path: &str| usage.pointer(path).and_then(unsigned);
-        if let Some(input) = number("/promptTokenCount") {
-            self.input = Some(input);
-            self.cache_read = number("/cachedContentTokenCount").unwrap_or_default();
-            self.reasoning = number("/thoughtsTokenCount").unwrap_or_default();
-            if let Some(output) = number("/candidatesTokenCount") {
-                self.output = output.checked_add(self.reasoning);
-            }
+        if usage.get("promptTokenCount").is_some() {
+            self.read_gemini(usage);
             return;
         }
         if let Some(input) = number("/prompt_tokens").or_else(|| number("/input_tokens")) {
@@ -165,10 +190,17 @@ string_enum! {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, NsonSerialize, NsonDeserialize)]
 pub(crate) struct ServedModel {
     pub id: String,
     pub swapped: bool,
+}
+
+// A single client turn can span multiple independently priced context windows.
+#[derive(Debug, Clone, NsonSerialize, NsonDeserialize)]
+pub(crate) struct PricedRound {
+    pub tokens: Tokens,
+    pub model: Option<ServedModel>,
 }
 
 // Resolve the first model identity against the dispatch snapshot. Keep the
@@ -176,6 +208,7 @@ pub(crate) struct ServedModel {
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Rates {
     pub(crate) ambiguous_tier: bool,
+    pub(crate) sent_model: Option<String>,
     price: Option<Prices>,
     tiers: Vec<crate::config::PriceTier>,
     time: crate::config::BillingTime,
@@ -184,7 +217,48 @@ pub(crate) struct Rates {
     reported: Reported,
 }
 
+// Adapters that already decode complete JSON values can feed them directly
+// into the same metering logic without buffering or parsing a second body.
+pub(crate) struct MessageMeter<F: FnOnce(Option<Tokens>, Reported)> {
+    rates: Rates,
+    counts: Tokens,
+    web: super::web::Tally,
+    publish: Option<F>,
+}
+
+impl<F: FnOnce(Option<Tokens>, Reported)> MessageMeter<F> {
+    pub(crate) fn read(&mut self, body: &Value) {
+        self.rates.reported(body);
+        self.counts.read_value(body);
+        if let Some(kind) = body.get("type").and_then(Value::as_str) {
+            self.web.event(kind, body, &mut self.rates.reported);
+        }
+    }
+}
+
+impl<F: FnOnce(Option<Tokens>, Reported)> Drop for MessageMeter<F> {
+    fn drop(&mut self) {
+        if let Some(publish) = self.publish.take() {
+            self.counts.estimated_usd = self.rates.estimate(&self.counts);
+            let measured = self.counts.input.is_some() || self.counts.output.is_some();
+            publish(
+                measured.then_some(self.counts),
+                std::mem::take(&mut self.rates.reported),
+            );
+        }
+    }
+}
+
 impl Rates {
+    pub(crate) fn meter<F: FnOnce(Option<Tokens>, Reported)>(self, publish: F) -> MessageMeter<F> {
+        MessageMeter {
+            rates: self,
+            counts: Tokens::default(),
+            web: Default::default(),
+            publish: Some(publish),
+        }
+    }
+
     pub(crate) fn new(
         config: &Arc<crate::config::Config>,
         index: usize,
@@ -194,8 +268,14 @@ impl Rates {
         let provider = &config.providers[index];
         let mut rates = Self {
             ambiguous_tier: false,
+            sent_model: None,
             time,
-            lookup: Some((config.clone(), index, model)),
+            // Synthesized Chat replies echo the client's requested model. They
+            // cannot establish a vendor swap or change a settled model price.
+            lookup: (provider.subscription().is_none()
+                && provider.web_site.is_none()
+                && provider.offline_gguf.is_none())
+            .then(|| (config.clone(), index, model)),
             price: None,
             tiers: Vec::new(),
             manual: false,
@@ -237,24 +317,30 @@ impl Rates {
         if self.lookup.is_none() {
             return;
         }
-        let Some(name) = body
-            .get("model")
+        if let Some(name) = Self::model_name(body) {
+            self.resolve_model(name);
+        }
+    }
+
+    fn model_name(body: &Value) -> Option<&str> {
+        body.get("model")
             .or_else(|| body.pointer("/response/model"))
             .or_else(|| body.pointer("/message/model"))
             .or_else(|| body.get("modelVersion"))
             .and_then(Value::as_str)
             .filter(|s| crate::config::valid_model_id(s))
-        else {
-            return;
-        };
+    }
+
+    fn resolve_model(&mut self, name: &str) {
         if let Some((config, index, model)) = self.lookup.take() {
             let provider = &config.providers[index];
             let asked = &provider.models[model];
-            let swapped = !config.same_response_model(provider, asked, name);
+            let wire = self.sent_model.as_deref().unwrap_or(asked);
+            let swapped = !config.same_response_model(provider, wire, name);
             let quote = config.quote(provider, name, self.time);
             // A provider controls the reply body. Never copy an arbitrary
             // unrecognized string into the local ledger as a model ID.
-            if (swapped || name.contains('/') && name != asked)
+            if (swapped || name.contains('/') && name != wire)
                 && quote.as_ref().is_none_or(|q| q.source == "provider")
                 && !provider.catalog_specs.contains_key(name)
                 && !provider.models.iter().any(|m| m == name)
@@ -365,8 +451,10 @@ impl Timing {
 
 #[derive(Default)]
 struct Events {
+    web: super::web::Tally,
     first: Option<Instant>,
     finished_choice: bool,
+    gemini_finished: bool,
 }
 
 impl Events {
@@ -397,9 +485,13 @@ impl Events {
                 | "message_stop"
                 | "response.completed"
         ) && self.first.is_some()
+            && !self.web.pending()
             && !(prices.lookup.is_some() && data.contains("\"model"))
             && ![
                 "\"usage",
+                "\"server_tool_use\"",
+                "\"web_search_call\"",
+                "\"magpie_search\"",
                 "\\u",
                 "\"error\"",
                 "\"response.failed\"",
@@ -422,6 +514,7 @@ impl Events {
         prices.reported(event);
         counts.read_value(event);
         let kind = event.get("type").and_then(Value::as_str).unwrap_or(name);
+        self.web.event(kind, event, &mut prices.reported);
         if matches!(name, "error" | "response.failed")
             || matches!(kind, "error" | "response.failed")
         {
@@ -444,14 +537,48 @@ impl Events {
         self.finished_choice |= event
             .pointer("/choices/0/finish_reason")
             .is_some_and(|v| !v.is_null());
-        let gemini = event
+        self.gemini_finished |= event
             .pointer("/candidates/0/finishReason")
-            .is_some_and(|v| !v.is_null());
-        self.finished_choice |= gemini;
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        self.finished_choice |= self.gemini_finished;
         (matches!(kind, "message_stop" | "response.completed")
-            || (gemini && counts.output.is_some())
+            || (self.gemini_finished
+                && event
+                    .pointer("/usageMetadata/candidatesTokenCount")
+                    .and_then(unsigned)
+                    .is_some())
             || event.pointer("/promptFeedback/blockReason").is_some())
         .then_some(Ok(()))
+    }
+}
+
+/// Text-only adapters return a complete Chat reply before tool calls are
+/// reconstructed. Keep the measured usage outside the synthesized payload.
+#[derive(Clone)]
+pub(crate) struct AdapterUsage {
+    counts: Tokens,
+    metadata: Reported,
+    model: Option<String>,
+    error: Option<BodyError>,
+}
+
+impl AdapterUsage {
+    pub(crate) fn read(body: &Value) -> Self {
+        let mut counts = Tokens::default();
+        counts.read_value(body);
+        let mut reported = Reported::default();
+        reported.read(body, false);
+        Self {
+            counts,
+            metadata: reported,
+            model: Rates::model_name(body).map(str::to_owned),
+            error: body_error(body),
+        }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.error.is_some()
     }
 }
 
@@ -462,7 +589,9 @@ pub(crate) fn observe(
     first_content: impl FnOnce(std::time::Duration) + Send + 'static,
     publish: impl FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>) + Send + 'static,
 ) -> Response {
-    if !response.status().is_success() || response.status() == http::StatusCode::NO_CONTENT {
+    if (!response.status().is_success() || response.status() == http::StatusCode::NO_CONTENT)
+        && response.extensions().get::<AdapterUsage>().is_none()
+    {
         return response;
     }
     let encoded = response
@@ -485,7 +614,24 @@ pub(crate) fn observe(
         error: Some(BodyError::Cancelled),
         timing: None,
     };
+    if let Some(adapter) = parts.extensions.remove::<AdapterUsage>() {
+        // The adapter already completed. Its measured usage, model and stop
+        // reason must survive even if local tool reconstruction fails.
+        report.counts = adapter.counts;
+        report.prices.reported = adapter.metadata;
+        if let Some(model) = adapter.model {
+            report.prices.resolve_model(&model);
+        }
+        report.error = adapter
+            .error
+            .or_else(|| (!parts.status.is_success()).then_some(BodyError::Failed));
+        report.finish();
+        return Response::from_parts(parts, body);
+    }
     let output = async_stream::stream! {
+        // Inner adapters may still have a partially measured round when the
+        // consumer disconnects. Drop their stream before publishing our report.
+        let mut report = report;
         let mut chunks = body.into_data_stream();
         let mut parser = sse::Parser::default();
         let mut json = BytesMut::new();
@@ -493,10 +639,12 @@ pub(crate) fn observe(
         let mut events = Events::default();
         let mut first_content = Some(first_content);
         while let Some(chunk) = chunks.next().await {
-            if chunk.is_err() {
-                report.error=Some(BodyError::Failed);
+            if let Err(error) = chunk {
+                drop(chunks);
+                report.error = Some(BodyError::Failed);
                 report.finish();
-                reading=false;
+                yield Err(error);
+                return;
             }
             if let Ok(bytes) = &chunk && reading {
                 if streaming {
@@ -561,6 +709,106 @@ pub(crate) fn observe(
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn hosted_web_usage_keeps_streamed_actions_and_cumulative_counts_separate()
+    -> anyhow::Result<()> {
+        use nextjson::json;
+        let item = json!({"type":"web_search_call","id":"s","status":"completed"});
+        let done = json!({"type":"response.output_item.done","item":item});
+        let search = json!({"type":"server_tool_use","name":"web_search","id":"s"});
+        let read = json!({"type":"server_tool_use","name":"deepseek_web_search","input":{"action":"find_in_page"},"id":"r"});
+        let open = json!({"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","name":"deepseek_web_search","input":{},"id":"d"}});
+        let frames = [
+            (
+                vec![
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}),
+                    json!({"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call"}}),
+                    json!({"type":"response.output_item.done","output_index":2,"item":{"type":"web_search_call","id":"0","action":{"type":"open_page"}}}),
+                    json!({"type":"response.completed","response":{"status":"completed","output":[]}}),
+                ],
+                (2, 1),
+            ),
+            (
+                vec![
+                    json!({"type":"response.output_item.done","item":{"type":"web_search_call","id":"bad","action":{"type":false}}}),
+                    json!({"type":"response.output_item.done","item":{"type":"web_search_call","id":"r","action":{"type":"find"}}}),
+                    json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","action":[]},{"type":"web_search_call","action":{"type":"unknown"}}]}}),
+                ],
+                (0, 1),
+            ),
+            (
+                vec![
+                    done.clone(),
+                    done,
+                    json!({"type":"response.completed","response":{"status":"completed","output":[item,item]}}),
+                ],
+                (1, 0),
+            ),
+            (
+                vec![
+                    json!({"type":"content_block_start","content_block":search}),
+                    json!({"type":"content_block_start","content_block":read}),
+                    open,
+                    json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"action\":\"sea"}}),
+                    json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"rch\"}"}}),
+                    json!({"type":"content_block_stop","index":2}),
+                    json!({"type":"message_delta","usage":{"server_tool_use":{"web_search_requests":1,"web_fetch_requests":1}}}),
+                    json!({"type":"message_stop"}),
+                ],
+                (2, 1),
+            ),
+            (
+                vec![
+                    json!({"type":"message_start","message":{"usage":{"server_tool_use":{"web_search_requests":5}}}}),
+                    json!({"type":"message_stop"}),
+                ],
+                (5, 0),
+            ),
+        ];
+        for (events, expected) in frames {
+            let mut data = String::from("data: {\"delta\":{\"text\":\"visible\"}}\n\n");
+            for event in events {
+                data.push_str(&format!("data: {event}\n\n"));
+            }
+            let response = Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from(data.clone()))?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let measured = observe(
+                response,
+                Rates::default(),
+                Instant::now(),
+                |_| (),
+                move |tokens, error, reported, _| {
+                    assert!(tokens.is_none() && error.is_none());
+                    tx.send((reported.web_searches, reported.page_reads))
+                        .unwrap();
+                },
+            );
+            assert_eq!(measured.into_body().collect().await?.to_bytes(), data);
+            assert_eq!(rx.await?, expected);
+        }
+        let full = AdapterUsage::read(
+            &json!({"content":[search,search,read,{"type":"tool_use","name":"web_fetch"}],"usage":{"server_tool_use":{"web_fetch_requests":2}}}),
+        );
+        assert_eq!(
+            (full.metadata.web_searches, full.metadata.page_reads),
+            (1, 2)
+        );
+        let anonymous = AdapterUsage::read(
+            &json!({"output":[{"type":"web_search_call"},{"type":"web_search_call"},{"type":"web_search_call","action":{"type":"open_page"}}]}),
+        );
+        assert_eq!(
+            (
+                anonymous.metadata.web_searches,
+                anonymous.metadata.page_reads
+            ),
+            (2, 1)
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reported_models_distinguish_aliases_from_swaps_and_keep_manual_rates()
@@ -732,6 +980,58 @@ mod tests {
             }
             drop(stream);
             assert_eq!(rx.await?, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credits_survive_split_events_without_tokens_and_ignore_invalid_snapshots()
+    -> anyhow::Result<()> {
+        for (mime, wire, want) in [
+            ("application/json", r#"{"usage":{"credit":0}}"#, Some(0.)),
+            ("application/json", r#"{"usage":{"credit":"1.5"}}"#, None),
+            (
+                "application/json",
+                r#"{"message":{"usage":{"credit":-1}}}"#,
+                None,
+            ),
+            (
+                "text/event-stream",
+                concat!(
+                    "data: {\"message\":{\"usage\":{\"credit\":2}}}\n\n",
+                    "data: {\"usage\":{\"credit\":-0.1}}\n\ndata: [DONE]\n\n"
+                ),
+                Some(2.),
+            ),
+            (
+                "text/event-stream",
+                concat!(
+                    "data: {\"usage\":{\"credit\":2}}\n\n",
+                    "event: response.completed\ndata: {\"response\":{\"usage\":{\"credit\":0.125}}}\n\n",
+                    "data: {\"usage\":{\"credit\":1}}\n\n"
+                ),
+                Some(0.125),
+            ),
+        ] {
+            let chunks = wire
+                .as_bytes()
+                .chunks(3)
+                .map(|b| Ok::<_, std::io::Error>(bytes::Bytes::from_static(b)));
+            let response = Response::builder()
+                .header("content-type", mime)
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let result = observe(
+                response,
+                Rates::default(),
+                Instant::now(),
+                |_| (),
+                move |counts, error, reported, _| {
+                    tx.send((counts, error, reported.credits)).unwrap();
+                },
+            );
+            assert_eq!(result.into_body().collect().await?.to_bytes(), wire);
+            assert_eq!(rx.await?, (None, None, want));
         }
         Ok(())
     }

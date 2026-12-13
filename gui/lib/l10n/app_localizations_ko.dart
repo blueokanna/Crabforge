@@ -632,6 +632,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get mcpOnDemand => '도구가 10개를 초과하면 도구 검색을 지원하지 않는 클라이언트에서 필요할 때 로드';
 
   @override
+  String get mcpSessionAgents =>
+      '로컬 MCP 클라이언트가 선택한 에이전트의 대화 및 도구 출력을 검색하고 읽도록 허용';
+
+  @override
   String get mcpKeepAlive => '유휴 상태에서도 서버 실행 유지';
 
   @override
@@ -852,6 +856,33 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get sessionThinking => '세션 추론 수준';
+
+  @override
+  String get mcpVision => 'MCP 이미지 인식';
+
+  @override
+  String get mcpWebSearch => 'MCP 웹 검색 및 페이지 읽기';
+
+  @override
+  String get mcpSearchCount => '기본 검색 결과 수';
+
+  @override
+  String get mcpMergeSearch => '검색 결과 병합…';
+
+  @override
+  String get mcpFallbackSearch => '대체 서비스 추가…';
+
+  @override
+  String get mcpOptionalKey => '선택 사항';
+
+  @override
+  String get mcpKeySelection => 'API 키 선택 방식';
+
+  @override
+  String get mcpRotateKeys => '키 번갈아 사용';
+
+  @override
+  String get mcpOrderedKeys => '키를 목록 순서대로 사용';
 
   @override
   String get thinkingAuto => '자동';
@@ -1178,6 +1209,12 @@ class AppLocalizationsKo extends AppLocalizations {
   String get anthropicAuthHeader => 'Anthropic API 키 헤더';
 
   @override
+  String get deepseekNativeFetch => '웹 검색 중 DeepSeek Flash가 페이지를 열도록 허용';
+
+  @override
+  String get providerSearches => '이 제공업체는 Messages 또는 Responses에서 웹 검색을 지원합니다';
+
+  @override
   String get automaticAuthHeader => '자동 선택';
 
   @override
@@ -1245,6 +1282,57 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get routeTierSent => '전송한 서비스 등급';
+
+  @override
+  String get sentModel => '공급자에 전송한 모델';
+
+  @override
+  String get listedModelId => '카탈로그 모델 ID';
+
+  @override
+  String get modelApi => '공급자 API';
+
+  @override
+  String get modelSpeed => '서비스 등급';
+
+  @override
+  String get inheritTier => '서비스 등급 상속';
+
+  @override
+  String get offerFast => '클라이언트에 Fast 옵션 제공';
+
+  @override
+  String get offerFastHelp =>
+      'Fast를 지원하지만 카탈로그에 표시하지 않는 중계 서비스에 사용합니다. 기본 등급은 유지됩니다.';
+
+  @override
+  String get clientSpeeds => '클라이언트별 설정';
+
+  @override
+  String get memberSpeeds => '멤버별 설정';
+
+  @override
+  String get tierUnavailable => '이 API에서는 사용할 수 없습니다';
+
+  @override
+  String get listedModelIdHelp =>
+      '클라이언트와 라우팅 그룹에서 이 ID를 사용합니다. 비우면 공급자의 원래 ID로 돌아갑니다.';
+
+  @override
+  String get sentModelHelp =>
+      '*는 카탈로그의 모델 ID를 나타냅니다. 비워 두면 기본값을 상속합니다. Chat, Responses, Messages 및 토큰 수 계산에 적용됩니다.';
+
+  @override
+  String get usageCredits => '사용한 크레딧';
+
+  @override
+  String get usageWebSearches => '웹 검색 횟수';
+
+  @override
+  String get usagePageReads => '페이지 읽기 횟수';
+
+  @override
+  String get creditRate => '요청당 크레딧';
 
   @override
   String get routeTierServed => '보고된 서비스 등급';
@@ -1329,7 +1417,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get tokenRates => '백만 토큰당 가격(USD)';
 
   @override
-  String get modelLimits => '토큰 한도 및 사용량';
+  String get modelLimits => '모델 설정';
 
   @override
   String get contextWindow => '컨텍스트 창';
@@ -1437,6 +1525,9 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get keyShareQuotas => '로컬 할당량 조회 허용';
+
+  @override
+  String get keyShareMemory => 'MCP를 통한 공유 메모리 읽기 및 쓰기 허용';
 
   @override
   String get keyChatOnly => '목록에 채팅 모델만 표시';

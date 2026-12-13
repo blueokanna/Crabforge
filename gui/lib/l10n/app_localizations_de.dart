@@ -643,6 +643,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Bei mehr als 10 Werkzeugen für Clients ohne Werkzeugsuche nur bei Bedarf laden';
 
   @override
+  String get mcpSessionAgents =>
+      'Lokale MCP-Clients dürfen Gespräche und Werkzeugausgaben dieser Agenten durchsuchen und lesen';
+
+  @override
   String get mcpKeepAlive => 'Server bei Inaktivität weiterlaufen lassen';
 
   @override
@@ -868,6 +872,33 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get sessionThinking => 'Denkstufe der Sitzung';
+
+  @override
+  String get mcpVision => 'MCP-Bilderkennung';
+
+  @override
+  String get mcpWebSearch => 'Websuche und Seitenabruf über MCP';
+
+  @override
+  String get mcpSearchCount => 'Standardanzahl der Suchergebnisse';
+
+  @override
+  String get mcpMergeSearch => 'Ergebnisse kombinieren mit…';
+
+  @override
+  String get mcpFallbackSearch => 'Ersatzdienst hinzufügen…';
+
+  @override
+  String get mcpOptionalKey => 'optional';
+
+  @override
+  String get mcpKeySelection => 'Auswahl der API-Schlüssel';
+
+  @override
+  String get mcpRotateKeys => 'Schlüssel abwechseln';
+
+  @override
+  String get mcpOrderedKeys => 'Schlüssel der Reihe nach verwenden';
 
   @override
   String get thinkingAuto => 'Automatisch';
@@ -1207,6 +1238,14 @@ class AppLocalizationsDe extends AppLocalizations {
   String get anthropicAuthHeader => 'Header für den Anthropic-API-Schlüssel';
 
   @override
+  String get deepseekNativeFetch =>
+      'DeepSeek Flash darf bei der Websuche Seiten öffnen';
+
+  @override
+  String get providerSearches =>
+      'Dieser Anbieter unterstützt die Websuche über Messages oder Responses';
+
+  @override
   String get automaticAuthHeader => 'Automatisch';
 
   @override
@@ -1274,6 +1313,57 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get routeTierSent => 'Gesendete Dienststufe';
+
+  @override
+  String get sentModel => 'Übermitteltes Modell';
+
+  @override
+  String get listedModelId => 'Modell-ID im Katalog';
+
+  @override
+  String get modelApi => 'Anbieter-API';
+
+  @override
+  String get modelSpeed => 'Dienststufe';
+
+  @override
+  String get inheritTier => 'Dienststufe übernehmen';
+
+  @override
+  String get offerFast => 'Clients die Option Fast anbieten';
+
+  @override
+  String get offerFastHelp =>
+      'Für Anbieter, die Fast unterstützen, aber im Katalog nicht aufführen. Die Standardstufe bleibt erhalten.';
+
+  @override
+  String get clientSpeeds => 'Stufe je Client';
+
+  @override
+  String get memberSpeeds => 'Stufe je Mitglied';
+
+  @override
+  String get tierUnavailable => 'Für diese API nicht verfügbar';
+
+  @override
+  String get listedModelIdHelp =>
+      'Clients und Routinggruppen verwenden diese ID. Leer lassen, um die ursprüngliche ID des Anbieters zu verwenden.';
+
+  @override
+  String get sentModelHelp =>
+      '* steht für die Modell-ID im Katalog. Leer lassen, um den Standard zu übernehmen. Gilt für Chat, Responses und Messages einschließlich der Tokenzählung.';
+
+  @override
+  String get usageCredits => 'Verbrauchte Credits';
+
+  @override
+  String get usageWebSearches => 'Websuchen';
+
+  @override
+  String get usagePageReads => 'Seitenabrufe';
+
+  @override
+  String get creditRate => 'Credits pro Anfrage';
 
   @override
   String get routeTierServed => 'Gemeldete Dienststufe';
@@ -1360,7 +1450,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get tokenRates => 'USD pro Million Tokens';
 
   @override
-  String get modelLimits => 'Tokenlimits und Nutzung';
+  String get modelLimits => 'Modelleinstellungen';
 
   @override
   String get contextWindow => 'Kontextfenster';
@@ -1469,6 +1559,10 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'Lokale Kontingentabfragen zulassen';
+
+  @override
+  String get keyShareMemory =>
+      'Lesen und Schreiben im gemeinsamen Gedächtnis über MCP erlauben';
 
   @override
   String get keyChatOnly => 'Nur Chatmodelle auflisten';

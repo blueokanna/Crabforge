@@ -26,6 +26,8 @@ Doubao’s store-app flow allows eligible personal accounts to authorize an appr
 2. Open **Providers → Antigravity plugin → Connect** and authorize the account in Google’s browser flow. From the top-right gateway menu, open **Models** and copy the full ID under `antigravity-plugin`.
 3. Open the provider’s account dialog to see current quotas and reset times when `agy` reports them. For several accounts, register a manifest using the adapter and `agy` as the two `command` entries, `text_prompt: true`, and a distinct `id` for each account. The CLI commands below also accept `antigravity-plugin`.
 
+During catalog discovery the gateway sets `CRABFORGE_SUBSCRIPTION_MODEL_LABELS=1`. The bundled adapter returns `model_labels` for listed ACP selectors, up to 512 bytes per label. Complete, distinct effort labels agreed by eligible accounts take precedence over ID suffixes. A partial inspection leaves the previous catalog in place. Quota selection, account exclusions and submission use the exact selector. Queued turns recheck its availability before submission. A standalone `-tiered` entry keeps its own selector and does not inherit unverified effort options.
+
 The adapter uses a dedicated `agy` home and workspace per account. It reads model IDs through ACP and tries the official `/usage` command for quota. Quota can be unknown while ACP inference is available. Plain text streams through ACP. Crabforge validates tool-call replies and forwards the calls to the client for execution. [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [Official usage command](https://antigravity.google/docs/cli/commands/usage/)
 
 On Windows, the adapter uses the current user’s manual system proxy for `agy`. A manifest account can pass explicit `HTTP_PROXY` and `HTTPS_PROXY` values from the gateway environment by listing their names in `env`. `NO_PROXY` specifies hosts the runtime should contact directly.
@@ -81,6 +83,8 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 
 `--routing` and `--session-policy` apply to the **whole plugin**. An explicit plugin strategy takes precedence over the group and gateway key when choosing an account. `default` removes that override. `smart`, `usage`, `pace`, `drain`, `pace-drain`, `expiring` and `fast` use the [group ranking rules](gateway-behavior.md#ranking). A session key combines the provider, upstream model, client and session ID. Send `x-crabforge-session` or a recognized client session header to enable binding.
 
+`--routing local/Pick` uses an installed [routing strategy](gateway-behavior.md#local-routing-plugins). It receives the provider ID and authorized account seats. A model-specific rate limit can appear as `resting: true` when the gateway has a valid cached reading. The gateway skips these accounts at dispatch. Provider ranking and account selection can reuse an order within one request when the module, model, account list, cooldown flags and authorization revisions match. Revisions are private to the gateway.
+
 `drain` uses accounts in list order and retains a successful choice. `expiring` prefers free or trial plans, then compares the earliest applicable reset or credit expiry. An adapter can return the optional `plan` string in an inspection result. The gateway recognizes `free`, `trial`, `免费`, `试用`, `体验` and `體驗`. A missing plan leaves only the model’s zero-cost tariff as evidence of free service.
 
 `pace-drain` retains an eligible account until failure, exhaustion or loss of eligibility. `fast` compares successful streams by authorization and model, using first-token latency and projected completion time for 200 tokens. A new authorization starts with fresh measurements. Strict selection holds its reservation through response completion. Only a successfully completed turn publishes a new binding. A late response cannot displace a newer successful choice.
@@ -111,6 +115,14 @@ Crabforge appends the account’s `args` and then the operation name to `command
 | `logout` | `{}` | `{}` after the profile is signed out |
 | `inspect` | `{}` | `{"connected":true,"models":["model-id"],"quotas":[{"id":"premium","remaining_percent":42,"reset_at":1796083200,"model":"model-id"}]}` |
 | `complete` | OpenAI Chat Completions with the upstream model ID | Chat Completions JSON, or SSE ending with `data: [DONE]` when `stream` is true |
+
+An `inspect` result may include `"rates":{"model-id":{"rate":0.03,"rate_was":0.29}}`. Each key must be in `models`. `rate` gives the plan credits per request and zero explicitly marks free use. `rate_was` is optional. A complete catalog refresh publishes a rate only when all connected, eligible accounts agree.
+
+Use `"service_tiers":{"model-id":["priority","ultrafast"]}` in `inspect` to advertise service tiers per account. `serviceTiers` is also accepted. Use original provider IDs from `models` even when the gateway lists a model under another name. Either tier can be offered alone. The catalog combines eligible offers. After pins and session affinity, the gateway prefers accounts that support the requested speed. It sends the highest explicitly offered tier at or below the requested speed. A Priority request to an Ultrafast-only account omits `service_tier`.
+
+Queued Fast and Ultrafast requests recheck the selected account before submission. They share an inspection completed after preparation or trigger a new one. A withdrawn tier is downgraded or removed. Text-only adapters ignore speed preferences and receive no `service_tier`.
+
+When an adapter submits a different model variant, it can add `sent_model` to the first line of `complete`, for example `{"version":1,"status":200,"sent_model":"model-id-high"}`. Report actual plan charges as a number in `usage.credit` in the Chat JSON or a streamed usage event before `[DONE]`. Omit it for unknown charges. The gateway records the last valid amount once, including when translating the reply for Messages or Responses.
 
 `reset_at` is a UTC Unix timestamp in seconds. Omit `model` for an account-wide window. Omit `remaining_percent` or use `null` when the quota is unknown. A value of `0` marks the window exhausted. For each account, the gateway takes the lowest remaining percentage across active windows for the requested model. It prefers the largest positive known quota, then unknown quotas, with manifest order breaking ties. **Read models** and `crabforge-cli provider refresh <provider-id>` refresh discovery immediately. The default scheduled directory refresh runs every 15 minutes. A partial refresh preserves known entries, and a complete refresh delists models no longer available from any enabled account. A running gateway checks for saved changes every five seconds.
 
@@ -157,6 +169,8 @@ CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通
 2. 打开「供应商 → Antigravity 插件 → 连接」，在浏览器中完成 Google 授权。从右上角网关菜单进入「模型」，复制 `antigravity-plugin` 下的完整 ID。
 3. 点击供应商卡片打开账号窗口，查看 `agy` 返回的额度和重置时间。多个账号可用清单注册，将适配器和 `agy` 路径依次填入 `command`，设置 `text_prompt: true`，并给每个账号分配不同的 `id`。下面的 CLI 命令同样适用于 `antigravity-plugin`。
 
+刷新目录时，网关设置 `CRABFORGE_SUBSCRIPTION_MODEL_LABELS=1`。内置适配器通过 `model_labels` 返回 ACP 模型选项的标签，每个标签最多 512 字节。可用账号对同一选项的标签一致且各档位标签完整、互不重复时，标签优先于 ID 后缀。部分账号检查失败时保留原目录。额度排序、账号排除规则和实际提交均使用准确的选项 ID，排队后会再次检查可用性。单独列出的 `-tiered` 模型保留自己的 ID，不继承未经确认的推理档位。
+
 适配器为每个账号使用独立的 `agy` 主目录和工作区，通过 ACP 读取模型 ID，并尝试用官方 `/usage` 命令读取额度。额度未知时，ACP 仍可能正常推理。普通文本通过 ACP 流式返回。Crabforge 校验工具调用后将请求交给客户端执行。[Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) · [官方用量命令](https://antigravity.google/docs/cli/commands/usage/)
 
 在 Windows 上，适配器会将当前用户配置的手动系统代理用于 `agy`。清单中的账号也可在 `env` 中列出 `HTTP_PROXY` 和 `HTTPS_PROXY`，使用网关环境提供的显式值。`NO_PROXY` 可指定需要直连的主机。
@@ -194,6 +208,8 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 
 `--routing` 和 `--session-policy` 对**整个插件**生效。选择账号时，插件显式指定的策略优先于路由组和网关密钥的策略。`default` 清除插件策略。`smart`、`usage`、`pace`、`drain`、`pace-drain`、`expiring` 和 `fast` 使用[路由组排序规则](gateway-behavior.md#ranking)。会话按供应商、上游模型、客户端和会话 ID 区分。客户端需发送 `x-crabforge-session` 或受支持的原生会话请求头。
 
+`--routing local/Pick` 使用已安装的[本地路由策略](../CRABFORGE.md#本地路由插件)。策略接收供应商 ID 和已授权的账号列表。有可用缓存时，因当前模型限流而暂停的账号标记为 `resting: true`，网关提交时会跳过这些账号。网关先估算供应商额度，再选择提交账号时，若模块、模型、账号列表、冷却状态及授权版本均相同，会在同一请求内复用排序。授权版本仅供网关内部校验。
+
 `drain` 按列表顺序选择账号，成功后持续使用该账号。`expiring` 优先使用免费或试用套餐，按最近的额度重置时间或积分到期时间排序。适配器可以在检查结果中返回可选的 `plan` 字符串。网关识别 `free`、`trial`、`免费`、`试用`、`体验` 和 `體驗`。缺少套餐名称时，仅依据模型的零单价判断是否免费。
 
 `pace-drain` 持续使用选中的账号，直至请求失败、额度耗尽或账号不再满足条件。`fast` 按账号授权和模型分别统计成功的流式请求，比较首个 token 的延迟和生成 200 个 token 的预计总耗时。重新授权后重新测量。严格模式将所选路由保留到响应结束，只有成功完成的请求才会建立新绑定。先发后至的响应无法覆盖更新的成功选择。
@@ -217,6 +233,14 @@ crabforge-cli subscription-plugin accounts copilot-subscription
 本机清单保存在 `CRABFORGE_HOME/subscription-plugins`，共享配置只引用插件 ID。每份清单可配置最多十六个账号。账号支持 `args`、`disabled` 和要转交的环境变量名 `env`，变量值由本机提供。Crabforge 在 `command` 后追加账号参数和操作名，并设置 `CRABFORGE_SUBSCRIPTION_ACCOUNT` 与 `CRABFORGE_SUBSCRIPTION_DIRECTORY`。
 
 程序从 stdin 读入 JSON 直到 EOF。stdout 第一行是以 LF 结尾的状态头，例如 `{"version":1,"status":200}`。`login` 和 `logout` 成功后返回 `{}`。`inspect` 返回连接状态、模型及额度。`complete` 接收上游模型 ID 与 OpenAI Chat Completions 请求，按 `stream` 返回 JSON 或以 `data: [DONE]` 结尾的 SSE。
+
+`inspect` 可返回 `"rates":{"model-id":{"rate":0.03,"rate_was":0.29}}`。键必须出现在 `models` 中。`rate` 表示每次请求的套餐积分，零表示免费。可选的 `rate_was` 表示折扣前费率。完整刷新时，仅当所有已连接且可用的账号上报相同费率，网关才会在目录中公布该费率。
+
+每个账号可在 `inspect` 中通过 `"service_tiers":{"model-id":["priority","ultrafast"]}` 声明服务等级，也可使用 `serviceTiers`。键必须为 `models` 中的供应商原始 ID，即使网关已修改本地目录名称。两个等级均可单独声明。目录合并各可用账号支持的等级。网关先遵守指定账号和会话绑定，再优先选择支持请求等级的账号。提交时仅使用账号明确声明且不高于请求的最高等级。向仅支持 Ultrafast 的账号请求 Priority 时，网关会省略 `service_tier`。
+
+经过排队的 Fast 和 Ultrafast 请求在提交前复查所选账号。若已有在本次准备后完成的检查，则复用结果，否则重新检查。已撤回的等级会降档或移除。纯文本适配器不参与等级优先排序，也不会收到 `service_tier`。
+
+适配器选择了其他模型变体时，可在 `complete` 的首行返回 `{"version":1,"status":200,"sent_model":"model-id-high"}`。本次实际消耗的积分写入 Chat JSON 或 `[DONE]` 之前的用量事件，字段为数值型 `usage.credit`，未知时省略。网关只记录最后一次有效的累计值，转换为 Messages 或 Responses 时也保留该记录。
 
 `reset_at` 为 Unix 秒。省略 `model` 表示账号级额度，`remaining_percent` 的 `0` 表示耗尽，缺失或 `null` 表示未知。每个账号按适用的未过期窗口中最低的余额参与路由。网关优先选择已知余额最高的账号，其次选择额度未知的账号，同分按清单顺序。「读取模型」和 `crabforge-cli provider refresh <供应商ID>` 可立即刷新目录。默认每 15 分钟刷新，部分失败时保留已知条目，完整刷新后下架所有启用账号均已移除的模型。运行中的网关每五秒检查已保存的变更。
 

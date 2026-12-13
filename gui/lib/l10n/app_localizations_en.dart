@@ -639,6 +639,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Load tools on demand above 10 tools for clients without tool search';
 
   @override
+  String get mcpSessionAgents =>
+      'Allow local MCP clients to search and read conversations and tool output from these agents';
+
+  @override
   String get mcpKeepAlive => 'Keep the server running when idle';
 
   @override
@@ -861,6 +865,33 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionThinking => 'Session thinking level';
+
+  @override
+  String get mcpVision => 'MCP image recognition';
+
+  @override
+  String get mcpWebSearch => 'MCP web search and page reading';
+
+  @override
+  String get mcpSearchCount => 'Default search results';
+
+  @override
+  String get mcpMergeSearch => 'Merge results with…';
+
+  @override
+  String get mcpFallbackSearch => 'Add fallback…';
+
+  @override
+  String get mcpOptionalKey => 'optional';
+
+  @override
+  String get mcpKeySelection => 'API key selection';
+
+  @override
+  String get mcpRotateKeys => 'Rotate keys';
+
+  @override
+  String get mcpOrderedKeys => 'Use keys in order';
 
   @override
   String get thinkingAuto => 'Automatic';
@@ -1194,6 +1225,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get anthropicAuthHeader => 'Anthropic API key header';
 
   @override
+  String get deepseekNativeFetch =>
+      'Let DeepSeek Flash open pages during web searches';
+
+  @override
+  String get providerSearches =>
+      'This provider runs web searches on Messages or Responses';
+
+  @override
   String get automaticAuthHeader => 'Automatic';
 
   @override
@@ -1261,6 +1300,57 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get routeTierSent => 'Sent tier';
+
+  @override
+  String get sentModel => 'Model sent upstream';
+
+  @override
+  String get listedModelId => 'Catalog model ID';
+
+  @override
+  String get modelApi => 'Upstream API';
+
+  @override
+  String get modelSpeed => 'Service tier';
+
+  @override
+  String get inheritTier => 'Inherit service tier';
+
+  @override
+  String get offerFast => 'Offer Fast to clients';
+
+  @override
+  String get offerFastHelp =>
+      'Enable Fast for a relay that supports it but omits it from the catalog. The default tier stays the same.';
+
+  @override
+  String get clientSpeeds => 'Client overrides';
+
+  @override
+  String get memberSpeeds => 'Member overrides';
+
+  @override
+  String get tierUnavailable => 'Unavailable with this API';
+
+  @override
+  String get listedModelIdHelp =>
+      'Clients and route groups use this ID. Clear it to restore the provider’s original ID.';
+
+  @override
+  String get sentModelHelp =>
+      'Use * for the catalog model ID. Clear this field to inherit the default. Applies to Chat, Responses and Messages, including token counts.';
+
+  @override
+  String get usageCredits => 'Credits used';
+
+  @override
+  String get usageWebSearches => 'Web searches';
+
+  @override
+  String get usagePageReads => 'Pages read';
+
+  @override
+  String get creditRate => 'Credits per request';
 
   @override
   String get routeTierServed => 'Reported tier';
@@ -1345,7 +1435,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tokenRates => 'USD per million tokens';
 
   @override
-  String get modelLimits => 'Token limits and usage';
+  String get modelLimits => 'Model settings';
 
   @override
   String get contextWindow => 'Context window';
@@ -1454,6 +1544,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'Allow local quota queries';
+
+  @override
+  String get keyShareMemory =>
+      'Allow reading and writing shared memory via MCP';
 
   @override
   String get keyChatOnly => 'List chat models only';

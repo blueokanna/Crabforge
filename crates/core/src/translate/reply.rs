@@ -9,8 +9,11 @@ use http::StatusCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::OwnedSemaphorePermit;
 
+const REPLY_LIMIT: usize = 2 * 1024 * 1024;
+
 struct Reply {
     parts: Vec<Part>,
+    search: Option<Value>,
     limited: bool,
     filtered: bool,
     input: u64,
@@ -20,7 +23,8 @@ struct Reply {
 }
 
 impl Reply {
-    fn read(format: Format, v: &Value) -> Result<Self> {
+    fn read(format: Format, v: &Value, sources: bool) -> Result<Self> {
+        let mut citations = search::citations::Citations::new(sources);
         let (parts, end, input, output) = match format {
             Format::Chat => {
                 let c = array(v, "choices")?
@@ -29,6 +33,7 @@ impl Reply {
                 let m = field(c, "message");
                 let refusal = field(m, "refusal");
                 ensure!(refusal.is_null(), "upstream refused the request: {refusal}");
+                citations.openai(m);
                 (
                     read_turn(format, m)?.parts,
                     text(c, "finish_reason")?,
@@ -36,31 +41,35 @@ impl Reply {
                     v.pointer("/usage/completion_tokens"),
                 )
             }
-            Format::Messages => (
-                read_reply_parts(format, field(v, "content"))?,
-                text(v, "stop_reason")?,
-                v.pointer("/usage/input_tokens"),
-                v.pointer("/usage/output_tokens"),
-            ),
-            Format::Gemini => {
-                let c = array(v, "candidates")?
-                    .first()
-                    .context("empty Gemini candidates")?;
+            Format::Messages => {
+                let mut calls = search::ServerCalls::default();
+                for block in array(v, "content")? {
+                    calls.block(block)?;
+                    citations.message(block);
+                }
+                calls.finish()?;
                 (
-                    read_reply_parts(
-                        format,
-                        c.pointer("/content/parts")
-                            .context("missing Gemini parts")?,
-                    )?,
-                    text(c, "finishReason")?,
-                    v.pointer("/usageMetadata/promptTokenCount"),
-                    v.pointer("/usageMetadata/candidatesTokenCount"),
+                    read_reply_parts(format, field(v, "content"))?,
+                    text(v, "stop_reason")?,
+                    v.pointer("/usage/input_tokens"),
+                    v.pointer("/usage/output_tokens"),
                 )
+            }
+            Format::Gemini => {
+                let mut decoder = Decoder::new(sources);
+                let parts = decoder.gemini(v)?;
+                return Self::complete(
+                    parts,
+                    decoder.end(format)?,
+                    decoder.input,
+                    decoder.output,
+                    &decoder.citations,
+                );
             }
             Format::Responses => {
                 let mut parts = vec![];
                 for item in array(v, "output")? {
-                    if field(item, "type").as_str() == Some("reasoning") {
+                    if citations.response_item(item)? {
                         continue;
                     }
                     parts.extend(read_turn(format, item)?.parts);
@@ -73,6 +82,22 @@ impl Reply {
                 )
             }
         };
+        Self::complete(
+            parts,
+            end,
+            input.and_then(crate::json::unsigned).unwrap_or(0),
+            output.and_then(crate::json::unsigned).unwrap_or(0),
+            &citations,
+        )
+    }
+
+    fn complete(
+        mut parts: Vec<Part>,
+        end: &str,
+        input: u64,
+        output: u64,
+        citations: &search::citations::Citations,
+    ) -> Result<Self> {
         let limited = matches!(
             end,
             "length" | "max_tokens" | "MAX_TOKENS" | "max_output_tokens"
@@ -88,23 +113,67 @@ impl Reply {
             "unsupported upstream finish reason {end}"
         );
         ensure!(
-            !parts.is_empty() || limited || filtered,
+            parts.iter().any(visible) || limited || filtered,
             "upstream returned an empty reply"
         );
         ensure!(
             parts.iter().all(|p| !matches!(p, Part::Result { .. })),
             "unexpected tool result in reply"
         );
+        if let Some(notes) = citations.endnotes(end)
+            && matches!(parts.last(),Some(Part::Text(last)) if !last.is_empty())
+        {
+            let mut remaining = REPLY_LIMIT - notes.len();
+            for part in &parts {
+                charge(&mut remaining, part)?;
+            }
+            if let Some(Part::Text(last)) = parts.last_mut() {
+                last.push_str(&notes);
+            }
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        let id = format!("cf_{}", now.as_nanos());
         Ok(Self {
             parts,
+            search: citations.search_item(end, &id),
             limited,
             filtered,
-            input: input.and_then(crate::json::unsigned).unwrap_or(0),
-            output: output.and_then(crate::json::unsigned).unwrap_or(0),
-            id: format!("cf_{}", now.as_nanos()),
+            input,
+            output,
+            id,
             created: now.as_secs(),
         })
+    }
+
+    // The upstream may send deltas even when the caller expects one JSON
+    // response. Merge adjacent text as it arrives and keep tool boundaries.
+    async fn collect(upstream: Response, from: Format, sources: bool) -> Result<Self> {
+        let frames = sse::data(upstream.into_body().into_data_stream());
+        futures_util::pin_mut!(frames);
+        let mut decoder = Decoder::new(sources);
+        let mut parts = Vec::new();
+        let mut budget = REPLY_LIMIT;
+        while let Some(frame) = frames.next().await {
+            let data = frame?;
+            for part in decoder.read(from, &data)? {
+                charge(&mut budget, &part)?;
+                if let (Some(Part::Text(previous)), Part::Text(delta)) = (parts.last_mut(), &part) {
+                    previous.push_str(delta);
+                } else {
+                    parts.push(part);
+                }
+            }
+            if decoder.done {
+                break;
+            }
+        }
+        Self::complete(
+            parts,
+            decoder.end(from)?,
+            decoder.input,
+            decoder.output,
+            &decoder.citations,
+        )
     }
 
     fn encode(self, format: Format, model: &str) -> Result<Value> {
@@ -154,36 +223,69 @@ impl Reply {
                         }
                     }
                 }
+                items.extend(self.search);
                 json!({"id":format!("resp_{id}"),"object":"response","created_at":self.created,"model":model,"status":state,"error":null,"incomplete_details":if interrupted{json!({"reason":if self.limited{"max_output_tokens"}else{"content_filter"}})}else{Value::Null},"output":items,"usage":{"input_tokens":i,"output_tokens":o,"total_tokens":total}})
             }
         })
     }
 }
 
+fn visible(part: &Part) -> bool {
+    !matches!(part, Part::Text(text) if text.is_empty())
+}
+
+fn charge(budget: &mut usize, part: &Part) -> Result<()> {
+    let cost = match part {
+        Part::Text(text) => text.len(),
+        Part::Call { id, name, args } => {
+            id.len() + name.len() + args.to_string().len() + size_of::<Part>()
+        }
+        _ => bail!("unexpected content in upstream reply"),
+    };
+    *budget = budget
+        .checked_sub(cost)
+        .context("translated reply exceeds 2 MiB")?;
+    Ok(())
+}
+
 fn live(
     upstream: Response,
     from: Format,
     mut encoder: Encoder,
+    sources: bool,
     permit: std::sync::Arc<OwnedSemaphorePermit>,
 ) -> impl futures_util::Stream<Item = Result<String>> {
     async_stream::try_stream! {
         let _permit = permit;
         let frames = sse::data(upstream.into_body().into_data_stream());
         futures_util::pin_mut!(frames);
-        let mut decoder = Decoder::default();
+        let mut decoder = Decoder::new(sources);
         let mut started = false;
-        let mut budget: usize = 16 * 1024 * 1024;
+        let mut text = false;
         while let Some(frame) = frames.next().await {
             let data = frame?;
-            budget = budget.checked_sub(data.len()).context("translated stream exceeds 16 MiB")?;
             let parts = decoder.read(from,&data)?;
-            if !started { encoder.start(decoder.input); started = true; }
-            for part in parts { encoder.part(part)?; }
+            // Metadata, hidden reasoning and server tool events alone must
+            // not commit a translated stream before a usable reply arrives.
+            for part in parts.into_iter().filter(visible) {
+                if !started { encoder.start(decoder.input); started = true; }
+                text = matches!(part, Part::Text(_));
+                encoder.part(part)?;
+            }
             let out = encoder.drain();
             if !out.is_empty() { yield out; }
             if decoder.done { break; }
         }
-        encoder.finish(decoder.end(from)?,decoder.input,decoder.output)?;
+        let end=decoder.end(from)?;
+        if !started {
+            if !matches!(end,"length"|"max_tokens"|"MAX_TOKENS"|"max_output_tokens"|"content_filter"|"SAFETY"|"refusal") {
+                Err(anyhow::anyhow!("upstream returned an empty reply"))?;
+            }
+            encoder.start(decoder.input);
+        }
+        if text && let Some(notes)=decoder.citations.endnotes(end) {encoder.part(Part::Text(notes))?;}
+        let item=decoder.citations.search_item(end,encoder.id());
+        encoder.finish(end,decoder.input,decoder.output,item)?;
         yield encoder.drain();
     }
 }
@@ -193,12 +295,26 @@ pub async fn convert_reply(
     from: Format,
     to: Format,
     model: &str,
-    stream: bool,
+    options: ReplyOptions,
     permit: std::sync::Arc<OwnedSemaphorePermit>,
 ) -> Result<Response> {
     const SSE_HEADERS: [(&str, &str); 1] = [("content-type", "text/event-stream")];
-    if stream && super::sse::is_event_stream(upstream.headers()) {
-        let mut frames = Box::pin(live(upstream, from, Encoder::new(to, model)?, permit));
+    let ReplyOptions { stream, sources } = options;
+    if sse::is_event_stream(upstream.headers()) {
+        if !stream {
+            let reply = Reply::collect(upstream, from, sources).await?;
+            return Ok(crate::gateway::json_response(
+                StatusCode::OK,
+                &reply.encode(to, model)?,
+            ));
+        }
+        let mut frames = Box::pin(live(
+            upstream,
+            from,
+            Encoder::new(to, model)?,
+            sources,
+            permit,
+        ));
         let first = frames
             .next()
             .await
@@ -211,7 +327,7 @@ pub async fn convert_reply(
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
         ensure!(
-            bytes.len() + chunk.len() <= 2 * 1024 * 1024,
+            bytes.len() + chunk.len() <= REPLY_LIMIT,
             "translated reply exceeds 2 MiB"
         );
         bytes.extend_from_slice(&chunk);
@@ -219,6 +335,7 @@ pub async fn convert_reply(
     let reply = Reply::read(
         from,
         &nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?,
+        sources,
     )?;
     if !stream {
         return Ok(crate::gateway::json_response(
@@ -238,13 +355,92 @@ pub async fn convert_reply(
     } else {
         "stop"
     };
-    encoder.finish(reason, reply.input, reply.output)?;
+    encoder.finish(reason, reply.input, reply.output, reply.search)?;
     Ok((SSE_HEADERS, encoder.drain()).into_response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn buffered_streams_require_a_complete_turn_and_keep_tool_boundaries() -> Result<()> {
+        let input =
+            |data: &str| ([("content-type", "text/event-stream")], data.to_owned()).into_response();
+        let start = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"one\"}]}}]}\n\n";
+        for tail in [
+            "",
+            "data: {\"error\":{}}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n",
+        ] {
+            assert!(
+                Reply::collect(input(&format!("{start}{tail}")), Format::Gemini, false)
+                    .await
+                    .is_err()
+            );
+        }
+        let end = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"x":42}},"thoughtSignature":"hidden"},{"text":"two"}]},"finishReason":"STOP"}]});
+        let reply = Reply::collect(
+            input(&format!("{start}data: {end}\n\n")),
+            Format::Gemini,
+            false,
+        )
+        .await?
+        .encode(Format::Messages, "listed")?;
+        assert_eq!(reply["stop_reason"], json!("tool_use"));
+        assert_eq!(reply["content"][0]["text"], json!("one"));
+        assert_eq!(reply["content"][1]["input"]["x"], json!(42));
+        assert_eq!(reply["content"][2]["text"], json!("two"));
+        assert!(!reply.to_string().contains("hidden"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gemini_validates_candidates_and_counts_wire_bytes_before_yielding() {
+        let input = |wire: String| ([("content-type", "text/event-stream")], wire).into_response();
+        let first =
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"answer\"}]}}]}\n\n";
+        let end = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n";
+        for malformed in [
+            json!({"candidates":{}}),
+            json!({"candidates":[null]}),
+            json!({"candidates":[{"finishReason":true}]}),
+            json!({"candidates":[{"content":{"parts":"bad"}}]}),
+            json!({"candidates":[{"content":{"parts":[{"text":"hidden","thought":1}]}}]}),
+            json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"x","args":[]}}]}}]}),
+            json!({"candidates":[{"index":-1,"content":{"parts":[{"text":"bad"}]}}]}),
+            json!({"candidates":[{"content":{"parts":[{"text":"a"}]}},{"content":{"parts":[{"text":"b"}]}}]}),
+        ] {
+            let wire = format!("{first}data: {malformed}\n\n{end}");
+            assert!(
+                Reply::collect(input(wire), Format::Gemini, false)
+                    .await
+                    .is_err(),
+                "{malformed}"
+            );
+        }
+        assert!(
+            Reply::collect(input(format!("{first}{end}{first}")), Format::Gemini, false)
+                .await
+                .is_err()
+        );
+        let oversized = format!(
+            "{}{}{}",
+            format!(":{}\n", "x".repeat(1024 * 1024 - 2)).repeat(16),
+            first,
+            end
+        );
+        let failure = Reply::collect(input(oversized), Format::Gemini, false)
+            .await
+            .err()
+            .unwrap();
+        assert!(failure.to_string().contains("16 MiB"));
+        let block = json!({"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":7}});
+        let filtered = Reply::collect(input(format!("data: {block}\n\n")), Format::Gemini, false)
+            .await
+            .unwrap();
+        assert!(filtered.filtered && filtered.parts.is_empty() && filtered.input == 7);
+    }
 
     #[tokio::test]
     async fn unknown_responses_incomplete_reason_does_not_become_a_normal_stop_or_limit() {
@@ -270,7 +466,7 @@ mod tests {
                     Format::Responses,
                     Format::Chat,
                     "m",
-                    streamed,
+                    ReplyOptions::new(streamed),
                     permit,
                 )
                 .await

@@ -13,7 +13,9 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 mod grok;
+pub mod mcp;
 mod pi;
+mod transcript;
 
 const MAX_HEADER: u64 = 512 * 1024;
 const MAX_CODEX_WINDOW: u64 = 16 * 1024 * 1024;
@@ -42,6 +44,7 @@ pub(crate) struct Excerpt {
     pub messages: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Log<'a> {
     agent: Agent,
     profile: &'a Path,
@@ -69,6 +72,13 @@ pub fn list(dir: &Path, agent: Option<Agent>, limit: usize) -> Result<Listing> {
 }
 
 fn session_profiles(dir: &Path, agent: Agent) -> Vec<PathBuf> {
+    session_profiles_while(dir, agent, &|| true)
+}
+
+fn session_profiles_while(dir: &Path, agent: Agent, active: &dyn Fn() -> bool) -> Vec<PathBuf> {
+    if !active() {
+        return Vec::new();
+    }
     let paths: Vec<_> = match agent {
         Agent::Pi => env::var_os("PI_CODING_AGENT_SESSION_DIR")
             .filter(|path| !path.is_empty())
@@ -78,21 +88,22 @@ fn session_profiles(dir: &Path, agent: Agent) -> Vec<PathBuf> {
             .chain([dir.join("agents/pi/sessions")])
             .collect(),
         Agent::Grok => return agent.home().into_iter().collect(),
-        Agent::Omp => omp_profiles(dir),
+        Agent::Omp => omp_profiles(dir, active),
         _ => {
             return agent.home().map_or_else(Vec::new, |home| {
-                profiles(agent, home, env::home_dir().as_deref())
+                profiles(agent, home, env::home_dir().as_deref(), active)
             });
         }
     };
     let mut seen = HashSet::new();
     paths
         .into_iter()
+        .take_while(|_| active())
         .filter(|path| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
         .collect()
 }
 
-fn omp_profiles(dir: &Path) -> Vec<PathBuf> {
+fn omp_profiles(dir: &Path, active: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let mut paths = vec![dir.join("agents/omp/sessions")];
     paths.extend(
         env::var_os("PI_CODING_AGENT_SESSION_DIR")
@@ -120,6 +131,7 @@ fn omp_profiles(dir: &Path) -> Vec<PathBuf> {
         for folder in fs::read_dir(root.join("profiles"))
             .into_iter()
             .flatten()
+            .take_while(|_| active())
             .flatten()
         {
             if folder.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -134,16 +146,22 @@ fn omp_profiles(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn profiles(agent: Agent, primary: PathBuf, user: Option<&Path>) -> Vec<PathBuf> {
-    fn directories(path: &Path) -> impl Iterator<Item = PathBuf> {
+fn profiles(
+    agent: Agent,
+    primary: PathBuf,
+    user: Option<&Path>,
+    active: &dyn Fn() -> bool,
+) -> Vec<PathBuf> {
+    let directories = |path: &Path| {
         fs::read_dir(path)
             .into_iter()
             .flatten()
+            .take_while(|_| active())
             .filter_map(|entry| {
                 let entry = entry.ok()?;
                 entry.file_type().ok()?.is_dir().then(|| entry.path())
             })
-    }
+    };
 
     let has_sessions = |path: &Path| match agent {
         Agent::Claude => path.join("projects").is_dir(),
@@ -195,7 +213,8 @@ fn list_in(roots: impl IntoIterator<Item = (Agent, PathBuf)>, limit: usize) -> R
         unreadable: 0,
     };
     let mut seen = HashSet::new();
-    for log in ordered_logs(&roots)? {
+    for log in ordered_logs(&roots, None, &|| true) {
+        let log = log?;
         match log.session() {
             Ok(Some(session)) if seen.insert((log.agent, log.profile, session.id.clone())) => {
                 result.sessions.push(session);
@@ -231,7 +250,8 @@ pub(crate) fn excerpt(
         None => vec![agent.home().context("client profile is unavailable")?],
     };
     let roots: Vec<_> = profiles.into_iter().map(|path| (agent, path)).collect();
-    for log in ordered_logs(&roots)? {
+    for log in ordered_logs(&roots, None, &|| true) {
+        let log = log?;
         if log.agent == Agent::Grok {
             if let Ok(Some(summary)) = grok::summary(&log.path)
                 && summary.id == id
@@ -246,7 +266,10 @@ pub(crate) fn excerpt(
         let Ok(mut file) = fs::File::open(&log.path) else {
             continue;
         };
-        let Ok(Some(session)) = log.reader(&file).and_then(|reader| log.read_header(reader)) else {
+        let Ok(Some(session)) = log
+            .reader(&file)
+            .and_then(|reader| log.read_header(reader, true))
+        else {
             continue;
         };
         if session.id == id {
@@ -259,30 +282,115 @@ pub(crate) fn excerpt(
     anyhow::bail!("session was not found in the selected profile")
 }
 
-fn ordered_logs(roots: &[(Agent, PathBuf)]) -> Result<Vec<Log<'_>>> {
-    let mut logs = Vec::new();
+fn ordered_logs<'a>(
+    roots: &'a [(Agent, PathBuf)],
+    since: Option<SystemTime>,
+    active: &'a dyn Fn() -> bool,
+) -> impl Iterator<Item = Result<Log<'a>>> {
+    log_pages(roots, since, active, 8192)
+}
+
+// Keep only the next page of paths, ordered by modification time. Most
+// searches finish in that page. Continue older searches from a stable tie
+// breaker without keeping a persistent index of conversations.
+fn log_pages<'a>(
+    roots: &'a [(Agent, PathBuf)],
+    since: Option<SystemTime>,
+    active: &'a dyn Fn() -> bool,
+    size: usize,
+) -> impl Iterator<Item = Result<Log<'a>>> {
+    fn order(a: &Log<'_>, b: &Log<'_>) -> std::cmp::Ordering {
+        (
+            Reverse(a.modified),
+            a.archived,
+            &a.path,
+            a.agent.id(),
+            a.profile,
+        )
+            .cmp(&(
+                Reverse(b.modified),
+                b.archived,
+                &b.path,
+                b.agent.id(),
+                b.profile,
+            ))
+    }
+    let mut after = None;
+    let mut done = false;
+    let mut page = Vec::new();
+    std::iter::from_fn(move || {
+        if let Some(log) = page.pop() {
+            if !active() {
+                done = true;
+                page.clear();
+                return Some(Err(anyhow::anyhow!("session scan cancelled")));
+            }
+            return Some(Ok(log));
+        }
+        if done {
+            return None;
+        }
+        done = true;
+        let result = walk_logs(roots, active, &mut |log| {
+            if since.is_some_and(|t| log.modified < t)
+                || after
+                    .as_ref()
+                    .is_some_and(|last| !order(&log, last).is_gt())
+            {
+                return;
+            }
+            if page.len() == size * 2 {
+                page.select_nth_unstable_by(size, order);
+                page.truncate(size);
+                done = false;
+            }
+            page.push(log);
+        });
+        if let Err(error) = result {
+            done = true;
+            page.clear();
+            return Some(Err(error));
+        }
+        // If nothing was discarded the whole tail is already in memory.
+        // Otherwise keep only the guaranteed prefix and reuse the buffer.
+        if !done && page.len() > size {
+            page.select_nth_unstable_by(size, order);
+            page.truncate(size);
+        }
+        page.sort_unstable_by(|a, b| order(b, a));
+        if !done {
+            after = page.first().cloned();
+        }
+        page.pop().map(Ok)
+    })
+}
+
+fn walk_logs<'a>(
+    roots: &'a [(Agent, PathBuf)],
+    active: &dyn Fn() -> bool,
+    emit: &mut dyn FnMut(Log<'a>),
+) -> Result<()> {
     for (agent, home) in roots {
+        ensure!(active(), "session scan cancelled");
         match agent {
-            Agent::Claude => visit(&home.join("projects"), 1, *agent, home, false, &mut logs)?,
+            Agent::Claude => visit(&home.join("projects"), 1, *agent, home, false, emit, active)?,
             Agent::Codex => {
-                visit(&home.join("sessions"), 3, *agent, home, false, &mut logs)?;
+                visit(&home.join("sessions"), 3, *agent, home, false, emit, active)?;
                 visit(
                     &home.join("archived_sessions"),
                     0,
                     *agent,
                     home,
                     true,
-                    &mut logs,
+                    emit,
+                    active,
                 )?;
             }
-            Agent::Grok => visit(&home.join("sessions"), 2, *agent, home, false, &mut logs)?,
-            Agent::Pi | Agent::Omp => visit(home, 1, *agent, home, false, &mut logs)?,
+            Agent::Grok => visit(&home.join("sessions"), 2, *agent, home, false, emit, active)?,
+            Agent::Pi | Agent::Omp => visit(home, 1, *agent, home, false, emit, active)?,
         }
     }
-    logs.sort_unstable_by(|a, b| {
-        (Reverse(a.modified), a.archived, &a.path).cmp(&(Reverse(b.modified), b.archived, &b.path))
-    });
-    Ok(logs)
+    Ok(())
 }
 
 fn visit<'a>(
@@ -291,7 +399,8 @@ fn visit<'a>(
     agent: Agent,
     profile: &'a Path,
     archived: bool,
-    logs: &mut Vec<Log<'a>>,
+    emit: &mut dyn FnMut(Log<'a>),
+    active: &dyn Fn() -> bool,
 ) -> Result<()> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -299,10 +408,19 @@ fn visit<'a>(
         Err(error) => return Err(error).with_context(|| format!("cannot list {}", root.display())),
     };
     for entry in entries {
+        ensure!(active(), "session scan cancelled");
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() && depth > 0 {
-            visit(&entry.path(), depth - 1, agent, profile, archived, logs)?;
+            visit(
+                &entry.path(),
+                depth - 1,
+                agent,
+                profile,
+                archived,
+                emit,
+                active,
+            )?;
         } else if kind.is_file()
             && let Some(name) = entry.file_name().to_str()
             && match agent {
@@ -316,7 +434,7 @@ fn visit<'a>(
             }
         {
             match entry.metadata().and_then(|metadata| metadata.modified()) {
-                Ok(modified) => logs.push(Log {
+                Ok(modified) => emit(Log {
                     agent,
                     profile,
                     path: entry.path(),
@@ -344,7 +462,7 @@ impl Log<'_> {
             };
             return Ok(Some(self.grok_session(summary, &messages)?));
         }
-        self.read_header(self.reader(fs::File::open(&self.path)?)?)
+        self.read_header(self.reader(fs::File::open(&self.path)?)?, true)
     }
 
     fn grok_session(&self, summary: grok::Summary, messages: &[String]) -> Result<Session> {
@@ -367,11 +485,11 @@ impl Log<'_> {
         })
     }
 
-    fn read_header(&self, source: impl Read) -> Result<Option<Session>> {
+    fn read_header(&self, source: impl Read, need_title: bool) -> Result<Option<Session>> {
         if matches!(self.agent, Agent::Pi | Agent::Omp) {
             let omp = self.agent == Agent::Omp;
             let shared = omp && pi::is_shared_root(self.profile);
-            return pi::read_header(source.take(MAX_HEADER), omp, shared)?
+            return pi::read_header(source.take(MAX_HEADER), omp, shared, need_title)?
                 .map(|(id, cwd, title)| self.summary(id, cwd, title))
                 .transpose();
         }
@@ -425,11 +543,11 @@ impl Log<'_> {
                 Agent::Grok => unreachable!("Grok uses a separate session summary"),
                 Agent::Pi | Agent::Omp => unreachable!("Pi formats use a session header"),
             }
-            if !id.is_empty() && !cwd.is_empty() && !title.is_empty() {
+            if !id.is_empty() && (!need_title || !cwd.is_empty() && !title.is_empty()) {
                 break;
             }
         }
-        if id.is_empty() || title.is_empty() {
+        if id.is_empty() || need_title && title.is_empty() {
             return Ok(None);
         }
         Ok(Some(self.summary(id, cwd, title)?))
@@ -496,7 +614,7 @@ impl Log<'_> {
 }
 
 fn decode_line(bytes: &[u8]) -> Option<Value> {
-    nextjson::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()
+    crate::json::bounded_value(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
 #[derive(Default)]
@@ -595,6 +713,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_pages_preserve_equal_timestamps_and_stop_on_cancellation() -> Result<()> {
+        use std::time::Duration;
+        let dir = tempfile::tempdir()?;
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let roots = [(Agent::Codex, dir.path().to_owned())];
+        for folder in ["sessions", "archived_sessions"] {
+            let root = dir.path().join(folder);
+            fs::create_dir(&root)?;
+            for i in (0..13).rev() {
+                fs::File::create(root.join(format!("rollout-{i:02}.jsonl")))?.set_modified(
+                    if i == 12 {
+                        time - Duration::from_secs(1)
+                    } else {
+                        time
+                    },
+                )?;
+            }
+        }
+        let found = log_pages(&roots, Some(time), &|| true, 3)
+            .map(|r| {
+                r.map(|l| {
+                    (
+                        l.archived,
+                        l.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let expected = [false, true]
+            .into_iter()
+            .flat_map(|archived| (0..12).map(move |i| (archived, format!("rollout-{i:02}.jsonl"))))
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected);
+        // Both pages fit in the existing selection buffer. The second half
+        // must not depend on re-enumerating the directory after the first.
+        let mut cached = log_pages(&roots, Some(time), &|| true, 12);
+        assert_eq!(
+            cached.by_ref().take(12).collect::<Result<Vec<_>>>()?.len(),
+            12
+        );
+        let archived = dir.path().join("archived_sessions");
+        let moved = dir.path().join("moved");
+        fs::rename(&archived, &moved)?;
+        assert_eq!(cached.collect::<Result<Vec<_>>>()?.len(), 12);
+        fs::rename(&moved, &archived)?;
+        let active = std::cell::Cell::new(true);
+        let check = || active.get();
+        let mut logs = log_pages(&roots, None, &check, 1);
+        assert!(logs.next().unwrap().is_ok());
+        active.set(false);
+        assert!(logs.next().unwrap().is_err());
+        assert!(logs.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn finds_local_sessions_and_excludes_agent_generated_context() -> Result<()> {
         let home = tempfile::tempdir()?;
         let claude = home.path().join("claude");
@@ -682,9 +856,17 @@ mod tests {
             fs::create_dir_all(folder)?;
         }
         assert_eq!(
-            profiles(Agent::Codex, primary.clone(), Some(&user)),
+            profiles(Agent::Codex, primary.clone(), Some(&user), &|| true),
             [primary, sibling, nested]
         );
+        let calls = std::cell::Cell::new(0);
+        let primary = root.path().join("accounts/codex");
+        let stopped = profiles(Agent::Codex, primary.clone(), Some(&user), &|| {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(stopped, [primary]);
+        assert!(calls.get() <= 2);
         Ok(())
     }
 }

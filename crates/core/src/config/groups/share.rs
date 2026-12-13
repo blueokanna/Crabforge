@@ -1,5 +1,6 @@
 use super::{Config, merge_name};
-use crate::config::{Classifiers, QuotaStrategy, valid_group_name, valid_id};
+use crate::config::{Classifiers, valid_group_name, valid_id};
+use crate::config::{GroupTiers, ModelTier};
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -21,6 +22,14 @@ struct SharedGroup {
     stays: Option<crate::config::GroupAffinity>,
     #[njson(skip_serializing_if = "Option::is_none")]
     context: Option<crate::config::GroupContext>,
+    #[njson(skip_serializing_if = "String::is_empty")]
+    speed: String,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    fast: BTreeSet<String>,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    ultra: BTreeSet<String>,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    standard: BTreeSet<String>,
     #[njson(skip_serializing_if = "Option::is_none")]
     compact: Option<u32>,
     #[njson(rename = "firstToken", skip_serializing_if = "crate::config::is_zero")]
@@ -121,6 +130,34 @@ fn shared_text(text: &str) -> Result<SharedGroup> {
 }
 
 impl SharedGroup {
+    fn tiers(&self) -> Result<GroupTiers> {
+        let speed = if self.speed == "agent" {
+            None
+        } else {
+            ModelTier::parse(&self.speed)?
+        };
+        ensure!(
+            self.ultra.is_subset(&self.fast) && self.standard.is_disjoint(&self.fast),
+            "conflicting member speeds"
+        );
+        let members = self
+            .fast
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    Some(if self.ultra.contains(id) {
+                        ModelTier::Ultrafast
+                    } else {
+                        ModelTier::Priority
+                    }),
+                )
+            })
+            .chain(self.standard.iter().map(|id| (id.clone(), None)))
+            .collect();
+        Ok(GroupTiers { speed, members })
+    }
+
     fn take_classifiers(&mut self) -> Classifiers {
         Classifiers {
             effort: std::mem::take(&mut self.effort),
@@ -136,7 +173,7 @@ impl SharedGroup {
             matches!(
                 self.routing.as_str(),
                 "" | "order" | "manual" | "rotate" | "weight"
-            ) || QuotaStrategy::from_wire(&self.routing).is_some(),
+            ) || self.routing.parse::<crate::config::GroupStrategy>().is_ok(),
             "unsupported shared routing strategy: {}",
             self.routing
         );
@@ -158,7 +195,7 @@ impl Config {
         self.group_last_weights.remove(id);
         self.rotating_groups.remove(id);
         self.group_quota.remove(id);
-        if let Some(mode) = QuotaStrategy::from_wire(routing) {
+        if let Ok(mode) = routing.parse() {
             self.group_quota.insert(id.to_owned(), mode);
         }
         if routing == "manual" {
@@ -255,6 +292,7 @@ impl Config {
         }
         ensure!(group.matched.is_empty(), "backup contains derived members");
         group.validate_routing()?;
+        let tiers = group.tiers()?;
         let classifiers = group.take_classifiers();
         let members = group.members.unwrap_or_default();
         self.set_member_patterns(id, group.patterns)?;
@@ -269,6 +307,7 @@ impl Config {
             .iter()
             .chain(&group.off)
             .chain(group.weights.keys())
+            .chain(tiers.members.keys())
         {
             ensure!(
                 available.contains(member.as_str()),
@@ -313,6 +352,9 @@ impl Config {
         self.group_notes.insert(id.to_owned(), group.note);
         self.set_group_first_content(id, group.first_content);
         self.set_group_patience(id, group.patience);
+        if !tiers.is_empty() {
+            self.group_tiers.insert(id.to_owned(), tiers);
+        }
         if let Some(window) = group.context {
             self.group_context.insert(id.to_owned(), window);
         }
@@ -462,6 +504,22 @@ impl Config {
             id: id.clone(),
             ..Default::default()
         };
+        if let Some(policy) = self.group_tiers.get(&id) {
+            group.speed = policy.speed.map_or("", ModelTier::id).into();
+            for (member, tier) in &policy.members {
+                if !groups.members[&id].contains(member) {
+                    continue;
+                }
+                if let Some(tier) = tier {
+                    group.fast.insert(member.clone());
+                    if *tier == ModelTier::Ultrafast {
+                        group.ultra.insert(member.clone());
+                    }
+                } else {
+                    group.standard.insert(member.clone());
+                }
+            }
+        }
         if !group.rules.is_empty() {
             let displayed = groups.display_members(self, &id);
             for rule in &mut group.rules {
@@ -520,7 +578,7 @@ impl Config {
         let mut local = HashSet::new();
         let mut equivalents = BTreeMap::new();
         for provider in &self.providers {
-            for model in &provider.models {
+            for model in provider.models.iter().chain(provider.variant_ids()) {
                 let target = format!("{}/{model}", provider.id);
                 equivalents
                     .entry(self.merge_key(provider, model))
@@ -582,6 +640,7 @@ impl Config {
             }
             mapped.insert(raw.to_owned(), target);
         }
+        let mut tiers = group.tiers()?;
         let mut cfg = self.clone();
         cfg.set_member_patterns(&id, group.patterns)?;
         cfg.group_placed.remove(&id);
@@ -600,6 +659,21 @@ impl Config {
                 .or_else(|| expanded.iter().find(|id| id.as_str() == m).cloned())
         };
         let placed: Vec<_> = group.placed.iter().filter_map(|m| here(m)).collect();
+        cfg.group_tiers.remove(&id);
+        for (source, tier) in std::mem::take(&mut tiers.members) {
+            if let Some(target) = here(&source) {
+                ensure!(
+                    tiers
+                        .members
+                        .insert(target, tier)
+                        .is_none_or(|old| old == tier),
+                    "conflicting member speeds"
+                );
+            }
+        }
+        if !tiers.is_empty() {
+            cfg.group_tiers.insert(id.clone(), tiers);
+        }
         if cfg.group_match.contains_key(&id) && !placed.is_empty() {
             cfg.group_placed.insert(id.clone(), placed);
         }

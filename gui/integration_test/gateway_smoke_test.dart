@@ -58,6 +58,16 @@ void main() {
             {
               'id': 'smoke-test',
               'models': ['fixture-model'],
+              'model_directory': {
+                'fetched_at': 1,
+                'available': ['fixture-model'],
+                'service_tiers': {
+                  'fixture-model': [
+                    {'id': 'priority'},
+                    {'id': 'ultrafast'},
+                  ],
+                },
+              },
               'endpoints': {'chat': 'http://127.0.0.1:1/v1'},
             },
           ],
@@ -65,14 +75,64 @@ void main() {
         final defaults = await native.changedModelSettings(
           configuration: test,
           id: 'smoke-test/*',
-          context: 64000,
-          output: 8000,
+          edit: const native.ModelEdit(
+            wire: 'relay/*',
+            context: 64000,
+            output: 8000,
+          ),
         );
+        final menu = jsonDecode(defaults) as Map<String, dynamic>;
+        menu['providers'][0]['models'].addAll([
+          'text-embedding-3-small',
+          'picture',
+        ]);
+        menu['providers'][0]['catalog_specs'] = {
+          'picture': {
+            'modalities': {
+              'output': ['image'],
+            },
+          },
+        };
+        menu['groups'] = {
+          'chat': ['smoke-test/fixture-model'],
+          'images': ['smoke-test/picture'],
+        };
+        expect(await native.clientModels(configuration: jsonEncode(menu)), [
+          'group/chat',
+          'smoke-test/fixture-model',
+        ]);
+        menu['providers'].add({
+          'id': 'research',
+          'models': ['daily'],
+          'model_ids': {'daily': 'gpt-4.1-mini'},
+          'endpoints': {'responses': 'https://api.openai.com/v1'},
+        });
+        expect(await native.searchProviders(configuration: jsonEncode(menu)), [
+          'research',
+        ]);
+        menu['providers'].add({
+          'id': 'search-relay',
+          'models': ['daily'],
+          'searches': true,
+          'endpoints': {'anthropic': 'https://relay.example.org'},
+        });
+        menu['search_apis'] = {
+          'exa': {'pick': 'order', 'disabled': true},
+        };
+        expect(await native.searchProviders(configuration: jsonEncode(menu)), [
+          'research',
+          'search-relay',
+        ]);
         final limits = await native.changedModelSettings(
           configuration: defaults,
           id: 'smoke-test/fixture-model',
-          context: 4000,
-          alias: 'usage-label',
+          edit: const native.ModelEdit(
+            context: 4000,
+            alias: 'usage-label',
+            wire: 'vendor/testing',
+            tier: 'fast',
+            agentTiers: {'codex': 'ultrafast'},
+          ),
         );
         final details = jsonDecode(
           await native.modelSettings(
@@ -83,6 +143,47 @@ void main() {
         expect(details['inherited_context'], 64000);
         expect(details['inherited_output'], 8000);
         expect(details['alias'], 'usage-label');
+        expect(details['wire'], 'vendor/testing');
+        expect(details['tier'], 'priority');
+        expect(details['active_tier_limit'], 'ultrafast');
+        final ultraOnly = jsonDecode(limits) as Map<String, dynamic>;
+        ultraOnly['providers'][0]['model_directory']['service_tiers']['fixture-model'] =
+            [
+              {'id': 'ultrafast'},
+            ];
+        final limited = jsonDecode(
+          await native.modelSettings(
+            configuration: jsonEncode(ultraOnly),
+            id: 'smoke-test/fixture-model',
+          ),
+        );
+        expect(limited['active_tier_limit'], 'ultrafast-only');
+        expect(limited['offer_apis'], ['auto']);
+        if (Platform.isWindows) {
+          final registry = File(
+            '${Platform.environment['CRABFORGE_HOME']}/routing-plugins.json',
+          );
+          await registry.create(exclusive: true);
+          addTearDown(registry.delete);
+          await registry.writeAsString(
+            jsonEncode({
+              for (final name in ['installed', 'offline'])
+                name: {
+                  'source': 'export const strategies = {Pick: (_, seats) => seats.map((_, i) => i)}',
+                  'options': {'local': 'private'},
+                  'enabled': name == 'installed',
+                  'strategies': ['Pick'],
+                },
+            }),
+          );
+          final groups = jsonDecode(
+            await native.routeGroups(configuration: limits),
+          );
+          expect(groups['routing_plugins'], ['installed/Pick']);
+          expect(groups.toString(), isNot(contains('private')));
+        }
+        expect(details['agent_tiers'], {'codex': 'ultrafast'});
+        expect(details['inherited_wire'], 'relay/fixture-model');
         await native.saveConfigurationWithProviderKey(
           previous: original,
           text: limits,
@@ -132,6 +233,8 @@ void main() {
           );
           expect(row['context_window'], 3200);
           expect(row['auto_compact_token_limit'], 1500);
+          expect(row['additional_speed_tiers'], ['fast']);
+          expect(row['service_tiers'][1]['id'], 'ultrafast');
           Future<dynamic> keyAction(
             String action,
             String id, {
@@ -355,12 +458,49 @@ void main() {
                 text: jsonEncode({
                   ...jsonDecode(previous) as Map,
                   'mcp_router': enabled,
+                  'web_search': 'smoke-test/fixture-model',
+                  'search_count': 8,
                 }),
               );
+              final updated = jsonDecode(await native.configuration());
+              expect(updated['web_search'], 'smoke-test/fixture-model');
+              expect(updated['search_count'], 8);
               final text = await projectFile.readAsString();
               final servers = jsonDecode(text)['mcpServers'] as Map;
               expect(servers.keys.single, enabled ? 'crabforge' : 'fixture');
               if (enabled) {
+                await native.setRunning(on_: true);
+                try {
+                  final list = await client.postUrl(
+                    uri.replace(path: '/mcp/crabforge/web-search'),
+                  );
+                  list.headers.set(
+                    HttpHeaders.authorizationHeader,
+                    'Bearer $token',
+                  );
+                  list.write(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': 1,
+                      'method': 'tools/list',
+                    }),
+                  );
+                  final result = jsonDecode(
+                    await utf8.decoder.bind(await list.close()).join(),
+                  );
+                  final tools = result['result']['tools'] as List;
+                  expect(tools.map((tool) => tool['name']), [
+                    'web_search',
+                    'web_fetch',
+                  ]);
+                  expect(
+                    tools
+                        .first['inputSchema']['properties']['count']['default'],
+                    8,
+                  );
+                } finally {
+                  await native.setRunning(on_: false);
+                }
                 expect(text, contains('/mcp/crabforge/hub/claude/'));
                 expect(text, contains('CRABFORGE_GATEWAY_KEY'));
                 expect(text, isNot(contains(token)));
@@ -370,6 +510,66 @@ void main() {
               name: 'fixture',
               revision: assigned['servers'].single['revision'],
             );
+            final desktop = await native.configureGatewayClient(
+              client: 'antigravity',
+              model: 'smoke-test/fixture-model',
+              file: '${directory.path}/antigravity.json',
+            );
+            final appSettings = jsonDecode(await File(desktop).readAsString());
+            expect(appSettings['gateway']['wireProtocol'], 'openai');
+            expect(appSettings['gateway']['apiKey'], isNull);
+            expect(
+              appSettings['models']['defaultModelId'],
+              'smoke-test/fixture-model',
+            );
+            final source = Uri.parse(
+              appSettings['models']['listSource'] as String,
+            );
+            expect(source.path, '/agent/antigravity/v1/models');
+            expect(source.queryParameters['start'], 'smoke-test/fixture-model');
+            final relay = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            relay.listen((request) async {
+              request.response.headers.contentType = ContentType.json;
+              request.response.write(
+                jsonEncode({
+                  'data': [
+                    for (final level in ['low', 'High'])
+                      {'id': 'nova-4-$level'},
+                  ],
+                }),
+              );
+              await request.response.close();
+            });
+            try {
+              final previous = await native.configuration();
+              final preview = jsonDecode(
+                await native.discoverModelCatalog(
+                  endpoints: jsonEncode({
+                    'chat': 'http://127.0.0.1:${relay.port}/v1',
+                  }),
+                  keyEnv: '',
+                  inlineKey: 'private-fixture',
+                  remoteGateway: false,
+                  providerId: 'smoke-test',
+                ),
+              );
+              expect(preview['models'], ['nova-4']);
+              expect(preview['model_variants']['nova-4']['ids'], [
+                'nova-4-low',
+                'nova-4-High',
+              ]);
+              expect(
+                preview['model_directory']['available'],
+                unorderedEquals(['nova-4', 'nova-4-low', 'nova-4-High']),
+              );
+              expect(preview.toString(), isNot(contains('private-fixture')));
+              expect(await native.configuration(), previous);
+            } finally {
+              await relay.close(force: true);
+            }
             for (final (id, file) in [
               ('grok', 'config.toml'),
               ('qwen', 'settings.json'),

@@ -6,6 +6,76 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
+    'Search and page counts include attempts without reported tokens',
+    (tester) async {
+      final rows = [
+        for (var i = 0; i < 3; i++)
+          RouteAttempt({
+            'id': i,
+            'at': 0,
+            'model': 'group/test',
+            'provider': 'work',
+            'session': 'page',
+            'status': 200,
+            if (i == 0) 'web_searches': 2,
+            if (i == 1) ...{
+              'web_searches': 1,
+              'page_reads': 4,
+              'tokens': {'input': 10},
+            },
+          }),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(body: RouteUsageSummary(attempts: rows)),
+        ),
+      );
+      expect(find.text('Web searches 3'), findsOneWidget);
+      expect(find.text('Pages read 4'), findsOneWidget);
+      await tester.tap(find.text('Usage breakdown (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Web searches 3'), findsNWidgets(2));
+      expect(find.text('Pages read 4'), findsNWidgets(2));
+      expect(find.text('Input 10'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'Credit-only attempts keep provider units separate and show explicit zero',
+    (tester) async {
+      final attempts = [
+        for (final (index, row) in [
+          ('north', 0.01),
+          ('south', 0),
+          ('north', 0.02),
+        ].indexed)
+          RouteAttempt({
+            'id': index + 1,
+            'model': 'group/test',
+            'provider': row.$1,
+            'upstream_model': 'm',
+            'at': 0,
+            'status': 200,
+            'credits': row.$2,
+          }),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(body: RouteUsageSummary(attempts: attempts)),
+        ),
+      );
+      expect(find.text('Credits used · north 0.03'), findsOneWidget);
+      expect(find.text('Credits used · south 0'), findsOneWidget);
+      expect(find.textContaining('Input '), findsNothing);
+      await tester.tap(find.text('Usage breakdown (3)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Credits used · south 0'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
     'Stream cards report completion, timing and late failure at desktop and phone widths',
     (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));

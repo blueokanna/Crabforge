@@ -21,13 +21,16 @@ use url::Url;
 mod accounts;
 mod admin;
 mod affinity;
+pub(crate) mod antigravity_catalog;
 mod classifier;
 mod codex_catalog;
 mod cors;
 mod decision;
 mod group_session;
 pub(crate) use decision::{CLOUDFLARE_DECISION_MODELS, cloudflare_decision_base};
-pub(crate) use decision::{GEMINI_MODEL as GEMINI_DECISION_MODEL, gemini_decision_base};
+pub(crate) use decision::{
+    GEMINI_MODEL as GEMINI_DECISION_MODEL, gemini_decision_base, has_system_one,
+};
 pub(crate) use decision::{VERCEL_EVALUATION_MODEL, vercel_evaluation_base};
 mod effort;
 mod first_content;
@@ -35,23 +38,26 @@ mod keepalive;
 pub mod keys;
 pub(crate) mod lanes;
 mod mcp;
+pub use mcp::search_providers;
 mod native;
 mod patience;
 mod portal;
 mod quota;
 mod rate_limit;
 mod rules;
-pub use native::{NativeProtocols, agent_protocols, native_protocols};
+pub(crate) use native::conversational_name;
+pub use native::{AgentCatalog, NativeProtocols, agent_protocols, native_protocols};
 mod ollama;
 pub(crate) mod otel;
 mod round;
 mod routing;
+mod search;
 mod session;
 mod telemetry;
 mod tier;
 mod video;
 
-use crate::config::{AccountSubscription, Config, Provider};
+use crate::config::{AccountSubscription, Config, ModelApi, Provider};
 use crate::media::{self, ark, dashscope, minimax, modelscope, speech};
 use crate::translate::{self, Format};
 use crate::webchat::{Site, WebPrompt};
@@ -64,6 +70,15 @@ use telemetry::ActiveAttempts;
 pub use telemetry::{Attempt, History};
 
 pub(crate) const BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+pub(crate) fn body_limit(path: &str) -> usize {
+    let (path, _) = crate::agents::client_by_path(path.trim_start_matches('/'));
+    match mcp::Route::parse(path) {
+        Some(mcp::Route::Vision(_)) => mcp::vision::FRAME,
+        Some(mcp::Route::Web(_) | mcp::Route::Sessions(_)) => mcp::SMALL_FRAME,
+        _ => BODY_LIMIT,
+    }
+}
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
 
 use crate::service::Connection;
@@ -83,7 +98,9 @@ pub struct Gateway {
     routes: BTreeMap<String, Route>,
     group_ids: Vec<String>,
     manual_members: BTreeMap<String, Vec<String>>,
-    anthropic_auth: Vec<std::sync::OnceLock<crate::config::AuthHeader>>,
+    messages: Vec<search::messages::Negotiation>,
+    tier_negotiation: Vec<tier::Negotiation>,
+    native_search: search::deepseek::Negotiation,
     workers_accounts: Vec<decision::AccountCache>,
     rate_limits: Vec<Arc<rate_limit::RateLimits>>,
     quotas: Vec<Arc<quota::Cache>>,
@@ -94,13 +111,16 @@ pub struct Gateway {
     // IDs already listed in group order, or hidden aliases of public IDs.
     skip_in_sorted_catalog: std::collections::BTreeSet<String>,
     ordered_group_refs: Vec<String>,
-    rounds: BTreeMap<String, Arc<Round>>,
+    search_routes: mcp::SearchRoutes,
+    rounds: BTreeMap<String, Round>,
+    round_layouts: Vec<std::sync::OnceLock<Box<round::Layout>>>,
     key_rounds: Arc<std::sync::Mutex<round::KeyRounds>>,
     rules: BTreeMap<String, Vec<rules::Rule>>,
     classifier_cache: Arc<classifier::Cache>,
     turn_affinity: Arc<affinity::Cache>,
     group_sessions: Arc<std::sync::Mutex<group_session::Sessions>>,
     models: Bytes,
+    has_non_chat: bool,
     client: Arc<ForwardClient>,
     vertex_tokens: BTreeMap<String, crate::vertex::auth::TokenCache>,
     modelscope_queues: Arc<modelscope::Queues>,
@@ -123,6 +143,7 @@ pub struct Gateway {
     subscriptions: Arc<crate::codex_subscription::Threads>,
     antigravity: Arc<crate::antigravity_subscription::Sessions>,
     subscription_plugins: Arc<crate::subscription_plugins::Pool>,
+    pub(crate) routing_plugins: Arc<crate::routing_plugins::Engine>,
     refreshed: RwLock<Option<Arc<Gateway>>>,
 }
 
@@ -132,8 +153,12 @@ struct Model<'a> {
     object: &'static str,
     created: u64,
     owned_by: &'a str,
-    #[njson(skip_serializing_if = "std::ops::Not::not")]
-    free: bool,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    free: Option<bool>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    rate: Option<f64>,
+    #[njson(rename = "rateWas", skip_serializing_if = "Option::is_none")]
+    rate_was: Option<f64>,
     #[njson(skip_serializing_if = "Option::is_none")]
     context_window: Option<u32>,
     #[njson(skip_serializing_if = "Option::is_none")]
@@ -188,9 +213,13 @@ fn client_model<'a>(
     } else {
         (false, None, None, &[][..], None)
     };
+    let credits = spec.and_then(|s| s.credits.as_deref());
+    let rate = credits.map(|c| c.rate).or_else(|| free.then_some(0.));
     Model {
         id,
-        free,
+        free: rate.map(|v| v == 0.),
+        rate,
+        rate_was: rate.map(|_| credits.map_or(0., |c| c.rate_was)),
         context_window,
         max_context_window: protocols.extended_window(),
         pricing,
@@ -205,7 +234,7 @@ fn client_model<'a>(
         native_endpoints: protocols.endpoints(),
         preferred_endpoint: protocols.preferred_endpoint(),
         reasoning_levels: (!reasoning_levels.is_empty()).then_some(reasoning_levels),
-        service_tiers,
+        service_tiers: protocols.service_tiers(service_tiers),
     }
 }
 
@@ -262,6 +291,7 @@ impl Gateway {
         state.subscriptions = self.subscriptions.clone();
         state.antigravity = self.antigravity.clone();
         state.subscription_plugins = self.subscription_plugins.clone();
+        state.routing_plugins = self.routing_plugins.clone();
         state.modelscope_queues = self.modelscope_queues.clone();
         state.video_key = self.video_key.clone();
         state.turn_affinity = self.turn_affinity.clone();
@@ -290,11 +320,20 @@ impl Gateway {
                 && old.subscription_plugin == p.subscription_plugin
                 && old.subscription() == p.subscription()
             {
+                // Keep observations keyed by vendor identity. Editing a local
+                // name must not lift a 429 window or inherit another model's speed.
+                let names = p
+                    .model_ids
+                    .iter()
+                    .map(|(local, own)| (own.as_str(), local.as_str()))
+                    .collect::<BTreeMap<_, _>>();
                 let listed = |model: &str| {
-                    matches!(
-                        state.routes.get(&format!("{}/{model}", p.id)),
-                        Some(Route::Model(_))
-                    )
+                    let local = names.get(model).copied().unwrap_or(model);
+                    p.original_id(local) == model
+                        && matches!(
+                            state.routes.get(&format!("{}/{local}", p.id)),
+                            Some(Route::Model(_))
+                        )
                 };
                 saved.retain(listed);
                 cached.retain(listed);
@@ -391,6 +430,7 @@ pub(crate) fn router_with_key(
     let mut app = router_with_client(config, token, history, root, ForwardClient::new())?;
     let state = Arc::get_mut(&mut app).expect("new gateway state");
     state.exporter = otel::Exporter::start(&state.config)?;
+    state.routing_plugins.reload(root);
     if enabled {
         state.served.restore(root);
         state.journal = Some(crate::usage::history::Writer::start(
@@ -416,6 +456,10 @@ fn router_with_client(
     }
     let mut state = build_routes(config, token, history, root, client)?;
     state.lanes.configure(&state.config);
+    state.has_non_chat = state
+        .routes
+        .values()
+        .any(|route| route.protocols().is_some_and(|info| !info.text));
     state.models = Bytes::from(
         nextjson::to_vec(&ModelList {
             object: "list",
@@ -447,6 +491,20 @@ fn build_routes(
     anyhow::ensure!(!token.value.is_empty(), "empty gateway token");
     let mut routes = BTreeMap::new();
     let mut delisted = std::collections::BTreeSet::new();
+    // Expand legacy routes after matching patterns and automatic groups. An
+    // old ID has its own grant, budget and target, never the family's scope.
+    let mut resolved = config.resolved_groups();
+    for p in &mut config.providers {
+        if !p.model_variants.is_empty() {
+            let selected: std::collections::HashSet<_> = p.models.iter().collect();
+            let extra: Vec<_> = p
+                .variant_ids()
+                .filter(|m| !selected.contains(m))
+                .cloned()
+                .collect();
+            p.models.extend(extra);
+        }
+    }
     for (i, p) in config.providers.iter().enumerate() {
         for (j, m) in p.models.iter().enumerate() {
             let id = format!("{}/{m}", p.id);
@@ -460,13 +518,11 @@ fn build_routes(
                 Route::Model(Target {
                     provider: i,
                     model: j,
-                    protocols: NativeProtocols::model(p, m)
-                        .with_compact(config.provider_compact(&p.id, m)),
+                    protocols: NativeProtocols::catalog_model(&config, p, m),
                 }),
             );
         }
     }
-    let mut resolved = config.resolved_groups();
     let rules = rules::compile(&config, &resolved)?;
     let mut hidden_aliases = config.unlisted_model_ids(&resolved);
     hidden_aliases.extend(delisted);
@@ -580,19 +636,14 @@ fn build_routes(
     let mut rounds: BTreeMap<_, _> = config
         .rotating_groups
         .iter()
-        .map(|name| {
-            (
-                format!("group/{name}"),
-                Arc::new(Round::Rotate(Default::default())),
-            )
-        })
+        .map(|name| (format!("group/{name}"), Round::rotate()))
         .collect();
     for (name, weights) in &config.group_weights {
         let weights = config.groups[name]
             .iter()
             .map(|id| weights.get(id).copied().unwrap_or(1))
             .collect();
-        rounds.insert(format!("group/{name}"), Arc::new(Round::weighted(weights)));
+        rounds.insert(format!("group/{name}"), Round::weighted(weights));
     }
     Ok(Gateway {
         lanes: Arc::default(),
@@ -607,14 +658,20 @@ fn build_routes(
         usage_aliases: crate::config::UsageAliases::compile(&config)?,
         manual_members,
         rate_limits: config.providers.iter().map(|_| Arc::default()).collect(),
+        native_search: Default::default(),
+        tier_negotiation: config
+            .providers
+            .iter()
+            .map(|_| Default::default())
+            .collect(),
         quotas: config.providers.iter().map(|_| Arc::default()).collect(),
         speed_probes: (0..group_ids.len()).map(|_| Default::default()).collect(),
         drains: Arc::default(),
         measure_speed: config
             .group_quota
             .values()
-            .any(|m| *m == crate::config::QuotaStrategy::Fast),
-        anthropic_auth: (0..config.providers.len())
+            .any(|m| m.builtin() == Some(crate::config::QuotaStrategy::Fast)),
+        messages: (0..config.providers.len())
             .map(|_| Default::default())
             .collect(),
         workers_accounts: (0..config.providers.len())
@@ -629,6 +686,7 @@ fn build_routes(
         modelscope_queues: Default::default(),
         video_key: Arc::default(),
         rounds,
+        round_layouts: (0..group_ids.len()).map(|_| Default::default()).collect(),
         key_rounds: Arc::default(),
         rules,
         classifier_cache: Default::default(),
@@ -637,11 +695,13 @@ fn build_routes(
         group_ids,
         skip_in_sorted_catalog: hidden_aliases,
         ordered_group_refs,
+        search_routes: Default::default(),
         root: root.to_owned(),
         source_config,
         config: Arc::new(config),
         routes,
         models: Bytes::new(),
+        has_non_chat: false,
         client: client.into(),
         served: Arc::new(crate::usage::history::served::Served::new(&token.value)),
         key_queue: Arc::default(),
@@ -659,6 +719,7 @@ fn build_routes(
         subscriptions: Arc::default(),
         antigravity: Arc::default(),
         subscription_plugins: Arc::default(),
+        routing_plugins: Arc::default(),
         refreshed: Default::default(),
     })
 }
@@ -685,7 +746,29 @@ enum Conversation {
     Subscription(AccountSubscription),
 }
 
+impl ModelApi {
+    fn conversation(self) -> Option<Api<'static>> {
+        Some(match self {
+            Self::Chat => Api::Chat("chat/completions"),
+            Self::Responses => Api::Responses("responses"),
+            Self::Anthropic => Api::Messages("messages"),
+            Self::Gemini => Api::Gemini("generateContent"),
+            Self::Decide => return None,
+        })
+    }
+}
+
 impl<'a> Api<'a> {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Chat("embeddings") => "embeddings",
+            Self::Chat("images/generations" | "images/edits") => "generate_image",
+            Self::Chat("videos") => "generate_video",
+            _ if self.format().is_some() => "chat",
+            _ => "inference",
+        }
+    }
+
     fn format(self) -> Option<Format> {
         match self {
             Self::Chat("chat/completions") => Some(Format::Chat),
@@ -693,6 +776,15 @@ impl<'a> Api<'a> {
             Self::Responses("responses") => Some(Format::Responses),
             Self::Gemini("generateContent" | "streamGenerateContent") => Some(Format::Gemini),
             _ => None,
+        }
+    }
+
+    fn effort_format(self) -> Option<Format> {
+        match self {
+            Self::Messages(_) => Some(Format::Messages),
+            Self::Responses(_) => Some(Format::Responses),
+            Self::Gemini("countTokens") => Some(Format::Gemini),
+            other => other.format(),
         }
     }
 
@@ -714,6 +806,26 @@ impl<'a> Api<'a> {
         }
         if p.subscription_plugin.is_some() {
             return self.format().map(Destination::SubscriptionPlugin);
+        }
+        // A saved selection takes priority over hints from directory refreshes.
+        // Keep native stream actions intact when no conversion is necessary.
+        if let Some(&choice) = p.model_apis.get(model) {
+            if choice == ModelApi::Decide {
+                if !matches!(self, Self::Chat(decision::DECISIONS | decision::SYSTEM_ONE)) {
+                    return None;
+                }
+            } else if let Some(from) = self.format() {
+                let selected = choice.conversation()?;
+                let to = selected.format()?;
+                let native = if from == to { self } else { selected };
+                return Some(Destination::Upstream(
+                    native.url(p, model)?,
+                    native,
+                    (from != to).then_some((from, to)),
+                ));
+            } else if matches!(self, Self::Chat(decision::DECISIONS | decision::SYSTEM_ONE)) {
+                return None;
+            }
         }
         if matches!(self, Self::Chat(video::CREATE)) {
             return media::video::route(p, model)
@@ -744,7 +856,8 @@ impl<'a> Api<'a> {
         if decision::only(p, model) {
             return None;
         }
-        if let Some(url) = minimax::destination(&p.endpoints, model) {
+        let original = p.original_id(model);
+        if let Some(url) = minimax::destination(&p.endpoints, original) {
             return matches!(self, Self::Chat("images/generations" | "images/edits"))
                 .then_some(Destination::Upstream(url, Self::Chat(minimax::IMAGE), None));
         }
@@ -758,16 +871,16 @@ impl<'a> Api<'a> {
                 None,
             ));
         }
-        if ark::image_model(&p.endpoints, model) {
+        if ark::image_model(&p.endpoints, original) {
             return None;
         }
         if let Self::Chat(path) = self
-            && let Some((url, native)) = dashscope::destination(p, model, path)
+            && let Some((url, native)) = dashscope::destination(p, original, path)
         {
             return Some(Destination::Upstream(url, Self::Chat(native), None));
         }
         if matches!(self, Self::Chat("audio/speech"))
-            && speech::gemini_model(model)
+            && speech::gemini_model(original)
             && (p.endpoints.vertex.is_some()
                 || p.endpoints.chat.is_empty()
                 || Url::parse(&p.endpoints.chat)
@@ -840,10 +953,14 @@ impl<'a> Api<'a> {
         })
     }
     fn url(self, p: &Provider, model: &str) -> Option<Url> {
-        self.provider_url(p, model, true)
+        self.provider_url(p, model, !p.model_apis.contains_key(model))
     }
 
     fn provider_url(self, p: &Provider, model: &str, prefer_native: bool) -> Option<Url> {
+        self.vendor_url(p, p.original_id(model), prefer_native)
+    }
+
+    fn vendor_url(self, p: &Provider, model: &str, prefer_native: bool) -> Option<Url> {
         if let Some(v) = &p.endpoints.vertex {
             let mut url = v.base().ok()?;
             let partner = model.contains('/');
@@ -1029,6 +1146,7 @@ fn selection(bytes: &[u8], api: Api<'_>) -> nextjson::Result<Selected> {
     let mut model = None;
     let mut tier = None;
     let mut field = None;
+    let mut speed = None;
     let mut fast = false;
     loop {
         let member = decoder.save().pos();
@@ -1058,13 +1176,20 @@ fn selection(bytes: &[u8], api: Api<'_>) -> nextjson::Result<Selected> {
                 member,
                 value: start..decoder.save().pos(),
             });
-        } else if key == "speed"
-            && matches!(api, Api::Messages(_))
-            && bytes[decoder.save().pos()..]
-                .trim_ascii_start()
-                .starts_with(b"\"")
-        {
-            fast = decoder.string()? == "fast";
+        } else if key == "speed" && matches!(api, Api::Messages(_)) {
+            if speed.is_some() {
+                return Err(nextjson::Error::custom("duplicate speed field"));
+            }
+            let start = decoder.save().pos();
+            if bytes[start..].trim_ascii_start().starts_with(b"\"") {
+                fast = decoder.string()? == "fast";
+            } else {
+                decoder.skip_value()?;
+            }
+            speed = Some(tier::Field {
+                member,
+                value: start..decoder.save().pos(),
+            });
         } else {
             decoder.skip_value()?;
         }
@@ -1079,7 +1204,11 @@ fn selection(bytes: &[u8], api: Api<'_>) -> nextjson::Result<Selected> {
         model,
         range,
         tier: if fast { Some("fast") } else { tier },
-        field,
+        field: if matches!(api, Api::Messages(_)) {
+            speed
+        } else {
+            field
+        },
     })
 }
 
@@ -1337,6 +1466,9 @@ async fn serve_http(
         return video::retrieve(gw, id, parts, body, access).await;
     }
     if parts.method == Method::GET {
+        if path == "models" && antigravity_catalog::requested(parts.uri.query()) {
+            return antigravity_catalog::response(gw, access, parts.uri.query());
+        }
         if path == "codex/models" {
             return codex_catalog::response(gw, access, parts.uri.query());
         }
@@ -1346,9 +1478,11 @@ async fn serve_http(
                     && gw.config.compact_policy(id) == crate::config::Compact::Off
         });
         if path == "models" {
-            if access.named() || client.is_some() {
+            let chat = agent.is_some() && gw.has_non_chat;
+            if access.named() || client.is_some() || chat {
                 let data: Vec<_> = access
                     .catalog(gw)
+                    .filter(|(_, id)| !chat || access.conversational(gw, gw.routes[*id]))
                     .map(|(name, id)| Model {
                         id: name,
                         ..client_model(id, gw.routes[id], &gw.config, client)
@@ -1365,7 +1499,7 @@ async fn serve_http(
         if path == "v1beta/models" {
             return json_response(
                 StatusCode::OK,
-                &json!({"models":access.catalog(gw).map(|(name,_)|gemini_model(name)).collect::<Vec<_>>()}),
+                &json!({"models":access.agent_catalog(gw).map(|(name,_)|gemini_model(name)).collect::<Vec<_>>()}),
             );
         }
         if let Some((is_gemini, id)) = path
@@ -1391,6 +1525,9 @@ async fn serve_http(
                     keys::forbidden()
                 };
             }
+            if (is_gemini || agent.is_some()) && !access.conversational(gw, *route) {
+                return unknown_model(id);
+            }
             return if is_gemini {
                 json_response(StatusCode::OK, &gemini_model(id))
             } else {
@@ -1400,6 +1537,17 @@ async fn serve_http(
                 )
             };
         }
+    }
+    if path == "alpha/search" {
+        if parts.method != Method::POST {
+            return failure(StatusCode::METHOD_NOT_ALLOWED, "POST required");
+        }
+        let mut response = mcp::alpha_search(gw, parts, caller, body).await;
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        return response;
     }
     let mut path_model = None;
     let web_path = path
@@ -1465,11 +1613,11 @@ async fn serve_http(
                 headers: &headers,
                 bytes,
                 ollama: None,
-                classifier: false,
+                origin: Origin::Client(&gateway),
                 parent_budget: None,
                 web_only,
             };
-            forward(&gateway, &caller, input, permit).await
+            forward(&caller, input, permit).await
         };
         return keepalive::send(send, format, model).await;
     }
@@ -1479,16 +1627,25 @@ async fn serve_http(
         headers: &parts.headers,
         bytes,
         ollama: None,
-        classifier: false,
+        origin: Origin::Client(gw),
         parent_budget: None,
         web_only,
     };
-    let response = forward(gw, caller, input, permit).await;
+    let response = forward(caller, input, permit).await;
     if streaming.is_some() {
         keepalive::relay(response)
     } else {
         response
     }
+}
+
+// Only an external turn may continue a provider's web tool calls while the
+// response is streaming. Internal model calls cannot recursively start tools.
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Client(&'a Arc<Gateway>),
+    Classifier(&'a Gateway),
+    Builtin(&'a Gateway),
 }
 
 struct Inbound<'a> {
@@ -1497,18 +1654,22 @@ struct Inbound<'a> {
     headers: &'a HeaderMap,
     bytes: Bytes,
     ollama: Option<ollama::Output>,
-    classifier: bool,
+    origin: Origin<'a>,
     parent_budget: Option<Arc<keys::budget::Reservation>>,
     web_only: bool,
 }
 
 async fn forward(
-    gw: &Gateway,
     caller: &Caller<'_>,
     mut input: Inbound<'_>,
     permit: Arc<OwnedSemaphorePermit>,
 ) -> Response {
-    let conversation = if input.classifier {
+    let gw = match input.origin {
+        Origin::Client(gw) => gw.as_ref(),
+        Origin::Classifier(gw) | Origin::Builtin(gw) => gw,
+    };
+    let classifier = matches!(input.origin, Origin::Classifier(_));
+    let conversation = if classifier {
         None
     } else {
         keys::traffic::conversation(
@@ -1519,10 +1680,13 @@ async fn forward(
             gw.provider_sessions,
         )
     };
-    if !caller.access.masks(gw)
+    // Vision's worker masks the structured request before attaching binary
+    // data and retains the restoration table until the response is collected.
+    if caller.tool_policy.is_some_and(mcp::Policy::vision)
+        || !caller.access.masks(gw)
         || !gw.config.restore_redactions
         || input.api.format().is_none()
-        || input.classifier
+        || classifier
     {
         return dispatch_model(gw, caller, input, permit, conversation).await;
     }
@@ -1535,6 +1699,7 @@ async fn forward(
         gw.token.value.as_bytes(),
         caller.agent.as_deref(),
         caller.affinity(),
+        BODY_LIMIT,
     ) else {
         return failure(StatusCode::BAD_REQUEST, "could not mask request");
     };
@@ -1571,10 +1736,11 @@ async fn dispatch_logged(
         headers,
         bytes,
         ollama,
-        classifier,
+        origin,
         parent_budget,
         web_only,
     } = input;
+    let classifier = matches!(origin, Origin::Classifier(_));
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1630,13 +1796,30 @@ async fn dispatch_logged(
             }
         },
     };
-    let asked = if classifier || ollama.is_some() {
+    let mut bytes = bytes;
+    let asked = if classifier || ollama.is_some() || caller.tool_policy.is_some() {
         requested.as_str()
+    } else if let Some(format) = api.effort_format()
+        && let Some((id, level)) = antigravity_catalog::pick(gw, &caller.access, &requested)
+    {
+        let Some(body) = effort::with_level(format, &bytes, level) else {
+            return failure(StatusCode::BAD_REQUEST, "invalid effort settings");
+        };
+        if range.is_some() {
+            let Ok(selected) = selection(&body, api) else {
+                return failure(StatusCode::BAD_REQUEST, "invalid model field");
+            };
+            range = Some(selected.range);
+            tier_field = selected.field;
+        }
+        bytes = body;
+        id
     } else {
         caller.access.original(&requested)
     };
     let mut native_tier = request_id.tier_asked;
-    let bytes = if caller.access.masks(gw)
+    let bytes = if !caller.tool_policy.is_some_and(mcp::Policy::vision)
+        && caller.access.masks(gw)
         && (!gw.config.restore_redactions || api.format().is_none() || classifier)
     {
         match crate::redaction::apply(&bytes) {
@@ -1813,7 +1996,10 @@ async fn dispatch_logged(
                         .routing
                         .quota(None)
                         .is_some_and(crate::config::QuotaStrategy::needs_tokens)
-                    || gw.config.group_quota.values().any(|m| m.needs_tokens()))
+                    || gw.config.group_quota.values().any(|m| {
+                        m.builtin()
+                            .is_some_and(crate::config::QuotaStrategy::needs_tokens)
+                    }))
                 && needs_group_rules
         })
         .and_then(|format| rules::Facts::read(format, &bytes, caller, headers));
@@ -1828,7 +2014,32 @@ async fn dispatch_logged(
     };
     let rate_limited = rate_limit::SkippedLimits::default();
     let budget = request_id.budget.clone();
+    let direct_tier = match route {
+        Route::Model(t)
+            if !classifier
+                && (!gw.config.model_tiers.is_empty() || !gw.config.agent_tiers.is_empty()) =>
+        {
+            let p = &gw.config.providers[t.provider];
+            let id = format!("{}/{}", p.id, p.models[t.model]);
+            caller
+                .agent
+                .as_deref()
+                .filter(|_| !gw.config.agent_tiers.is_empty())
+                .and_then(|name| {
+                    gw.config
+                        .model_tier(&id, Some(&crate::config::groups::rules::agent_key(name)))
+                })
+                .or_else(|| gw.config.model_tier(&id, None))
+                .map(|tier| (t.provider, t.model, tier))
+        }
+        _ => None,
+    };
+    let orders = crate::routing_plugins::Orders::new(&gw.routing_plugins, &gw.root);
+    let requested_effort = effort::Requested::new(&bytes, api.effort_format());
     let routing = routing::RequestRoute {
+        effort: &requested_effort,
+        orders: &orders,
+        direct_tier,
         window_tokens: facts
             .as_ref()
             .filter(|_| check_window)
@@ -1844,8 +2055,9 @@ async fn dispatch_logged(
         paused: &paused,
         rate_limited: &rate_limited,
         classifier,
+        tool_policy: caller.tool_policy,
         explicit_web,
-        web_only,
+        allow_fallbacks: !web_only,
     };
     let mut candidates = patience::Attempts::new(gw.candidates(
         *route,
@@ -1877,13 +2089,22 @@ async fn dispatch_logged(
         );
     }
     let mut requested_stream = None;
-    let scope = lanes::Scope::new(
+    let mut scope = lanes::Scope::new(
         gw,
         &caller.access,
         request_id.ticket.as_deref(),
         conversation,
     );
+    scope.tool_policy = caller.tool_policy.as_ref();
+    let openai = matches!(api, Api::Chat("chat/completions") | Api::Responses(_));
+    let policy = if openai && ollama.is_none() {
+        caller.access.service_tier
+    } else {
+        keys::ServiceTier::Follow
+    };
     let context = patience::Context {
+        orders: &orders,
+        requested_tier: tier::requested(policy, native_tier),
         gateway: gw,
         scope,
         caller,
@@ -1910,31 +2131,36 @@ async fn dispatch_logged(
         let model = &p.models[candidate.target.model];
         let api_limits = candidate.api_limits(gw);
         // Another in-flight request can extend the window after route planning.
-        if rate_limited.skip(api_limits.and_then(|limits| limits.active(model))) {
+        if rate_limited.skip(candidate.cooldown(gw)) {
             drop(lane);
             if candidates.advance().await {
                 continue;
             }
             break;
         }
-        let (bytes, range, native_tier) = if !classifier
-            && ollama.is_none()
-            && matches!(api, Api::Chat("chat/completions") | Api::Responses(_))
+        let negotiation = &gw.tier_negotiation[candidate.target.provider];
+        let edit = if classifier || api.format().is_none() && !openai {
+            tier::Edit::Preserve
+        } else if matches!(&prepared, Some(Ok(plan)) if plan.text_prompt())
+            || matches!(&candidate.destination, Destination::Upstream(_, native, _) if negotiation.omit(*native))
         {
-            let edit = tier::decide(
-                caller.access.service_tier,
-                native_tier,
-                asked,
-                p,
-                model,
-                &candidate.destination,
-            );
-            let (body, pos, sent) = edit.apply(
-                &bytes,
-                range.as_ref().expect("OpenAI model"),
-                tier_field.as_ref(),
-                native_tier,
-            );
+            tier::Edit::Remove
+        } else {
+            tier::decide(policy, native_tier, asked, p, &candidate)
+        };
+        // Native bodies keep byte offsets. Translated bodies apply the same
+        // policy to the destination map once, just before serialization.
+        let native_body = matches!(
+            &candidate.destination,
+            Destination::Upstream(_, _, None)
+                | Destination::Offline(None)
+                | Destination::Conversation(_, Format::Chat)
+        );
+        let (bytes, range, native_tier) = if native_body
+            && let Some(pos) = range.as_ref()
+            && (openai || matches!(api, Api::Messages("messages")))
+        {
+            let (body, pos, sent) = edit.apply(&bytes, pos, tier_field.as_ref(), native_tier);
             (body, Some(pos), sent)
         } else {
             (bytes.clone(), range.clone(), native_tier)
@@ -1988,6 +2214,11 @@ async fn dispatch_logged(
             && matches!(candidate.destination, Destination::Upstream(..)))
         .then(|| candidate.clone());
         let first_content_timeout = candidates.first_content(gw, &candidate);
+        // A family selects its vendor ID using the caller's protocol, before
+        // translation. Keep the original body and effort for the next attempt.
+        let original = p.original_id(model);
+        let sent = candidate.selector.unwrap_or(original);
+        let requested_level = candidate.selector.and_then(|_| requested_effort.get());
         let destination = candidate.destination;
         let mut offline_key = None;
         let (mut url, mut native, mut translation) = match destination {
@@ -2014,24 +2245,27 @@ async fn dispatch_logged(
             }
             Destination::SubscriptionPlugin(format) => {
                 use crate::subscription_plugins::Answer;
-                let plugin = p
-                    .subscription_plugin
-                    .as_deref()
-                    .expect("subscription plugin route");
+                let own = sent;
                 let converted = translate::convert_request(
                     format,
                     Format::Chat,
                     &bytes,
-                    model,
-                    None,
-                    matches!(api, Api::Gemini("streamGenerateContent")),
+                    own,
+                    translate::RequestOptions {
+                        stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
+                        ..Default::default()
+                    },
                     |input, output| {
+                        edit.translated(output);
+                        if p.antigravity_selectors() {
+                            return effort::selector(format, input);
+                        }
                         effort::translate(
                             format,
                             Format::Chat,
                             input,
                             output,
-                            model,
+                            own,
                             candidate.effort,
                             gw.config.model_levels(p, model),
                         )
@@ -2048,14 +2282,18 @@ async fn dispatch_logged(
                     Err((status, message)) => Ok(Answer::Rejected(status, message)),
                     Ok(plan) => {
                         if plan.drain {
-                            attempt.drain_provider(gw, &caller.access, &p.id, model);
+                            attempt.drain_provider(gw, &caller.access, &p.id, own);
                         }
                         plan.answer(
-                            scope.for_attempt(&attempt, converted.tier),
-                            plugin,
-                            model,
+                            scope.for_attempt(
+                                &attempt,
+                                converted.tier,
+                                (own != model).then_some(own),
+                            ),
+                            p,
+                            (model, sent),
                             &converted.body,
-                            converted.stream,
+                            converted.reply.stream,
                             lane.map(|l| (account, l)),
                         )
                         .await
@@ -2074,13 +2312,15 @@ async fn dispatch_logged(
                     Ok(Answer::Reply(response, measurement)) => {
                         let response =
                             attempt.measure(gw, candidate.target, response, measurement, None);
-                        if format != Format::Chat {
+                        if !response.status().is_success() {
+                            response
+                        } else if format != Format::Chat {
                             translate::convert_reply(
                                 response,
                                 Format::Chat,
                                 format,
                                 asked,
-                                converted.stream,
+                                converted.reply,
                                 permit.clone(),
                             )
                             .await
@@ -2146,16 +2386,19 @@ async fn dispatch_logged(
                         Format::Chat,
                         &bytes,
                         asked,
-                        None,
-                        matches!(api, Api::Gemini("streamGenerateContent")),
+                        translate::RequestOptions {
+                            stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
+                            ..Default::default()
+                        },
                         |input, output| {
+                            edit.translated(output);
                             if codex && !levels.is_empty() {
                                 effort::translate(
                                     format,
                                     Format::Chat,
                                     input,
                                     output,
-                                    model,
+                                    original,
                                     candidate.effort,
                                     levels,
                                 )?;
@@ -2190,15 +2433,20 @@ async fn dispatch_logged(
                     .affinity()
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
                 let attempt = Arc::new(attempt);
-                if let Some(lane) = &lane
-                    && let Err(reason) = lane.submit(model)
-                {
-                    let response = reason.response(api);
-                    attempt.record(response.status().as_u16());
-                    return response;
-                }
-                if let Some(tier) = prompt.service_tier().and_then(crate::usage::outcome::tier) {
-                    attempt.sent(Some(tier));
+                let submission = scope.for_attempt(
+                    &attempt,
+                    prompt.service_tier().and_then(crate::usage::outcome::tier),
+                    (sent != model).then_some(sent),
+                );
+                if conversation != Conversation::Subscription(AccountSubscription::Antigravity) {
+                    if let Some(lane) = &lane
+                        && let Err(reason) = lane.submit(model)
+                    {
+                        let response = reason.response(api);
+                        attempt.record(response.status().as_u16());
+                        return response;
+                    }
+                    submission.submitted();
                 }
                 let convert = async |response: Result<Response>,
                                      ollama: Option<ollama::Output>,
@@ -2213,7 +2461,7 @@ async fn dispatch_logged(
                             Format::Chat,
                             format,
                             asked,
-                            stream,
+                            translate::ReplyOptions::new(stream),
                             permit.clone(),
                         )
                         .await
@@ -2271,7 +2519,7 @@ async fn dispatch_logged(
                         let request = crate::codex_subscription::Request {
                             root: gw.root.clone(),
                             provider: p.id.clone(),
-                            model: model.to_owned(),
+                            model: sent.to_owned(),
                             session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
                             effort,
                         };
@@ -2292,9 +2540,35 @@ async fn dispatch_logged(
                         return convert(response, ollama, lane).await;
                     }
                     Conversation::Subscription(AccountSubscription::Antigravity) => {
-                        gw.antigravity
-                            .answer(&gw.root, &p.id, model, session, prompt)
-                            .await
+                        let response = gw
+                            .antigravity
+                            .answer(&gw.root, &p.id, sent, session, prompt, async || {
+                                submission.revalidate().await?;
+                                lane.as_ref()
+                                    .ok_or(lanes::Refusal::Unavailable)?
+                                    .submit(model)?;
+                                submission.submitted();
+                                Ok(())
+                            })
+                            .await;
+                        if let Err(error) = &response {
+                            if let Some(reason) = error.downcast_ref::<lanes::Refusal>() {
+                                let response = reason.response(api);
+                                attempt.record(response.status().as_u16());
+                                return response;
+                            }
+                            if error.is::<crate::antigravity_subscription::SelectorUnavailable>() {
+                                attempt.record(503);
+                                if candidates.fallback(&mut lane).await {
+                                    continue;
+                                }
+                                return failure(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    &error.to_string(),
+                                );
+                            }
+                        }
+                        response
                     }
                 };
                 let response = convert(response, ollama, lane).await;
@@ -2303,36 +2577,59 @@ async fn dispatch_logged(
                 return response;
             }
         };
+        // Submission templates apply only to conversational model fields.
+        // Other operations still need the vendor ID, including multipart uploads.
+        let wire_name = |api| match api {
+            Api::Chat("chat/completions") | Api::Messages(_) | Api::Responses(_) => {
+                p.wire_name_as(model, sent)
+            }
+            Api::Gemini("generateContent" | "streamGenerateContent" | "countTokens") => {
+                std::borrow::Cow::Borrowed(sent)
+            }
+            _ => std::borrow::Cow::Borrowed(original),
+        };
+        let mut wire = wire_name(native);
+        if matches!(native, Api::Gemini(_)) && wire != original {
+            url = native
+                .vendor_url(p, &wire, false)
+                .expect("validated Gemini endpoint");
+        }
         let converted = if let Some((from, to)) = translation {
             match translate::convert_request(
                 from,
                 to,
                 &bytes,
-                model,
-                if to == Format::Messages {
-                    let info = candidate.target.protocols;
-                    info.max_output_tokens()
-                        .or_else(|| info.context_window().map(|n| n.min(16_384)))
-                } else {
-                    None
+                &wire,
+                translate::RequestOptions {
+                    default_output: if to == Format::Messages {
+                        let info = candidate.target.protocols;
+                        info.max_output_tokens()
+                            .or_else(|| info.context_window().map(|n| n.min(16_384)))
+                    } else {
+                        None
+                    },
+                    stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
+                    search: search::capability(p, native, &url, original),
                 },
-                matches!(api, Api::Gemini("streamGenerateContent")),
                 |input, output| {
+                    edit.translated(output);
                     effort::translate(
                         from,
                         to,
                         input,
                         output,
-                        model,
+                        original,
                         candidate.effort,
                         gw.config.model_levels(p, model),
                     )
                 },
             ) {
                 Ok(body) => {
-                    if body.stream && to == Format::Gemini {
+                    if to == Format::Gemini
+                        && (body.reply.stream || p.model_apis.get(model) == Some(&ModelApi::Gemini))
+                    {
                         url = Api::Gemini("streamGenerateContent")
-                            .url(p, model)
+                            .vendor_url(p, &wire, !p.model_apis.contains_key(model))
                             .expect("validated Gemini endpoint");
                     }
                     Some(body)
@@ -2340,13 +2637,16 @@ async fn dispatch_logged(
                 Err(e) => {
                     // Go can translate on its side when the incoming protocol has
                     // features the converter cannot represent.
-                    if crate::opencode::Console::request(&url) == Some(crate::opencode::Console::Go)
+                    if !p.model_apis.contains_key(model)
+                        && crate::opencode::Console::request(&url)
+                            == Some(crate::opencode::Console::Go)
                         && let Some(direct) = api.provider_url(p, model, false)
                         && crate::opencode::Console::request(&direct)
                             == Some(crate::opencode::Console::Go)
                     {
                         url = direct;
                         native = api;
+                        wire = wire_name(native);
                         translation = None;
                         None
                     } else {
@@ -2370,12 +2670,14 @@ async fn dispatch_logged(
         {
             let edit = path == "images/edits";
             let prepared = if ark::host(&url) {
-                ark::Drawing::prepare(model, &bytes, upload.as_ref(), edit).map(|(body, draw)| {
-                    ark_drawing = Some(draw);
-                    drawing_body = Some(body);
-                })
+                ark::Drawing::prepare(original, &bytes, upload.as_ref(), edit).map(
+                    |(body, draw)| {
+                        ark_drawing = Some(draw);
+                        drawing_body = Some(body);
+                    },
+                )
             } else if modelscope::host(&url) {
-                modelscope::Drawing::prepare(model, &bytes, upload.as_ref(), edit).map(
+                modelscope::Drawing::prepare(original, &bytes, upload.as_ref(), edit).map(
                     |(body, draw)| {
                         modelscope_drawing = Some(draw);
                         drawing_body = Some(body);
@@ -2397,7 +2699,7 @@ async fn dispatch_logged(
             (
                 Api::Chat(path @ ("images/generations" | "images/edits")),
                 Api::Chat(minimax::IMAGE),
-            ) => minimax::request(model, &bytes, upload.as_ref(), path == "images/edits")
+            ) => minimax::request(original, &bytes, upload.as_ref(), path == "images/edits")
                 .map(|(body, format)| Some((body, media::Reply::MiniMaxImage(format)))),
             (Api::Chat("audio/speech"), Api::Gemini(_)) => speech::Speech::gemini(&bytes)
                 .map(|speech| Some((speech.body, media::Reply::GeminiSpeech(speech.format)))),
@@ -2405,7 +2707,7 @@ async fn dispatch_logged(
                 Api::Chat(path @ ("images/generations" | "images/edits")),
                 Api::Chat(dashscope::MULTIMODAL),
             ) => dashscope::ImageRequest::read(
-                model,
+                original,
                 &bytes,
                 upload.as_ref(),
                 path == "images/edits",
@@ -2419,14 +2721,14 @@ async fn dispatch_logged(
                 ))
             }),
             (Api::Chat("audio/speech"), Api::Chat(dashscope::SPEECH)) => {
-                dashscope::audio::speech(model, &bytes)
+                dashscope::audio::speech(original, &bytes)
                     .map(|(body, format)| Some((body, media::Reply::DashScopeAudio(format))))
             }
             (
                 Api::Chat(path @ ("audio/transcriptions" | "audio/translations")),
                 Api::Chat(dashscope::MULTIMODAL),
             ) => dashscope::audio::transcription(
-                model,
+                original,
                 upload.as_ref(),
                 path == "audio/translations",
             )
@@ -2447,7 +2749,7 @@ async fn dispatch_logged(
         let video_kind = matches!(api, Api::Chat(video::CREATE))
             .then(|| media::video::Kind::for_create_url(p, &url));
         let video_body = if let Some(kind) = video_kind {
-            match kind.request(model, &bytes, upload.as_ref()) {
+            match kind.request(original, &bytes, upload.as_ref()) {
                 Ok(body) => body,
                 Err(error) => {
                     record(400);
@@ -2473,7 +2775,7 @@ async fn dispatch_logged(
                     || !matches!(native, Api::Chat(action) if action == path) =>
             {
                 let gemini = matches!(native, Api::Gemini(decision::DECISIONS));
-                match decision::request(path, model, &bytes, &url, gemini) {
+                match decision::request(path, &wire, &bytes, &url, gemini) {
                     Ok((body, reply)) => (Some(body), Some(reply)),
                     Err(error) => {
                         record(400);
@@ -2487,20 +2789,57 @@ async fn dispatch_logged(
             }
             _ => (None, None),
         };
-        let rewritten = candidate
+        let mut rewritten = candidate
             .effort
+            .or_else(|| requested_level.filter(|_| matches!(api, Api::Chat(_) | Api::Responses(_))))
             .zip(api.format())
             .filter(|_| translation.is_none())
             .and_then(|(effort, format)| {
                 effort::rewrite(
                     format,
                     &bytes,
-                    model,
-                    range.is_some() && &requested != model,
+                    &wire,
+                    range.is_some() && requested != wire,
                     effort,
                     gw.config.model_levels(p, model),
                 )
             });
+        let messages = &gw.messages[candidate.target.provider];
+        let relay_messages = translation.is_none()
+            && matches!(native, Api::Messages("messages"))
+            && !p.remote_gateway
+            && p.endpoints.vertex.is_none()
+            && crate::bedrock::scope(&url).is_none();
+        let adapter = search::Adapter::at(native, &url).or_else(|| {
+            if relay_messages {
+                messages.learned()
+            } else {
+                None
+            }
+        });
+        if translation.is_none()
+            && !p.remote_gateway
+            && let Some(adapter) = adapter
+            && let Some(body) = adapter.rewrite(
+                rewritten.as_deref().unwrap_or(&bytes),
+                (rewritten.is_none() && requested != wire).then_some(&wire),
+                // Web MCP filters published links independently. A direct
+                // request relies on the upstream enforcing its restrictions.
+                caller.tool_policy.is_some_and(|policy| !policy.vision()),
+            )
+        {
+            match body {
+                Ok(body) => rewritten = Some(body),
+                Err(message) => {
+                    record(400);
+                    drop(lane);
+                    if candidates.advance().await {
+                        continue;
+                    }
+                    return failure(StatusCode::BAD_REQUEST, message);
+                }
+            }
+        }
         let vertex_body = if p.endpoints.vertex.is_some()
             && let Api::Messages(path) = native
         {
@@ -2508,7 +2847,7 @@ async fn dispatch_logged(
                 || rewritten.as_deref().unwrap_or(&bytes),
                 |body| body.body.as_slice(),
             );
-            match crate::vertex::claude_body(&mut url, model, path == "messages/count_tokens", data)
+            match crate::vertex::claude_body(&mut url, &wire, path == "messages/count_tokens", data)
             {
                 Ok(body) => Some(body),
                 Err(e) => {
@@ -2530,7 +2869,7 @@ async fn dispatch_logged(
             request = request
                 .header("ai-gateway-protocol-version", "0.0.1")
                 .header("ai-gateway-auth-method", "api-key")
-                .header("ai-model-id", model)
+                .header("ai-model-id", wire.as_ref())
                 .header("ai-evaluation-model-specification-version", "4");
         }
         if matches!(native, Api::Chat(decision::SYSTEM_ONE)) && ark::host(&url) {
@@ -2559,18 +2898,12 @@ async fn dispatch_logged(
         if upload.is_none() || media_body.is_some() {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
-        for h in [
-            "accept",
-            "anthropic-version",
-            "anthropic-beta",
-            "openai-beta",
-        ] {
-            if translation.is_none()
-                && media_body.is_none()
-                && decision_body.is_none()
-                && ollama.is_none()
-                && let Some(value) = headers.get(h)
-            {
+        let forward_headers = translation.is_none()
+            && media_body.is_none()
+            && decision_body.is_none()
+            && ollama.is_none();
+        for h in ["accept", "anthropic-version", "openai-beta"] {
+            if forward_headers && let Some(value) = headers.get(h) {
                 request = request.header(h, value);
             }
         }
@@ -2579,6 +2912,11 @@ async fn dispatch_logged(
         {
             request = request.header("anthropic-version", "2023-06-01");
         }
+        request = tier::anthropic_beta(
+            request,
+            forward_headers.then_some(headers),
+            matches!(native, Api::Messages("messages")) && matches!(edit, tier::Edit::Set("fast")),
+        );
         let key = if p.key_env.is_empty() {
             offline_key
         } else {
@@ -2618,6 +2956,7 @@ async fn dispatch_logged(
             scope: scope.for_attempt(
                 &attempt,
                 converted.as_ref().map_or(native_tier, |body| body.tier),
+                (wire != model.as_str()).then_some(wire.as_ref()),
             ),
             lease: lane.as_deref().expect("HTTP upstream lease"),
             model,
@@ -2635,7 +2974,7 @@ async fn dispatch_logged(
         }
         if workers_ai {
             match gw.workers_accounts[candidate.target.provider]
-                .run_url(&url, model, &client, key.as_deref())
+                .run_url(&url, &wire, &client, key.as_deref())
                 .await
             {
                 Ok(run_url) => {
@@ -2703,14 +3042,17 @@ async fn dispatch_logged(
                 }
             }
         }
-        let stream = converted.as_ref().is_some_and(|body| body.stream);
+        let reply_options = converted
+            .as_ref()
+            .map(|body| body.reply)
+            .unwrap_or_default();
         let parts = if let Some(body) = vertex_body {
             vec![body.into()]
         } else if let Some(body) = media_body.or(decision_body) {
             vec![body]
         } else if let Some(upload) = &upload {
             request = request.header(header::CONTENT_TYPE, &upload.content_type);
-            match upload.body(model) {
+            match upload.body(original) {
                 Ok(parts) => parts,
                 Err(e) => {
                     record(400);
@@ -2723,23 +3065,29 @@ async fn dispatch_logged(
             vec![rewritten]
         } else {
             match &range {
-                Some(r) if &requested != model => {
-                    let wire = Bytes::from(nextjson::to_vec(model).expect("string serialization"));
+                Some(r) if requested != wire => {
+                    let wire =
+                        Bytes::from(nextjson::to_vec(wire.as_ref()).expect("string serialization"));
                     vec![bytes.slice(..r.start), wire, bytes.slice(r.end..)]
                 }
                 _ => vec![bytes.clone()],
             }
         };
         let length: usize = parts.iter().map(Bytes::len).sum();
-        let first_content = first_content_timeout.zip(native.format()).filter(|_| {
-            *requested_stream.get_or_insert_with(|| first_content::requested(api, &bytes))
-        });
+        let first_content = first_content_timeout
+            .zip(native.format())
+            .filter(|_| {
+                *requested_stream.get_or_insert_with(|| first_content::requested(api, &bytes))
+            })
+            .map(|(wait, format)| (tokio::time::Instant::now() + wait, format));
         let metered = native.format().is_some()
             || matches!(
                 native,
                 Api::Chat("embeddings" | "rerank") | Api::Responses("responses/compact")
             );
-        let mut measurement = meter.filter(|_| metered).and_then(|m| m.begin(model));
+        let mut measurement = meter
+            .filter(|_| metered)
+            .and_then(|m| m.begin(p.original_id(model)));
         let send = async {
             let mut request = request.header(header::CONTENT_LENGTH, length).body(parts)?;
             let upstream = if let Some(drawing) = ark_drawing {
@@ -2747,17 +3095,51 @@ async fn dispatch_logged(
             } else if let Some(drawing) = modelscope_drawing {
                 drawing.send(&client, request, &gw.modelscope_queues).await
             } else if matches!(native, Api::Messages(_))
-                && !p.key_env.is_empty()
+                && (!p.key_env.is_empty() || p.native_fetch || relay_messages)
                 && p.endpoints.vertex.is_none()
                 && !p.remote_gateway
             {
-                let learned = &gw.anthropic_auth[candidate.target.provider];
+                let learned = &messages.auth;
                 let unknown = learned.get().is_none();
-                let result = crate::anthropic_auth::send(&client, request, learned).await;
+                let result = if p.native_fetch
+                    && matches!(native, Api::Messages("messages"))
+                    && let Origin::Client(gateway) = origin
+                    && search::deepseek::flash(original)
+                    && search::deepseek::flash(&wire)
+                {
+                    gw.native_search
+                        .send(
+                            &client,
+                            request,
+                            learned,
+                            search::deepseek::Context {
+                                gateway,
+                                target: candidate.target,
+                                access: &caller.access,
+                                lane: lane.as_ref().expect("HTTP upstream lease"),
+                                budget: budget.as_ref(),
+                                billing: request_id.billing,
+                                wire: &wire,
+                                attempt: &attempt,
+                            },
+                            &bytes,
+                        )
+                        .await
+                } else if relay_messages && adapter.is_none() {
+                    messages.send(&client, request).await
+                } else {
+                    crate::anthropic_auth::send(&client, request, learned).await
+                };
                 if unknown && let Some(&mode) = learned.get() {
                     let _ = crate::config::remember_auth(&gw.root, p, mode);
                 }
                 result
+            } else if !p.remote_gateway
+                && p.endpoints.vertex.is_none()
+                && crate::bedrock::scope(&url).is_none()
+                && p.supports_wire_names()
+            {
+                negotiation.send(&client, native, request).await
             } else {
                 crate::bedrock::authenticate(&mut request, &url, &p.key_env)?;
                 client.send(request).await
@@ -2767,12 +3149,14 @@ async fn dispatch_logged(
                 None => upstream,
             };
             match first_content {
-                Some((_, format)) => first_content::wait(upstream, format).await,
-                None => Ok(upstream),
+                Some((_, format)) if translation.is_none() => {
+                    first_content::wait(upstream, format).await
+                }
+                _ => Ok(upstream),
             }
         };
-        let result = if let Some((wait, _)) = first_content {
-            match tokio::time::timeout(wait, send).await {
+        let result = if let Some((deadline, _)) = first_content {
+            match tokio::time::timeout_at(deadline, send).await {
                 Ok(result) => result,
                 Err(_) => {
                     record(StatusCode::GATEWAY_TIMEOUT.as_u16());
@@ -2784,9 +3168,22 @@ async fn dispatch_logged(
         };
         let upstream = match result {
             Ok(resp) => resp,
-            Err(error) if error.is::<lanes::Refusal>() => {
-                let response = error.downcast::<lanes::Refusal>().unwrap().response(api);
+            Err(error) if error.is::<keys::budget::Refusal>() => {
+                let limit = error.downcast::<keys::budget::Refusal>().unwrap();
+                let response = limit.response(api, &caller.access.name);
                 record(response.status().as_u16());
+                return response;
+            }
+            Err(error) if error.is::<lanes::Refusal>() => {
+                let reason = error.downcast::<lanes::Refusal>().unwrap();
+                let response = reason.response(api);
+                record(response.status().as_u16());
+                if matches!(reason, lanes::Refusal::Cooling(_)) {
+                    drop(lane);
+                    if candidates.advance().await {
+                        continue;
+                    }
+                }
                 return response;
             }
             Err(_) => {
@@ -2811,7 +3208,8 @@ async fn dispatch_logged(
         if status == StatusCode::TOO_MANY_REQUESTS
             && let Some(limits) = api_limits
         {
-            limits.observe(model, upstream.headers());
+            gw.lanes
+                .observe_limit(limits, p.original_id(model), upstream.headers());
         }
         if !status.is_success() {
             let mut upstream = upstream;
@@ -2834,7 +3232,9 @@ async fn dispatch_logged(
                     continue;
                 }
             }
-            gw.quotas[candidate.target.provider].traffic(model).add(1);
+            gw.quotas[candidate.target.provider]
+                .traffic(p.original_id(model))
+                .add(1);
             attempt.hold(lane);
             record(status.as_u16());
             return upstream_response(upstream, permit.clone());
@@ -2856,11 +3256,25 @@ async fn dispatch_logged(
         let upstream = if metered {
             attempt.measure(gw, candidate.target, upstream, measurement, Some(&url))
         } else {
-            gw.quotas[candidate.target.provider].traffic(model).add(1);
+            gw.quotas[candidate.target.provider]
+                .traffic(p.original_id(model))
+                .add(1);
             upstream
         };
         let response = if let Some((to, from)) = translation {
-            translate::convert_reply(upstream, from, to, asked, stream, permit.clone()).await
+            let reply =
+                translate::convert_reply(upstream, from, to, asked, reply_options, permit.clone());
+            if let Some((deadline, _)) = first_content {
+                match tokio::time::timeout_at(deadline, reply).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        record(StatusCode::GATEWAY_TIMEOUT.as_u16());
+                        continue;
+                    }
+                }
+            } else {
+                reply.await
+            }
         } else if let Some(reply) = media_reply {
             reply.convert(upstream, &url, &client).await
         } else if let Some(reply) = decision_reply {
@@ -2932,6 +3346,14 @@ impl Gateway {
         &self,
         body: impl Future<Output = Result<Bytes>>,
     ) -> std::result::Result<(Bytes, Arc<OwnedSemaphorePermit>), (StatusCode, &'static str)> {
+        self.read_body_limited(body, BODY_LIMIT).await
+    }
+
+    async fn read_body_limited(
+        &self,
+        body: impl Future<Output = Result<Bytes>>,
+        limit: usize,
+    ) -> std::result::Result<(Bytes, Arc<OwnedSemaphorePermit>), (StatusCode, &'static str)> {
         let permit = self
             .slots
             .clone()
@@ -2943,9 +3365,19 @@ impl Gateway {
             .map_err(|_| {
                 (
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "request exceeds 8 MiB or could not be read",
+                    if limit == BODY_LIMIT {
+                        "request exceeds 8 MiB or could not be read"
+                    } else {
+                        "MCP request exceeds its size limit or could not be read"
+                    },
                 )
             })?;
+        if bytes.len() > limit {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request exceeds its size limit",
+            ));
+        }
         Ok((bytes, Arc::new(permit)))
     }
 
@@ -2967,6 +3399,69 @@ mod console_test;
 mod tests {
     use super::*;
     use nextjson::json;
+
+    #[test]
+    fn explicit_decision_routes_use_the_vendor_endpoint_after_renaming() -> Result<()> {
+        for (endpoints, original, path) in [
+            (
+                json!({"gemini":"https://generativelanguage.googleapis.com"}),
+                "gemini-custom",
+                "/v1beta/decisions",
+            ),
+            (
+                json!({"chat":"https://ark.cn-beijing.volces.com/api/v3"}),
+                "ark-custom",
+                "/api/v1/systemone",
+            ),
+            (
+                json!({"chat":"http://127.0.0.1:1", "systemone":"https://api.cloudflare.com/client/v4"}),
+                "@cf/cloudflare/clef",
+                "/client/v4/accounts",
+            ),
+            (
+                json!({"chat":"http://127.0.0.1:1", "systemone":"https://ai-gateway.vercel.sh/v4/ai"}),
+                "typesafe-ai/jev",
+                "/v4/ai/evaluation-model",
+            ),
+        ] {
+            let mut p: Provider = nextjson::from_value(json!({"id":"p","models":["local"],"model_ids":{"local":original},"endpoints":endpoints})).map_err(anyhow::Error::msg)?;
+            p.set_model_api("local", Some(ModelApi::Decide))?;
+            assert!(NativeProtocols::model(&p, "local").decision_only());
+            assert!(
+                Api::Chat("chat/completions")
+                    .destination(&p, "local")
+                    .is_none()
+            );
+            let Some(Destination::Upstream(url, api, None)) =
+                Api::Chat(decision::SYSTEM_ONE).destination(&p, "local")
+            else {
+                panic!("missing decision destination for {original}")
+            };
+            assert_eq!(url.path(), path);
+            if !crate::media::ark::host(&url) {
+                let body =
+                    br#"{"model":"p/local","state":"sample","questions":{"ok":{"type":"noul"}}}"#;
+                let (wire, _) = decision::request(
+                    decision::SYSTEM_ONE,
+                    p.original_id("local"),
+                    body,
+                    &url,
+                    matches!(api, Api::Gemini(_)),
+                )?;
+                let input: nextjson::Value = nextjson::from_slice(&wire).unwrap();
+                let model = input.get("model").and_then(nextjson::Value::as_str);
+                match original {
+                    "typesafe-ai/jev" => assert!(model.is_none()),
+                    "@cf/cloudflare/clef" => assert_eq!(model, Some("clef")),
+                    _ => assert_eq!(model, Some(original)),
+                }
+            }
+            p.set_model_api("local", None)?;
+            p.remote_gateway = true;
+            assert!(p.set_model_api("local", Some(ModelApi::Decide)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn minimax_images_use_the_regional_native_endpoint() -> Result<()> {
@@ -3150,7 +3645,12 @@ mod tests {
             no_stand_in: false,
             model_protocols: Default::default(),
             model_reasoning_levels: Default::default(),
+            model_variants: Default::default(),
             upstream_names: Default::default(),
+            model_ids: Default::default(),
+            former_models: Default::default(),
+            model_apis: Default::default(),
+            fast_offered: Default::default(),
             catalog_specs: Default::default(),
             price_rate: None,
             rate_windows: Vec::new(),
@@ -3178,6 +3678,8 @@ mod tests {
             refresh_every: String::new(),
             auto_include: vec![],
             remote_gateway: false,
+            searches: false,
+            native_fetch: false,
             model_directory: None,
         };
         for (api, model, expected_path, translated) in [

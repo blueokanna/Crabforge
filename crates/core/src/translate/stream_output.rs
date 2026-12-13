@@ -209,7 +209,17 @@ impl Encoder {
         Ok(())
     }
 
-    pub fn finish(&mut self, reason: &str, input: u64, output: u64) -> Result<()> {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn finish(
+        &mut self,
+        reason: &str,
+        input: u64,
+        output: u64,
+        search: Option<Value>,
+    ) -> Result<()> {
         self.close_text();
         let (chat, messages, gemini, incomplete) = match reason {
             "length" | "max_tokens" | "MAX_TOKENS" | "max_output_tokens" => (
@@ -245,6 +255,15 @@ impl Encoder {
                 self.event("message_stop",json!({}));
             }
             Format::Responses => {
+                if let Some(item)=search {
+                    let id = &item["id"];
+                    self.event("response.output_item.added",json!({"output_index":self.index,"item":{"type":"web_search_call","id":id,"status":"in_progress"}}));
+                    for phase in ["in_progress","completed"] {
+                        self.event(&format!("response.web_search_call.{phase}"),json!({"output_index":self.index,"item_id":id}));
+                    }
+                    self.event("response.output_item.done",json!({"output_index":self.index,"item":item}));
+                    self.output.push(item);
+                }
                 let status = if incomplete.is_some() {"incomplete"} else {"completed"};
                 let items = std::mem::take(&mut self.output);
                 let reply = self.response(status,items,json!({"input_tokens":input,"output_tokens":output,"total_tokens":total}),json!(incomplete.map(|r|json!({"reason":r}))));

@@ -59,9 +59,10 @@ pub(crate) fn update_account_locked(
         if routing == "default" {
             fields.remove("routing");
         } else {
-            let mode = config::QuotaStrategy::parse(&routing)
+            let mode = routing
+                .parse::<config::GroupStrategy>()
                 .ok()
-                .filter(|mode| mode.accounts() == Some(*mode))
+                .filter(|mode| mode.builtin().is_none_or(|m| m.accounts() == Some(m)))
                 .context("unknown account routing strategy")?;
             fields.insert("routing".into(), json!(mode));
         }

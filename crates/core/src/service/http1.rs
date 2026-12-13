@@ -69,8 +69,11 @@ async fn exchanges(
         let version = head.request.version();
         let headers_only = head.request.method() == Method::HEAD;
         let mut body_complete = head.framing.is_empty();
+        let limit = gateway::body_limit(head.request.uri().path());
         let mut request = head.request.map(|()| async {
-            let body = input.body(head.framing, head.expect_continue, out).await?;
+            let body = input
+                .body(head.framing, head.expect_continue, limit, out)
+                .await?;
             body_complete = true;
             Ok(body)
         });
@@ -208,6 +211,68 @@ async fn respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn vision_framing_checks_the_total_before_reading_oversized_chunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = r#"{"mcp_router":true,"providers":[{"id":"r","models":["eye"],"endpoints":{"chat":"https://example.org/v1"},"catalog_specs":{"eye":{"modalities":{"input":["image","text"]}}}}]}"#;
+        std::fs::write(dir.path().join("settings.json"), raw)?;
+        let app = gateway::router(
+            crate::config::Config::parse(raw)?,
+            "fixture".into(),
+            Default::default(),
+            dir.path(),
+        )?;
+        let tail = r#""jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let ping = format!("1\r\n{{\r\n{:x}\r\n{tail}\r\n0\r\n\r\n", tail.len());
+        for (path, framing, payload, expected) in [
+            (
+                "mcp/crabforge/vision",
+                "Content-Length: 33554433\r\nExpect: 100-continue",
+                "",
+                413,
+            ),
+            (
+                "mcp/magpie/vision",
+                "Transfer-Encoding: chunked",
+                "1\r\n{\r\n2000000\r\n",
+                413,
+            ),
+            (
+                "v1/chat/completions",
+                "Transfer-Encoding: chunked",
+                "800001\r\n",
+                413,
+            ),
+            (
+                "mcp/crabforge/vision",
+                "Transfer-Encoding: chunked",
+                ping.as_str(),
+                200,
+            ),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let request = format!(
+                "POST /{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\n{framing}\r\nConnection: close\r\n\r\n{payload}"
+            );
+            let (served, received) = tokio::join!(serve(server, &app, Connection::Local), async {
+                client.write_all(request.as_bytes()).await?;
+                let mut response = String::new();
+                timeout(Duration::from_secs(5), client.read_to_string(&mut response)).await??;
+                assert!(
+                    response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                    "{path} {response}"
+                );
+                if expected == 200 {
+                    assert!(response.contains(r#""result":{}"#), "{response}");
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+            received?;
+            served?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn sharing_requires_a_named_key_and_never_grants_local_privileges() -> Result<()> {

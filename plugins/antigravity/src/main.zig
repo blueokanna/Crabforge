@@ -109,6 +109,15 @@ const Server = struct {
                     error.TooManyQuotaWindows => &.{},
                     else => return err,
                 };
+                if (std.mem.eql(u8, init.environ_map.get("CRABFORGE_SUBSCRIPTION_MODEL_LABELS") orelse "", "1")) {
+                    var labels = Value{ .object = .{} };
+                    for (models) |model| {
+                        if (model.name.len > 0 and model.name.len <= 512) {
+                            try labels.object.put(self.allocator, model.id, .{ .string = model.name });
+                        }
+                    }
+                    return self.success(.{ .connected = true, .models = ids, .model_labels = labels, .quotas = quotas });
+                }
                 try self.success(.{ .connected = true, .models = ids, .quotas = quotas });
             },
             .complete => try self.complete(&client, id, selector, models, completion.?),

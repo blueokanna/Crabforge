@@ -109,9 +109,11 @@ class SubscriptionPluginAccounts extends StatefulWidget {
     required this.plugin,
     required this.provider,
     required this.onChanged,
+    this.routingPlugins = const [],
   });
 
   final String plugin, provider;
+  final List<String> routingPlugins;
   final Future<void> Function() onChanged;
 
   @override
@@ -173,8 +175,11 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
   Future<void> configure(Map<String, dynamic> row) async {
     final changes = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) =>
-          _AccountSettings(row: row, first: identical(row, accounts.first)),
+      builder: (_) => _AccountSettings(
+        row: row,
+        first: identical(row, accounts.first),
+        routingPlugins: widget.routingPlugins,
+      ),
     );
     if (!mounted || changes == null || changes.isEmpty) return;
     setState(() {
@@ -325,7 +330,12 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
 }
 
 class _AccountSettings extends StatefulWidget {
-  const _AccountSettings({required this.row, required this.first});
+  const _AccountSettings({
+    required this.row,
+    required this.first,
+    required this.routingPlugins,
+  });
+  final List<String> routingPlugins;
   final Map<String, dynamic> row;
   final bool first;
 
@@ -455,6 +465,10 @@ class _AccountSettingsState extends State<_AccountSettings> {
                   'pace-drain': strings.quotaPaceDrain,
                   'expiring': strings.routeExpiring,
                   'fast': strings.routeFast,
+                  for (final id in widget.routingPlugins) id: id,
+                  if (widget.row['routing'] case final String id
+                      when id.contains('/'))
+                    id: id,
                 }.entries)
                   DropdownMenuItem(
                     value: entry.key,

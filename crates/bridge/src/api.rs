@@ -411,20 +411,100 @@ pub fn model_settings(configuration: String, id: String) -> Result<String> {
     let context = p.contexts.remove(model);
     let output = p.outputs.remove(model);
     let (inherited_context, inherited_output) = p.token_limits(model);
+    let wire = p.upstream_names.remove(model);
+    let inherited_wire = p
+        .supports_wire_names()
+        .then(|| p.wire_name(model).into_owned());
+    let credits = p
+        .catalog_specs
+        .get(model)
+        .and_then(|s| s.credits.as_deref())
+        .copied();
     let source = model.rsplit('/').next().unwrap_or(model);
+    let original_id = p
+        .supports_model_ids()
+        .then(|| p.original_id(model).to_owned());
+    let limit = |p: &config::Provider| {
+        let speed = p.max_tier(model)?;
+        Some(if p.has_priority(model, Some(speed)) {
+            speed.id()
+        } else {
+            "ultrafast-only"
+        })
+    };
+    let active_tier_limit = (model != "*").then(|| limit(p)).flatten();
+    let api = p.model_apis.remove(model);
+    let fast_offered = p.fast_offered.remove(model);
+    let offerable = model != "*" && p.can_offer_fast();
+    let choices = p.api_choices();
+    let mut tier_limits = nextjson::Map::new();
+    let mut offer_apis = Vec::new();
+    if model != "*" {
+        for choice in std::iter::once(None).chain(choices.iter().copied().map(Some)) {
+            let key = if let Some(choice) = choice {
+                p.model_apis.insert(model.into(), choice);
+                nextjson::to_value(&choice)
+                    .map_err(anyhow::Error::msg)?
+                    .as_str()
+                    .context("invalid API")?
+                    .to_owned()
+            } else {
+                "auto".to_owned()
+            };
+            let speed = limit(p);
+            if offerable && matches!(speed, None | Some("ultrafast-only")) {
+                p.fast_offered.insert(model.into());
+                if p.supports_tier(model, config::ModelTier::Priority) {
+                    offer_apis.push(key.clone());
+                }
+                p.fast_offered.remove(model);
+            }
+            if let Some(speed) = speed {
+                tier_limits.insert(key, speed.into());
+            }
+        }
+    }
+    let agent_tiers = cfg
+        .agent_tiers
+        .iter()
+        .filter_map(|(agent, entries)| Some((agent, entries.get(&id)?)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     encode(
         &json!({"context":context,"output":output,"inherited_context":inherited_context,"inherited_output":inherited_output,
-                  "source":source,"alias":cfg.usage_alias(source)}),
+                  "source":source,"alias":cfg.usage_alias(source),"wire":wire,"inherited_wire":inherited_wire,"credits":credits,
+                  "original_id":original_id,"api":api,"api_choices":choices,"tier":cfg.model_tiers.get(&id),
+                  "tier_limits":tier_limits,"active_tier_limit":active_tier_limit,"agent_tiers":agent_tiers,"offerable":offerable,"offer_apis":offer_apis,"fast_offered":fast_offered}),
     )
+}
+
+pub struct ModelEdit {
+    pub context: Option<u32>,
+    pub output: Option<u32>,
+    pub alias: Option<String>,
+    pub wire: Option<String>,
+    pub listed_id: Option<String>,
+    pub api: Option<String>,
+    pub tier: Option<String>,
+    pub fast_offered: Option<bool>,
+    pub agent_tiers: Option<std::collections::HashMap<String, String>>,
 }
 
 pub fn changed_model_settings(
     configuration: String,
     id: String,
-    context: Option<u32>,
-    output: Option<u32>,
-    alias: Option<String>,
+    edit: ModelEdit,
 ) -> Result<String> {
+    let ModelEdit {
+        context,
+        output,
+        alias,
+        wire,
+        listed_id,
+        api,
+        tier,
+        fast_offered,
+        agent_tiers,
+    } = edit;
     let mut cfg = config::Config::parse(&configuration)?;
     let (provider, model) = id.split_once('/').context("expected provider/model")?;
     let p = cfg
@@ -439,9 +519,44 @@ pub fn changed_model_settings(
             values.remove(model);
         }
     }
+    if let Some(choice) = api {
+        let selected = (choice != "auto")
+            .then(|| config::ModelApi::parse(&choice))
+            .transpose()?;
+        p.set_model_api(model, selected)?;
+    }
+    if let Some(offered) = fast_offered {
+        p.set_fast_offered(model, offered)?;
+    }
+    if let Some(wire) = wire {
+        if wire.is_empty() {
+            p.upstream_names.remove(model);
+        } else {
+            p.upstream_names.insert(model.to_owned(), wire);
+        }
+    }
+    let target = listed_id
+        .as_deref()
+        .map(|listed| {
+            if listed.is_empty() {
+                p.original_id(model)
+            } else {
+                listed
+            }
+        })
+        .unwrap_or(model);
     if let Some(alias) = alias {
-        let source = model.rsplit('/').next().unwrap_or(model);
-        cfg.set_usage_alias(source, (!alias.is_empty()).then_some(alias.as_str()))?;
+        let source = target.rsplit('/').next().unwrap_or(target).to_owned();
+        cfg.set_usage_alias(&source, (!alias.is_empty()).then_some(alias.as_str()))?;
+    }
+    if let Some(tier) = tier {
+        cfg.set_model_tier(&id, None, config::ModelTier::parse(&tier)?)?;
+    }
+    for (agent, tier) in agent_tiers.into_iter().flatten() {
+        cfg.set_model_tier(&id, Some(&agent), config::ModelTier::parse(&tier)?)?;
+    }
+    if let Some(listed) = listed_id {
+        cfg = cfg.renamed_model_id(&id, (!listed.is_empty()).then_some(&listed))?;
     }
     cfg.validate()?;
     cfg.to_json()
@@ -454,8 +569,14 @@ pub fn route_groups(configuration: String) -> Result<String> {
     let harness_groups = crabforge_core::offline_agent::primary_group_ids(&cfg, &groups);
     #[cfg(target_os = "android")]
     let harness_groups: Vec<String> = Vec::new();
+    let strategies: Vec<_> = config::data_dir()
+        .and_then(|root| crabforge_core::routing_plugins::list(&root))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(name, enabled)| enabled.then_some(name))
+        .collect();
     encode(
-        &json!({"members":groups.members,"expanded":groups.expanded,"public_refs":groups.public_refs,"order":groups.ordered_names(&cfg.group_display_order),"harness_groups":harness_groups}),
+        &json!({"members":groups.members,"expanded":groups.expanded,"public_refs":groups.public_refs,"order":groups.ordered_names(&cfg.group_display_order),"harness_groups":harness_groups,"routing_plugins":strategies}),
     )
 }
 
@@ -1565,17 +1686,41 @@ pub async fn discover_model_catalog(
     key_env: String,
     remote_gateway: bool,
     inline_key: Option<String>,
+    provider_id: Option<String>,
 ) -> Result<String> {
     let inline_key = inline_key.map(zeroize::Zeroizing::new);
+    let endpoints = decode(&endpoints)?;
     let catalog = crabforge_core::catalog::discover_with_key(
         &config::data_dir()?,
-        &decode(&endpoints)?,
+        &endpoints,
         &key_env,
         remote_gateway,
         inline_key.as_ref().map(|key| key.as_str()),
     )
     .await?;
-    encode(&catalog)
+    let mut provider = if let Some(id) = provider_id {
+        config::load(&config::data_dir()?)?
+            .providers
+            .into_iter()
+            .find(|p| p.id == id)
+            .context("unknown provider")?
+    } else {
+        decode(r#"{"id":"","models":[]}"#)?
+    };
+    let models = catalog.preview(
+        &mut provider,
+        endpoints,
+        remote_gateway,
+        &key_env,
+        inline_key.is_some(),
+    )?;
+    encode(&json!({
+        "models":models, "free_models":provider.free_models,
+        "auth_header":provider.endpoints.auth_header,
+        "model_directory":provider.model_directory, "catalog_specs":provider.catalog_specs,
+        "model_protocols":provider.model_protocols, "model_variants":provider.model_variants,
+        "model_reasoning_levels":provider.model_reasoning_levels,
+    }))
 }
 
 pub async fn refresh_provider_catalog(id: String) -> Result<()> {
@@ -1867,6 +2012,16 @@ pub async fn manage_gateway_keys(
     .await?
 }
 
+pub fn client_models(configuration: String) -> Result<Vec<String>> {
+    crabforge_core::client_setup::available_models(&config::Config::parse(&configuration)?)
+}
+
+pub fn search_providers(configuration: String) -> Result<Vec<String>> {
+    Ok(crabforge_core::gateway::search_providers(
+        &config::Config::parse(&configuration)?,
+    ))
+}
+
 pub async fn client_profiles() -> Result<String> {
     tokio::task::spawn_blocking(|| {
         crabforge_core::client_setup::profiles::snapshot(&config::data_dir()?)
@@ -1954,7 +2109,7 @@ pub async fn save_configuration(previous: String, text: String) -> Result<()> {
 fn validate_live_save(service: Option<&Service>, previous: &str, text: &str) -> Result<()> {
     if service.is_some_and(Service::running) {
         let mut allowed = config::Config::parse(previous)?;
-        let updated = config::Config::parse(text)?;
+        let updated = allowed.parse_edit(text)?;
         allowed.providers.clone_from(&updated.providers);
         for (group, pick) in &updated.group_picks {
             if allowed.group_picks.get(group) != Some(pick) {

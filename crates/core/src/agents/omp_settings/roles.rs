@@ -26,13 +26,8 @@ pub struct Roles {
     explicit_nulls: Option<BTreeSet<String>>,
 }
 
-fn gateway_ids(cfg: &Config) -> Vec<String> {
-    let groups = cfg.resolved_groups();
-    let hidden = cfg.unlisted_model_ids(&groups);
-    cfg.agent_model_ids(&groups)
-        .into_iter()
-        .filter(|id| !hidden.contains(id))
-        .collect()
+fn gateway_catalog(cfg: &Config) -> Result<crate::gateway::AgentCatalog> {
+    crate::gateway::AgentCatalog::new(cfg, &cfg.resolved_groups(), "omp")
 }
 
 pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
@@ -51,7 +46,8 @@ pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
             ))
         })
         .collect::<Result<_>>()?;
-    let mut models: BTreeSet<_> = gateway_ids(cfg)
+    let mut models: BTreeSet<_> = gateway_catalog(cfg)?
+        .ids
         .into_iter()
         .map(|id| format!("crabforge/{id}"))
         .collect();
@@ -280,7 +276,7 @@ pub fn save_role(
         (_, Some((value, _))) => Some(value.clone()),
         _ => None,
     };
-    let ids = gateway_ids(cfg);
+    let crate::gateway::AgentCatalog { ids, protocols } = gateway_catalog(cfg)?;
     if let Some(role) = picked.as_deref().and_then(single_model)
         && let Some(id) = role.model.strip_prefix("crabforge/")
     {
@@ -395,7 +391,7 @@ pub fn save_role(
             home,
             &ids,
             &format!("http://{}/agent/omp", cfg.listen),
-            &crate::gateway::agent_protocols(cfg, &cfg.resolved_groups(), "omp")?,
+            &protocols,
             version.as_ref(),
         )?;
     }

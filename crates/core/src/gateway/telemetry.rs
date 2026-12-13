@@ -1,3 +1,4 @@
+use super::search::deepseek::RoundUsage;
 use super::{Caller, Gateway, routing::Candidate};
 use crate::usage::{BodyError, history::Event};
 use axum_core::{body::Body, response::Response};
@@ -5,6 +6,7 @@ use http::{StatusCode, header};
 use http_body::Body as HttpBody;
 use nextjson::NsonSerialize;
 use nextjson::json;
+mod web;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, VecDeque},
@@ -14,8 +16,9 @@ use std::{
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+pub(super) use web::{Exchange, WebRun};
 
-#[derive(Clone, NsonSerialize)]
+#[derive(Clone, Default, NsonSerialize)]
 pub struct Attempt {
     pub id: u64,
     pub request_id: u64,
@@ -45,6 +48,12 @@ pub struct Attempt {
     pub model: String,
     pub provider: String,
     pub upstream_model: String,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub sent_model: Option<String>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
+    pub web_searches: u64,
+    pub page_reads: u64,
     #[njson(skip_serializing_if = "Option::is_none")]
     pub usage_model: Option<String>,
     #[njson(skip_serializing_if = "Option::is_none")]
@@ -92,6 +101,8 @@ pub(super) struct RequestLog {
     pub ticket: Option<Arc<super::keys::traffic::Ticket>>,
     pub billing: crate::config::BillingTime,
     pub budget: Option<Arc<super::keys::budget::Reservation>>,
+    operation: &'static str,
+    tries: u32,
     id: Option<u64>,
     completion: Option<Arc<Completion>>,
     trace: Option<Arc<super::otel::Trace>>,
@@ -100,6 +111,7 @@ pub(super) struct RequestLog {
 impl RequestLog {
     pub(super) fn new(gw: &Gateway, headers: &http::HeaderMap, api: super::Api<'_>) -> Self {
         Self {
+            operation: api.operation(),
             trace: gw
                 .exporter
                 .as_ref()
@@ -232,23 +244,107 @@ struct Completion {
     identity: OnceLock<String>,
     status: OnceLock<u16>,
     observed: OnceLock<()>,
+    rounds: OnceLock<RoundUsage>,
     binding: Option<Affinity>,
     body_error: OnceLock<BodyError>,
 }
 
+impl Completion {
+    fn publish(
+        &self,
+        tokens: Option<crate::usage::Tokens>,
+        served: crate::usage::outcome::Reported,
+        timing: Option<crate::usage::tokens::Timing>,
+    ) {
+        if let Some(event) = &self.event {
+            event.measurement(
+                tokens,
+                served.clone(),
+                timing.map(|t| t.first.as_millis() as u64),
+            );
+        }
+        if let (Some(span), Some(t)) = (&self.span, tokens) {
+            let _ = span.tokens.set(t);
+        }
+        if let Some(binding) = &self.binding {
+            binding.cache.record(tokens);
+        }
+        let error = self.body_error.get().copied();
+        if tokens.is_none()
+            && error.is_none()
+            && served.model.is_none()
+            && served.credits.is_none()
+            && served.web_searches == 0
+            && served.page_reads == 0
+            && served.tier.is_none()
+            && served.stop.is_none()
+            && timing.is_none()
+        {
+            return;
+        }
+        let update = |attempt: &mut Attempt| {
+            if let Some(t) = timing {
+                attempt.first_token_ms = Some(t.first.as_millis() as u64);
+                attempt.tokens_per_second = tokens.and_then(|v| v.output).and_then(|n| t.rate(n));
+            }
+            attempt.tokens = tokens;
+            attempt.credits = served.credits;
+            attempt.web_searches = served.web_searches;
+            attempt.page_reads = served.page_reads;
+            attempt.body_error = error;
+            attempt.tier_served = served.tier;
+            attempt.upstream_stop = served.stop;
+            if let Some(model) = served.model {
+                attempt.served_model = Some(model.id);
+                attempt.swapped = model.swapped;
+            }
+        };
+        let mut pending = self.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, attempt)) = pending.get_mut(&self.id) {
+            update(attempt);
+        } else if let Some(attempt) = self
+            .history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter_mut()
+            .rev()
+            .find(|a| a.id == self.id)
+        {
+            update(attempt);
+        }
+    }
+}
+
 impl Drop for Completion {
     fn drop(&mut self) {
+        let continuation_wait = self.rounds.get().map_or(0, RoundUsage::queued_ms);
+        // A continuation can fail admission or be cancelled before the client
+        // response exists. Keep the rounds already charged to the caller.
+        if self.observed.get().is_none()
+            && let Some(rounds) = self.rounds.take()
+        {
+            let (tokens, served) = rounds.snapshot();
+            self.publish(tokens, served, None);
+        }
         let elapsed_ms = self.started.elapsed().as_millis() as u64;
         let status = self.status.get().copied().unwrap_or_default();
-        let success = (200..300).contains(&status) && self.body_error.get().is_none();
+        // A translator that rejects an invalid body drops the raw stream before
+        // EOF. Its 502 is an upstream failure, even when the observer saw a drop.
+        let error = match (status, self.body_error.get().copied()) {
+            (502, None | Some(BodyError::Cancelled)) if self.observed.get().is_some() => {
+                Some(BodyError::Failed)
+            }
+            (_, error) => error,
+        };
+        let success = (200..300).contains(&status) && error.is_none();
         if success && let Some(lane) = self.lane.get() {
             lane.answered();
         }
         if let Some(ticket) = &self.ticket {
-            ticket.completed(self.id, status, self.body_error.get().copied(), elapsed_ms);
+            ticket.completed(self.id, status, error, elapsed_ms);
         }
         if let Some(drain) = self.drain.take()
-            && self.body_error.get() != Some(&BodyError::Cancelled)
+            && error != Some(BodyError::Cancelled)
         {
             drain.finish(success);
         }
@@ -258,33 +354,39 @@ impl Drop for Completion {
         if success && let Some(id) = self.identity.take() {
             self.served.mark(id);
         }
-        if let Some(binding) = &mut self.binding
-            && success
-            && let Some((provider, model)) = binding.answered.take()
-        {
+        if success && let Some(binding) = self.binding.take() {
             binding.selection.answered(
                 self.id,
-                provider,
-                model,
-                binding.cache.clone(),
-                binding.account.take(),
+                binding.provider,
+                binding.model,
+                binding.cache,
+                binding.account.into_inner(),
             );
         }
         if let Some(span) = self.span.take() {
-            span.finish(self.body_error.get().copied());
+            span.finish(error, continuation_wait);
         }
-        let error = self.body_error.get().copied();
         if let Some(event) = self.event.take() {
             event.finish(error, elapsed_ms);
         }
         let mut log = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(attempt) = log.iter_mut().rev().find(|a| a.id == self.id) {
             attempt.finished = true;
+            attempt.queued_ms = attempt.queued_ms.saturating_add(continuation_wait);
             attempt.body_error = error;
             attempt.elapsed_ms = elapsed_ms;
             self.active.1.notify_waiters();
         }
     }
+}
+
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+struct AttemptOptions {
+    measure_speed: bool,
+    tier_unsaid: OnceLock<()>,
+    drain: OnceLock<Box<crate::quota::drain::Turn>>,
+    binding: Option<Affinity>,
 }
 
 impl Gateway {
@@ -297,8 +399,7 @@ impl Gateway {
         session: Option<Arc<super::group_session::Selection>>,
         queued_ms: u64,
     ) -> PendingAttempt {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         let provider = &self.config.providers[candidate.target.provider];
         if let Some(previous) = request.completion.take() {
@@ -342,6 +443,10 @@ impl Gateway {
             model: model.into(),
             provider: provider.id.clone(),
             upstream_model: provider.models[candidate.target.model].clone(),
+            sent_model: None,
+            credits: None,
+            web_searches: 0,
+            page_reads: 0,
             usage_model: self
                 .usage_aliases
                 .get(&provider.models[candidate.target.model])
@@ -361,11 +466,6 @@ impl Gateway {
             queued_ms,
             tokens: None,
         };
-        self.active
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, (started, attempt));
         let drain = OnceLock::new();
         if let Some(group) = candidate.drain_group {
             let _ = drain.set(Box::new(crate::quota::drain::Turn::new(
@@ -374,14 +474,21 @@ impl Gateway {
                 Some(group),
                 id,
                 &provider.id,
-                &provider.models[candidate.target.model],
+                candidate
+                    .selector
+                    .filter(|_| provider.subscription_plugin.is_some())
+                    .unwrap_or_else(|| {
+                        provider.original_id(&provider.models[candidate.target.model])
+                    }),
             )));
         }
-        let completion =
-            Arc::new(Completion {
+        self.track_attempt(
+            request,
+            started,
+            attempt,
+            AttemptOptions {
                 measure_speed: self.measure_speed
-                    || caller.access.routing == super::keys::Routing::Fast,
-                tier_sent: OnceLock::new(),
+                    || caller.access.routing.builtin() == Some(super::keys::Routing::Fast),
                 tier_unsaid: if provider.subscription()
                     == Some(crate::config::AccountSubscription::Codex)
                 {
@@ -389,10 +496,43 @@ impl Gateway {
                 } else {
                     OnceLock::new()
                 },
+                drain,
+                binding: session
+                    .filter(|s| s.policy != crate::config::GroupAffinity::Off)
+                    .map(|selection| Affinity {
+                        selection,
+                        cache: Arc::default(),
+                        account: OnceLock::new(),
+                        provider: provider.id.clone(),
+                        model: provider
+                            .original_id(&provider.models[candidate.target.model])
+                            .to_owned(),
+                    }),
+            },
+        )
+    }
+
+    fn track_attempt(
+        &self,
+        request: &mut RequestLog,
+        started: Instant,
+        attempt: Attempt,
+        options: AttemptOptions,
+    ) -> PendingAttempt {
+        let id = attempt.id;
+        let queued_ms = attempt.queued_ms;
+        self.active.start(started, attempt);
+        request.tries += 1;
+        let completion =
+            Arc::new(Completion {
+                measure_speed: options.measure_speed,
+                tier_sent: OnceLock::new(),
+                tier_unsaid: options.tier_unsaid,
                 lane: OnceLock::new(),
                 ticket: request.ticket.clone(),
                 started,
-                drain,
+                drain: options.drain,
+                binding: options.binding,
                 plugin: OnceLock::new(),
                 budget: request.budget.clone(),
                 id,
@@ -400,33 +540,27 @@ impl Gateway {
                 identity: OnceLock::new(),
                 status: OnceLock::new(),
                 observed: OnceLock::new(),
+                rounds: OnceLock::new(),
                 history: self.history.clone(),
                 active: self.active.clone(),
                 body_error: OnceLock::new(),
-                event: self
-                    .journal
-                    .as_ref()
-                    .map(|w| Box::new(Event::new(w, request.billing))),
+                event: Event::new(
+                    self.journal.as_ref(),
+                    self.routing_plugins.observers(),
+                    request.billing,
+                    request.operation,
+                    request.tries,
+                ),
                 span: self.exporter.as_ref().zip(request.trace.as_ref()).map(
                     |(exporter, trace)| {
                         Box::new(super::otel::Span::new(exporter, trace, queued_ms))
                     },
                 ),
-                binding: session
-                    .filter(|s| s.policy != crate::config::GroupAffinity::Off)
-                    .map(|selection| Affinity {
-                        selection,
-                        cache: Arc::default(),
-                        account: OnceLock::new(),
-                        answered: OnceLock::new(),
-                    }),
             });
         request.completion = Some(completion.clone());
-        if caller.session.is_some() {
-            self.active.1.notify_waiters();
-        }
         PendingAttempt {
             completion,
+            wire: Mutex::default(),
             billing: request.billing,
             started: tokio::time::Instant::now(),
         }
@@ -520,6 +654,7 @@ impl Gateway {
             let tries = attempts.iter().map(|a| {
                 let fail = if a.status>=400 || a.reason=="Cancelled" {json!(a.reason)} else {json!(a.body_error)};
                 json!({"model":model(a), "served_model":a.served_model, "swapped":a.swapped, "status":a.status,
+                    "wire":a.sent_model, "credits":a.credits,"web_searches":a.web_searches,"page_reads":a.page_reads,
                     "tier":a.tier_sent, "tier_served":a.tier_served, "upstream_stop":a.upstream_stop,
                     "effort":a.effort, "fail":fail, "elapsed_ms":a.elapsed_ms, "queued_ms":a.queued_ms,
                     "first_token_ms":a.first_token_ms, "tokens_per_second":a.tokens_per_second})
@@ -529,7 +664,7 @@ impl Gateway {
                 "asked":last.model, "tier_asked":last.tier_asked, "group":last.group, "rule":last.rule,
                 "model":model(last), "effort":last.effort, "tries":tries,
                 "done":last.finished, "status":last.finished.then_some(last.status),
-                "served":served.then(||model(last)), "tokens":last.tokens, "body_error":last.body_error
+                "served":served.then(||model(last)), "tokens":last.tokens, "credits":last.credits, "body_error":last.body_error
             })
         });
         let mut response = super::json_response(StatusCode::OK, &json!({"seq":seq,"route":route}));
@@ -542,6 +677,38 @@ impl Gateway {
 }
 
 impl ActiveAttempts {
+    fn start(&self, started: Instant, attempt: Attempt) {
+        let notify = attempt.session.is_some();
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(attempt.id, (started, attempt));
+        if notify {
+            self.1.notify_waiters();
+        }
+    }
+
+    fn record(&self, history: &History, id: u64, status: u16, update: impl FnOnce(&mut Attempt)) {
+        let mut active = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((started, mut attempt)) = active.remove(&id) else {
+            return;
+        };
+        attempt.status = status;
+        attempt.reason = if status == 0 {
+            "Cancelled"
+        } else {
+            super::status_text(status)
+        };
+        attempt.elapsed_ms = started.elapsed().as_millis() as u64;
+        update(&mut attempt);
+        let mut log = history.lock().unwrap_or_else(|p| p.into_inner());
+        if log.len() == 128 {
+            log.pop_front();
+        }
+        log.push_back(attempt);
+        self.1.notify_waiters();
+    }
+
     pub(super) fn snapshot(&self, history: &History) -> (Vec<Attempt>, Vec<Attempt>) {
         let active = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let history = history.lock().unwrap_or_else(|p| p.into_inner());
@@ -562,16 +729,44 @@ struct Affinity {
     selection: Arc<super::group_session::Selection>,
     cache: Arc<crate::subscription_plugins::CacheActivity>,
     account: OnceLock<std::sync::Weak<crate::quota::Recent>>,
-    answered: OnceLock<(String, String)>,
+    provider: String,
+    model: String,
 }
 
 pub(super) struct PendingAttempt {
+    wire: Mutex<Option<String>>,
     completion: Arc<Completion>,
     billing: crate::config::BillingTime,
     started: tokio::time::Instant,
 }
 
 impl PendingAttempt {
+    pub(super) fn start_rounds(&self) -> RoundUsage {
+        self.completion
+            .rounds
+            .get_or_init(RoundUsage::default)
+            .clone()
+    }
+
+    pub(super) fn sent_model(&self, name: &str) {
+        // A trusted adapter can report a more specific variant after it has
+        // accepted the request. Both the active view and swap check use it.
+        let mut wire = self.wire.lock().unwrap_or_else(|e| e.into_inner());
+        if wire.as_deref() == Some(name) {
+            return;
+        }
+        let mut active = self
+            .completion
+            .active
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, attempt)) = active.get_mut(&self.completion.id) {
+            *wire = (name != attempt.upstream_model).then(|| name.to_owned());
+            attempt.sent_model.clone_from(&wire);
+        }
+    }
+
     pub(super) fn sent(&self, tier: Option<&'static str>) {
         if let Some((_, attempt)) = self
             .completion
@@ -682,6 +877,7 @@ impl PendingAttempt {
             self.billing,
         );
         prices.ambiguous_tier = self.completion.tier_unsaid.get().is_some();
+        prices.sent_model = self.wire.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut account_speed = None;
         let account = response
             .extensions_mut()
@@ -715,12 +911,12 @@ impl PendingAttempt {
                 }
                 served.recent
             });
-        let traffic = gw.quotas[target.provider].traffic(model);
+        let traffic = gw.quotas[target.provider].traffic(provider.original_id(model));
         traffic.add(1);
         let speed = (self.completion.measure_speed
             && provider.subscription_plugin.is_none()
             && crate::translate::sse::is_event_stream(response.headers()))
-        .then(|| gw.quotas[target.provider].speed(model))
+        .then(|| gw.quotas[target.provider].speed(provider.original_id(model)))
         .or(account_speed);
         let c = self.completion.clone();
         let budget_model = c
@@ -741,7 +937,16 @@ impl PendingAttempt {
                     ticket.first(attempt_id, elapsed);
                 }
             },
-            move |tokens, error, mut served, timing| {
+            move |mut tokens, error, mut served, timing| {
+                // Managed tool rounds have already charged the reservation at
+                // each model response, using that round's own context tariff.
+                if let Some(rounds) = c.rounds.get() {
+                    (tokens, served) = rounds.snapshot();
+                } else if let (Some(budget), Some(model), Some(t)) =
+                    (&c.budget, &budget_model, tokens)
+                {
+                    budget.add(model, t);
+                }
                 if synthetic {
                     served.stop = None;
                 }
@@ -760,18 +965,6 @@ impl PendingAttempt {
                 if let Some(error) = error {
                     let _ = c.body_error.set(error);
                 }
-                if let Some(event) = &c.event {
-                    event.measurement(tokens, served.clone());
-                }
-                if let (Some(budget), Some(model), Some(t)) = (&c.budget, &budget_model, tokens) {
-                    budget.add(model, t);
-                }
-                if let (Some(span), Some(t)) = (&c.span, tokens) {
-                    let _ = span.tokens.set(t);
-                }
-                if let Some(binding) = &c.binding {
-                    binding.cache.record(tokens);
-                }
                 if let Some(tokens) = tokens {
                     let n = tokens
                         .input
@@ -782,80 +975,27 @@ impl PendingAttempt {
                     if let Some(account) = account {
                         account.add(n);
                     }
-                } else if error.is_none()
-                    && served.model.is_none()
-                    && served.tier.is_none()
-                    && served.stop.is_none()
-                    && timing.is_none()
-                {
-                    return;
                 }
-                let update = |attempt: &mut Attempt| {
-                    if let Some(t) = timing {
-                        attempt.first_token_ms = Some(t.first.as_millis() as u64);
-                        attempt.tokens_per_second = output.and_then(|n| t.rate(n));
-                    }
-                    attempt.tokens = tokens;
-                    attempt.body_error = error;
-                    attempt.tier_served = served.tier;
-                    attempt.upstream_stop = served.stop;
-                    if let Some(model) = served.model {
-                        attempt.served_model = Some(model.id);
-                        attempt.swapped = model.swapped;
-                    }
-                };
-                let mut pending = c.active.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((_, attempt)) = pending.get_mut(&c.id) {
-                    update(attempt);
-                } else if let Some(attempt) = c
-                    .history
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter_mut()
-                    .rev()
-                    .find(|a| a.id == c.id)
-                {
-                    update(attempt);
-                }
+                c.publish(tokens, served, timing);
             },
         )
     }
 
     pub(super) fn record(&self, status: u16) {
         let c = &self.completion;
-        let mut active = c.active.0.lock().unwrap_or_else(|p| p.into_inner());
-        let Some((started, mut attempt)) = active.remove(&c.id) else {
-            return;
-        };
-        attempt.status = status;
-        attempt.reason = if status == 0 {
-            let _ = c.body_error.set(BodyError::Cancelled);
-            "Cancelled"
-        } else {
-            super::status_text(status)
-        };
-        attempt.elapsed_ms = started.elapsed().as_millis() as u64;
-        if let Some(event) = &c.event {
-            event.record(&attempt);
-        }
-        if let Some(span) = &c.span {
-            span.record(&attempt);
-        }
-        let _ = c.status.set(status);
-        let _ = c.tier_sent.set(attempt.tier_sent.unwrap_or("none"));
-        if (200..300).contains(&status)
-            && let Some(binding) = &c.binding
-        {
-            let _ = binding
-                .answered
-                .set((attempt.provider.clone(), attempt.upstream_model.clone()));
-        }
-        let mut log = c.history.lock().unwrap_or_else(|p| p.into_inner());
-        if log.len() == 128 {
-            log.pop_front();
-        }
-        log.push_back(attempt);
-        c.active.1.notify_waiters();
+        c.active.record(&c.history, c.id, status, |attempt| {
+            if status == 0 {
+                let _ = c.body_error.set(BodyError::Cancelled);
+            }
+            if let Some(event) = &c.event {
+                event.record(attempt, attempt.id != attempt.request_id);
+            }
+            if let Some(span) = &c.span {
+                span.record(attempt);
+            }
+            let _ = c.status.set(status);
+            let _ = c.tier_sent.set(attempt.tier_sent.unwrap_or("none"));
+        });
     }
 }
 

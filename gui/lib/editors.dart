@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'agent_sessions.dart' show sessionAgentNames;
 import 'appearance.dart';
 import 'backend_error.dart';
 
@@ -197,9 +198,9 @@ class _ProviderEditorState extends State<ProviderEditor> {
 
   Future<void> discover() async {
     if (!(form.currentState?.validate() ?? false)) return;
-    final bases = jsonEncode(endpoints), key = keyEnv.text.trim();
-    final inlineKey = vertexProject ? '' : apiKey.text.trim();
-    final remote = remoteGateway;
+    final requested = source;
+    final requestedAuth = authHeader;
+    final (_, remote, key, _) = requested;
     setState(() {
       loading = true;
       discoveryMessage = null;
@@ -207,24 +208,27 @@ class _ProviderEditorState extends State<ProviderEditor> {
     try {
       final result = jsonDecode(
         await api.discoverModelCatalog(
-          endpoints: bases,
+          endpoints: jsonEncode(endpoints),
           keyEnv: key,
           remoteGateway: remote,
-          inlineKey: inlineKey.isEmpty ? null : inlineKey,
+          inlineKey: requested.$4 == 0 ? null : apiKey.text.trim(),
+          providerId: widget.provider?['id'],
         ),
       ) as JsonMap;
       final ids = List<String>.from(result['models']);
       if (!mounted) return;
-      if (bases != jsonEncode(endpoints) ||
-          key != keyEnv.text.trim() ||
-          inlineKey != (vertexProject ? '' : apiKey.text.trim()) ||
-          remote != remoteGateway) {
+      if (requested != source || requestedAuth != authHeader) {
         discoveryMessage = context.strings.changed;
       } else {
         models.text = {...linesOf(models.text), ...ids}.join('\n');
         freeModels = Set<String>.from(result['free_models']);
         catalogSpecs = Map<String, dynamic>.from(result['catalog_specs'] ?? {});
-        discoveredBases = bases;
+        modelVariants = Map<String, dynamic>.from(
+          result['model_variants'] ?? {},
+        );
+        directory = result['model_directory'] as JsonMap?;
+        authHeader = result['auth_header'] as String? ?? authHeader;
+        metadataSource = source;
         modelProtocols = Map<String, dynamic>.from(
           result['model_protocols'] ?? {},
         );
@@ -248,7 +252,33 @@ class _ProviderEditorState extends State<ProviderEditor> {
   late JsonMap catalogSpecs = Map<String, dynamic>.from(
     widget.provider?['catalog_specs'] ?? {},
   );
-  String? discoveredBases;
+  late JsonMap? directory = widget.provider?['model_directory'] as JsonMap?;
+  int credentialRevision = 0;
+  // Track edits without storing another copy of an inline credential.
+  (String, bool, String, int) get source {
+    final bases = endpoints..remove('auth_header');
+    if (bases.containsKey('models_url') &&
+        [
+          'chat',
+          'responses',
+          'anthropic',
+          'gemini',
+        ].any((key) => (bases[key] as String? ?? '').isNotEmpty)) {
+      bases.remove('decisions');
+      bases.remove('systemone');
+    }
+    return (
+      jsonEncode(bases),
+      remoteGateway,
+      keyEnv.text.trim(),
+      vertexProject || apiKey.text.trim().isEmpty ? 0 : credentialRevision,
+    );
+  }
+
+  late (String, bool, String, int) metadataSource;
+  late JsonMap modelVariants = Map<String, dynamic>.from(
+    widget.provider?['model_variants'] ?? {},
+  );
   late JsonMap modelProtocols = Map<String, dynamic>.from(
     widget.provider?['model_protocols'] ?? {},
   );
@@ -259,6 +289,31 @@ class _ProviderEditorState extends State<ProviderEditor> {
     text: (widget.provider?['models'] as List?)?.join('\n'),
   );
   late bool remoteGateway = widget.provider?['remote_gateway'] == true;
+  late bool searches = widget.provider?['searches'] == true;
+  bool get canDeclareSearch =>
+      !vertexProject &&
+      !remoteGateway &&
+      (urls['anthropic']!.text.trim().isNotEmpty ||
+          urls['responses']!.text.trim().isNotEmpty);
+  late bool nativeFetch =
+      (widget.provider?['native_fetch'] ?? widget.provider?['nativeFetch']) ==
+      true;
+  bool get supportsNativeFetch {
+    if (vertexProject || remoteGateway) return false;
+    final uri = Uri.tryParse(urls['anthropic']!.text.trim());
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.host == 'api.deepseek.com' &&
+        uri.port == 443 &&
+        uri.userInfo.isEmpty &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        const {
+          '/anthropic',
+          '/anthropic/v1',
+        }.contains(uri.path.replaceFirst(RegExp(r'/+$'), ''));
+  }
+
   late final refreshEvery = TextEditingController(
     text: widget.provider?['refresh_every'],
   );
@@ -284,6 +339,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
   @override
   void initState() {
     super.initState();
+    metadataSource = source;
     if (widget.initialPreset case final preset?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) select(preset);
@@ -320,6 +376,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
     if (p == null) return;
     freeModels.clear();
     catalogSpecs.clear();
+    modelVariants.clear();
+    directory = null;
     modelProtocols.clear();
     reasoningLevels.clear();
     apiKey.clear();
@@ -336,6 +394,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
       custom = false;
       resource = p['resource'];
       remoteGateway = p['remote_gateway'] == true;
+      searches = p['searches'] == true;
+      nativeFetch = p['native_fetch'] == true;
       authHeader = p['endpoints']['auth_header'] ?? '';
       vertexPreset = p['id'] == 'google-vertex';
       vertexProject = false;
@@ -365,6 +425,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
       protocol = 'chat';
       resource = null;
       remoteGateway = false;
+      searches = false;
+      nativeFetch = false;
       authHeader = '';
       vertexPreset = false;
       vertexProject = false;
@@ -446,6 +508,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   padding: const EdgeInsets.only(top: 14),
                   child: TextFormField(
                     controller: apiKey,
+                    onChanged: (_) => credentialRevision++,
                     obscureText: true,
                     autocorrect: false,
                     enableSuggestions: false,
@@ -662,6 +725,38 @@ class _ProviderEditorState extends State<ProviderEditor> {
                                 ),
                               ),
                       ),
+                    if (!vertexProject && !remoteGateway)
+                      ListenableBuilder(
+                        listenable: Listenable.merge([
+                          urls['anthropic'],
+                          urls['responses'],
+                        ]),
+                        builder: (context, _) => canDeclareSearch
+                            ? SwitchListTile(
+                                key: const ValueKey('provider-searches'),
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(context.strings.providerSearches),
+                                value: searches,
+                                onChanged: (value) =>
+                                    setState(() => searches = value),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    if (!vertexProject && !remoteGateway)
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: urls['anthropic']!,
+                        builder: (context, _, _) => supportsNativeFetch
+                            ? SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  context.strings.deepseekNativeFetch,
+                                ),
+                                value: nativeFetch,
+                                onChanged: (value) =>
+                                    setState(() => nativeFetch = value),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                     field(
                       context,
                       modelsUrl,
@@ -713,6 +808,39 @@ class _ProviderEditorState extends State<ProviderEditor> {
           if (form.currentState!.validate()) {
             final wait =
                 int.tryParse(patience.currentState?.value?.trim() ?? '') ?? -1;
+            final selected = linesOf(models.text);
+            final current = metadataSource == source;
+            final metadata = <String>{
+              ...selected,
+              if (current)
+                if (directory?['available'] case final List available)
+                  ...available.cast<String>(),
+            };
+            final variants = <String, dynamic>{
+              if (current && !remoteGateway && !vertexProject)
+                for (final id in metadata)
+                  if (modelVariants.containsKey(id)) id: modelVariants[id],
+            };
+            final members = <String>{
+              for (final id in selected)
+                if (variants[id]?['ids'] case final List ids)
+                  ...ids.cast<String>(),
+            };
+            metadata.addAll(members);
+            final names =
+                widget.provider?['upstream_names'] ??
+                widget.provider?['upstreamNames'];
+            final wireNames = <String, dynamic>{
+              if (names is JsonMap &&
+                  (vertexProject ||
+                      [
+                        'chat',
+                        'responses',
+                        'anthropic',
+                      ].any((id) => urls[id]!.text.trim().isNotEmpty)))
+                for (final id in ['*', ...selected, ...members])
+                  if (names.containsKey(id)) id: names[id],
+            };
             Navigator.pop(context, (
               key: vertexProject ? '' : apiKey.text.trim(),
               configuration: <String, dynamic>{
@@ -726,35 +854,47 @@ class _ProviderEditorState extends State<ProviderEditor> {
                       field: setting,
                 if (catalog.text.trim().isNotEmpty)
                   'catalog': catalog.text.trim(),
-                'models': linesOf(models.text),
+                'models': selected,
+                if (widget.provider?['model_ids'] ??
+                        widget.provider?['modelIDs']
+                    case final JsonMap ids)
+                  'model_ids': ids,
+                if (widget.provider?['former_models'] case final JsonMap former)
+                  'former_models': former,
+                if (widget.provider?['model_apis'] ??
+                        widget.provider?['modelAPIs']
+                    case final JsonMap apis)
+                  'model_apis': apis,
+                if (widget.provider?['fast_offered'] case final List offers)
+                  'fast_offered': offers,
+                if (wireNames.isNotEmpty) 'upstream_names': wireNames,
+                if (variants.isNotEmpty) 'model_variants': variants,
                 if (refreshEvery.text.trim().isNotEmpty)
                   'refresh_every': refreshEvery.text.trim(),
                 if (autoInclude.text.trim().isNotEmpty)
                   'auto_include': linesOf(autoInclude.text),
                 if (remoteGateway) 'remote_gateway': true,
-                if (widget.provider?['model_directory']
-                    case final JsonMap directory)
-                  'model_directory': directory,
+                if (searches && canDeclareSearch) 'searches': true,
+                if (nativeFetch && supportsNativeFetch) 'native_fetch': true,
+                if (current && directory != null) 'model_directory': directory,
                 if (fallback.text.trim().isNotEmpty)
                   'fallback': linesOf(fallback.text),
                 if (wait != -1) 'patience': wait,
                 if (!allowFallback) 'no_stand_in': true,
-                if (catalogSpecs.isNotEmpty &&
-                    (discoveredBases == null ||
-                        discoveredBases == jsonEncode(endpoints)))
+                if (current && catalogSpecs.isNotEmpty)
                   'catalog_specs': {
-                    for (final id in directoryMetadataIds)
+                    for (final id in metadata)
                       if (catalogSpecs.containsKey(id)) id: catalogSpecs[id],
                   },
-                if (modelProtocols.isNotEmpty)
+                if (current && modelProtocols.isNotEmpty)
                   'model_protocols': {
-                    for (final id in directoryMetadataIds)
+                    for (final id in metadata)
                       if (modelProtocols.containsKey(id))
                         id: modelProtocols[id],
                   },
-                if (reasoningLevels.isNotEmpty)
+                if (current && reasoningLevels.isNotEmpty)
                   'model_reasoning_levels': {
-                    for (final id in directoryMetadataIds)
+                    for (final id in metadata)
                       if (reasoningLevels.containsKey(id))
                         id: reasoningLevels[id],
                   },
@@ -762,10 +902,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
                   'contexts': contexts,
                 if (widget.provider?['outputs'] case final JsonMap outputs)
                   'outputs': outputs,
-                if (freeModels.isNotEmpty)
-                  'free_models': directoryMetadataIds
-                      .where(freeModels.contains)
-                      .toList(),
+                if (current && freeModels.isNotEmpty)
+                  'free_models': metadata.where(freeModels.contains).toList(),
                 'endpoints': endpoints,
               },
             ));
@@ -777,13 +915,6 @@ class _ProviderEditorState extends State<ProviderEditor> {
       ),
     ],
   );
-
-  Set<String> get directoryMetadataIds => {
-    ...linesOf(models.text),
-    ...List<String>.from(
-      widget.provider?['model_directory']?['available'] ?? [],
-    ),
-  };
 }
 
 Widget field(
@@ -811,50 +942,61 @@ Widget field(
 List<String> linesOf(String text) =>
     text.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
-enum GroupStrategy {
-  order,
-  rotate,
-  weight,
-  manual,
-  smart,
-  usage,
-  pace,
-  drain,
-  paceDrain,
-  cheap,
-  free,
-  expiring,
-  freeCheap,
-  small,
-  fast;
+@immutable
+final class GroupStrategy {
+  const GroupStrategy(this.wire);
+  final String wire;
 
-  String get wire => switch (this) {
-    paceDrain => 'pace-drain',
-    freeCheap => 'free-cheap',
-    _ => name,
-  };
+  @override
+  bool operator ==(Object other) =>
+      other is GroupStrategy && wire == other.wire;
 
-  bool get usesQuota => switch (this) {
-    order || rotate || weight || manual => false,
-    _ => true,
-  };
+  @override
+  int get hashCode => wire.hashCode;
 
-  String label(BuildContext context) => switch (this) {
-    order => context.strings.listedOrder,
-    rotate => context.strings.rotateMembers,
-    weight => context.strings.weightedOrder,
-    manual => context.strings.manualRouting,
-    smart => context.strings.quotaSoonest,
-    usage => context.strings.quotaLeastUsed,
-    pace => context.strings.quotaPace,
-    drain => context.strings.quotaDrain,
-    paceDrain => context.strings.quotaPaceDrain,
-    cheap => context.strings.routeCheap,
-    free => context.strings.routeFree,
-    expiring => context.strings.routeExpiring,
-    freeCheap => context.strings.routeFreeCheap,
-    small => context.strings.routeSmall,
-    fast => context.strings.routeFast,
+  static const order = GroupStrategy('order');
+  static const rotate = GroupStrategy('rotate');
+  static const weight = GroupStrategy('weight');
+  static const manual = GroupStrategy('manual');
+  static const smart = GroupStrategy('smart');
+  static const small = GroupStrategy('small');
+  static const values = [
+    order,
+    rotate,
+    weight,
+    manual,
+    smart,
+    GroupStrategy('usage'),
+    GroupStrategy('pace'),
+    GroupStrategy('drain'),
+    GroupStrategy('pace-drain'),
+    GroupStrategy('cheap'),
+    GroupStrategy('free'),
+    GroupStrategy('expiring'),
+    GroupStrategy('free-cheap'),
+    small,
+    GroupStrategy('fast'),
+  ];
+
+  bool get usesQuota => !const [order, rotate, weight, manual].contains(this);
+
+  String label(BuildContext context) => switch (wire) {
+    'order' => context.strings.listedOrder,
+    'rotate' => context.strings.rotateMembers,
+    'weight' => context.strings.weightedOrder,
+    'manual' => context.strings.manualRouting,
+    'smart' => context.strings.quotaSoonest,
+    'usage' => context.strings.quotaLeastUsed,
+    'pace' => context.strings.quotaPace,
+    'drain' => context.strings.quotaDrain,
+    'pace-drain' => context.strings.quotaPaceDrain,
+    'cheap' => context.strings.routeCheap,
+    'free' => context.strings.routeFree,
+    'expiring' => context.strings.routeExpiring,
+    'free-cheap' => context.strings.routeFreeCheap,
+    'small' => context.strings.routeSmall,
+    'fast' => context.strings.routeFast,
+    _ => wire,
   };
 }
 
@@ -873,6 +1015,7 @@ typedef GroupSelection = ({
   List<String> placed,
   GroupStrategy strategy,
   String affinity,
+  JsonMap tiers,
   Map<String, int> weights,
   String? pick,
 });
@@ -888,7 +1031,10 @@ class GroupEditor extends StatefulWidget {
     required this.placed,
     required this.members,
     required this.strategy,
+    this.routingPlugins = const [],
+    this.matchModels = api.matchGroupModels,
     this.affinity = '',
+    this.tiers = const {},
     this.window,
     required this.weights,
     required this.off,
@@ -908,7 +1054,14 @@ class GroupEditor extends StatefulWidget {
   final int patience;
   final JsonMap routingRules;
   final GroupStrategy strategy;
+  final List<String> routingPlugins;
+  final Future<List<String>> Function({
+    required String configuration,
+    required List<String> patterns,
+  })
+  matchModels;
   final String affinity;
+  final JsonMap tiers;
   final Object? window;
   final Map<String, int> weights;
   final String? pick;
@@ -930,6 +1083,11 @@ class _GroupEditorState extends State<GroupEditor> {
   final routingRules = GlobalKey<FormFieldState<String>>();
   late bool listMembers = widget.listMembers;
   late String affinity = widget.affinity;
+  late String speed = widget.tiers['speed'] ?? 'usual';
+  late final memberTiers = <String, String>{
+    for (final e in (widget.tiers['members'] as JsonMap? ?? {}).entries)
+      e.key: e.value ?? 'usual',
+  };
   late String windowMode = switch (widget.window) {
     null || 'largest' => 'largest',
     'smallest' => 'smallest',
@@ -964,7 +1122,7 @@ class _GroupEditorState extends State<GroupEditor> {
     });
     if (rules.isEmpty) return;
     try {
-      final ids = await api.matchGroupModels(
+      final ids = await widget.matchModels(
         configuration: widget.configuration,
         patterns: rules,
       );
@@ -1107,6 +1265,7 @@ class _GroupEditorState extends State<GroupEditor> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<GroupStrategy>(
+                key: const ValueKey('group-strategy'),
                 isExpanded: true,
                 borderRadius: MaterialShape.large,
                 icon: const Icon(CrabforgeSymbols.arrowDropDown),
@@ -1115,7 +1274,11 @@ class _GroupEditorState extends State<GroupEditor> {
                 ),
                 initialValue: strategy,
                 items: [
-                  for (final mode in GroupStrategy.values)
+                  for (final mode in <GroupStrategy>{
+                    ...GroupStrategy.values,
+                    ...widget.routingPlugins.map(GroupStrategy.new),
+                    widget.strategy,
+                  })
                     DropdownMenuItem(
                       value: mode,
                       child: Text(
@@ -1151,6 +1314,32 @@ class _GroupEditorState extends State<GroupEditor> {
                     ),
                 ],
                 onChanged: (v) => setState(() => affinity = v!),
+              ),
+              TierField(
+                value: speed,
+                onChanged: (v) => setState(() => speed = v),
+              ),
+              TierOverrides(
+                values: memberTiers,
+                members: members.where(
+                  (m) => !m.startsWith('group/') && !m.startsWith('auto/'),
+                ),
+                memberLimit: (id) async {
+                  final JsonMap info = jsonDecode(
+                    await api.modelSettings(
+                      configuration: widget.configuration,
+                      id: id,
+                    ),
+                  );
+                  return info['active_tier_limit'];
+                },
+                onChanged: (member, tier) => setState(() {
+                  if (tier == 'inherit') {
+                    memberTiers.remove(member);
+                  } else {
+                    memberTiers[member] = tier;
+                  }
+                }),
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 14),
@@ -1312,6 +1501,17 @@ class _GroupEditorState extends State<GroupEditor> {
                       !routing.validate()) {
                     return;
                   }
+                  // A directory refresh can temporarily hide a pattern match.
+                  // Retain its preference until the rules or explicit members change.
+                  final keepMatches =
+                      rules.isNotEmpty && listEquals(rules, widget.patterns);
+                  final explicit = widget.members.toSet();
+                  final overrides = <String, String?>{
+                    for (final entry in memberTiers.entries)
+                      if (memberSet.contains(entry.key) ||
+                          keepMatches && !explicit.contains(entry.key))
+                        entry.key: entry.value == 'usual' ? null : entry.value,
+                  };
                   Navigator.pop<GroupSelection>(context, (
                     name: name.text.trim(),
                     clients: clients.value,
@@ -1331,6 +1531,10 @@ class _GroupEditorState extends State<GroupEditor> {
                     placed: rules.isEmpty ? [] : placed,
                     strategy: strategy,
                     affinity: affinity,
+                    tiers: {
+                      if (speed != 'usual') 'speed': speed,
+                      if (overrides.isNotEmpty) 'members': overrides,
+                    },
                     pick:
                         strategy == GroupStrategy.manual ||
                             memberSet.contains(pick)
@@ -1409,8 +1613,15 @@ class _SecondsField extends StatelessWidget {
 }
 
 class NetworkEditor extends StatefulWidget {
-  const NetworkEditor({super.key, required this.config});
+  const NetworkEditor({
+    super.key,
+    required this.config,
+    this.models = const [],
+    this.searchProviders = const [],
+  });
   final JsonMap config;
+  final List<String> models;
+  final List<String> searchProviders;
   @override
   State<NetworkEditor> createState() => _NetworkEditorState();
 }
@@ -1470,6 +1681,203 @@ class _TunnelEditorState extends State<TunnelEditor> {
   );
 }
 
+const _searchApis = [
+  'brave',
+  'tavily',
+  'exa',
+  'firecrawl',
+  'you',
+  'deepseek',
+  'ollama',
+  'volcengine',
+  'wsa',
+  'tinyfish',
+  'jina',
+  'contextdev',
+  'searxng',
+];
+
+class _SearchApiPlan extends StatelessWidget {
+  const _SearchApiPlan(
+    this.value,
+    this.onChanged,
+    this.settings,
+    this.onSettings,
+  );
+
+  final String value;
+  final ValueChanged<String> onChanged;
+  final JsonMap settings;
+  final void Function(String, JsonMap) onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final stages = value
+        .split(',')
+        .map((stage) => stage.split('+').map((api) => api.trim()).toList())
+        .toList();
+    final active = stages.expand((stage) => stage).toSet();
+    final available = _searchApis.where((api) => !active.contains(api));
+    // Reorder services without changing the number of parallel slots per stage.
+    // The settings are keyed by service name and move with the service.
+    void move(String api, int to) {
+      final ordered = active.toList();
+      final from = ordered.indexOf(api);
+      if (from < 0 || from == to) return;
+      ordered.insert(to, ordered.removeAt(from));
+      var index = 0;
+      onChanged(
+        stages
+            .map((stage) => stage.map((_) => ordered[index++]).join('+'))
+            .join(','),
+      );
+    }
+
+    JsonMap options(String api) => settings[api] as JsonMap? ?? const {};
+    bool enabled(String api) => options(api)['disabled'] != true;
+    Widget keyChoice(String api) {
+      final strings = context.strings;
+      final pick = options(api)['pick'] == 'order' ? 'order' : 'rotate';
+      return PopupMenuButton<String>(
+        key: ValueKey('search-pick-$api'),
+        tooltip: '$api · ${strings.mcpKeySelection}',
+        initialValue: pick,
+        onSelected: (value) =>
+            onSettings(api, {...options(api), 'pick': value}),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: 'rotate', child: Text(strings.mcpRotateKeys)),
+          PopupMenuItem(value: 'order', child: Text(strings.mcpOrderedKeys)),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          child: Text(
+            pick == 'order' ? strings.mcpOrderedKeys : strings.mcpRotateKeys,
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: Theme.of(context).colorScheme.primary),
+          ),
+        ),
+      );
+    }
+
+    void remove(String api) {
+      onChanged(
+        stages
+            .map((stage) => stage.where((id) => id != api).join('+'))
+            .where((s) => s.isNotEmpty)
+            .join(','),
+      );
+    }
+
+    Widget service(String api) {
+      final label = enabled(api) ? api : '$api · ${context.strings.disabled}';
+      Widget chip({bool highlighted = false}) => InputChip(
+        key: ValueKey('search-toggle-$api'),
+        label: Text(label),
+        selected: enabled(api),
+        onSelected: (on) => onSettings(api, {...options(api), 'disabled': !on}),
+        onDeleted: active.length > 1 ? () => remove(api) : null,
+        side: highlighted
+            ? BorderSide(color: Theme.of(context).colorScheme.primary, width: 2)
+            : null,
+      );
+      if (active.length == 1) return chip();
+      return DragTarget<String>(
+        key: ValueKey('search-drop-$api'),
+        onWillAcceptWithDetails: (details) =>
+            details.data != api && active.contains(details.data),
+        onAcceptWithDetails: (details) =>
+            move(details.data, active.toList().indexOf(api)),
+        builder: (context, candidates, _) {
+          final child = chip(highlighted: candidates.isNotEmpty);
+          final feedback = Material(
+            type: MaterialType.transparency,
+            child: Chip(label: Text(label)),
+          );
+          if (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS) {
+            return LongPressDraggable<String>(
+              data: api,
+              feedback: feedback,
+              maxSimultaneousDrags: 1,
+              child: child,
+            );
+          }
+          return Draggable<String>(
+            data: api,
+            feedback: feedback,
+            maxSimultaneousDrags: 1,
+            child: child,
+          );
+        },
+      );
+    }
+
+    Widget add(String separator, String label) => PopupMenuButton<String>(
+      key: ValueKey('search-add-$separator'),
+      tooltip: label,
+      onSelected: (api) => onChanged('$value$separator$api'),
+      itemBuilder: (_) => [
+        for (final api in available)
+          PopupMenuItem(value: api, child: Text(api)),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        child: Text(
+          label,
+          style: TextStyle(color: Theme.of(context).colorScheme.primary),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < stages.length; i++)
+            Wrap(
+              spacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (stages.length > 1) Text('${i + 1}.'),
+                for (final api in stages[i]) service(api),
+              ],
+            ),
+          if (available.isNotEmpty)
+            Wrap(
+              children: [
+                add('+', context.strings.mcpMergeSearch),
+                add(',', context.strings.mcpFallbackSearch),
+              ],
+            ),
+          for (final (index, api) in active.indexed) ...[
+            if (api == 'searxng') const SelectableText('CRABFORGE_SEARXNG_URL'),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SelectableText(
+                  'CRABFORGE_${api.toUpperCase()}_API_KEY${const ['you', 'contextdev', 'searxng'].contains(api) ? ' (${context.strings.mcpOptionalKey})' : ''}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                keyChoice(api),
+                if (index > 0)
+                  IconButton(
+                    key: ValueKey('search-raise-$api'),
+                    tooltip: context.strings.raisePriority,
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: () => move(api, index - 1),
+                    icon: const Icon(CrabforgeSymbols.arrowUpward),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _NetworkEditorState extends State<NetworkEditor> {
   final firstContent = GlobalKey<FormFieldState<String>>();
   final patience = GlobalKey<FormFieldState<String>>();
@@ -1481,6 +1889,29 @@ class _NetworkEditorState extends State<NetworkEditor> {
   late bool shareLan = widget.config['share_lan'] == true;
   late bool mcpRouter = widget.config['mcp_router'] == true;
   late bool onDemand = widget.config['mcp_all_tools'] != true;
+  late bool visionEnabled = widget.config['vision'] != 'off';
+  late bool searchEnabled = widget.config['web_search'] != 'off';
+  late String searchModel = switch (widget.config['web_search']) {
+    'off' || 'auto' || null => '',
+    final String id
+        when widget.searchProviders.contains(id) && !_searchApis.contains(id) =>
+      'provider:$id',
+    final String id => id,
+    _ => '',
+  };
+  late int searchCount = widget.config['search_count'] as int? ?? 6;
+  late final JsonMap searchApis = {
+    ...?widget.config['search_apis'] as JsonMap?,
+  };
+  late String visionModel = switch (widget.config['vision']) {
+    'off' || 'auto' || null => '',
+    final String id => id,
+    _ => '',
+  };
+  late final sessionAgents =
+      (widget.config['mcp_session_agents'] as List? ?? const [])
+          .cast<String>()
+          .toSet();
   late final allowedIps = TextEditingController(
     text: (widget.config['allowed_ips'] as List? ?? []).join('\n'),
   );
@@ -1515,13 +1946,109 @@ class _NetworkEditorState extends State<NetworkEditor> {
               value: mcpRouter,
               onChanged: (value) => setState(() => mcpRouter = value),
             ),
-            if (mcpRouter)
+            if (mcpRouter) ...[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(context.strings.mcpOnDemand),
                 value: onDemand,
                 onChanged: (value) => setState(() => onDemand = value),
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.mcpWebSearch),
+                value: searchEnabled,
+                onChanged: (value) => setState(() => searchEnabled = value),
+              ),
+              if (searchEnabled) ...[
+                ModelPickerField(
+                  key: const ValueKey('mcp-web-search'),
+                  label: context.strings.mcpWebSearch,
+                  models: _searchApis.followedBy(widget.models),
+                  automaticProviders: widget.searchProviders,
+                  value: searchModel,
+                  noneLabel: context.strings.thinkingAuto,
+                  onSelected: (value) => setState(() => searchModel = value),
+                ),
+                if (!searchModel.contains('/') &&
+                    _searchApis.contains(
+                      searchModel.split(RegExp('[+,]')).first.trim(),
+                    ))
+                  _SearchApiPlan(
+                    searchModel,
+                    (value) => setState(() => searchModel = value),
+                    searchApis,
+                    (api, options) => setState(() {
+                      if (options['disabled'] == true ||
+                          options['pick'] == 'order') {
+                        searchApis[api] = options;
+                      } else {
+                        searchApis.remove(api);
+                      }
+                    }),
+                  ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  initialValue: searchCount,
+                  decoration: InputDecoration(
+                    labelText: context.strings.mcpSearchCount,
+                  ),
+                  items: [
+                    for (var i = 1; i <= 20; i++)
+                      DropdownMenuItem(value: i, child: Text('$i')),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) searchCount = value;
+                  },
+                ),
+                const SizedBox(height: 12),
+              ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.strings.mcpVision),
+                value: visionEnabled,
+                onChanged: (value) => setState(() => visionEnabled = value),
+              ),
+              if (visionEnabled) ...[
+                ModelPickerField(
+                  key: const ValueKey('mcp-vision'),
+                  label: context.strings.roleModelId,
+                  models: widget.models,
+                  value: visionModel,
+                  noneLabel: context.strings.thinkingAuto,
+                  onSelected: (value) => setState(() => visionModel = value),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  context.strings.mcpSessionAgents,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final agent in sessionAgentNames.entries)
+                      FilterChip(
+                        label: Text(agent.value),
+                        selected: sessionAgents.contains(agent.key),
+                        onSelected: (on) => setState(() {
+                          if (on) {
+                            sessionAgents.add(agent.key);
+                          } else {
+                            sessionAgents.remove(agent.key);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(context.strings.shareLan),
@@ -1598,6 +2125,11 @@ class _NetworkEditorState extends State<NetworkEditor> {
             'share_lan': shareLan,
             'mcp_router': mcpRouter,
             'mcp_all_tools': !onDemand,
+            'vision': visionEnabled ? visionModel : 'off',
+            'web_search': searchEnabled ? searchModel : 'off',
+            'search_count': searchCount,
+            'search_apis': searchApis,
+            'mcp_session_agents': sessionAgents.toList()..sort(),
             'allowed_ips': linesOf(allowedIps.text),
             'peer_listen': peer.text.trim(),
             'allowed_peers': linesOf(allowed.text),

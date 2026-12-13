@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Mutex as AsyncMutex, watch},
+    sync::{Mutex as AsyncMutex, Semaphore, watch},
     time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -81,8 +81,36 @@ pub(super) fn session_key(
         .into()
 }
 
+// Share capacity across catalog reloads of one gateway. Independent gateways
+// have separate session pools and must not consume each other's slots.
+pub(super) struct Capacity {
+    pub inputs: Semaphore,
+    pub dispatches: Arc<Semaphore>,
+    pub session_scans: Arc<Semaphore>,
+    pub images: Arc<Semaphore>,
+    pub pages: Arc<Semaphore>,
+    pub subscriptions: Arc<Semaphore>,
+}
+
+impl Default for Capacity {
+    fn default() -> Self {
+        Self {
+            inputs: Semaphore::new(8),
+            dispatches: Arc::new(Semaphore::new(8)),
+            session_scans: Arc::new(Semaphore::new(2)),
+            images: Arc::new(Semaphore::new(2)),
+            pages: Arc::new(Semaphore::new(2)),
+            subscriptions: Arc::new(Semaphore::new(16)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::gateway) struct Sessions {
+    pub(super) capacity: Capacity,
+    pub(super) memory_clients: super::memory::Clients,
+    pub(super) public_web: std::sync::OnceLock<crate::upstream::ForwardClient>,
+    pub(super) searches: super::web::SearchPool,
     pub(super) log: Arc<ChangeLog>,
     catalogs: Mutex<search::Cache>,
     generation: AtomicU64,
@@ -119,6 +147,10 @@ pub(super) struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    pub(super) fn cancellation(&self) -> CancellationToken {
+        self.invocation.cancel.clone()
+    }
+
     pub(super) async fn cancelled(&self) {
         self.invocation.cancel.cancelled().await;
     }
@@ -126,6 +158,7 @@ impl Pending<'_> {
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
+        self.invocation.cancel.cancel();
         self.sessions
             .active
             .lock()
@@ -168,6 +201,7 @@ impl Sessions {
     }
 
     pub(super) fn stop_all(&self) {
+        self.memory_clients.clear();
         for subscriber in self
             .subscribers
             .lock()

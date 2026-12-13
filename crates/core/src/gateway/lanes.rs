@@ -6,6 +6,7 @@ use super::{
         self, Access,
         traffic::{Conversations, Session, Ticket},
     },
+    rate_limit::RateLimits,
     telemetry::PendingAttempt,
 };
 use axum_core::response::Response;
@@ -13,7 +14,10 @@ use http::{StatusCode, header};
 use nextjson::{NsonSerialize, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::Notify, time::Instant};
@@ -76,7 +80,7 @@ impl Choice {
         self.target = Some((target.provider, target.model));
     }
 
-    pub(super) fn recovering(mut self, target: Target) -> Self {
+    pub(super) fn for_api(mut self, target: Target) -> Self {
         self.cooldown = Cooldown::Model;
         self.set_target(target);
         self
@@ -155,6 +159,17 @@ pub(super) struct View {
 }
 
 impl Lanes {
+    pub(super) fn observe_limit(
+        &self,
+        limits: &RateLimits,
+        model: &str,
+        headers: &http::HeaderMap,
+    ) {
+        if limits.observe(model, headers) {
+            self.changed.notify_waiters();
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -268,6 +283,7 @@ pub(crate) enum Refusal {
     Full,
     Timeout,
     Rate(Duration),
+    Cooling(Duration),
 }
 
 impl std::fmt::Display for Refusal {
@@ -282,6 +298,7 @@ impl Refusal {
     pub(super) fn response(self, api: Api<'_>) -> Response {
         let (code, message, retry) = match self {
             Self::Revoked => return keys::denied(api),
+            Self::Cooling(wait) => return super::rate_limit::response(wait),
             Self::Unavailable => {
                 return super::failure(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -510,6 +527,7 @@ impl State {
         let mut first: Option<(&String, Wait)> = None;
         let mut refused = None;
         let mut recovery: Option<Instant> = None;
+        let mut cooling: Option<Duration> = None;
         for (index, choice) in lanes.iter().enumerate() {
             let lane = &choice.name;
             let target = choice
@@ -524,7 +542,11 @@ impl State {
             let paused = match (choice.cooldown, target) {
                 (Cooldown::Account(at), _) => (at > now).then_some(at),
                 (Cooldown::Model, Some((p, model))) => {
-                    if let Some(window) = gateway.rate_limits[p].active(model) {
+                    if let Some(window) = gateway.rate_limits[p]
+                        .active(gateway.config.providers[p].original_id(model))
+                    {
+                        let wait = window.remaining(now);
+                        cooling = Some(cooling.map_or(wait, |t| t.min(wait)));
                         let Some(at) = window.deadline() else {
                             continue;
                         };
@@ -541,6 +563,9 @@ impl State {
             }
             match self.check(id, lane, session, start, now) {
                 Ok(None) => {
+                    if let (Cooldown::Model, Some((p, _))) = (choice.cooldown, target) {
+                        lease.limits = Some((p, gateway.rate_limits[p].clone()));
+                    }
                     self.next = self.next.max(id);
                     lease.id = id;
                     let previous = self.turns.insert(
@@ -573,7 +598,9 @@ impl State {
             }
         }
         let Some((lane, mut wait)) = first else {
-            return Err(refused.unwrap_or(Refusal::Unavailable));
+            return Err(refused
+                .or_else(|| cooling.map(Refusal::Cooling))
+                .unwrap_or(Refusal::Unavailable));
         };
         if let Some(at) = recovery {
             wait.until = Some(wait.until.map_or(at, |t| t.min(at)));
@@ -602,11 +629,20 @@ impl State {
 pub(crate) struct Lease {
     pool: Arc<Lanes>,
     config: Arc<Config>,
+    limits: Option<(usize, Arc<RateLimits>)>,
+    check_modalities: bool,
     id: u64,
     pub(crate) queued_ms: u64,
 }
 
 impl Lease {
+    pub(super) fn current(&self, model: &str) -> bool {
+        let state = self.pool.lock();
+        state.turns.get(&self.id).is_some_and(|turn| {
+            state.policy(&turn.lane).is_some() && self.compatible(&state,&turn.lane,Some(model))
+        })
+    }
+
     pub(super) fn matches_key(&self, fingerprint: &str) -> bool {
         self.pool.lock().turns.get(&self.id).is_some_and(|t| {
             t.lane
@@ -637,8 +673,27 @@ impl Lease {
                 && p.web_site == old.web_site
                 && p.offline_gguf == old.offline_gguf
                 && p.remote_gateway == old.remote_gateway
-                && model.is_none_or(|m| p.models.iter().any(|name| name == m) && !p.delisted(m)
-                    && p.wire_name(m) == old.wire_name(m))
+                && (!old.native_fetch || p.native_fetch)
+                && (!old.searches || p.searches)
+                && model.is_none_or(|m| {
+                    p.models.iter().any(|name| name == m)
+                        && !p.delisted(m)
+                        && p.original_id(m) == old.original_id(m)
+                        && p.same_submission(old, m)
+                        && (!self.check_modalities
+                            || p.catalog_specs.get(m).and_then(|s| s.modalities.as_ref())
+                                == old.catalog_specs.get(m).and_then(|s| s.modalities.as_ref()))
+                        && p.model_apis.get(m) == old.model_apis.get(m)
+                        && p.fast_offered.contains(m) == old.fast_offered.contains(m)
+                        && p.model_directory
+                            .as_ref()
+                            .and_then(|d| d.service_tiers.get(m))
+                            == old
+                                .model_directory
+                                .as_ref()
+                                .and_then(|d| d.service_tiers.get(m))
+                        && p.model_protocols.get(m) == old.model_protocols.get(m)
+                })
         })
     }
 
@@ -653,6 +708,14 @@ impl Lease {
         }
         let now = Instant::now();
         let first = turn.phase == Phase::Reserved;
+        // Preparation can await credentials and budgets after reservation.
+        // Only a first submission can move to a different model at this point.
+        if first
+            && let Some((p, limits)) = &self.limits
+            && let Some(window) = limits.active(self.config.providers[*p].original_id(model))
+        {
+            return Err(Refusal::Cooling(window.remaining(now)));
+        }
         let lane = turn.lane.clone();
         let session = turn.session.filter(|_| policy.sessions > 0);
         let phase = turn.phase;
@@ -749,14 +812,37 @@ impl Client<'_> {
         &self,
         request: http::Request<Vec<bytes::Bytes>>,
     ) -> anyhow::Result<Response> {
+        self.admit(|| async {
+            if self.scope.tool_policy.is_some() {
+                self.scope.revalidate().await?;
+            }
+            Ok(())
+        })
+        .await?;
+        self.scope.gateway.client.send(request).await
+    }
+
+    // Follow-up requests share a turn, but each needs its own RPM opening.
+    // Release exchange-specific resources while waiting, then prepare them
+    // again against the current credentials and permissions before charging.
+    pub(super) async fn admit<T, F: Future<Output = anyhow::Result<T>>>(
+        &self,
+        prepare: impl Fn() -> F,
+    ) -> anyhow::Result<(T, u64)> {
         let start = Instant::now();
         let gw = self.scope.gateway;
         let mut queued = None;
         loop {
+            let ready = prepare().await?;
             let change = self.lease.pool.changed.notified();
             let Some(at) = self.lease.send_at(self.model, start)? else {
-                break;
+                self.scope.submitted();
+                let ms = queued
+                    .as_ref()
+                    .map_or(0, |_| (start.elapsed().as_millis() as u64).max(1));
+                return Ok((ready, ms));
             };
+            drop(ready);
             queued.get_or_insert_with(|| QueueTime(self.scope.attempt, start));
             tokio::select! {
                 _ = gw.traffic.shutdown.cancelled() => return Err(Refusal::Unavailable.into()),
@@ -767,9 +853,6 @@ impl Client<'_> {
                 return Err(Refusal::Revoked.into());
             }
         }
-        drop(queued);
-        self.scope.submitted();
-        gw.client.send(request).await
     }
 }
 
@@ -798,23 +881,37 @@ impl Drop for Lease {
 
 // Only waits after begin_attempt need a live update. Include interrupted
 // waits and the time spent on accounts rejected before submission.
-struct QueueTime<'a>(Option<&'a PendingAttempt>, Instant);
+#[derive(Clone, Copy)]
+enum Dispatch<'a> {
+    Attempt(&'a PendingAttempt),
+    // A response stream can outlive PendingAttempt. Its follow-ups share
+    // the original wire name and tier, and only add to the queue duration.
+    Continuation(&'a AtomicU64),
+}
+
+struct QueueTime<'a>(Option<Dispatch<'a>>, Instant);
 
 impl Drop for QueueTime<'_> {
     fn drop(&mut self) {
-        if let Some(attempt) = self.0 {
-            attempt.queued((self.1.elapsed().as_millis() as u64).max(1));
+        let ms = (self.1.elapsed().as_millis() as u64).max(1);
+        match self.0 {
+            Some(Dispatch::Attempt(attempt)) => attempt.queued(ms),
+            Some(Dispatch::Continuation(wait)) => {
+                wait.fetch_add(ms, Ordering::Relaxed);
+            }
+            None => (),
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Scope<'a> {
+    pub(super) tool_policy: Option<&'a super::mcp::Policy<'a>>,
     gateway: &'a Gateway,
     access: &'a Access,
     request: Option<u64>,
     session: Option<Session>,
-    attempt: Option<&'a PendingAttempt>,
+    attempt: Option<Dispatch<'a>>,
     tier: Option<&'static str>,
     wire: Option<&'a str>,
 }
@@ -834,6 +931,7 @@ impl<'a> Scope<'a> {
             gateway,
             access,
             request: ticket.map(Ticket::id),
+            tool_policy: None,
             session,
             attempt: None,
             tier: None,
@@ -848,9 +946,16 @@ impl<'a> Scope<'a> {
         wire: Option<&'a str>,
     ) -> Self {
         Self {
-            attempt: Some(attempt),
+            attempt: Some(Dispatch::Attempt(attempt)),
             tier,
             wire,
+            ..self
+        }
+    }
+
+    pub(super) fn for_continuation(self, wait: &'a AtomicU64) -> Self {
+        Self {
+            attempt: Some(Dispatch::Continuation(wait)),
             ..self
         }
     }
@@ -859,15 +964,38 @@ impl<'a> Scope<'a> {
         if let Some(name) = self.wire {
             self.sent_model(name);
         }
-        if let (Some(attempt), Some(tier)) = (self.attempt, self.tier) {
-            attempt.sent(Some(tier));
+        if let Some(Dispatch::Attempt(attempt)) = self.attempt {
+            attempt.sent(self.tier);
         }
     }
 
+    pub(crate) async fn revalidate(self) -> Result<(), Refusal> {
+        let current = match self.tool_policy {
+            Some(policy) => policy.current(self.gateway, self.access).await,
+            None => self.access.can_publish(self.gateway).await,
+        };
+        if !current {
+            return Err(Refusal::Revoked);
+        }
+        Ok(())
+    }
+
     pub(crate) fn sent_model(self, name: &str) {
-        if let Some(attempt) = self.attempt {
+        if let Some(Dispatch::Attempt(attempt)) = self.attempt {
             attempt.sent_model(name);
         }
+    }
+
+    pub(crate) fn has_wire_override(self) -> bool {
+        self.wire.is_some()
+    }
+
+    pub(crate) fn with_tier(self, tier: Option<&'static str>) -> Self {
+        Self { tier, ..self }
+    }
+
+    pub(crate) fn tier(self) -> Option<&'static str> {
+        self.tier
     }
 
     pub(super) fn lane(&self, p: &Provider) -> Result<Choice, Refusal> {
@@ -889,6 +1017,8 @@ impl<'a> Scope<'a> {
         Lease {
             pool: self.gateway.lanes.clone(),
             config: self.gateway.config.clone(),
+            limits: None,
+            check_modalities: self.tool_policy.is_some(),
             id: 0,
             queued_ms: 0,
         }
@@ -927,9 +1057,7 @@ impl<'a> Scope<'a> {
                 Ok(index) => {
                     if queued.is_some() {
                         lease.queued_ms = (start.elapsed().as_millis() as u64).max(1);
-                        if !self.access.can_publish(self.gateway).await {
-                            return Err(Refusal::Revoked);
-                        }
+                        self.revalidate().await?;
                     }
                     return Ok((index, Arc::new(lease)));
                 }
@@ -937,9 +1065,7 @@ impl<'a> Scope<'a> {
             };
             queued.get_or_insert_with(|| QueueTime(self.attempt, start));
             if Instant::now() >= check {
-                if !self.access.can_publish(self.gateway).await {
-                    return Err(Refusal::Revoked);
-                }
+                self.revalidate().await?;
                 check = Instant::now() + CHECK;
                 continue;
             }
@@ -973,6 +1099,103 @@ mod tests {
             std::path::Path::new("."),
         )
         .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn continuation_wait_includes_interrupted_rpm_admission() {
+        let gw = gateway(json!({"max_rpm":1,"max_concurrency":1}));
+        let access = Access::default();
+        let wait = AtomicU64::default();
+        let scope = Scope::new(&gw, &access, None, None);
+        let (_, lane) = scope.take(&[Choice::new("p".into())]).await.unwrap();
+        lane.submit("m").unwrap();
+        let client = Client {
+            lease: &lane,
+            scope: scope.for_continuation(&wait),
+            model: "m",
+        };
+        let mut pending = Box::pin(client.admit(|| async { Ok(()) }));
+        assert!(poll!(&mut pending).is_pending());
+        advance(Duration::from_millis(375)).await;
+        drop(pending);
+        assert_eq!(wait.load(Ordering::Relaxed), 375);
+        assert_eq!(gw.lanes.lock().history["p"].sent.len(), 1);
+        let (_, elapsed) = client.admit(|| async { Ok(()) }).await.unwrap();
+        assert_eq!(elapsed, 60625);
+        assert_eq!(wait.load(Ordering::Relaxed), 61000);
+        let mut revoked = Box::pin(client.admit(|| async { Ok(()) }));
+        assert!(poll!(&mut revoked).is_pending());
+        advance(Duration::from_millis(220)).await;
+        let mut next = (*gw.config).clone();
+        next.disabled_providers.insert("p".into());
+        gw.lanes.configure(&Arc::new(next));
+        let err = revoked.await.unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<Refusal>(),
+            Some(Refusal::Unavailable)
+        ));
+        assert_eq!(wait.load(Ordering::Relaxed), 61220);
+        assert_eq!(gw.lanes.lock().history["p"].sent.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn withdrawing_native_fetch_wakes_waiters_without_spending_rpm() {
+        let gw = gateway(
+            json!({"endpoints":{"anthropic":"https://api.deepseek.com/anthropic"},"nativeFetch":true,"max_concurrency":1,"max_rpm":3}),
+        );
+        let access = Access::default();
+        let scope = Scope::new(&gw, &access, None, None);
+        let routes = [Choice::new("p".into())];
+        let (_, active) = scope.take(&routes).await.unwrap();
+        active.submit("m").unwrap();
+        let mut waiter = Box::pin(scope.take(&routes));
+        assert!(poll!(&mut waiter).is_pending());
+        let mut next = (*gw.config).clone();
+        next.providers[0].native_fetch = false;
+        gw.lanes.configure(&Arc::new(next));
+        assert_eq!(waiter.await.err(), Some(Refusal::Unavailable));
+        assert_eq!(active.submit("m"), Err(Refusal::Unavailable));
+        assert_eq!(gw.lanes.lock().history["p"].sent.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_cooldowns_move_queued_turns_and_cancel_unsent_reservations() {
+        let gw = gateway(
+            json!({"models":["local","backup"],"model_ids":{"local":"vendor"},"max_concurrency":1,"max_rpm":2}),
+        );
+        let access = Access::default();
+        let scope = Scope::new(&gw, &access, None, None);
+        let choice = |name| {
+            let super::super::Route::Model(target) = gw.routes[name] else {
+                unreachable!()
+            };
+            Choice::new("p".into()).for_api(target)
+        };
+        let routes = [choice("p/local"), choice("p/backup")];
+        let pause = |id, seconds| {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(header::RETRY_AFTER, http::HeaderValue::from_static(seconds));
+            gw.lanes.observe_limit(&gw.rate_limits[0], id, &headers);
+        };
+        let (_, busy) = scope.take(&routes).await.unwrap();
+        busy.submit("local").unwrap();
+        let mut waiting = Box::pin(scope.take(&routes));
+        assert!(poll!(&mut waiting).is_pending());
+        pause("vendor", "12");
+        drop(busy);
+        let (index, reserved) = waiting.await.unwrap();
+        assert_eq!(index, 1);
+        pause("backup", "3");
+        let limited = Refusal::Cooling(Duration::from_secs(3));
+        assert_eq!(reserved.submit("backup"), Err(limited));
+        drop(reserved);
+        assert_eq!(scope.take(&routes).await.err(), Some(limited));
+        assert_eq!(gw.lanes.lock().history["p"].sent.len(), 1);
+        advance(Duration::from_secs(3)).await;
+        let (index, retry) = scope.take(&routes).await.unwrap();
+        assert_eq!(index, 1);
+        retry.submit("backup").unwrap();
+        assert_eq!(gw.lanes.lock().history["p"].sent.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1115,6 +1338,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn queued_relay_variants_recheck_non_default_members_before_submission() {
+        let relay = |high: &str| {
+            gateway(json!({"max_concurrency":1,"queue_limit":1,"models":["v3"],
+            "model_reasoning_levels":{"v3":["low","medium","high"]},
+            "model_variants":{"v3":{"bare":false,"ids":["v3-low","v3-medium",high]}}}))
+        };
+        let gw = relay("v3-high");
+        let access = Access::default();
+        let scope = Scope::new(&gw, &access, None, None);
+        let super::super::Route::Model(target) = gw.routes["p/v3"] else {
+            unreachable!()
+        };
+        let mut choice = Choice::new("p".into());
+        choice.set_target(target);
+        let choices = [choice];
+        let (_, active) = scope.take(&choices).await.unwrap();
+        let mut queued = Box::pin(scope.take(&choices));
+        assert!(poll!(&mut queued).is_pending());
+        // Pinning every effort to the old default must still retire a queued
+        // request whose requested variant used a different wire ID.
+        let mut pinned = (*gw.config).clone();
+        pinned.providers[0]
+            .upstream_names
+            .insert("v3".into(), "v3-medium".into());
+        gw.lanes.configure(&Arc::new(pinned));
+        assert_eq!(active.submit("v3"), Err(Refusal::Unavailable));
+        let new = relay("v3-High");
+        gw.lanes.configure(&new.config);
+        assert_eq!(active.submit("v3"), Err(Refusal::Unavailable));
+        assert_eq!(queued.await.err(), Some(Refusal::Unavailable));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn queued_models_follow_removal_and_shared_credentials_keep_one_fifo_position() {
         let gw = gateway(json!({"max_concurrency":1,"queue_limit":1}));
         let access = Access::default();
@@ -1131,6 +1387,15 @@ mod tests {
         assert!(poll!(&mut queued).is_pending());
         assert_eq!(gw.lanes.view(&access).data["p"].waiting, 1);
         assert_eq!(scope.take(&candidates).await.err(), Some(Refusal::Full));
+        let mut renamed = (*gw.config).clone();
+        renamed.providers[0]
+            .upstream_names
+            .insert("*".into(), "vendor/*".into());
+        gw.lanes.configure(&Arc::new(renamed));
+        assert_eq!(queued.await.err(), Some(Refusal::Unavailable));
+        gw.lanes.configure(&gw.config);
+        let mut queued = Box::pin(scope.take(&candidates));
+        assert!(poll!(&mut queued).is_pending());
         let mut cfg = (*gw.config).clone();
         cfg.providers[0].models = vec!["replacement".into()];
         gw.lanes.configure(&Arc::new(cfg));

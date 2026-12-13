@@ -200,12 +200,18 @@ async fn restricted_providers_only_take_fallbacks_from_other_restricted_provider
     let cfg = json!({"listen":"127.0.0.1:0", "providers":[
         {"id":"local","models":["m"],"endpoints":{"chat":format!("{base}/local")},"fallback":["group/nested","spare/m"]},
         {"id":"first","models":["m"],"endpoints":{"chat":format!("{base}/first")},"noStandIn":true,"fallback":["second/m"]},
-        {"id":"second","models":["m"],"endpoints":{"chat":format!("{base}/second")}},
+        {"id":"second","models":["m"],"endpoints":{"chat":format!("{base}/second"),"responses":format!("{base}/second")}},
         {"id":"spare","models":["m"],"endpoints":{"chat":format!("{base}/spare")}}],
         "groups":{"marked":["first/m","second/m"],"nested":["group/marked"],"mixed":["local/m","group/marked"]}});
     fs::write(dir.path().join("settings.json"), cfg.to_string())?;
     let run = |value| group_cli(dir.path(), &["provider", "set", "second", value]);
     assert!(run("fallback-for-others=invalid").is_err());
+    assert!(run("search=invalid").is_err());
+    assert!(group_cli(dir.path(), &["provider", "set", "local", "search=yes"]).is_err());
+    run("search=yes")?;
+    assert!(config::load(dir.path())?.providers[2].searches);
+    run("search=no")?;
+    assert!(!config::load(dir.path())?.providers[2].searches);
     let key = config::token(dir.path())?;
     let http = crabforge_test_support::Client::default();
     for restricted in [true, false] {

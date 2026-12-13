@@ -190,9 +190,10 @@ fn row(
         .provider_model(id)
         .and_then(|(p, m)| p.catalog_specs.get(m)?.modalities.as_ref())
         .map_or(&[][..], |m| m.input.as_slice());
-    let modes = KINDS.iter().enumerate().fold(0, |bits, (i, kind)| {
-        bits | (u32::from(input.iter().any(|s| s == kind)) << i)
-    });
+    let modes = KINDS.iter().enumerate().fold(
+        u32::from(info.is_some_and(|p| p.images)),
+        |bits, (i, kind)| bits | (u32::from(input.iter().any(|s| s == kind)) << i),
+    );
     if modern {
         update_limit(model, id, "contextWindow", window, limits);
         let output = info

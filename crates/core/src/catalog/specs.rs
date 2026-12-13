@@ -6,6 +6,8 @@ use nextjson::{NsonDeserialize, NsonSerialize, Value};
 #[njson(deny_unknown_fields)]
 pub struct ModelSpec {
     #[njson(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Box<CreditRate>>,
+    #[njson(skip_serializing_if = "Option::is_none")]
     pub prices: Option<Prices>,
     #[njson(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
@@ -15,6 +17,23 @@ pub struct ModelSpec {
     pub max_output_tokens: Option<u32>,
     #[njson(skip_serializing_if = "Option::is_none")]
     pub modalities: Option<Modalities>,
+}
+
+/// A plan's published charge per request is independent of token prices in USD.
+#[derive(Clone, Copy, Debug, PartialEq, NsonDeserialize, NsonSerialize)]
+#[njson(deny_unknown_fields)]
+pub struct CreditRate {
+    pub rate: f64,
+    #[njson(default, alias = "rateWas")]
+    pub rate_was: f64,
+}
+
+impl CreditRate {
+    pub(crate) fn valid(&self) -> bool {
+        [self.rate, self.rate_was]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, NsonDeserialize, NsonSerialize)]
@@ -32,7 +51,8 @@ fn modality(s: &str) -> bool {
 
 impl ModelSpec {
     pub(crate) fn valid(&self) -> bool {
-        self.prices.is_none_or(Prices::valid)
+        self.credits.as_deref().is_none_or(CreditRate::valid)
+            && self.prices.is_none_or(Prices::valid)
             && self.context_window != Some(0)
             && self.max_context_window != Some(0)
             && self.max_output_tokens != Some(0)
@@ -44,6 +64,7 @@ impl ModelSpec {
     }
 
     pub(super) fn merge(&mut self, other: Self) {
+        self.credits = self.credits.take().or(other.credits);
         self.prices = self.prices.or(other.prices);
         self.context_window = self.context_window.or(other.context_window);
         self.max_context_window = self.max_context_window.or(other.max_context_window);
@@ -79,7 +100,24 @@ impl super::Entry {
         };
         let input = media("input", "input_modalities");
         let output = media("output", "output_modalities");
+        let free = self.free.as_ref().and_then(Value::as_bool) == Some(true);
+        let rate = self
+            .extra
+            .get("rate")
+            .and_then(Value::as_f64)
+            .unwrap_or_default();
+        let rate_was = self
+            .extra
+            .get("rateWas")
+            .and_then(Value::as_f64)
+            .unwrap_or_default();
+        let credits = CreditRate {
+            rate: if free { 0. } else { rate },
+            rate_was,
+        };
         ModelSpec {
+            credits: (credits.valid() && (rate > 0. || free && rate_was > 0.))
+                .then(|| Box::new(credits)),
             prices: self.extra.get("pricing").and_then(read_prices),
             context_window: tokens(&[
                 "context_window",

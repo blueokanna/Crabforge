@@ -92,6 +92,7 @@ HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将
 | 免费额度优先，其次按价格 | `--quota free-cheap` | 免费额度的顺序与 `expiring` 相同，付费成员按当前价格排序。 |
 | 最小上下文优先 | `--quota small` | 根据请求大小估算值，优先选择能够容纳请求的最小已知上下文窗口。 |
 | 响应速度优先 | `--quota fast` | 比较近期流式请求的首段延迟和生成速率，定期尝试尚无测量数据的成员。 |
+| 本地策略 | `--quota local/Pick` | 由已安装的[路由插件](CRABFORGE.md#本地路由插件)对可用成员排序。 |
 
 以下命令将两个模型发布为 `group/review`。成员 ID 需与本机模型目录一致。
 
@@ -101,11 +102,15 @@ crabforge-cli group show review
 crabforge-cli group share review
 ```
 
+使用 `crabforge-cli routing-plugin install local ./routes.mjs` 安装无外部依赖的 JavaScript 模块。`crabforge-cli routing-plugin list` 列出导出的策略名称和用量回调。路由组、网关密钥和订阅账号策略可引用区分大小写的策略名称。共享路由组时仅携带名称，源码和选项由各网关在本地保存。
+
 存在兼容的后备成员时，`--first-content` 限制等待首段有效流式内容的时间。心跳不会结束等待，显式结束事件和上游错误会保留。`--patience` 单独限制临时故障的重试时长。普通 API 返回 HTTP 429 和有效的 `Retry-After` 时，后续请求会避开该供应商下处于冷却期的模型。订阅插件独立维护账号级与模型级冷却状态。
 
 客户端发送会话 ID 时，`--stays` 可设置[路由组的会话策略](docs/gateway-behavior.md#group-affinity)。`turn` 让同一轮的工具调用沿用原路由，`auto` 还会优先复用近期缓存，`session` 优先选择上次成功响应的模型和插件账号，`strict` 拒绝切换。`off` 关闭组级绑定。新建路由组时省略该参数，沿用供应商的默认行为。
 
 持有网关主密钥的本机客户端可以查询账号、额度和会话路由。将 `/v1/crabforge/accounts` 返回的 `pin` 作为 `X-Crabforge-Account` 请求头的值，即可指定订阅账号或供应商 API 密钥。排除规则、授权检查和用量上限仍然生效。[本机查询接口](docs/gateway-behavior.md#local-gateway-queries)
+
+自定义 HTTP 中转站可为不同推理档位提供独立 ID。Crabforge 会将兼容的 ID [合并为一个可选档位的模型](CRABFORGE.md#中转站推理档位)。已有的精确 ID 仍沿用各自的授权和预算。
 
 ### 上下文与输出上限
 
@@ -163,6 +168,16 @@ crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 
 执行 `crabforge-cli mcp-router on` 后，已认证的客户端可以调用 MCP 库中的工具，包括在网关主机上执行命令。启用前请配置 [MCP 权限](docs/gateway-behavior.md#mcp-router)。`gateway-key mcp <id> none` 禁止访问所有 MCP 服务，`files/read_file` 这类授权仅允许调用指定工具。MCP 路由和局域网共享默认关闭。
 
+启用路由后，本机所有者可通过 `/mcp/crabforge/memory` 挂载[共享记忆](docs/gateway-behavior.md#shared-memory-over-mcp)。永久命名密钥需单独执行 `crabforge-cli gateway-key memory <id> on`。若密钥已限制 MCP 范围，还需将 `crabforge:memory` 或具体工具加入允许列表。临时密钥和只读密钥无法访问共享记忆。
+
+通过 `/mcp/crabforge/web-search` [搜索和读取网页](CRABFORGE.md#通过-mcp-搜索和读取网页)。在「网络设置」中指定供应商或模型、使用 Kimi Code 或 GLM Coding Plan 套餐搜索，或组合多个搜索 API。`web_search` 返回搜索来源，`web_fetch` 读取公开网页，两项工具可独立授权。跨协议对话也能直接使用上游的网页搜索功能，无需启用 MCP。
+
+要在对话中使用 [DeepSeek Flash 网页读取](CRABFORGE.md#deepseek-flash-网页读取)，可在供应商设置中打开「允许 DeepSeek Flash 在搜索时读取网页」。该选项默认关闭。符合条件的对话使用该供应商的密钥和网页读取服务。
+
+通过 `/mcp/crabforge/vision` 调用 `analyze_image` [识别图像](CRABFORGE.md#通过-mcp-识别图像)。在「网络设置」中指定模型，或执行 `crabforge-cli mcp-router --vision auto` 自动选择。每次调用均受模型权限、并发上限和预算约束。使用 `--vision off` 关闭工具。
+
+要[搜索本机对话](CRABFORGE.md#通过-mcp-搜索本机会话)，请在「网络设置」中选择智能体，或执行 `crabforge-cli mcp-router on --sessions claude,codex`。使用本机所有者密钥连接 `/mcp/crabforge/sessions`。`crabforge-cli mcp sessions` 通过标准输入输出提供相同工具。默认未选中任何智能体。
+
 运行中的网关会读取已保存的路由开关。使用固定端口时，切换路由或修改监听地址后，保存设置即可自动更新支持的项目配置。Codex、Claude Code、OpenCode、Grok Build 和 Qwen Code 按项目和客户端分别使用一个聚合入口，从客户端环境变量 `CRABFORGE_GATEWAY_KEY` 读取密钥。关闭路由后，支持直连的服务会恢复为独立配置，包含原生传输参数。手动修改过的条目会保留。解决冲突后可执行 `crabforge-cli project-mcp library sync` 重试。
 
 在项目 MCP 的服务库中，可逐个设置直连、停用服务、禁用工具或调整空闲超时。凭据可在 `headers` 和 `env` 中通过 `${NAME}` 引用环境变量。共享配置含有明文请求头或检测到的内联凭据时，自动恢复直连会跳过该条目并报告原因。
@@ -179,6 +194,7 @@ crabforge-cli gateway-key issue --from <id> --ttl 30m --tokens 50k --json
 crabforge-cli model price openai/gpt-4.1
 crabforge-cli model prices
 crabforge-cli model aliases
+crabforge-cli model wires
 crabforge-cli quota --json
 crabforge-cli provider usage deepseek
 crabforge-cli usage on
@@ -191,7 +207,11 @@ crabforge-cli usage 30d --csv > usage.csv
 
 停止网关后，可在「模型 → 每百万 token 单价（美元）」中设置模型或供应商的单价、一小时缓存写入价格和长上下文分档。供应商设置支持价格倍率和按顺序匹配的 UTC 时段。`model price <id>` 显示当前单价和来源，`--reset` 移除手动设置。历史报表和 CSV 使用当前价目表，按原请求时间重新估算费用。已结算的预算保留原金额。用量别名在各次请求分别计价后合并统计。费用估算不含订阅费。详见[价格与统计规则](docs/gateway-behavior.md#usage-and-prices)。
 
-「路由」页显示排队耗时，支持按服务等级和上游停止原因搜索。用量历史和 CSV 分别记录客户端请求、网关提交和上游报告的服务等级。缺失或无法识别的值留空。
+「路由」页显示排队耗时，支持按服务等级和上游停止原因搜索。用量历史和 CSV 分别记录客户端请求、网关提交和上游报告的服务等级。缺失或无法识别的值留空。未上报令牌用量的尝试也计入搜索和读页次数。读页后继续调用模型时，各轮提示分别计价。
+
+在「模型设置」中可修改客户端看到的模型 ID、选择上游 API，或为直连请求指定服务等级。`crabforge-cli model id relay/vendor-model daily` 将模型显示为 `relay/daily`，刷新目录时保留映射。供应商支持多个协议时，可用 `model api relay/daily responses` 指定 Responses。`model tier relay/daily fast --agent codex` 为 Codex 启用 Fast。路由组可单独设置默认等级和成员等级。[目录 ID、API 与服务等级](docs/gateway-behavior.md#catalog-ids-and-api-selection)
+
+中转服务要求使用其他提交名称时，可填写「实际提交模型」，或运行 `crabforge-cli model wire relay/daily vendor/preview`。供应商默认规则 `model wire 'relay/*' 'vendor/*'` 中的 `*` 代表供应商原始 ID。单个模型的规则优先，其中的 `*` 代表本地目录 ID。「路由」页和 CSV 显示与目录不同的提交名称及上游报告的本次积分消耗。明确的 `0` 表示上游报告本次未扣积分。[提交名称与套餐积分](docs/gateway-behavior.md#upstream-names-and-plan-credits)
 
 [OTLP/HTTP 导出](docs/gateway-behavior.md#opentelemetry)默认关闭，可独立于本地用量历史启用。网关向指定收集器发送请求及各次转发的追踪记录，也可导出延迟和 token 用量直方图。
 
@@ -212,7 +232,9 @@ crabforge-cli usage 30d --csv > usage.csv
 
 ## 客户端配置
 
-「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的模型列表。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
+「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
+
+用 `crabforge-cli client-setup antigravity --model group/review:high` 配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。`crabforge-cli agent antigravity` 启动 `agy` 命令行客户端。
 
 「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。Grok 和 Qwen 启动器通过进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥，独立配置保存在网关数据目录下。
 

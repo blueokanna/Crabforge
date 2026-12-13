@@ -54,7 +54,7 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
         id,
         "account",
         budget::Options {
-            models: vec!["office/*".into()],
+            models: vec!["office/a".into()],
             account: Some(pin.into()),
             window: Some("weekly".into()),
             stop_at: Some(75.),
@@ -119,17 +119,61 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
             .await?;
         assert_eq!(response.status(), 429, "{model}");
     }
+    manage(root, "aliases", id, r#"{"Job":"work/a"}"#, vec![], vec![])?;
+    for (from, name) in [("a", "daily"), ("daily", "Daily V2")] {
+        edit(
+            "provider/model-id",
+            json!({"id":"work","model":from,"name":name}),
+        )
+        .await?
+        .error_for_status()?;
+        let cfg = config::load(root)?;
+        assert_eq!(cfg.groups["shared"][0], format!("work/{name}"));
+        assert_eq!(cfg.providers[0].wire_name(name), "a");
+        let list = list(&scoped).await?.error_for_status()?.text().await?;
+        assert!(list.contains("Job") && !list.contains("work/b"));
+        for model in ["Job", "office/a", "work/a", &format!("work/{name}")] {
+            let response = client
+                .post(format!("{base}/chat/completions"))
+                .bearer_auth(scoped["key"].as_str().unwrap())
+                .body(json!({"model":model,"messages":[]}).to_string())
+                .send()
+                .await?;
+            assert_eq!(response.status(), 429, "{model}");
+        }
+    }
+    assert_eq!(
+        edit(
+            "provider/model-id",
+            json!({"id":"work","model":"Daily V2","name":"b"})
+        )
+        .await?
+        .status(),
+        400
+    );
     edit("provider/name", json!({"id":"work","name":"branch"}))
         .await?
         .error_for_status()?;
     let renamed = pin.replacen("office/", "branch/", 1);
     let view = budget::configure(root, id, "list", None, None, false)?;
-    assert_eq!(view["limits"][0]["models"], json!(["branch/*"]));
+    assert_eq!(view["limits"][0]["models"], json!(["branch/Daily V2"]));
     assert_eq!(view["limits"][0]["account"], json!(renamed));
     assert_eq!(
         manage(root, "groups", "", "", vec![], vec![])?[0]["accounts"],
         json!([renamed])
     );
+    edit(
+        "provider/model-id",
+        json!({"id":"branch","model":"Daily V2","name":null}),
+    )
+    .await?
+    .error_for_status()?;
+    assert_eq!(
+        budget::configure(root, id, "list", None, None, false)?["limits"][0]["models"],
+        json!(["branch/a"])
+    );
+    manage(root, "aliases", id, "{}", vec![], vec![])?;
+    assert!(list(&scoped).await?.text().await?.contains("branch/a"));
     edit("keys/set", json!({"id":"branch","key":"new-credential"}))
         .await?
         .error_for_status()?;
@@ -167,6 +211,31 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
     )?;
     assert!(crabforge_core::subscription_plugins::register(root, "branch", &manifest).is_err());
     service.stop().await;
+    Ok(())
+}
+
+#[test]
+fn a_stale_model_grant_cannot_be_transferred_by_renaming_another_model() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut cfg = config::Config::parse(
+        r#"{"providers":[{"id":"relay","models":["retired","fresh"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+    )?;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    manage(
+        root,
+        "add",
+        "",
+        "Retired",
+        vec!["relay/retired".into()],
+        vec![],
+    )?;
+    cfg.providers[0].models.remove(0);
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    let before = config::snapshot(root)?;
+    let replacement = cfg.renamed_model_id("relay/fresh", Some("retired"))?;
+    assert!(config::save(root, &before, &replacement.to_json()?).is_err());
+    assert_eq!(before, config::snapshot(root)?);
     Ok(())
 }
 
@@ -296,6 +365,7 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     );
     assert_eq!(get("providers").send().await?.status(), 403);
     assert_eq!(get("routing-templates").send().await?.status(), 403);
+    assert_eq!(get("routing-plugins").send().await?.status(), 403);
     manage(root, "admin", id, "local", vec![], vec![])?;
     for (header, value) in [
         ("origin", "https://example.com"),
@@ -335,7 +405,7 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     ] {
         assert_eq!(change("provider/save", invalid).await?.status(), 400);
     }
-    let new_provider = json!({"id":"added","key":"temporary-key-value","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}});
+    let new_provider = json!({"id":"added","key":"temporary-key-value","models":["m"],"searches":true,"endpoints":{"chat":"http://127.0.0.1:1/v1","responses":"http://127.0.0.1:1/v1"}});
     let saved = change("provider/save", new_provider)
         .await?
         .error_for_status()?
@@ -343,6 +413,7 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         .await?;
     assert!(
         saved.contains("added")
+            && saved.contains(r#""searches":true"#)
             && !saved.contains("temporary-key-value")
             && !saved.contains("CRABFORGE_KEY_")
     );

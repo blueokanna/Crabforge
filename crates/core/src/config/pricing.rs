@@ -70,6 +70,7 @@ impl Provider {
     }
 
     pub(super) fn catalog_traits(&self, model: &str) -> (CatalogTraits, Option<f64>) {
+        let model = self.original_id(model);
         let maker = metadata("", model);
         let info = self
             .catalog_ids()
@@ -86,6 +87,7 @@ impl Provider {
     }
 
     pub(super) fn catalog_limits(&self, model: &str) -> (Option<u32>, Option<u32>) {
+        let model = self.original_id(model);
         let mut result = (None, None);
         for id in self
             .catalog_ids()
@@ -305,6 +307,7 @@ impl Config {
 
     pub fn catalog_price(&self, p: &Provider, model: &str) -> Option<Quote<'static>> {
         let catalog = p.catalog_ids();
+        let original = p.original_id(model);
         let provider_price = p
             .catalog_specs
             .get(model)
@@ -312,13 +315,13 @@ impl Config {
             .or_else(|| p.free_models.contains(model).then_some(Prices::default()));
         let (prices, tiers, source) =
             if matches!(catalog, "kimi-code-plan-global" | "kimi-code-plan-cn") {
-                let api = match model {
+                let api = match original {
                     "k3" | "k3-256k" => "kimi-k3",
                     "k3.1-pro" => "kimi-k3.1-pro",
                     "k3.1-pro-highspeed" => "kimi-k3.1-pro-highspeed",
                     "kimi-for-coding-highspeed" => "kimi-k2.7-code-highspeed",
                     "kimi-for-coding" => return None,
-                    _ => model,
+                    _ => original,
                 };
                 let (prices, tiers) = listed("moonshotai", api)?;
                 (prices, tiers, "models.dev")
@@ -327,8 +330,8 @@ impl Config {
             } else if let Some((prices, tiers)) = catalog
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|s| !s.is_empty())
-                .find_map(|id| listed(id, model))
-                .or_else(|| listed("", model))
+                .find_map(|id| listed(id, original))
+                .or_else(|| listed("", original))
             {
                 (prices, tiers, "models.dev")
             } else {
@@ -363,14 +366,15 @@ impl Config {
         let mut q = self.base_price(p, model)?;
         q.multiplier = p.price_rate.unwrap_or(1.)
             * if p.rate_windows.is_empty() {
-                crate::usage::deepseek_rate(p, model, time.day, time.minute)
+                crate::usage::deepseek_rate(p, p.original_id(model), time.day, time.minute)
             } else {
                 p.rate_windows
                     .iter()
                     .find(|w| w.active(model, time))
                     .map_or(1., |w| w.rate)
             };
-        q.claude_cache = model
+        q.claude_cache = p
+            .original_id(model)
             .rsplit('/')
             .next()
             .is_some_and(|id| id.starts_with("claude-"))

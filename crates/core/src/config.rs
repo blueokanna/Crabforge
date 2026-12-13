@@ -23,6 +23,11 @@ pub use limits::{Compact, GroupContext, parse_limit, parse_tokens};
 mod pricing;
 pub use pricing::{BillingTime, PriceTier, Quote, RateWindow};
 mod rename;
+mod search;
+pub use search::{SearchApiSettings, SearchApis, SearchKeyPick};
+pub(crate) use search::{SearchService, search_plan, search_provider};
+mod tiers;
+pub use tiers::{GroupTiers, ModelTier};
 mod usage_aliases;
 pub(crate) use usage_aliases::UsageAliases;
 // Version 1 backup and relay readers still accept identifiers emitted by older versions.
@@ -76,6 +81,15 @@ string_enum! {
         Fast => "fast" | "fastest" | "speed",
     }
 }
+
+impl std::str::FromStr for QuotaStrategy {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        Self::parse(value)
+    }
+}
+
+pub type GroupStrategy = crate::routing_plugins::Strategy<QuotaStrategy>;
 
 impl QuotaStrategy {
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -141,6 +155,24 @@ pub struct Endpoints {
     pub models_url: String,
 }
 
+string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ModelApi {
+        Chat => "chat",
+        Responses => "responses",
+        Anthropic => "anthropic",
+        Gemini => "gemini",
+        Decide => "decide",
+    }
+}
+
+impl ModelApi {
+    pub fn parse(value: &str) -> Result<Self> {
+        Self::from_wire(value)
+            .context("expected chat, responses, anthropic, gemini, decide or auto")
+    }
+}
+
 #[derive(Clone, Debug, NsonSerialize, NsonDeserialize)]
 #[njson(deny_unknown_fields)]
 pub struct Provider {
@@ -163,8 +195,33 @@ pub struct Provider {
     #[njson(default)]
     pub key_env: String,
     pub models: Vec<String>,
+    /// Listed ID to the provider's original catalog ID, before wire overrides.
+    #[njson(
+        default,
+        alias = "modelIDs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_ids: BTreeMap<String, String>,
+    /// Older local IDs referenced by existing grants, budgets and profiles.
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub former_models: BTreeMap<String, String>,
+    /// User selections survive replacement of the discovered protocol hints.
+    #[njson(
+        default,
+        alias = "modelAPIs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_apis: BTreeMap<String, ModelApi>,
+    /// Explicit priority capability on compatible HTTP providers. This does
+    /// not select priority for requests that use the normal service tier.
+    #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fast_offered: BTreeSet<String>,
     /// HTTP request model names. The catalog, grants and accounting use `models`.
-    #[njson(default, alias = "upstreamNames", skip_serializing_if = "BTreeMap::is_empty")]
+    #[njson(
+        default,
+        alias = "upstreamNames",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub upstream_names: BTreeMap<String, String>,
     #[njson(
         default,
@@ -176,6 +233,16 @@ pub struct Provider {
     pub auto_include: Vec<String>,
     #[njson(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_gateway: bool,
+    /// A relay that executes hosted web search on its Messages or Responses API.
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    pub searches: bool,
+    /// Allow DeepSeek's own Messages API to open pages during hosted searches.
+    #[njson(
+        default,
+        alias = "nativeFetch",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub native_fetch: bool,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     pub model_directory: Option<crate::catalog::ModelDirectory>,
     /// Backup model and route group IDs in the order to try for direct requests.
@@ -213,6 +280,8 @@ pub struct Provider {
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_reasoning_levels: BTreeMap<String, Vec<String>>,
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_variants: BTreeMap<String, crate::catalog::EffortVariants>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub catalog_specs: BTreeMap<String, crate::catalog::ModelSpec>,
     #[njson(default, skip_serializing_if = "Option::is_none")]
     pub price_rate: Option<f64>,
@@ -232,19 +301,161 @@ pub enum AccountSubscription {
 }
 
 impl Provider {
+    fn supports_search_override(&self) -> bool {
+        !self.remote_gateway
+            && self.endpoints.vertex.is_none()
+            && (!self.endpoints.anthropic.is_empty() || !self.endpoints.responses.is_empty())
+    }
+
+    fn supports_native_fetch(&self) -> bool {
+        !self.remote_gateway
+            && self.endpoints.vertex.is_none()
+            && api_base(&self.endpoints.anthropic, "anthropic").is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.port().is_none()
+                    && url.host_str() == Some("api.deepseek.com")
+                    && matches!(
+                        url.path().trim_end_matches('/'),
+                        "/anthropic" | "/anthropic/v1"
+                    )
+            })
+    }
+
+    /// Reconcile saved overrides when an editor replaces a provider's endpoints.
+    /// Newly supplied settings still go through full validation.
+    pub(crate) fn reconcile_endpoints(&mut self, previous: &Provider) {
+        if self.endpoints == previous.endpoints && self.remote_gateway == previous.remote_gateway {
+            return;
+        }
+        if previous.native_fetch && self.native_fetch && !self.supports_native_fetch() {
+            self.native_fetch = false;
+        }
+        if previous.searches && self.searches && !self.supports_search_override() {
+            self.searches = false;
+        }
+        if !self.model_apis.is_empty() {
+            let choices = self.api_choices();
+            self.model_apis.retain(|id, api| {
+                previous.model_apis.get(id) != Some(api) || choices.contains(api)
+            });
+        }
+        if !self.fast_offered.is_empty() && !self.can_offer_fast() {
+            self.fast_offered
+                .retain(|id| !previous.fast_offered.contains(id));
+        }
+    }
+
+    pub fn api_choices(&self) -> Vec<ModelApi> {
+        let e = &self.endpoints;
+        if e.vertex.is_some()
+            || self.subscription().is_some()
+            || self.subscription_plugin.is_some()
+            || self.offline_gguf.is_some()
+            || self.web_site.is_some()
+        {
+            return vec![];
+        }
+        let mut choices = [
+            (&e.chat, ModelApi::Chat),
+            (&e.responses, ModelApi::Responses),
+            (&e.anthropic, ModelApi::Anthropic),
+            (&e.gemini, ModelApi::Gemini),
+        ]
+        .into_iter()
+        .filter_map(|(url, api)| (!url.is_empty()).then_some(api))
+        .collect::<Vec<_>>();
+        let decision =
+            !choices.is_empty() && !self.remote_gateway && crate::gateway::has_system_one(e);
+        if choices.len() < 2 {
+            choices.clear();
+        }
+        if decision {
+            choices.push(ModelApi::Decide);
+        }
+        choices
+    }
+
+    pub fn set_model_api(&mut self, model: &str, api: Option<ModelApi>) -> Result<()> {
+        ensure!(
+            self.models.iter().any(|id| id == model)
+                || api.is_none() && self.model_apis.contains_key(model),
+            "unknown model {}/{model}",
+            self.id
+        );
+        if let Some(api) = api {
+            ensure!(
+                self.api_choices().contains(&api),
+                "{}: unavailable model API",
+                self.id
+            );
+            self.model_apis.insert(model.to_owned(), api);
+        } else {
+            self.model_apis.remove(model);
+        }
+        Ok(())
+    }
+
+    pub fn original_id<'a>(&'a self, model: &'a str) -> &'a str {
+        self.model_ids.get(model).map_or(model, String::as_str)
+    }
+
+    pub(crate) fn retain_upstream_names(&mut self) {
+        if self.upstream_names.is_empty() {
+            return;
+        }
+        let selected: HashSet<_> = self
+            .models
+            .iter()
+            .chain(
+                self.models
+                    .iter()
+                    .filter_map(|id| self.model_variants.get(id))
+                    .flat_map(|v| v.members()),
+            )
+            .map(String::as_str)
+            .collect();
+        self.upstream_names
+            .retain(|key, _| key == "*" || selected.contains(key.as_str()));
+    }
+
     pub fn supports_wire_names(&self) -> bool {
-        self.subscription().is_none() && self.subscription_plugin.is_none()
-            && self.web_site.is_none() && self.offline_gguf.is_none()
-            && (!self.endpoints.chat.is_empty() || !self.endpoints.responses.is_empty()
-                || !self.endpoints.anthropic.is_empty() || self.endpoints.vertex.is_some())
+        self.subscription().is_none()
+            && self.subscription_plugin.is_none()
+            && self.web_site.is_none()
+            && self.offline_gguf.is_none()
+            && (!self.endpoints.chat.is_empty()
+                || !self.endpoints.responses.is_empty()
+                || !self.endpoints.anthropic.is_empty()
+                || self.endpoints.vertex.is_some())
+    }
+
+    pub fn supports_model_ids(&self) -> bool {
+        self.supports_wire_names()
+            || self.subscription().is_some()
+            || self.subscription_plugin.is_some()
+            || (!self.endpoints.gemini.is_empty()
+                && self.web_site.is_none()
+                && self.offline_gguf.is_none())
     }
 
     pub fn wire_name<'a>(&'a self, model: &'a str) -> std::borrow::Cow<'a, str> {
+        self.wire_name_as(model, self.sent_id(model, None))
+    }
+
+    pub(crate) fn wire_name_as<'a>(
+        &'a self,
+        model: &'a str,
+        own: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
         use std::borrow::Cow;
-        match self.upstream_names.get(model).or_else(|| self.upstream_names.get("*")) {
-            Some(pattern) if pattern.contains('*') => Cow::Owned(pattern.replace('*', model)),
+        let (pattern, source) = match self.upstream_names.get(model) {
+            Some(name) => (Some(name), model),
+            None => (self.upstream_names.get("*"), own),
+        };
+        match pattern {
+            Some(pattern) if pattern.contains('*') => Cow::Owned(pattern.replace('*', source)),
             Some(name) => Cow::Borrowed(name),
-            None => Cow::Borrowed(model),
+            None => Cow::Borrowed(own),
         }
     }
 
@@ -290,6 +501,18 @@ pub struct Config {
     pub mcp_router: bool,
     #[njson(skip_serializing_if = "std::ops::Not::not")]
     pub mcp_all_tools: bool,
+    #[njson(skip_serializing_if = "BTreeSet::is_empty")]
+    pub mcp_session_agents: BTreeSet<String>,
+    /// Empty selects an image-capable route visible to the caller. `off` disables analysis.
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub vision: String,
+    /// Empty selects a recognized native web search model. External services are opt-in.
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub web_search: String,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub search_count: Option<u8>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub search_apis: SearchApis,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed_ips: BTreeSet<String>,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
@@ -364,6 +587,12 @@ pub struct Config {
     pub usage_aliases: BTreeMap<String, String>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_efforts: BTreeMap<String, Vec<String>>,
+    #[njson(alias = "modelTiers", skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_tiers: BTreeMap<String, ModelTier>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_tiers: BTreeMap<String, BTreeMap<String, ModelTier>>,
+    #[njson(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_tiers: BTreeMap<String, GroupTiers>,
     /// Rates in USD per million tokens, keyed by the upstream provider/model.
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_prices: BTreeMap<String, crate::usage::Prices>,
@@ -372,7 +601,7 @@ pub struct Config {
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub rotating_groups: BTreeSet<String>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
-    pub group_quota: BTreeMap<String, QuotaStrategy>,
+    pub group_quota: BTreeMap<String, GroupStrategy>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
     pub group_affinity: BTreeMap<String, GroupAffinity>,
     #[njson(skip_serializing_if = "BTreeMap::is_empty")]
@@ -409,6 +638,11 @@ impl Default for Config {
             share_lan: false,
             mcp_router: false,
             mcp_all_tools: false,
+            mcp_session_agents: Default::default(),
+            vision: String::new(),
+            web_search: String::new(),
+            search_count: None,
+            search_apis: SearchApis::default(),
             allowed_ips: Default::default(),
             cors_origins: BTreeSet::new(),
             redact_requests: false,
@@ -444,6 +678,9 @@ impl Default for Config {
             model_same_as: BTreeMap::new(),
             usage_aliases: BTreeMap::new(),
             model_efforts: BTreeMap::new(),
+            model_tiers: BTreeMap::new(),
+            agent_tiers: BTreeMap::new(),
+            group_tiers: BTreeMap::new(),
             model_prices: BTreeMap::new(),
             model_price_tiers: BTreeMap::new(),
             rotating_groups: BTreeSet::new(),
@@ -728,6 +965,40 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         self.networks()?;
+        ensure!(
+            self.mcp_session_agents
+                .iter()
+                .all(|id| crate::agents::NativeAgent::by_id(id).is_some()),
+            "unsupported MCP session agent"
+        );
+        ensure!(
+            matches!(self.vision.as_str(), "" | "off" | "auto")
+                || valid_model_ref(&self.vision)
+                || self
+                    .vision
+                    .strip_prefix("group/")
+                    .is_some_and(valid_group_name),
+            "image recognition requires auto, off or a qualified model or group ID"
+        );
+        ensure!(
+            matches!(self.web_search.as_str(), "" | "off" | "auto")
+                || search_plan(&self.web_search).is_some()
+                || search_provider(&self.web_search).is_some()
+                || valid_model_ref(&self.web_search)
+                || self
+                    .web_search
+                    .strip_prefix("group/")
+                    .is_some_and(valid_group_name),
+            "web search requires auto, off, a provider, a qualified model or group ID, or distinct search APIs joined with + (merge) or , (fallback)"
+        );
+        ensure!(
+            self.search_count.is_none_or(|n| (1..=20).contains(&n)),
+            "search count must be 1 to 20"
+        );
+        ensure!(
+            self.valid_search_apis(),
+            "unknown search API in search_apis"
+        );
         if self.otel_enabled || !self.otel_endpoint.is_empty() {
             crate::gateway::otel::endpoint(&self.otel_endpoint)?;
         }
@@ -797,6 +1068,16 @@ impl Config {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
                         && !p.key_env.as_bytes()[0].is_ascii_digit()),
                 "invalid key environment variable"
+            );
+            ensure!(
+                !p.searches || p.supports_search_override(),
+                "{}: search requires an HTTP provider with a Messages or Responses endpoint",
+                p.id
+            );
+            ensure!(
+                !p.native_fetch || p.supports_native_fetch(),
+                "{}: native_fetch requires the DeepSeek Messages endpoint",
+                p.id
             );
             let bases = [
                 &p.endpoints.chat,
@@ -901,15 +1182,89 @@ impl Config {
                     p.id
                 );
             }
-            if !p.upstream_names.is_empty() {
-                ensure!(p.supports_wire_names(), "{}: upstream names require an HTTP Chat, Responses or Messages endpoint", p.id);
+            if !p.model_variants.is_empty() {
+                p.validate_variants()?;
+                for member in p.variant_ids() {
+                    refs.insert(format!("{}/{member}", p.id));
+                }
+            }
+            if !p.model_apis.is_empty() {
+                let choices = p.api_choices();
+                for (model, api) in &p.model_apis {
+                    ensure!(
+                        valid_model_id(model) && !model.contains('*') && choices.contains(api),
+                        "{}/{model}: invalid model or unavailable API",
+                        p.id
+                    );
+                }
+            }
+            if !p.fast_offered.is_empty() {
+                ensure!(
+                    p.can_offer_fast()
+                        && p.fast_offered
+                            .iter()
+                            .all(|m| valid_model_id(m) && !m.contains('*')),
+                    "{}: invalid Fast offer",
+                    p.id
+                );
+            }
+            if !p.upstream_names.is_empty()
+                || !p.model_ids.is_empty()
+                || !p.former_models.is_empty()
+            {
+                ensure!(
+                    p.supports_model_ids()
+                        && (p.upstream_names.is_empty() || p.supports_wire_names()),
+                    "{}: model IDs require a conversation provider and upstream names require HTTP Chat, Responses or Messages",
+                    p.id
+                );
+                let mut originals = HashSet::new();
+                for (local, own) in &p.model_ids {
+                    ensure!(
+                        valid_model_id(local)
+                            && valid_model_id(own)
+                            && !local.contains('*')
+                            && !own.contains('*')
+                            && !p.model_ids.contains_key(own)
+                            && p.former_models.get(own).is_none_or(|name| name == local)
+                            && !refs.contains(&format!("{}/{own}", p.id))
+                            && originals.insert(own),
+                        "{}: invalid or conflicting catalog ID for {local}",
+                        p.id
+                    );
+                }
+                for (old, current) in &p.former_models {
+                    ensure!(
+                        valid_model_id(old)
+                            && valid_model_id(current)
+                            && !old.contains('*')
+                            && !current.contains('*')
+                            && !p.former_models.contains_key(current)
+                            && !p.model_ids.contains_key(old)
+                            && !refs.contains(&format!("{}/{old}", p.id)),
+                        "{}: invalid former model ID {old}",
+                        p.id
+                    );
+                }
                 for (model, name) in &p.upstream_names {
-                    ensure!(model == "*" || refs.contains(&format!("{}/{model}", p.id)), "{}: unknown model {model}",p.id);
-                    ensure!(valid_model_id(name) && !name.chars().any(char::is_whitespace), "{}: invalid upstream name for {model}", p.id);
+                    ensure!(
+                        model == "*" || refs.contains(&format!("{}/{model}", p.id)),
+                        "{}: unknown model {model}",
+                        p.id
+                    );
+                    ensure!(
+                        valid_model_id(name) && !name.chars().any(char::is_whitespace),
+                        "{}: invalid upstream name for {model}",
+                        p.id
+                    );
                 }
                 for model in &p.models {
                     let name = p.wire_name(model);
-                    ensure!(valid_model_id(&name), "{}: invalid expanded upstream name for {model}",p.id);
+                    ensure!(
+                        valid_model_id(&name),
+                        "{}: invalid expanded upstream name for {model}",
+                        p.id
+                    );
                 }
             }
             for (model, levels) in &p.model_reasoning_levels {
@@ -943,6 +1298,7 @@ impl Config {
             "rotation references an unknown group"
         );
         self.validate_client_limits()?;
+        self.validate_tiers()?;
         for group in self.group_context.keys() {
             ensure!(
                 self.groups.contains_key(group),
@@ -1220,9 +1576,31 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_settings(text, None)
+    }
+
+    pub fn parse_edit(&self, text: &str) -> Result<Self> {
+        Self::parse_settings(text, Some(self))
+    }
+
+    fn parse_settings(text: &str, previous: Option<&Self>) -> Result<Self> {
         ensure!(text.len() <= MAX_CONFIG, "configuration exceeds 1 MiB");
         let mut config: Self = nextjson::from_str(text).map_err(anyhow::Error::msg)?;
         for provider in &mut config.providers {
+            if (!provider.fast_offered.is_empty() || !provider.model_apis.is_empty())
+                && let Some(old) =
+                    previous.and_then(|c| c.providers.iter().find(|p| p.id == provider.id))
+            {
+                provider.reconcile_endpoints(old);
+            }
+            // Imported mappings may have no local rename history. An existing
+            // profile using the vendor ID must still resolve to this route.
+            for (listed, own) in &provider.model_ids {
+                provider
+                    .former_models
+                    .entry(own.clone())
+                    .or_insert_with(|| listed.clone());
+            }
             let mut seen = HashSet::new();
             provider.fallback = std::mem::take(&mut provider.fallback)
                 .into_iter()
@@ -1372,6 +1750,10 @@ pub(crate) fn remember_auth(dir: &Path, provider: &Provider, mode: AuthHeader) -
 }
 
 pub(crate) fn settings_lock(dir: &Path) -> Result<File> {
+    settings_lock_while(dir, None)
+}
+
+pub(crate) fn settings_lock_while(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(dir)?;
     let lock = File::options()
         .read(true)
@@ -1379,8 +1761,28 @@ pub(crate) fn settings_lock(dir: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(dir.join("settings.lock"))?;
-    lock.lock()?;
+    acquire_lock(&lock, active)?;
     Ok(lock)
+}
+
+/// Blocking callers can use the OS wait. MCP jobs must also release their
+/// dispatch permit when the client disconnects while another process writes.
+pub(crate) fn acquire_lock(file: &File, active: Option<&dyn Fn() -> bool>) -> Result<()> {
+    let Some(active) = active else {
+        return Ok(file.lock()?);
+    };
+    let mut delay = 2;
+    loop {
+        ensure!(active(), "operation cancelled");
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay = (delay * 2).min(50);
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
 }
 
 pub fn save(dir: &Path, previous: &str, text: &str) -> Result<()> {
@@ -1413,10 +1815,10 @@ fn save_configuration(
     text: &str,
     credential: Option<(&str, &str)>,
 ) -> Result<bool> {
-    let cfg = Config::parse(text)?;
     let _lock = settings_lock(dir)?;
     let current = load(dir)?;
     current.check_snapshot(previous)?;
+    let cfg = current.parse_edit(text)?;
     let sync =
         current.mcp_router != cfg.mcp_router || (cfg.mcp_router && current.listen != cfg.listen);
     save_locked(dir, &current, cfg, credential)?;

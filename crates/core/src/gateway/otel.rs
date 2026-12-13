@@ -267,6 +267,17 @@ pub(crate) struct Exporter {
 }
 
 impl Exporter {
+    #[cfg(test)]
+    pub(super) fn loopback(addr: std::net::SocketAddr) -> Result<Arc<Self>> {
+        assert!(addr.ip().is_loopback());
+        Ok(Self::spawn(Collector::new(
+            &format!("http://{addr}"),
+            "",
+            false,
+            BTreeMap::new(),
+        )?))
+    }
+
     pub(crate) fn start(cfg: &crate::config::Config) -> Result<Option<Arc<Self>>> {
         if !flag("CRABFORGE_OTEL_ENABLED", cfg.otel_enabled)? {
             return Ok(None);
@@ -377,13 +388,7 @@ impl Trace {
         let mut random = [0; 24];
         getrandom::fill(&mut random).ok()?;
         let remote = parent(headers);
-        let operation = match api {
-            Api::Chat("embeddings") => "embeddings",
-            Api::Chat("images/generations" | "images/edits") => "generate_image",
-            Api::Chat("videos") => "generate_video",
-            _ if api.format().is_some() => "chat",
-            _ => "inference",
-        };
+        let operation = api.operation();
         Some(Arc::new(Self {
             trace_id: remote.map_or_else(|| hex::encode(&random[..16]), |(id, _)| id.to_owned()),
             parent: remote.map(|(_, s)| s.to_owned()),
@@ -463,8 +468,9 @@ impl Span {
             last: false,
         });
     }
-    pub(super) fn finish(mut self, error: Option<BodyError>) {
+    pub(super) fn finish(mut self, error: Option<BodyError>, continuation_wait: u64) {
         if let Some(mut row) = self.record.take() {
+            row.queued_ms = row.queued_ms.saturating_add(continuation_wait);
             row.end = now().max(row.start + 1);
             row.last = !*self.handed_on.get_mut();
             row.tokens = self.tokens.take();

@@ -42,6 +42,7 @@ pub(super) fn read_header(
     source: impl Read,
     omp: bool,
     shared: bool,
+    need_title: bool,
 ) -> Result<Option<(String, String, String)>> {
     let mut reader = BufReader::new(source);
     let mut line = Vec::new();
@@ -77,6 +78,9 @@ pub(super) fn read_header(
     if id.is_empty() || cwd.is_empty() {
         return Ok(None);
     }
+    if !need_title {
+        return Ok(Some((id.to_owned(), cwd.to_owned(), String::new())));
+    }
     let mut title = slot_title;
     if omp && title.is_empty() {
         title = concise(string(&header, "/title"));
@@ -101,19 +105,40 @@ pub(super) fn read_header(
     Ok((!title.is_empty()).then(|| (id.to_owned(), cwd.to_owned(), title)))
 }
 
-struct Entry {
-    parent: Option<usize>,
-    content: Content,
+struct Entry<T> {
+    parent: usize,
+    content: Content<T>,
 }
 
-enum Content {
-    User { id: String, parts: Vec<String> },
+enum Content<T> {
+    Message { id: String, parts: T },
     Edit(String),
     Reset,
-    Other,
 }
 
 pub(super) fn read_excerpt(source: impl Read, omp: bool) -> Result<Vec<String>> {
+    let selected = active_messages(source, omp, None, &|| true, |row| {
+        user_message(row).then(|| {
+            message_parts(row.pointer("/message/content"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    })?;
+    let mut messages = Messages::default();
+    for parts in selected {
+        messages.push(parts.iter().map(String::as_str));
+    }
+    Ok(messages.values)
+}
+
+/// Inactive branches, context edits and resets apply to both session readers.
+pub(super) fn active_messages<T>(
+    source: impl Read,
+    omp: bool,
+    expected: Option<&str>,
+    active: &dyn Fn() -> bool,
+    extract: impl Fn(&Value) -> Option<T>,
+) -> Result<Vec<T>> {
     let mut reader = BufReader::new(source.take(MAX_EXCERPT_SCAN + 1));
     let mut line = Vec::new();
     let mut total = reader.read_until(b'\n', &mut line)? as u64;
@@ -128,11 +153,20 @@ pub(super) fn read_excerpt(source: impl Read, omp: bool) -> Result<Vec<String>> 
         "session exceeds the preview size limit"
     );
     let version = version(&header).context("unsupported session version")?;
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut positions = HashMap::new();
+    ensure!(
+        expected.is_none_or(|id| id == string(&header, "/id")),
+        "session identity changed"
+    );
+    let mut entries: Vec<Entry<T>> = Vec::new();
+    // Each ID resolves to the closest retained ancestor (one-based, zero
+    // means root). A usage update or generated summary may still be the
+    // selected leaf or a future parent without occupying a full Entry<T>.
+    let mut positions = HashMap::<Box<str>, usize>::new();
+    let mut latest = 0;
     let mut leaf = None;
-    let mut last_self_selected = None;
+    let mut last_self_selected = 0;
     loop {
+        ensure!(active(), "session scan cancelled");
         line.clear();
         let count = reader.read_until(b'\n', &mut line)? as u64;
         total += count;
@@ -147,74 +181,84 @@ pub(super) fn read_excerpt(source: impl Read, omp: bool) -> Result<Vec<String>> 
             continue;
         }
         let row = decode_line(&line).context("invalid Pi session entry")?;
+        ensure!(
+            string(&row, "/type") != "session",
+            "multiple Pi sessions in one log"
+        );
         let id = string(&row, "/id");
         let parent = if version == 1 {
-            entries.len().checked_sub(1)
+            latest
         } else {
-            let parent = match row.pointer("/parentId") {
-                Some(Value::Null) => None,
-                Some(Value::String(parent)) => Some(
-                    *positions
-                        .get(parent.as_str())
-                        .context("missing Pi session parent entry")?,
-                ),
+            match row.pointer("/parentId") {
+                Some(Value::Null) => 0,
+                Some(Value::String(parent)) => *positions
+                    .get(parent.as_str())
+                    .context("missing Pi session parent entry")?,
                 _ => anyhow::bail!("invalid Pi session parent entry"),
-            };
-            ensure!(
-                !id.is_empty() && positions.insert(id.to_owned(), entries.len()).is_none(),
-                "invalid or duplicate Pi session entry ID"
-            );
-            parent
-        };
-        let content = if user_message(&row) {
-            Content::User {
-                id: id.to_owned(),
-                parts: message_parts(row.pointer("/message/content"))
-                    .map(str::to_owned)
-                    .collect(),
             }
+        };
+        let content = if let Some(parts) = extract(&row) {
+            Some(Content::Message {
+                id: id.to_owned(),
+                parts,
+            })
         } else if string(&row, "/type") == "context_edit" {
-            Content::Edit(string(&row, "/targetId").to_owned())
+            Some(Content::Edit(string(&row, "/targetId").to_owned()))
         } else if omp && string(&row, "/type") == "reset_boundary" {
-            Content::Reset
+            Some(Content::Reset)
         } else {
-            Content::Other
+            None
         };
         leaf = match omp.then_some(row.get("activeLeafId")).flatten() {
             Some(Value::Null) => Some(None),
             Some(Value::String(active)) => Some(Some(active.to_owned())),
             _ => None,
         };
-        if leaf.is_none() || leaf.as_ref().and_then(|id| id.as_deref()) == Some(id) {
-            last_self_selected = Some(entries.len());
+        latest = if let Some(content) = content {
+            entries.push(Entry { parent, content });
+            entries.len()
+        } else {
+            parent
+        };
+        if version != 1 {
+            ensure!(
+                !id.is_empty() && positions.insert(id.into(), latest).is_none(),
+                "invalid or duplicate Pi session entry ID"
+            );
+        } else if leaf.is_none() || leaf.as_ref().and_then(|id| id.as_deref()) == Some(id) {
+            last_self_selected = latest;
         }
-        entries.push(Entry { parent, content });
     }
 
     let mut edited = HashSet::new();
-    let mut user_messages = Vec::new();
-    let selected = match leaf.as_ref() {
-        Some(None) => None,
-        Some(Some(id)) => positions.get(id).copied().or(last_self_selected),
-        None => entries.len().checked_sub(1),
+    let mut messages = Vec::new();
+    let mut current = match leaf.as_ref() {
+        Some(None) => 0,
+        Some(Some(_)) if version == 1 => last_self_selected,
+        Some(Some(id)) => *positions
+            .get(id.as_str())
+            .context("missing active Pi session entry")?,
+        None => latest,
     };
-    let mut active = selected.map(|index| &entries[index]);
-    while let Some(entry) = active {
-        match &entry.content {
+    drop(positions);
+    while current != 0 {
+        ensure!(active(), "session scan cancelled");
+        // Parents always precede their children. Release abandoned branches
+        // as we walk back instead of retaining duplicates of selected rows.
+        entries.truncate(current);
+        let entry = entries.pop().expect("retained Pi session entry");
+        match entry.content {
             Content::Edit(target) => {
                 edited.insert(target);
             }
-            Content::User { id, parts } if !edited.contains(id) => user_messages.push(parts),
+            Content::Message { id, parts } if !edited.contains(&id) => messages.push(parts),
             Content::Reset => break,
             _ => (),
         }
-        active = entry.parent.map(|parent| &entries[parent]);
+        current = entry.parent;
     }
-    let mut messages = Messages::default();
-    for parts in user_messages.into_iter().rev() {
-        messages.push(parts.iter().map(String::as_str));
-    }
-    Ok(messages.values)
+    messages.reverse();
+    Ok(messages)
 }
 
 #[cfg(test)]
@@ -237,6 +281,31 @@ mod tests {
             read_excerpt(log.as_bytes(), false)?,
             ["Keep this first message", "Keep this last message"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ignored_rows_preserve_branch_identity_and_empty_selections() -> Result<()> {
+        let log = concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"test\",\"cwd\":\"/work\"}\n",
+            "{\"type\":\"usage\",\"id\":\"root\",\"parentId\":null}\n",
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":\"root\",\"message\":{\"role\":\"user\",\"content\":\"A\"}}\n",
+            "{\"type\":\"usage\",\"id\":\"u\",\"parentId\":\"a\"}\n",
+            "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"root\",\"message\":{\"role\":\"user\",\"content\":\"B\"}}\n",
+            "{\"type\":\"usage\",\"id\":\"v\",\"parentId\":\"u\"}\n",
+        );
+        assert_eq!(read_excerpt(log.as_bytes(), false)?, ["A"]);
+        let select = |leaf: &str| {
+            let end =
+                nextjson::json!({"type":"usage","id":"last","parentId":"b","activeLeafId":leaf});
+            read_excerpt(format!("{log}{end}\n").as_bytes(), true)
+        };
+        assert_eq!(select("v")?, ["A"]);
+        assert_eq!(select("last")?, ["B"]);
+        assert!(select("root")?.is_empty());
+        assert!(select("missing").is_err());
+        let duplicate = format!("{log}{{\"type\":\"usage\",\"id\":\"u\",\"parentId\":null}}\n");
+        assert!(read_excerpt(duplicate.as_bytes(), false).is_err());
         Ok(())
     }
 
@@ -266,8 +335,8 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"hidden\",\"parentId\":\"reset\",\"message\":{\"role\":\"user\",\"content\":\"Unused branch\"}}\n",
             "{\"type\":\"model_usage\",\"id\":\"usage\",\"parentId\":\"hidden\",\"activeLeafId\":\"active\"}\n",
         );
-        assert!(read_header(log.as_bytes(), false, false)?.is_none());
-        let (id, cwd, title) = read_header(log.as_bytes(), true, true)?.unwrap();
+        assert!(read_header(log.as_bytes(), false, false, true)?.is_none());
+        let (id, cwd, title) = read_header(log.as_bytes(), true, true, true)?.unwrap();
         assert_eq!(
             (id.as_str(), cwd.as_str(), title.as_str()),
             ("omp-session", "/project", "Project review")
@@ -282,9 +351,11 @@ mod tests {
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"First turn\"}}\n",
             "{\"type\":\"title_change\",\"title\":\"Revised title\"}\n",
         );
-        assert!(read_header(legacy.as_bytes(), true, true)?.is_none());
+        assert!(read_header(legacy.as_bytes(), true, true, true)?.is_none());
         assert_eq!(
-            read_header(legacy.as_bytes(), true, false)?.unwrap().2,
+            read_header(legacy.as_bytes(), true, false, true)?
+                .unwrap()
+                .2,
             "Revised title"
         );
         assert_eq!(read_excerpt(legacy.as_bytes(), true)?, ["First turn"]);

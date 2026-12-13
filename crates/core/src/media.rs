@@ -68,16 +68,34 @@ impl Reply {
     }
 }
 
-fn image_source(raw: &str) -> Result<&str> {
+pub(crate) fn image_source(raw: &str) -> Result<&str> {
     if let Some((mime, content)) = raw
         .strip_prefix("data:")
         .and_then(|raw| raw.split_once(";base64,"))
     {
-        let bytes = STANDARD.decode(content).context("invalid base64 image")?;
-        ensure!(
-            image_type(&bytes) == Some(mime),
-            "invalid data URL image type"
-        );
+        // Check the entire encoding without retaining a second image. Each
+        // non-final block ends on a quartet and must not contain padding.
+        let mut buffer = [0; 3072];
+        let mut blocks = content.as_bytes().chunks(4096).peekable();
+        ensure!(blocks.peek().is_some(), "empty base64 image");
+        let mut first = true;
+        while let Some(block) = blocks.next() {
+            let engine = if blocks.peek().is_some() {
+                &base64::engine::general_purpose::STANDARD_NO_PAD
+            } else {
+                &STANDARD
+            };
+            let len = engine
+                .decode_slice(block, &mut buffer)
+                .context("invalid base64 image")?;
+            if first {
+                ensure!(
+                    image_type(&buffer[..len]) == Some(mime),
+                    "invalid data URL image type"
+                );
+                first = false;
+            }
+        }
     } else {
         asset_url(raw).context("invalid image URL")?;
     }
@@ -94,7 +112,7 @@ fn asset_url(raw: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn image_type(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {

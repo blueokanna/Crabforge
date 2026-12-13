@@ -59,6 +59,8 @@ pub(super) struct Candidate<'a> {
     pub quota: Option<QuotaStrategy>,
     pub drain_group: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub selector: Option<&'a str>,
+    pub tier: Option<crate::config::ModelTier>,
     pub rule: Option<Box<super::telemetry::RuleMatch>>,
 }
 
@@ -80,9 +82,17 @@ impl Candidate<'_> {
             .then(|| gateway.rate_limits[self.target.provider].as_ref())
     }
 
-    fn cooldown(&self, gateway: &Gateway) -> Option<super::rate_limit::Window> {
-        self.api_limits(gateway)?
-            .active(&gateway.config.providers[self.target.provider].models[self.target.model])
+    pub(super) fn cooldown(&self, gateway: &Gateway) -> Option<super::rate_limit::Window> {
+        self.api_limits(gateway)?;
+        self.target.api_cooldown(gateway)
+    }
+}
+
+impl super::Target {
+    pub(super) fn api_cooldown(self, gateway: &Gateway) -> Option<super::rate_limit::Window> {
+        let provider = &gateway.config.providers[self.provider];
+        gateway.rate_limits[self.provider]
+            .active(provider.original_id(&provider.models[self.model]))
     }
 }
 
@@ -90,7 +100,8 @@ enum Plan<'a> {
     Model(Candidate<'a>),
     Group {
         index: usize,
-        round: Option<std::sync::Arc<Round>>,
+        round: Option<Round>,
+        plugin: Option<&'a str>,
         quota: Option<QuotaStrategy>,
         branches: Vec<(usize, Plan<'a>)>,
         preferred: usize,
@@ -124,7 +135,7 @@ struct Eligible<'a> {
     gateway: &'a Gateway,
     emitted: &'a HashSet<(usize, usize)>,
     unrestricted: bool,
-    skipped: &'a super::rate_limit::SkippedLimits,
+    skipped: Option<&'a super::rate_limit::SkippedLimits>,
 }
 
 impl Eligible<'_> {
@@ -136,7 +147,9 @@ impl Eligible<'_> {
             .is_none_or(|n| n >= minimum)
             && !self.emitted.contains(&(target.provider, target.model))
             && (!self.unrestricted || !self.gateway.config.providers[target.provider].no_stand_in)
-            && !self.skipped.skip(candidate.cooldown(self.gateway))
+            && !self
+                .skipped
+                .is_some_and(|s| s.skip(candidate.cooldown(self.gateway)))
     }
 }
 
@@ -172,13 +185,17 @@ impl Plan<'_> {
         if minimum > smallest { minimum } else { 0 }
     }
 
-    fn has_model(&self, eligible: Eligible<'_>, minimum: u32) -> bool {
+    fn head(&self, eligible: Eligible<'_>, minimum: u32) -> Option<&Candidate<'_>> {
         match self {
-            Self::Model(c) => eligible.accepts(c, minimum),
+            Self::Model(c) => eligible.accepts(c, minimum).then_some(c),
             Self::Group { branches, .. } => {
-                branches.iter().any(|(_, p)| p.has_model(eligible, minimum))
+                branches.iter().find_map(|(_, p)| p.head(eligible, minimum))
             }
         }
+    }
+
+    fn has_model(&self, eligible: Eligible<'_>, minimum: u32) -> bool {
+        self.head(eligible, minimum).is_some()
     }
 
     fn affinity(&self, session: &super::group_session::Selection) -> (bool, usize) {
@@ -198,17 +215,17 @@ impl Plan<'_> {
         }
     }
 
-    fn eligible_targets(
-        &self,
+    fn eligible_targets<'a>(
+        &'a self,
         branch: usize,
-        targets: &mut Vec<(usize, Target)>,
+        targets: &mut Vec<(usize, &'a Candidate<'a>)>,
         eligible: Eligible<'_>,
         minimum: u32,
     ) {
         match self {
             Self::Model(candidate) => {
                 if eligible.accepts(candidate, minimum) {
-                    targets.push((branch, candidate.target));
+                    targets.push((branch, candidate));
                 }
             }
             Self::Group { branches, .. } => {
@@ -243,6 +260,10 @@ struct Visited {
 
 #[derive(Clone, Copy)]
 pub(super) struct RequestRoute<'a> {
+    pub effort: &'a super::effort::Requested<'a>,
+    pub tool_policy: Option<super::mcp::Policy<'a>>,
+    pub orders: &'a crate::routing_plugins::Orders<'a>,
+    pub direct_tier: Option<(usize, usize, crate::config::ModelTier)>,
     pub window_tokens: usize,
     pub billing: crate::config::BillingTime,
     pub budget: Option<&'a super::keys::budget::Reservation>,
@@ -256,12 +277,13 @@ pub(super) struct RequestRoute<'a> {
     pub rate_limited: &'a super::rate_limit::SkippedLimits,
     pub classifier: bool,
     pub explicit_web: Option<(usize, usize)>,
-    pub web_only: bool,
+    pub allow_fallbacks: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Limits<'a> {
     in_group: bool,
+    tier: Option<crate::config::ModelTier>,
     drain_group: Option<usize>,
     rule: Option<usize>,
     quota: Option<QuotaStrategy>,
@@ -334,15 +356,57 @@ impl Gateway {
                 .group_picks)
         })
         .await??;
-        Ok(self
-            .manual_members
+        Ok(self.picks_from(&saved))
+    }
+
+    pub(super) fn picks_from(&self, saved: &BTreeMap<String, String>) -> BTreeMap<String, usize> {
+        self.manual_members
             .iter()
-            .map(|(name, members)| {
-                let pick = saved.get(name).unwrap_or(&self.config.group_picks[name]);
-                let index = members.iter().position(|m| m == pick).unwrap_or(0);
-                (name.clone(), index)
-            })
-            .collect())
+            .map(|(name, members)| (name.clone(), self.pick_index(name, members, saved)))
+            .collect()
+    }
+
+    fn pick_index(
+        &self,
+        name: &str,
+        members: &[String],
+        saved: &BTreeMap<String, String>,
+    ) -> usize {
+        let pick = saved.get(name).unwrap_or(&self.config.group_picks[name]);
+        members.iter().position(|m| m == pick).unwrap_or(0)
+    }
+
+    // Authorization checks consider every configured member. Tool discovery
+    // supplies the saved manual picks to check only currently reachable ones.
+    pub(super) fn group_has(
+        &self,
+        index: usize,
+        picks: Option<&BTreeMap<String, String>>,
+        mut eligible: impl FnMut(Target) -> bool,
+    ) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![index];
+        while let Some(i) = pending.pop() {
+            if !seen.insert(i) {
+                continue;
+            }
+            let name = &self.group_ids[i]["group/".len()..];
+            let mut members = self.config.groups[name].as_slice();
+            if let Some(saved) = picks
+                && let Some(display) = self.manual_members.get(name)
+            {
+                let index = self.pick_index(name, display, saved);
+                members = members.get(index..=index).unwrap_or_default();
+            }
+            for member in members {
+                match self.routes[member] {
+                    Route::Model(t) if eligible(t) => return true,
+                    Route::Group { index, .. } => pending.push(index),
+                    _ => (),
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn live_members(&self, name: &str, picks: &BTreeMap<String, usize>) -> &[String] {
@@ -359,7 +423,7 @@ impl Gateway {
         request: RequestRoute<'a>,
         classification: Classification<'a>,
     ) -> impl Stream<Item = Candidate<'a>> + Send + 'a {
-        let fallbacks = if request.web_only || request.pin.is_some() {
+        let fallbacks = if !request.allow_fallbacks || request.pin.is_some() {
             &[]
         } else {
             route.fallbacks(&self.config)
@@ -378,6 +442,7 @@ impl Gateway {
         let requested_group = matches!(route, Route::Group { .. });
         let limits = Limits {
             in_group: false,
+            tier: None,
             drain_group: None,
             rule: None,
             quota: None,
@@ -418,7 +483,7 @@ impl Gateway {
                         gateway: self,
                         emitted: &emitted,
                         unrestricted,
-                        skipped: request.rate_limited,
+                        skipped: Some(request.rate_limited),
                     };
                     let plan = pending.pop().or_else(|| {
                         roots.find_map(|(root, group)| {
@@ -454,7 +519,7 @@ impl Gateway {
                                             gateway: self,
                                             emitted: &emitted,
                                             unrestricted,
-                                            skipped: request.rate_limited,
+                                            skipped: Some(request.rate_limited),
                                         },
                                         0,
                                     )
@@ -475,6 +540,7 @@ impl Gateway {
                         Plan::Group {
                             index,
                             round,
+                            plugin,
                             quota,
                             mut branches,
                             preferred,
@@ -557,6 +623,7 @@ impl Gateway {
                                 branches = ready;
                                 pending.later.push_back(Plan::Group {
                                     index,
+                                    plugin,
                                     round: if branches.is_empty() {
                                         round.clone()
                                     } else {
@@ -577,16 +644,53 @@ impl Gateway {
                                 pending.ready.push(Plan::Group {
                                     index,
                                     round,
+                                    plugin,
                                     quota,
                                     branches: branches.split_off(preferred),
                                     preferred: 0,
                                     classify: None,
                                     remember: None,
                                 });
-                            } else if preferred == 0 && (round.is_some() || quota.is_some()) {
-                                // A subgroup spends its turn only when forwarding reaches it.
-                                // Exclude cooled members from quota scoring and round-robin
-                                // turns. Keep their plans for a possible recovery while queued.
+                            } else if preferred == 0
+                                && (round.is_some() || quota.is_some() || plugin.is_some())
+                            {
+                                // Plugins can observe cooldowns without making the route
+                                // dispatchable. Present a ready representative of a nested
+                                // group when possible, or its first resting member.
+                                if let Some(plugin) = plugin
+                                    && branches.len() > 1
+                                    && branches
+                                        .iter()
+                                        .any(|(_, p)| p.has_model(eligible, pending.minimum))
+                                    && let Some(hook) =
+                                        self.routing_plugins.find(&self.root, plugin).await
+                                {
+                                    let visible = Eligible {
+                                        skipped: None,
+                                        ..eligible
+                                    };
+                                    let heads: Vec<_> = branches
+                                        .iter()
+                                        .filter_map(|(i, plan)| {
+                                            let head = plan
+                                                .head(eligible, pending.minimum)
+                                                .or_else(|| plan.head(visible, pending.minimum))?;
+                                            Some((*i, head))
+                                        })
+                                        .collect();
+                                    if heads.len() == branches.len() {
+                                        let seats;
+                                        (ranks, seats) =
+                                            self.quota_ranks(None, heads, index, request).await;
+                                        if let Some(order) =
+                                            hook.order(&self.group_ids[index], seats).await
+                                        {
+                                            crate::routing_plugins::apply(&mut branches, &order);
+                                        }
+                                    }
+                                }
+                                // Recheck after asynchronous hooks. Exclude cooled members
+                                // from the ready order and keep them for recovery in a queue.
                                 let deferred = pending.ready.len();
                                 pending.ready.extend(
                                     branches
@@ -608,7 +712,8 @@ impl Gateway {
                                             pending.minimum,
                                         );
                                     }
-                                    ranks = self.quota_ranks(mode, targets, index, request).await;
+                                    (ranks, _) =
+                                        self.quota_ranks(Some(mode), targets, index, request).await;
                                     let rank =
                                         |i: &usize| ranks.get(i).copied().unwrap_or_default();
                                     if mode == QuotaStrategy::Drain {
@@ -689,6 +794,12 @@ impl Gateway {
                 }
                 let p = &self.config.providers[target.provider];
                 if request
+                    .tool_policy
+                    .is_some_and(|policy| !policy.accepts(self, target))
+                {
+                    return None;
+                }
+                if request
                     .budget
                     .is_some_and(|b| b.skips(&p.id, &p.models[target.model]))
                 {
@@ -699,6 +810,10 @@ impl Gateway {
                 {
                     return None;
                 }
+                let effort = limits
+                    .member_effort
+                    .or(limits.group_effort)
+                    .or(limits.automatic_effort);
                 return request
                     .api
                     .destination(p, &p.models[target.model])
@@ -713,6 +828,14 @@ impl Gateway {
                             })
                         }),
                         quota: limits.quota,
+                        tier: if limits.in_group {
+                            limits.tier
+                        } else {
+                            request
+                                .direct_tier
+                                .filter(|&(p, m, _)| (target.provider, target.model) == (p, m))
+                                .map(|(_, _, tier)| tier)
+                        },
                         drain_group: limits
                             .drain_group
                             .filter(|_| request.pin.is_none())
@@ -730,10 +853,8 @@ impl Gateway {
                             0 => 60,
                             seconds => seconds.max(0) as u32,
                         },
-                        effort: limits
-                            .member_effort
-                            .or(limits.group_effort)
-                            .or(limits.automatic_effort),
+                        effort,
+                        selector: request.effort.selector(p, &p.models[target.model], effort),
                     })
                     .map(Plan::Model);
             }
@@ -752,11 +873,16 @@ impl Gateway {
             && !request.classifier
             && !request.picks.contains_key(name)
         {
-            request.access.routing
+            &request.access.routing
         } else {
-            Routing::Follow
+            &crate::routing_plugins::Strategy::Builtin(Routing::Follow)
         };
-        let configured = routing.quota(self.config.group_quota.get(name).copied());
+        let group_mode = self.config.group_quota.get(name);
+        let configured = routing.quota(group_mode);
+        let plugin = match routing.builtin() {
+            Some(Routing::Follow) => group_mode.and_then(crate::config::GroupStrategy::plugin),
+            _ => routing.plugin(),
+        };
         let outer_limits = limits;
         let mut limits = outer_limits.within(&self.config, id, index, configured);
         let facts = request.facts.filter(|_| !request.picks.contains_key(name));
@@ -857,6 +983,7 @@ impl Gateway {
             Some(ranked) => ranked.next(),
             None => original.next().map(|(i, id)| (false, i, id.as_str())),
         };
+        let policy = self.config.group_tiers.get(name);
         for (preferred, i, member) in std::iter::from_fn(next) {
             let child = self.routes[member];
             let nested = matches!(child, Route::Group { .. });
@@ -868,7 +995,10 @@ impl Gateway {
                 request,
                 via,
                 seen,
-                limits.for_member(primary, member),
+                Limits {
+                    tier: policy.and_then(|t| t.for_member(member)),
+                    ..limits.for_member(primary, member)
+                },
                 None,
             );
             if nested {
@@ -879,19 +1009,24 @@ impl Gateway {
                 branches.push((i, plan));
             }
         }
-        let quota = configured.or_else(|| limits.quota.filter(|mode| mode.drains()));
+        let quota = configured.or_else(|| {
+            limits
+                .quota
+                .filter(|mode| plugin.is_none() && mode.drains())
+        });
         (!branches.is_empty()).then(|| Plan::Group {
             index: if quota.is_some_and(QuotaStrategy::drains) {
                 limits.drain_group.unwrap_or(index)
             } else {
                 index
             },
-            round: match routing {
-                Routing::Follow => self.rounds.get(id).cloned(),
-                Routing::Rotate | Routing::Weight => Some(self.key_round(
-                    name,
+            plugin,
+            round: match routing.builtin() {
+                Some(Routing::Follow) => self.rounds.get(id).cloned(),
+                Some(Routing::Rotate | Routing::Weight) => Some(self.key_round(
+                    index,
                     request.access.policy_id(),
-                    routing == Routing::Weight,
+                    routing.builtin() == Some(Routing::Weight),
                 )),
                 _ => None,
             },

@@ -16,7 +16,13 @@ import 'src/rust/api.dart' as api;
 typedef _KeyRow = Map<String, dynamic>;
 
 class GatewayKeys extends StatefulWidget {
-  const GatewayKeys({super.key, required this.models, this.portal});
+  const GatewayKeys({
+    super.key,
+    required this.models,
+    this.portal,
+    this.routingPlugins = const [],
+  });
+  final List<String> routingPlugins;
   final List<String> models;
   final Uri? portal;
 
@@ -179,6 +185,8 @@ class _GatewayKeysState extends State<GatewayKeys> {
           'off',
           'quotas-on',
           'quotas-off',
+          'memory-on',
+          'memory-off',
           'kinds-chat',
           'kinds-all',
         ].contains(action)) {
@@ -428,7 +436,13 @@ class _GatewayKeysState extends State<GatewayKeys> {
                               'follow': parent == null
                                   ? s.keyRoutingFollow
                                   : s.keyParent,
-                              for (final mode in GroupStrategy.values)
+                              for (final mode in <GroupStrategy>{
+                                ...GroupStrategy.values,
+                                ...widget.routingPlugins.map(GroupStrategy.new),
+                                if (row['routing'] case final String id
+                                    when id.contains('/'))
+                                  GroupStrategy(id),
+                              })
                                 if (mode != GroupStrategy.manual)
                                   (mode == GroupStrategy.small
                                       ? 'fit'
@@ -536,6 +550,17 @@ class _GatewayKeysState extends State<GatewayKeys> {
                                 : (v) =>
                                       run(v ? 'quotas-on' : 'quotas-off', row),
                           ),
+                          if (canDelegate)
+                            SwitchListTile(
+                              title: Text(s.keyShareMemory),
+                              value: row['memory'] == true,
+                              onChanged: busy
+                                  ? null
+                                  : (v) => run(
+                                      v ? 'memory-on' : 'memory-off',
+                                      row,
+                                    ),
+                            ),
                           if (canDelegate)
                             SwitchListTile(
                               title: Text(s.keyIssuer),

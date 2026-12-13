@@ -43,6 +43,13 @@ const localClients = [
     launch: null,
   ),
   (
+    id: 'antigravity',
+    name: 'Antigravity',
+    preset: 'google',
+    profile: '.gemini/config',
+    launch: null,
+  ),
+  (
     id: 'agy',
     name: 'Antigravity CLI',
     preset: 'google',
@@ -83,6 +90,7 @@ typedef ClientLocation = ({String? executable, bool profile});
 
 const _nativeCliClients = {'codex', 'agy', 'claude', 'grok', 'qwen'};
 const _nativeSetupClients = {
+  'antigravity',
   'opencode',
   'codex',
   'claude',
@@ -109,7 +117,26 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
             ? await api
                   .desktopClientExecutable(client: client.id)
                   .onError((error, stackTrace) => null)
-            : await _findExecutable(client.id, directories) ??
+            : await _findExecutable(client.id, {
+                    if (client.id == 'antigravity') ...[
+                      if (Platform.isWindows) ...[
+                        if (env['LOCALAPPDATA'] case final local?)
+                          '$local/Programs/Antigravity',
+                        if (env['ProgramFiles'] case final programs?)
+                          '$programs/Antigravity',
+                      ],
+                      if (Platform.isMacOS) ...[
+                        '/Applications/Antigravity.app/Contents/MacOS',
+                        if (home != null)
+                          '$home/Applications/Antigravity.app/Contents/MacOS',
+                      ],
+                      if (Platform.isLinux) ...[
+                        '/usr/share/antigravity',
+                        '/opt/Antigravity',
+                      ],
+                    ],
+                    ...directories,
+                  }) ??
                   (client.id == 'dsh' ? await harness : null);
         final profilePath =
             env[switch (client.id) {
@@ -128,6 +155,7 @@ Future<Map<String, ClientLocation>> detectLocalClients() async {
           if (client.id == 'opencode' && env['XDG_CONFIG_HOME'] != null)
             '${env['XDG_CONFIG_HOME']}/opencode',
           if (home != null) '$home/${client.profile}',
+          if (home != null && client.id == 'antigravity') '$home/.antigravity',
           if (home != null && client.id == 'agy') ...[
             '$home/.gemini/antigravity',
             '$home/.antigravity',
@@ -354,9 +382,10 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                 title: Text(client.name),
                                 subtitle: Text(switch (found[client.id]) {
                                   (executable: final String path, profile: _)
-                                      when path.toLowerCase().endsWith(
-                                        'deepseek harness.exe',
-                                      ) =>
+                                      when client.id == 'antigravity' ||
+                                          path.toLowerCase().endsWith(
+                                            'deepseek harness.exe',
+                                          ) =>
                                     strings.clientAppReady,
                                   (executable: final String _, profile: _) =>
                                     strings.clientCliReady,
@@ -520,7 +549,13 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
               if (chooseFile && file == null) return;
               final path = await api.configureGatewayClient(
                 client: client,
-                model: const {'codex', 'grok', 'qwen'}.contains(client)
+                model:
+                    const {
+                      'codex',
+                      'grok',
+                      'qwen',
+                      'antigravity',
+                    }.contains(client)
                     ? model
                     : null,
                 file: file?.path,
@@ -537,20 +572,35 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           final filename = path?.split(RegExp(r'[/\\]')).last;
           final harnessDesktop = client == 'dsh' && filename == 'settings.yaml';
           final variable = switch (client) {
+            'antigravity' => 'AGY_LLM_GATEWAY_API_KEY',
             'claude' => 'ANTHROPIC_AUTH_TOKEN',
             'dsh' when harnessDesktop => 'CRABFORGE_API_KEY',
             _ => 'CRABFORGE_GATEWAY_KEY',
           };
           final keyCommand = '${_gatewayCommand()} key';
-          final credentials = Platform.isWindows
+          final keySetup = Platform.isWindows
               ? '\$env:$variable = ($keyCommand).Trim()'
               : 'export $variable="\$($keyCommand)"';
+          final credentials = client == 'antigravity' && widget.root != null
+              ? [
+                  for (final (name, value) in [
+                    ('URL', '${widget.root}/agent/antigravity'),
+                    ('WIRE_PROTOCOL', 'openai'),
+                  ])
+                    Platform.isWindows
+                        ? '\$env:AGY_LLM_GATEWAY_$name = ${_quote(value)}'
+                        : 'export AGY_LLM_GATEWAY_$name=${_quote(value)}',
+                  keySetup,
+                ].join('\n')
+              : keySetup;
           final claudeMcp = !widget.mcpRouter
               ? ''
               : Platform.isWindows
               ? '\$env:CRABFORGE_GATEWAY_KEY = \$env:ANTHROPIC_AUTH_TOKEN\n'
               : 'export CRABFORGE_GATEWAY_KEY="\$ANTHROPIC_AUTH_TOKEN"\n';
           final shellCommand = switch ((client, filename)) {
+            ('antigravity', final String _) when executable != null =>
+              '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
             ('codex', final String filename) =>
               '$credentials\ncodex -p '
                   '${_quote(filename.substring(0, filename.length - '.config.toml'.length))}',

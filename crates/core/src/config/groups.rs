@@ -29,6 +29,17 @@ pub struct ResolvedGroups {
 }
 
 impl ResolvedGroups {
+    /// Resolve a saved client selection to the spelling in the current menu.
+    /// Callers first check exact entries, including compatibility variants.
+    pub fn client_reference(&self, cfg: &Config, id: &str) -> Option<String> {
+        if (id.starts_with("group/") || id.starts_with("auto/"))
+            && let Some(group) = self.group_reference(cfg, id)
+        {
+            return Some(self.public_refs.get(&group).cloned().unwrap_or(group));
+        }
+        cfg.auto_stand_in(id).or_else(|| cfg.renamed_model(id))
+    }
+
     pub fn group_reference(&self, cfg: &Config, id: &str) -> Option<String> {
         let canonical = cfg.canonical_auto_ref(id);
         let name = canonical.as_deref().unwrap_or(id);
@@ -142,6 +153,7 @@ impl Config {
         self.group_patience.remove(id);
         self.group_affinity.remove(id);
         self.group_context.remove(id);
+        self.group_tiers.remove(id);
         self.model_compact.remove(&format!("group/{id}"));
         self.group_rules.remove(id);
         self.group_classifiers.remove(id);
@@ -157,9 +169,12 @@ impl Config {
         self.group_last_picks.remove(id);
     }
 
-    pub fn group_strategy(&self, name: &str) -> &'static str {
+    pub fn group_strategy(&self, name: &str) -> &str {
         if let Some(mode) = self.group_quota.get(name) {
-            mode.name()
+            match mode {
+                super::GroupStrategy::Builtin(mode) => mode.name(),
+                super::GroupStrategy::Plugin(id) => id,
+            }
         } else if self.group_picks.contains_key(name) {
             "manual"
         } else if self.group_weights.contains_key(name) {
@@ -205,6 +220,9 @@ impl Config {
             .filter(|id| !id.starts_with("group/"))
             .cloned()
             .collect();
+        for p in &self.providers {
+            hidden.extend(p.variant_ids().map(|id| format!("{}/{id}", p.id)));
+        }
         if hidden.is_empty() {
             return hidden;
         }
@@ -363,14 +381,17 @@ impl Config {
         if self.rotating_groups.contains(&from) {
             cfg.rotating_groups.insert(id.clone());
         }
-        if let Some(&mode) = self.group_quota.get(&from) {
-            cfg.group_quota.insert(id.clone(), mode);
+        if let Some(mode) = self.group_quota.get(&from) {
+            cfg.group_quota.insert(id.clone(), mode.clone());
         }
         if let Some(&mode) = self.group_affinity.get(&from) {
             cfg.group_affinity.insert(id.clone(), mode);
         }
         if let Some(&window) = self.group_context.get(&from) {
             cfg.group_context.insert(id.clone(), window);
+        }
+        if let Some(policy) = self.group_tiers.get(&from) {
+            cfg.group_tiers.insert(id.clone(), policy.clone());
         }
         let old = format!("group/{from}");
         for sizes in cfg
@@ -443,6 +464,11 @@ impl Config {
         let old = format!("group/{from}");
         let new = format!("group/{to}");
         cfg.rename_client_limits(|id| (id == old).then(|| new.clone()))?;
+        for current in [&mut cfg.vision, &mut cfg.web_search] {
+            if *current == old {
+                current.clone_from(&new);
+            }
+        }
         cfg.group_display_order.retain(|name| name != to);
         for name in &mut cfg.group_display_order {
             if name == &from {
@@ -552,6 +578,9 @@ impl Config {
         }
         if let Some(window) = cfg.group_context.remove(&from) {
             cfg.group_context.insert(to.into(), window);
+        }
+        if let Some(policy) = cfg.group_tiers.remove(&from) {
+            cfg.group_tiers.insert(to.into(), policy);
         }
         for strategy in [&mut cfg.group_weights, &mut cfg.group_last_weights] {
             if let Some(weights) = strategy.remove(&from) {
@@ -733,7 +762,7 @@ impl Config {
             if self.disabled_providers.contains(&p.id) {
                 continue;
             }
-            for model in p.models.iter().filter(|m| !p.delisted(m)) {
+            for model in p.listed_models().filter(|m| !p.delisted(m)) {
                 let key = self.merge_key(p, model);
                 if slug(&key) != suffix {
                     continue;
@@ -777,7 +806,7 @@ impl Config {
             if self.auto_group_skip.contains(&p.id) {
                 continue;
             }
-            for model in &p.models {
+            for model in p.listed_models() {
                 let key = self.merge_key(p, model);
                 let names = spellings.entry(key.clone()).or_default();
                 names.insert(model);

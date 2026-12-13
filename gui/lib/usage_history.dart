@@ -213,6 +213,24 @@ class _Summary extends StatelessWidget {
             totals['cancelled'],
           ),
         ),
+        if (totals['credits'] case final num credits)
+          Text(
+            '${s.usageCredits} · ${totals['credit_provider']} ${formatCredits(credits)} (${totals['credited']}/${totals['attempts']})',
+          )
+        else if ((totals['credited'] as int? ?? 0) > 0)
+          Text(
+            '${s.usageCredits} (${totals['credited']}/${totals['attempts']})',
+          ),
+        if ((totals['web_searches'] as int? ?? 0) > 0 ||
+            (totals['page_reads'] as int? ?? 0) > 0)
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              Text('${s.usageWebSearches} ${totals['web_searches'] ?? 0}'),
+              Text('${s.usagePageReads} ${totals['page_reads'] ?? 0}'),
+            ],
+          ),
         if (totals['measured'] != 0)
           Wrap(
             spacing: 16,

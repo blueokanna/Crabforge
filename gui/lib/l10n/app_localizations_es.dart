@@ -644,6 +644,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Si hay más de 10 herramientas, cargarlas bajo demanda en clientes sin búsqueda';
 
   @override
+  String get mcpSessionAgents =>
+      'Permitir que los clientes MCP locales busquen y lean las conversaciones y los resultados de herramientas de estos agentes';
+
+  @override
   String get mcpKeepAlive => 'Mantener el servidor activo aunque no se use';
 
   @override
@@ -868,6 +872,33 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get sessionThinking => 'Nivel de razonamiento de la sesión';
+
+  @override
+  String get mcpVision => 'Reconocimiento de imágenes por MCP';
+
+  @override
+  String get mcpWebSearch => 'Búsqueda y lectura de páginas web por MCP';
+
+  @override
+  String get mcpSearchCount => 'Número de resultados predeterminado';
+
+  @override
+  String get mcpMergeSearch => 'Combinar resultados con…';
+
+  @override
+  String get mcpFallbackSearch => 'Añadir alternativa…';
+
+  @override
+  String get mcpOptionalKey => 'opcional';
+
+  @override
+  String get mcpKeySelection => 'Selección de claves de API';
+
+  @override
+  String get mcpRotateKeys => 'Alternar claves';
+
+  @override
+  String get mcpOrderedKeys => 'Usar claves en orden';
 
   @override
   String get thinkingAuto => 'Automático';
@@ -1208,6 +1239,14 @@ class AppLocalizationsEs extends AppLocalizations {
   String get anthropicAuthHeader => 'Cabecera de la clave de API de Anthropic';
 
   @override
+  String get deepseekNativeFetch =>
+      'Permitir que DeepSeek Flash abra páginas durante las búsquedas web';
+
+  @override
+  String get providerSearches =>
+      'Este proveedor admite búsquedas web en Messages o Responses';
+
+  @override
   String get automaticAuthHeader => 'Automática';
 
   @override
@@ -1278,6 +1317,57 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get routeTierSent => 'Nivel enviado';
+
+  @override
+  String get sentModel => 'Modelo enviado al proveedor';
+
+  @override
+  String get listedModelId => 'ID de modelo en el catálogo';
+
+  @override
+  String get modelApi => 'API del proveedor';
+
+  @override
+  String get modelSpeed => 'Nivel de servicio';
+
+  @override
+  String get inheritTier => 'Heredar nivel de servicio';
+
+  @override
+  String get offerFast => 'Ofrecer Fast a los clientes';
+
+  @override
+  String get offerFastHelp =>
+      'Para proveedores que admiten Fast pero no lo indican en el catálogo. Se conserva el nivel predeterminado.';
+
+  @override
+  String get clientSpeeds => 'Nivel por cliente';
+
+  @override
+  String get memberSpeeds => 'Nivel por miembro';
+
+  @override
+  String get tierUnavailable => 'No disponible con esta API';
+
+  @override
+  String get listedModelIdHelp =>
+      'Los clientes y grupos de enrutamiento usan este ID. Bórralo para restaurar el ID original del proveedor.';
+
+  @override
+  String get sentModelHelp =>
+      'Usa * para el ID del modelo del catálogo. Deja el campo vacío para heredar el valor predeterminado. Se aplica a Chat, Responses y Messages, incluido el recuento de tokens.';
+
+  @override
+  String get usageCredits => 'Créditos consumidos';
+
+  @override
+  String get usageWebSearches => 'Búsquedas web';
+
+  @override
+  String get usagePageReads => 'Páginas leídas';
+
+  @override
+  String get creditRate => 'Créditos por solicitud';
 
   @override
   String get routeTierServed => 'Nivel informado';
@@ -1363,7 +1453,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get tokenRates => 'USD por millón de tokens';
 
   @override
-  String get modelLimits => 'Límites de tokens y uso';
+  String get modelLimits => 'Configuración del modelo';
 
   @override
   String get contextWindow => 'Ventana de contexto';
@@ -1472,6 +1562,10 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'Permitir consultas locales de cuota';
+
+  @override
+  String get keyShareMemory =>
+      'Permitir leer y escribir en la memoria compartida mediante MCP';
 
   @override
   String get keyChatOnly => 'Mostrar solo modelos de chat';

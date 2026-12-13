@@ -1,5 +1,13 @@
 import 'package:crabforge/client_compaction.dart';
 import 'package:crabforge/collection_view.dart';
+import 'package:crabforge/editors.dart'
+    show
+        GroupEditor,
+        GroupSelection,
+        GroupStrategy,
+        NetworkEditor,
+        ProviderEditor,
+        ProviderSelection;
 import 'package:crabforge/integration_icon.dart';
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
@@ -22,6 +30,459 @@ Finder artwork(String file) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets(
+    'DeepSeek page reading is opt-in and follows the Messages endpoint',
+    (tester) async {
+      ProviderSelection? saved;
+      const provider = {
+        'id': 'work',
+        'endpoints': {'anthropic': 'https://api.deepseek.com/anthropic'},
+        'models': ['deepseek-flash'],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                saved = await showDialog<ProviderSelection>(
+                  context: context,
+                  builder: (_) => ProviderEditor(
+                    presets: const [],
+                    provider: saved?.configuration ?? provider,
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      final toggle = find.widgetWithText(
+        SwitchListTile,
+        'Let DeepSeek Flash open pages during web searches',
+      );
+      Future<void> open() async {
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        final advanced = find.byType(SwitchListTile).first;
+        await tester.ensureVisible(advanced);
+        await tester.tap(advanced);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(toggle);
+      }
+
+      await open();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved!.configuration['native_fetch'], true);
+      await open();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      final field = find.byWidgetPredicate(
+        (w) =>
+            w is TextFormField &&
+            w.controller?.text == 'https://api.deepseek.com/anthropic',
+      );
+      await tester.ensureVisible(field.last);
+      await tester.enterText(
+        field.last,
+        'https://api.deepseek.com.example/anthropic',
+      );
+      await tester.pumpAndSettle();
+      expect(toggle, findsNothing);
+      final relay = find.byKey(const ValueKey('provider-searches'));
+      await tester.ensureVisible(relay);
+      expect(tester.widget<SwitchListTile>(relay).value, isFalse);
+      await tester.tap(relay);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved!.configuration.containsKey('native_fetch'), isFalse);
+      expect(saved!.configuration['searches'], isTrue);
+    },
+  );
+
+  testWidgets(
+    'Saving a relay retains its effort variants and exact member settings',
+    (tester) async {
+      ProviderSelection? saved;
+      const provider = {
+        'id': 'relay',
+        'models': ['v3', 'v3-low'],
+        'model_variants': {
+          'v3': {
+            'bare': false,
+            'ids': ['v3-low', 'v3-High'],
+          },
+        },
+        'model_reasoning_levels': {
+          'v3': ['low', 'high'],
+        },
+        'upstream_names': {'*': 'vendor/*', 'v3-low': 'original'},
+        'model_directory': {
+          'available': ['v3', 'v3-low', 'v3-High'],
+          'fetched_at': 123,
+          'service_tiers': {'v3': []},
+        },
+        'model_protocols': {
+          'v3': {'preferred_endpoint': '/v1/chat/completions'},
+        },
+        'free_models': ['v3'],
+        'contexts': {'v3': 16000},
+        'catalog_specs': {
+          'v3-low': {'context_window': 32000},
+        },
+        'endpoints': {'chat': 'https://relay.example/v1'},
+      };
+      expect(availableModels(provider), ['v3']);
+      expect(
+        availableModels({
+          ...provider,
+          'models': ['v3-low'],
+        }),
+        ['v3-low'],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                saved = await showDialog<ProviderSelection>(
+                  context: context,
+                  builder: (_) =>
+                      const ProviderEditor(presets: [], provider: provider),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      for (final field in [
+        'models',
+        'model_variants',
+        'model_directory',
+        'model_protocols',
+        'free_models',
+        'model_reasoning_levels',
+        'upstream_names',
+        'catalog_specs',
+      ]) {
+        expect(saved!.configuration[field], provider[field]);
+      }
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final advanced = find.byType(SwitchListTile).first;
+      await tester.ensureVisible(advanced);
+      await tester.tap(advanced);
+      await tester.pumpAndSettle();
+      final endpoint = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextFormField &&
+            widget.controller?.text == 'https://relay.example/v1',
+      );
+      await tester.ensureVisible(endpoint.last);
+      await tester.enterText(endpoint.last, 'https://new.example/v1');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      for (final field in [
+        'model_variants',
+        'model_reasoning_levels',
+        'model_directory',
+        'model_protocols',
+        'free_models',
+        'catalog_specs',
+      ]) {
+        expect(saved!.configuration.containsKey(field), isFalse, reason: field);
+      }
+      for (final field in ['models', 'upstream_names', 'contexts']) {
+        expect(saved!.configuration[field], provider[field]);
+      }
+    },
+  );
+
+  testWidgets(
+    'MCP settings retain search order, key preferences and session grants when disabled',
+    (tester) async {
+      Map<String, dynamic>? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                saved = await showDialog<Map<String, dynamic>>(
+                  context: context,
+                  builder: (_) => const NetworkEditor(
+                    models: ['relay/sight'],
+                    searchProviders: ['deepseek'],
+                    config: {
+                      'listen': '127.0.0.1:3330',
+                      'allowed_peers': <String>[],
+                      'peer_listen': '',
+                      'mcp_router': true,
+                      'search_count': 9,
+                      'mcp_session_agents': ['pi'],
+                    },
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final search = find.byKey(const ValueKey('mcp-web-search'));
+      await tester.ensureVisible(search);
+      await tester.pumpAndSettle();
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('deepseek · Automatic'));
+      await tester.pumpAndSettle();
+      expect(find.text('CRABFORGE_DEEPSEEK_API_KEY'), findsNothing);
+      expect(find.byKey(const ValueKey('search-add-+')), findsNothing);
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('tavily'));
+      await tester.pumpAndSettle();
+      expect(find.text('CRABFORGE_TAVILY_API_KEY'), findsOneWidget);
+      for (final (operator, api) in [('+', 'exa'), (',', 'brave')]) {
+        final add = find.byKey(ValueKey('search-add-$operator'));
+        await tester.ensureVisible(add);
+        await tester.pumpAndSettle();
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(api));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('tavily+exa,brave'), findsOneWidget);
+      final keyOrder = find.byKey(const ValueKey('search-pick-exa'));
+      await tester.ensureVisible(keyOrder);
+      await tester.pumpAndSettle();
+      await tester.tap(keyOrder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use keys in order'));
+      await tester.pumpAndSettle();
+      final exa = find.byKey(const ValueKey('search-toggle-exa'));
+      await tester.ensureVisible(exa);
+      await tester.pumpAndSettle();
+      await tester.tap(exa);
+      await tester.pumpAndSettle();
+      expect(tester.widget<InputChip>(exa).selected, isFalse);
+      final brave = find.byKey(const ValueKey('search-toggle-brave'));
+      final tavily = find.byKey(const ValueKey('search-toggle-tavily'));
+      await tester.ensureVisible(tavily);
+      await tester.pumpAndSettle();
+      expect(brave.hitTestable(), findsOneWidget);
+      expect(tavily.hitTestable(), findsOneWidget);
+      final drag = await tester.startGesture(tester.getCenter(brave));
+      await tester.pump(const Duration(milliseconds: 600));
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pump();
+      await drag.moveTo(tester.getCenter(tavily));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('brave+tavily,exa'), findsOneWidget);
+      final raise = find.byKey(const ValueKey('search-raise-exa'));
+      await tester.ensureVisible(raise);
+      await tester.pumpAndSettle();
+      await tester.tap(raise);
+      await tester.pumpAndSettle();
+      expect(find.text('brave+exa,tavily'), findsOneWidget);
+      expect(tester.widget<InputChip>(exa).selected, isFalse);
+      final vision = find.byKey(const ValueKey('mcp-vision'));
+      await tester.ensureVisible(vision);
+      await tester.pumpAndSettle();
+      await tester.tap(vision);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('relay/sight'));
+      await tester.pumpAndSettle();
+      final codex = find.widgetWithText(FilterChip, 'Codex');
+      expect(tester.widget<FilterChip>(codex).selected, isFalse);
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, 'Pi'))
+            .selected,
+        isTrue,
+      );
+      await tester.ensureVisible(codex);
+      await tester.pumpAndSettle();
+      await tester.tap(codex);
+      await tester.pumpAndSettle();
+      final router = find.byType(SwitchListTile).first;
+      await tester.ensureVisible(router);
+      await tester.pumpAndSettle();
+      await tester.tap(router);
+      await tester.pumpAndSettle();
+      expect(codex, findsNothing);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved!['mcp_router'], isFalse);
+      expect(saved!['vision'], 'relay/sight');
+      expect(saved!['web_search'], 'brave+exa,tavily');
+      expect(saved!['search_apis'], {
+        'exa': {'pick': 'order', 'disabled': true},
+      });
+      expect(saved!['search_count'], 9);
+      expect(saved!['mcp_session_agents'], ['codex', 'pi']);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets(
+    'Group edits retain offline strategies and temporary pattern misses',
+    (tester) async {
+      GroupSelection? saved;
+      await tester.pumpWidget(
+        CollectionLayout(
+          grid: false,
+          toggle: null,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  saved = await showDialog<GroupSelection>(
+                    context: context,
+                    builder: (_) => GroupEditor(
+                      name: 'pick',
+                      choices: const ['p/old', 'p/new'],
+                      configuration: '{}',
+                      patterns: const ['p/new*'],
+                      placed: const [],
+                      members: const ['p/old'],
+                      strategy: const GroupStrategy('gone/Rank'),
+                      routingPlugins: const ['local/Spread'],
+                      matchModels: ({
+                        required configuration,
+                        required patterns,
+                      }) async => ['p/new'],
+                      weights: const {},
+                      off: const [],
+                      listMembers: true,
+                      firstContent: 0,
+                      patience: 0,
+                      routingRules: const {'rules': []},
+                      tiers: const {
+                        'speed': 'priority',
+                        'members': {
+                          'p/old': 'priority',
+                          'p/new': null,
+                          'p/new-beta': 'ultrafast',
+                        },
+                      },
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> open() async {
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        final remove = find.byTooltip('Remove member').first;
+        await tester.ensureVisible(remove);
+        await tester.pumpAndSettle();
+        await tester.tap(remove);
+        await tester.pumpAndSettle();
+      }
+
+      await open();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved!.strategy.wire, 'gone/Rank');
+      expect(saved!.tiers['members'], {
+        'p/new': null,
+        'p/new-beta': 'ultrafast',
+      });
+      await open();
+      await tester.enterText(find.widgetWithText(TextField, 'p/new*'), 'p/new');
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('group-strategy'));
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('local/Spread').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved!.strategy.wire, 'local/Spread');
+      expect(saved!.tiers['members'], {'p/new': null});
+    },
+  );
+
+  testWidgets('Group tiers load only the visible member and honor its API', (
+    tester,
+  ) async {
+    final values = {'p/first': 'ultrafast', 'p/second': 'usual'};
+    final loaded = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (_, update) => TierOverrides(
+              members: const ['p/first', 'p/second'],
+              values: values,
+              memberLimit: (id) async {
+                loaded.add(id);
+                return id == 'p/first' ? 'priority' : null;
+              },
+              onChanged: (id, tier) => update(() {
+                if (tier == 'inherit') {
+                  values.remove(id);
+                } else {
+                  values[id] = tier;
+                }
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(loaded, isEmpty);
+    await tester.tap(find.text('Member overrides'));
+    await tester.pumpAndSettle();
+    expect(loaded, ['p/first']);
+    expect(find.text('Unavailable with this API'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tier-p/first')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fast').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(values['p/first'], 'priority');
+    expect(loaded, ['p/first']);
+    await tester.tap(find.byType(ModelPickerField));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('p/second').last);
+    await tester.pumpAndSettle();
+    expect(loaded, ['p/first', 'p/second']);
+    await tester.tap(find.byKey(const ValueKey('tier-p/second')));
+    await tester.pumpAndSettle();
+    expect(find.text('Fast'), findsNothing);
+    expect(find.text('Ultrafast'), findsNothing);
+    await tester.tap(find.text('Inherit service tier').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(values, {'p/first': 'priority'});
+  });
+
   testWidgets(
     'Provider limits preserve explicit zero and independent account overrides across resize',
     (tester) async {
@@ -181,10 +642,17 @@ void main() {
                   context: context,
                   builder: (_) => ModelLimits(
                     model: 'p/vendor/a',
+                    agents: const [('codex', 'Codex')],
                     settings: const {
                       'source': 'a',
                       'context': 8192,
                       'inherited_context': 16000,
+                      'inherited_wire': 'relay/vendor/a',
+                      'original_id': 'vendor/a',
+                      'api_choices': ['chat', 'responses', 'gemini'],
+                      'tier_limits': {'responses': 'ultrafast'},
+                      'agent_tiers': {'codex': 'priority'},
+                      'credits': {'rate': 0.03, 'rate_was': 0.29},
                       'alias': 'b',
                     },
                     apply: (edit) async {
@@ -237,6 +705,37 @@ void main() {
       await tester.ensureVisible(windows);
       await tester.tap(windows);
       await tester.pumpAndSettle();
+      final wire = find.byKey(const ValueKey('model-wire'));
+      final api = find.byKey(const ValueKey('model-api'));
+      await tester.ensureVisible(api);
+      await tester.pumpAndSettle();
+      await tester.tap(api);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Responses').last);
+      await tester.pumpAndSettle();
+      final tier = find.byKey(const ValueKey('model-tier'));
+      await tester.ensureVisible(tier);
+      await tester.pumpAndSettle();
+      await tester.tap(tier);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ultrafast').last);
+      await tester.pumpAndSettle();
+      final overrides = find.text('Client overrides');
+      await tester.ensureVisible(overrides);
+      await tester.tap(overrides);
+      await tester.pumpAndSettle();
+      final clientTier = find.byKey(const ValueKey('tier-codex'));
+      await tester.ensureVisible(clientTier);
+      await tester.pumpAndSettle();
+      await tester.tap(clientTier);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Inherit service tier').last);
+      await tester.pumpAndSettle();
+      final listed = find.byKey(const ValueKey('model-listed-id'));
+      await tester.ensureVisible(listed);
+      await tester.enterText(listed, 'daily');
+      await tester.ensureVisible(wire);
+      await tester.enterText(wire, 'preview/*');
       await tester.enterText(fields.last, 'a');
       await tester.pumpAndSettle();
       await tester.tap(save);
@@ -249,6 +748,11 @@ void main() {
       expect(result?.window, isNull);
       expect(result?.output, 8000);
       expect(result?.alias, '');
+      expect(result?.wire, 'preview/*');
+      expect(result?.listedId, 'daily');
+      expect(result?.api, 'responses');
+      expect(result?.tier, 'ultrafast');
+      expect(result?.agentTiers, {'codex': 'usual'});
       expect(result?.clients.windows, {'codex': 300000});
       expect(result?.clients.compact, 150000);
       expect(tester.takeException(), isNull);

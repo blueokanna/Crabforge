@@ -11,6 +11,14 @@ import 'workspace_motion.dart';
 
 part 'route_motion.dart';
 
+String formatCredits(num value) {
+  if (value == 0) return '0';
+  final text = value.toStringAsPrecision(9);
+  return text.contains('e') || !text.contains('.')
+      ? text
+      : text.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
 typedef RouteUsage = ({
   int? input,
   int? output,
@@ -46,11 +54,27 @@ class RouteUsageSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final measured = attempts
-        .where((a) => a.usage != null)
-        .toList(growable: false);
+    final measured = <RouteAttempt>[];
+    final rows = <RouteUsage>[];
+    final credits = <String, num>{};
+    var searches = 0;
+    var reads = 0;
+    for (final attempt in attempts) {
+      if (attempt.usage == null &&
+          attempt.credits == null &&
+          attempt.webSearches == 0 &&
+          attempt.pageReads == 0) {
+        continue;
+      }
+      searches += attempt.webSearches;
+      reads += attempt.pageReads;
+      measured.add(attempt);
+      if (attempt.usage case final usage?) rows.add(usage);
+      if (attempt.credits case final value?) {
+        credits[attempt.provider] = (credits[attempt.provider] ?? 0) + value;
+      }
+    }
     if (measured.isEmpty) return const SizedBox.shrink();
-    final rows = measured.map((a) => a.usage!).toList(growable: false);
     final strings = context.strings;
     final costs = rows
         .map((row) => row.usd)
@@ -81,25 +105,34 @@ class RouteUsageSummary extends StatelessWidget {
                 context: context,
                 builder: (_) => _UsageBreakdown(attempts: measured),
               ),
-              child: Text('${strings.usageBreakdown} (${rows.length})'),
+              child: Text('${strings.usageBreakdown} (${measured.length})'),
             )
-          else
+          else if (rows.isNotEmpty)
             Text(
               '${strings.reportedTokens} (${rows.length})',
               style: Theme.of(context).textTheme.labelLarge,
             ),
-          Text('${strings.tokenInput} ${total((r) => r.input)}'),
-          Text('${strings.tokenOutput} ${total((r) => r.output)}'),
-          Text(
-            '${strings.tokenCache} ${total((r) => r.read)} / ${total((r) => r.write)}${input > 0 && cached <= input ? ' (${(100 * cached / input).toStringAsFixed(1)}%)' : ''}',
-          ),
-          if (rows.any((r) => r.writeHour != 0))
-            Text('${strings.cacheWriteHour} ${total((r) => r.writeHour)}'),
-          if (capacity != null && capacity > 0 && rows.single.input != null)
+          for (final entry in credits.entries)
+            if (entry.value.isFinite)
+              Text(
+                '${strings.usageCredits} · ${entry.key} ${formatCredits(entry.value)}',
+              ),
+          if (searches > 0) Text('${strings.usageWebSearches} $searches'),
+          if (reads > 0) Text('${strings.usagePageReads} $reads'),
+          if (rows.isNotEmpty) ...[
+            Text('${strings.tokenInput} ${total((r) => r.input)}'),
+            Text('${strings.tokenOutput} ${total((r) => r.output)}'),
             Text(
-              '${strings.contextUsed} $input / $capacity (${(100 * input / capacity).toStringAsFixed(1)}%)',
+              '${strings.tokenCache} ${total((r) => r.read)} / ${total((r) => r.write)}${input > 0 && cached <= input ? ' (${(100 * cached / input).toStringAsFixed(1)}%)' : ''}',
             ),
-          Text('${strings.tokenReasoning} ${total((r) => r.reasoning)}'),
+            if (rows.any((r) => r.writeHour != 0))
+              Text('${strings.cacheWriteHour} ${total((r) => r.writeHour)}'),
+            if (capacity != null && capacity > 0 && rows.single.input != null)
+              Text(
+                '${strings.contextUsed} $input / $capacity (${(100 * input / capacity).toStringAsFixed(1)}%)',
+              ),
+            Text('${strings.tokenReasoning} ${total((r) => r.reasoning)}'),
+          ],
           if (costs.isNotEmpty &&
               (!requireAllPrices || costs.length == rows.length))
             Text(
@@ -240,6 +273,10 @@ class RouteAttempt {
       upstream = data['upstream_model'] ?? data['model'],
       usageModel = data['usage_model'],
       served = data['served_model'],
+      sentModel = data['sent_model'],
+      credits = data['credits'],
+      webSearches = data['web_searches'] ?? 0,
+      pageReads = data['page_reads'] ?? 0,
       tierAsked = data['tier_asked'],
       tierSent = data['tier_sent'],
       tierServed = data['tier_served'],
@@ -266,7 +303,9 @@ class RouteAttempt {
   final String? gatewayKey, gatewayKeyId;
   final int? contextTokens;
   final String model, provider, upstream, reason;
-  final String? served, usageModel;
+  final String? served, usageModel, sentModel;
+  final num? credits;
+  final int webSearches, pageReads;
   final String? tierAsked, tierSent, tierServed, upstreamStop;
   final bool swapped;
   final List<String> groups;
@@ -308,6 +347,7 @@ class RouteAttempt {
           model,
           provider,
           upstream,
+          sentModel,
           served,
           tierAsked,
           tierSent,
@@ -331,6 +371,11 @@ class RouteAttempt {
     final strings = context.strings;
     return [
       if (queued > 0) '${strings.routeQueued} ${strings.routeElapsed(queued)}',
+      if (sentModel != null) '${strings.sentModel} $sentModel',
+      if (credits case final value?)
+        '${strings.usageCredits} ${formatCredits(value)}',
+      if (webSearches > 0) '${strings.usageWebSearches} $webSearches',
+      if (pageReads > 0) '${strings.usagePageReads} $pageReads',
       if (tierAsked != null) '${strings.routeTierAsked} $tierAsked',
       if (tierSent != null && tierSent != tierAsked)
         '${strings.routeTierSent} $tierSent',

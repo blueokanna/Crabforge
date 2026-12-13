@@ -70,14 +70,30 @@ fn stop(s: &str) -> Option<&'static str> {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reported {
+    pub rounds: Vec<super::tokens::PricedRound>,
+    pub web_searches: u64,
+    pub page_reads: u64,
     pub model: Option<super::tokens::ServedModel>,
+    pub credits: Option<f64>,
     pub tier: Option<&'static str>,
     pub stop: Option<&'static str>,
 }
 
 impl Reported {
     pub fn read(&mut self, body: &Value, ambiguous_tier: bool) {
+        super::web::snapshot(body, self);
         let response = body.get("response");
+        // Streamed usage is a cumulative snapshot. A stated zero is distinct
+        // from a reply that gives no credit figure at all.
+        if let Some(value) = body
+            .pointer("/usage/credit")
+            .or_else(|| body.pointer("/message/usage/credit"))
+            .or_else(|| body.pointer("/response/usage/credit"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.)
+        {
+            self.credits = Some(value);
+        }
         if let Some(value) = [
             body.get("service_tier"),
             response.and_then(|r| r.get("service_tier")),

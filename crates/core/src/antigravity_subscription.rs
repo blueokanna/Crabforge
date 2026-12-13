@@ -59,6 +59,18 @@ impl std::fmt::Display for SignInRequired {
 
 impl std::error::Error for SignInRequired {}
 
+/// No prompt has been submitted when the ACP selector rejects a model.
+#[derive(Debug)]
+pub(crate) struct SelectorUnavailable;
+
+impl std::fmt::Display for SelectorUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("model is unavailable to this Antigravity account")
+    }
+}
+
+impl std::error::Error for SelectorUnavailable {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     UnsupportedLocation,
@@ -335,6 +347,9 @@ impl Client {
                 if let Some(error) = Rejection::from_rpc(&frame) {
                     return Err(error.into());
                 }
+                if method == "session/set_config_option" {
+                    return Err(SelectorUnavailable.into());
+                }
                 bail!("Antigravity {method} failed (RPC {code})");
             }
             return frame
@@ -367,33 +382,40 @@ impl Client {
         Ok(())
     }
 
-    async fn select(&mut self, session: &Value, model: &str) -> Result<()> {
+    async fn select(&mut self, session: &Value, model: &str) -> Result<String> {
         let id = session_id(session)?;
-        let option =
-            model_option(session).context("Antigravity did not expose its model selector")?;
+        let option = model_option(session).context(SelectorUnavailable)?;
         ensure!(
-            model_values(option).any(|value| value == model),
-            "model is unavailable to this Antigravity account"
+            model_options(option).any(|(value, _)| value == model),
+            SelectorUnavailable
         );
+        let config_id = option
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .context(SelectorUnavailable)?;
         if option.get("currentValue").and_then(Value::as_str) != Some(model) {
-            let config_id = option
-                .get("id")
-                .and_then(Value::as_str)
-                .context("missing Antigravity model selector ID")?;
-            let updated = self
-                .call(
-                    "session/set_config_option",
-                    json!({"sessionId":id,"configId":config_id,"value":model}),
-                )
-                .await?;
-            ensure!(
-                model_option(&updated)
-                    .and_then(|option| option.get("currentValue"))
-                    .and_then(Value::as_str)
-                    == Some(model),
-                "Antigravity did not select the requested model"
-            );
+            self.set_model(id, config_id, model).await?;
         }
+        Ok(config_id.to_owned())
+    }
+
+    async fn set_model(&mut self, id: &str, config_id: &str, model: &str) -> Result<()> {
+        let updated = self
+            .call(
+                "session/set_config_option",
+                json!({"sessionId":id,"configId":config_id,"value":model}),
+            )
+            .await?;
+        ensure!(
+            model_option(&updated).is_some_and(|option| {
+                option.get("id").and_then(Value::as_str) == Some(config_id)
+                    && option.get("currentValue").and_then(Value::as_str) == Some(model)
+                    && (option.get("options").is_none()
+                        || model_options(option).any(|(value, _)| value == model))
+            }),
+            SelectorUnavailable
+        );
         Ok(())
     }
 
@@ -467,7 +489,7 @@ fn model_option(session: &Value) -> Option<&Value> {
         })
 }
 
-fn model_values(option: &Value) -> impl Iterator<Item = &str> {
+fn model_options(option: &Value) -> impl Iterator<Item = (&str, Option<&str>)> {
     option
         .get("options")
         .and_then(Value::as_array)
@@ -479,7 +501,29 @@ fn model_values(option: &Value) -> impl Iterator<Item = &str> {
                 .and_then(Value::as_array)
                 .map_or(std::slice::from_ref(entry), Vec::as_slice)
         })
-        .filter_map(|entry| entry.get("value").and_then(Value::as_str))
+        .filter_map(|entry| {
+            Some((
+                entry.get("value")?.as_str()?,
+                entry.get("name").and_then(Value::as_str),
+            ))
+        })
+}
+
+fn account_catalog(option: &Value) -> Result<ModelCatalog> {
+    let mut catalog = ModelCatalog::default();
+    for (id, name) in model_options(option).filter(|(id, _)| valid_model_id(id)) {
+        if let Some(name) = name {
+            catalog.antigravity_labels.insert(id.into(), name.into());
+        }
+        catalog.models.push(id.into());
+    }
+    catalog.models.sort_unstable();
+    catalog.models.dedup();
+    ensure!(
+        !catalog.models.is_empty(),
+        "Antigravity returned no account models"
+    );
+    Ok(catalog)
 }
 
 pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
@@ -502,18 +546,9 @@ pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
     let session = client.session().await?;
     let option =
         model_option(&session).context("Antigravity did not expose its account model selector")?;
-    let mut models: Vec<_> = model_values(option)
-        .filter(|id| valid_model_id(id))
-        .map(str::to_owned)
-        .collect();
-    models.sort_unstable();
-    models.dedup();
-    ensure!(!models.is_empty(), "Antigravity returned no account models");
+    let catalog = account_catalog(option)?;
     client.close(session_id(&session)?).await?;
-    Ok(ModelCatalog {
-        models,
-        ..Default::default()
-    })
+    Ok(catalog)
 }
 
 pub async fn logout(root: &Path) -> Result<()> {
@@ -531,6 +566,7 @@ struct Runtime {
 struct Session {
     key: (String, String, String, String),
     id: String,
+    selector: String,
     prefix: Prefix,
 }
 
@@ -550,6 +586,7 @@ impl Sessions {
         model: &str,
         session: Option<(&str, &str)>,
         prompt: WebPrompt,
+        before_submit: impl AsyncFnOnce() -> Result<()>,
     ) -> Result<axum_core::response::Response> {
         timeout(TURN_TIMEOUT, async {
             let mut state = self.0.lock().await;
@@ -582,8 +619,15 @@ impl Sessions {
                 }
             }
             let text = prompt.text(previous.as_ref().map(|session| session.prefix))?;
-            let id = match previous {
-                Some(session) => session.id,
+            let (id, selection) = match previous {
+                Some(session) => {
+                    // A conversation can outlive the selector's availability.
+                    let selected = runtime
+                        .client
+                        .set_model(&session.id, &session.selector, model)
+                        .await;
+                    (session.id, selected.map(|()| session.selector))
+                }
                 None => {
                     if runtime.sessions.len() == MAX_SESSIONS
                         && let Some(old) = runtime.sessions.pop_front()
@@ -591,8 +635,25 @@ impl Sessions {
                         runtime.client.close(&old.id).await?;
                     }
                     let session = runtime.client.session().await?;
-                    runtime.client.select(&session, model).await?;
-                    session_id(&session)?.to_owned()
+                    let selector = runtime.client.select(&session, model).await;
+                    (session_id(&session)?.to_owned(), selector)
+                }
+            };
+            // A complete selector rejection and a local admission failure leave
+            // the ACP stream synchronized. Retire only the affected session.
+            // Drop the process after I/O errors or interrupted exchanges.
+            let ready = match selection {
+                Ok(selector) => before_submit().await.map(|()| selector),
+                Err(error) if error.is::<SelectorUnavailable>() => Err(error),
+                Err(error) => return Err(error),
+            };
+            let selector = match ready {
+                Ok(selector) => selector,
+                Err(error) => {
+                    if runtime.client.close(&id).await.is_ok() {
+                        *state = Some(runtime);
+                    }
+                    return Err(error);
                 }
             };
             let mut output = String::new();
@@ -620,6 +681,7 @@ impl Sessions {
                 runtime.sessions.push_back(Session {
                     key,
                     id,
+                    selector,
                     prefix: prompt.prefix(&message)?,
                 });
             } else {
@@ -637,5 +699,98 @@ impl Sessions {
         })
         .await
         .context("Antigravity turn timed out")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog,
+        config::{self, AccountSubscription},
+        gateway::AgentCatalog,
+    };
+
+    #[test]
+    fn acp_model_selectors_use_complete_labels_and_keep_exact_values() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let catalog = account_catalog(&json!({"options":[
+            {"group":"Gemini","options":[
+                {"value":"gemini-3.5-flash-extra-low","name":"Gemini 3.5 Flash (Low)"},
+                {"value":"gemini-3.5-flash-low","name":"Gemini 3.5 Flash (Medium)"},
+                {"value":"gemini-3.5-flash-high","name":"Gemini 3.5 Flash (High)"},
+                {"value":"gemini-3-flash-agent","name":"Gemini 3.5 Flash (High)"}
+            ]},
+            {"value":"alpha-extra-high","name":"Alpha (Low)"},
+            {"value":"alpha-low","name":"Alpha (Low)"},
+            {"value":"beta"}, {"value":"beta-high"}, {"value":"only-high"},
+            {"value":"gemini-3.5-flash-tiered"},
+            {"value":"gamma","name":"Gamma (Low)"},
+            {"value":"gamma-low","name":"Gamma (High)"}
+        ]}))?;
+        let sync = || {
+            catalog::sync_subscription_models(
+                root,
+                AccountSubscription::Antigravity,
+                catalog.clone(),
+            )
+        };
+        assert_eq!(
+            sync()?.models,
+            [
+                "alpha",
+                "beta",
+                "gamma",
+                "gemini-3-flash-agent",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-tiered",
+                "only-high"
+            ]
+        );
+        let cfg = config::load(root)?;
+        let p = &cfg.providers[0];
+        let family = "gemini-3.5-flash";
+        assert_eq!(p.model_reasoning_levels[family], ["low", "medium", "high"]);
+        assert_eq!(p.sent_id(family, Some("low")), "gemini-3.5-flash-extra-low");
+        assert_eq!(p.sent_id(family, Some("medium")), "gemini-3.5-flash-low");
+        assert_eq!(p.sent_id(family, None), "gemini-3.5-flash-high");
+        assert_eq!(
+            p.sent_id("gemini-3.5-flash-low", Some("high")),
+            "gemini-3.5-flash-low"
+        );
+        assert_eq!(p.sent_id("alpha", None), "alpha-extra-high");
+        assert_eq!(p.sent_id("beta", None), "beta");
+        assert_eq!(p.sent_id("beta", Some("high")), "beta-high");
+        assert_eq!(p.sent_id("gamma", None), "gamma-low");
+        assert_eq!(p.sent_id("gamma", Some("low")), "gamma");
+        assert_eq!(p.model_reasoning_levels["gamma"], ["low", "high"]);
+        assert!(p.listed_models().any(|name| name == "gamma"));
+        let renamed = cfg.renamed_model_id(&format!("{}/{family}", p.id), Some("daily"))?;
+        config::write_settings(root, &renamed)?;
+        assert!(sync()?.added.is_empty());
+        let cfg = config::load(root)?;
+        let p = &cfg.providers[0];
+        assert_eq!(
+            p.sent_id("daily", Some("low")),
+            "gemini-3.5-flash-extra-low"
+        );
+        let exact = format!("{}/gemini-3.5-flash-low", p.id);
+        let tiered = "gemini-3.5-flash-tiered";
+        let mut cfg = cfg;
+        cfg.set_model_efforts(
+            &format!("{}/{tiered}", cfg.providers[0].id),
+            vec!["low".into(), "high".into()],
+        )?;
+        let p = &cfg.providers[0];
+        assert_eq!(p.sent_id(tiered, Some("high")), tiered);
+        assert!(cfg.model_levels(p, tiered).is_empty());
+        let catalog = AgentCatalog::new(&cfg, &cfg.resolved_groups(), "codex")?;
+        assert_eq!(catalog.protocols[tiered].efforts, 0);
+        assert_ne!(catalog.protocols["daily"].efforts, 0);
+        assert!(catalog.ids.iter().any(|id| id == "daily"));
+        assert!(!catalog.ids.iter().any(|id| id.ends_with("flash-low")));
+        assert!(catalog.protocols.contains_key(&exact) && cfg.is_variant_id(&exact));
+        Ok(())
     }
 }

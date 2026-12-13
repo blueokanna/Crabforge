@@ -48,6 +48,59 @@ impl Resolver for UpstreamResolver {
 #[derive(Debug, Default)]
 struct Cancel(CancellationToken);
 
+/// Filter the exact address list passed to TcpStream::connect. Never perform
+/// a second lookup and never fall back to a private member of a mixed answer.
+#[derive(Debug, Default)]
+pub(super) struct PublicResolver(UpstreamResolver);
+
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &http::Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, Error> {
+        let addrs = self.0.resolve(uri, config, timeout)?;
+        if !all_public(&addrs) {
+            return Err(Error::HostNotFound);
+        }
+        Ok(addrs)
+    }
+}
+
+fn all_public(addrs: &[SocketAddr]) -> bool {
+    !addrs.is_empty() && addrs.iter().all(|a| public_ip(a.ip()))
+}
+
+pub(super) fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => !matches!(
+            v4.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+                | [168, 63, 129, 16]
+        ),
+        // Global unicast only. Exclude transition ranges, special-purpose
+        // assignments and documentation networks, including 3fff::/20.
+        IpAddr::V6(v6) => {
+            matches!(v6.segments()[0], 0x2000..=0x3fff)
+                && !matches!(
+                    v6.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
+                )
+        }
+    }
+}
+
 impl ShutdownHandle for Cancel {
     fn shutdown(&self) {
         self.0.cancel();
@@ -151,6 +204,60 @@ impl Transport for Socket {
 mod tests {
     use super::*;
     use ureq::config::IpFamily;
+
+    #[test]
+    fn public_resolver_only_connects_to_public_unicast() -> anyhow::Result<()> {
+        let public = "1.1.1.1:443".parse()?;
+        let local = "[::1]:443".parse()?;
+        assert!(!all_public(&[]));
+        assert!(!all_public(&[public, local]));
+        assert!(!all_public(&[local, public]));
+        assert!(all_public(&[public, "[2606:4700:4700::1111]:443".parse()?]));
+        for address in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.100.100.200",
+            "169.254.169.254",
+            "172.31.255.255",
+            "192.168.2.3",
+            "198.18.0.1",
+            "224.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:7f00:1::1",
+            "fd00::1",
+            "fe80::1",
+            "2001:db8::1",
+        ] {
+            assert!(!public_ip(address.parse()?), "{address}");
+        }
+        let resolver = PublicResolver::default();
+        let config = Agent::config_builder().build();
+        for host in ["127.0.0.1", "[::1]", "[::ffff:10.1.2.3]"] {
+            assert!(
+                resolver
+                    .resolve(
+                        &format!("http://{host}/").parse()?,
+                        &config,
+                        NextTimeout::default()
+                    )
+                    .is_err()
+            );
+        }
+        for host in ["1.1.1.1", "[2606:4700:4700::1111]"] {
+            let addresses = resolver.resolve(
+                &format!("https://{host}/").parse()?,
+                &config,
+                NextTimeout::default(),
+            )?;
+            assert_eq!(
+                &addresses[..],
+                &[format!("{host}:443").parse::<SocketAddr>()?]
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolver_keeps_default_ports_and_address_family() -> anyhow::Result<()> {

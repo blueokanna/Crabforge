@@ -25,7 +25,7 @@ use tokio::{
     io::AsyncWriteExt,
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Mutex, OwnedSemaphorePermit, mpsc, oneshot},
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
@@ -383,7 +383,7 @@ impl Server {
                     continue;
                 }
                 catalog.models.push(model.to_owned());
-                let tiers = service_tiers(entry);
+                let tiers = crate::catalog::ServiceTier::read(entry.get("serviceTiers"));
                 if !tiers.is_empty() {
                     catalog.model_service_tiers.insert(model.to_owned(), tiers);
                 }
@@ -419,35 +419,6 @@ impl Server {
         }
         bail!("Codex model directory exceeds its page limit")
     }
-}
-
-fn service_tiers(entry: &Value) -> Vec<crate::catalog::ServiceTier> {
-    let Some(tiers) = entry.get("serviceTiers").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    tiers
-        .iter()
-        .filter_map(|tier| {
-            let id = tier.get("id")?.as_str()?.trim();
-            if id.is_empty() || !seen.insert(id) {
-                return None;
-            }
-            Some(crate::catalog::ServiceTier {
-                id: id.to_owned(),
-                name: tier
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .into(),
-                description: tier
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-            })
-        })
-        .collect()
 }
 
 pub async fn models(root: &Path) -> Result<ModelCatalog> {
@@ -632,7 +603,12 @@ async fn logout_new_server(root: &Path) -> Result<()> {
 }
 
 #[derive(Default)]
-pub(crate) struct Threads(Mutex<Option<Runtime>>);
+pub(crate) struct Threads {
+    runtime: Mutex<Option<Runtime>>,
+    // One managed profile serves all of its models and aliases. Traffic scores
+    // are model-specific and decay indefinitely, so cannot time a quota probe.
+    last_answer: std::sync::Mutex<Option<Instant>>,
+}
 
 struct Runtime {
     server: Server,
@@ -705,9 +681,17 @@ impl LiveReply<'_> {
 }
 
 impl Threads {
+    pub(crate) fn learns(&self, now: Instant) -> bool {
+        self.last_answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(3600))
+    }
+
     pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
-        let mut state = self.0.lock().await;
+        let mut state = self.runtime.lock().await;
         let _guard = authorization_lock(root)?;
+        *self.last_answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut runtime) = state.take()
             && runtime
                 .server
@@ -799,7 +783,7 @@ impl Threads {
             session,
             effort,
         } = request;
-        let mut state = timeout(TURN_QUEUE_TIMEOUT, self.0.lock())
+        let mut state = timeout(TURN_QUEUE_TIMEOUT, self.runtime.lock())
             .await
             .map_err(|_| Busy)?;
         timeout(TURN_TIMEOUT, async {
@@ -853,6 +837,7 @@ impl Threads {
                     live,
                 )
                 .await?;
+            *self.last_answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             let (message, finish) = prompt.decode_reply(&output)?;
             if let Some(key) = key {
                 runtime.threads.push_back(Thread {
@@ -1060,6 +1045,7 @@ mod tests {
                 .join("\n");
             command.arg("-c").arg(format!(r#"
                 read -r line && case "$line" in *'"method":"turn/start"'*) ;; *) exit 1 ;; esac
+                case "$line" in *'"serviceTierForTurn":"priority"'*) ;; *) exit 1 ;; esac
                 {frames}
                 read -r line && case "$line" in *'"method":"thread/unsubscribe"'*) ;; *) exit 1 ;; esac
                 read -r line && case "$line" in *'"method":"fixture/ping"'*) ;; *) exit 1 ;; esac
@@ -1076,7 +1062,8 @@ mod tests {
                 .join("\n");
             let script = format!(
                 r#"
-                if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'turn/start') {{ exit 1 }}
+                $turn = [Console]::ReadLine() | ConvertFrom-Json
+                if ($turn.method -ne 'turn/start' -or $turn.params.serviceTierForTurn -ne 'priority') {{ exit 1 }}
                 {frames}
                 if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'thread/unsubscribe') {{ exit 1 }}
                 if (([Console]::ReadLine() | ConvertFrom-Json).method -ne 'fixture/ping') {{ exit 1 }}
@@ -1098,7 +1085,7 @@ mod tests {
             threads: VecDeque::new(),
         };
         let prompt = WebPrompt::parse_codex(
-            br#"{"model":"fixture","messages":[{"role":"user","content":"Hello"}],"stream":true}"#,
+            br#"{"model":"fixture","messages":[{"role":"user","content":"Hello"}],"stream":true,"service_tier":"priority"}"#,
         )?;
         let (output, mut reader) = mpsc::channel(4);
         let mut live = LiveReply {
@@ -1127,7 +1114,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn occupied_subscription_returns_busy_without_starting_a_second_turn() -> Result<()> {
         let threads = Threads::default();
-        let _active = threads.0.lock().await;
+        let _active = threads.runtime.lock().await;
         let prompt = WebPrompt::parse_codex(
             br#"{"model":"fixture","messages":[{"role":"user","content":"hello"}]}"#,
         )?;

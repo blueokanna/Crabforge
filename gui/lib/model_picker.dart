@@ -13,12 +13,19 @@ class ModelPickerField extends StatefulWidget {
     required this.onSelected,
     this.value,
     this.noneLabel,
+    this.automaticProviders = const [],
   });
 
   final String label;
   final Iterable<String> models;
+  final List<String> automaticProviders;
   final String? value, noneLabel;
   final ValueChanged<String>? onSelected;
+
+  String display(BuildContext context, String id) =>
+      id.startsWith('provider:') && !id.contains('/')
+      ? '${id.substring(9)} · ${context.strings.thinkingAuto}'
+      : id;
 
   @override
   State<ModelPickerField> createState() => _ModelPickerFieldState();
@@ -32,12 +39,15 @@ class _ModelPickerFieldState extends State<ModelPickerField> {
       builder: (_) => _ModelPicker(
         title: field.label,
         models: field.models,
+        automaticProviders: field.automaticProviders,
         selected: field.value,
         noneLabel: field.noneLabel,
       ),
     );
     if (!mounted || choice == null) return;
     if ((choice.isEmpty && widget.noneLabel != null) ||
+        (choice.startsWith('provider:') &&
+            widget.automaticProviders.contains(choice.substring(9))) ||
         widget.models.contains(choice)) {
       widget.onSelected?.call(choice);
     }
@@ -46,11 +56,17 @@ class _ModelPickerFieldState extends State<ModelPickerField> {
   @override
   Widget build(BuildContext context) {
     final value = widget.value;
-    final display = value == '' ? widget.noneLabel : value;
+    final display = value == ''
+        ? widget.noneLabel
+        : value == null
+        ? null
+        : widget.display(context, value);
     return OutlinedButton(
       onPressed:
           widget.onSelected == null ||
-              (widget.models.isEmpty && widget.noneLabel == null)
+              (widget.models.isEmpty &&
+                  widget.automaticProviders.isEmpty &&
+                  widget.noneLabel == null)
           ? null
           : _choose,
       style: OutlinedButton.styleFrom(
@@ -87,12 +103,14 @@ class _ModelPicker extends StatefulWidget {
   const _ModelPicker({
     required this.title,
     required this.models,
+    required this.automaticProviders,
     required this.selected,
     required this.noneLabel,
   });
 
   final String title;
   final Iterable<String> models;
+  final List<String> automaticProviders;
   final String? selected, noneLabel;
 
   @override
@@ -103,6 +121,12 @@ class _ModelPickerState extends State<_ModelPicker> {
   late final _index = [
     if (widget.noneLabel case final label?)
       (id: '', label: label, search: label.toLowerCase()),
+    for (final provider in widget.automaticProviders)
+      (
+        id: 'provider:$provider',
+        label: '$provider · ${context.strings.thinkingAuto}',
+        search: provider.toLowerCase(),
+      ),
     for (final id in widget.models.toSet())
       (id: id, label: id, search: id.toLowerCase()),
   ];
@@ -189,7 +213,9 @@ class _ModelPickerState extends State<_ModelPicker> {
                         final selected = row.id == widget.selected;
                         final split = row.id.indexOf('/');
                         final provider = split < 0
-                            ? row.id
+                            ? row.id.startsWith('provider:')
+                                  ? row.id.substring(9)
+                                  : row.id
                             : row.id.substring(0, split);
                         return ListTile(
                           shape: const RoundedRectangleBorder(

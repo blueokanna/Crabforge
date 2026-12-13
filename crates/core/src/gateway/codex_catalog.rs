@@ -24,7 +24,7 @@ fn modern(query: Option<&str>) -> bool {
 fn encode<'a>(
     ids: impl Iterator<Item = &'a str>,
     limit: usize,
-    limits: impl Fn(&str) -> (Option<u32>, Option<u32>),
+    metadata: impl Fn(&str) -> super::NativeProtocols,
 ) -> Response {
     let mut body = br#"{"models":["#.to_vec();
     let mut omitted = 0usize;
@@ -33,8 +33,7 @@ fn encode<'a>(
             omitted += 1;
             continue;
         }
-        let (window, compact) = limits(id);
-        let model = crate::client_setup::codex_entry(id, index + 1, window, compact);
+        let model = crate::client_setup::codex_catalog_entry(id, index + 1, metadata(id));
         let Ok(bytes) = nextjson::to_vec(&model) else {
             return super::failure(
                 http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -73,14 +72,17 @@ pub(super) fn response(gw: &Gateway, access: &Access, query: Option<&str>) -> Re
     } else {
         LEGACY_LIMIT
     };
-    encode(access.catalog(gw).map(|(name, _)| name), limit, |name| {
-        let id = access.original(name);
-        let info = gw.routes[id]
-            .protocols()
-            .expect("listed route")
-            .for_agent(&gw.config, "codex", id);
-        (info.context_window(), info.compact_at())
-    })
+    encode(
+        access.agent_catalog(gw).map(|(name, _)| name),
+        limit,
+        |name| {
+            let id = access.original(name);
+            gw.routes[id]
+                .protocols()
+                .expect("listed route")
+                .for_agent(&gw.config, "codex", id)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -94,19 +96,23 @@ mod tests {
         assert!(!modern(Some("client_version=0.165.99")));
         assert!(!modern(Some("client_version=1.0&client_version=0.160.0")));
         let ids = ["model/中文", "model/\"quoted\"", "model/c"];
-        let expected = encode(ids[..2].iter().copied(), usize::MAX, |_| (Some(8192), None))
+        let info = super::super::NativeProtocols::group(
+            crate::config::GroupContext::Fixed(8192.try_into().unwrap()),
+            std::iter::empty(),
+        );
+        let expected = encode(ids[..2].iter().copied(), usize::MAX, |_| info)
             .into_body()
             .collect()
             .await
             .unwrap()
             .to_bytes();
-        let capped = encode(ids.into_iter(), expected.len(), |_| (Some(8192), None));
+        let capped = encode(ids.into_iter(), expected.len(), |_| info);
         assert_eq!(capped.headers()["x-magpie-left-out"], "1");
         assert_eq!(
             capped.into_body().collect().await.unwrap().to_bytes(),
             expected
         );
-        let smaller = encode(ids.into_iter(), expected.len() - 1, |_| (Some(8192), None));
+        let smaller = encode(ids.into_iter(), expected.len() - 1, |_| info);
         assert_eq!(smaller.headers()["x-crabforge-left-out"], "2");
         let data: nextjson::Value =
             nextjson::from_slice(&smaller.into_body().collect().await.unwrap().to_bytes()).unwrap();

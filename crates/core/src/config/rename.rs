@@ -1,4 +1,4 @@
-use super::{Config, MemberPattern, load, settings_lock, valid_id, write_settings};
+use super::{Config, MemberPattern, load, settings_lock, valid_id, valid_model_id, write_settings};
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
@@ -26,21 +26,154 @@ pub fn rename_provider(dir: &Path, previous: &str, from: &str, to: &str) -> Resu
         write_settings(dir, &cfg)?;
     }
     crate::agents::omp_settings::rename_provider(dir, from, to)
-        .with_context(|| format!("provider renamed; to retry the profile migration run carbforge-cli provider rename {from} {to}"))?;
+        .with_context(|| format!("provider renamed. Retry profile migration with crabforge-cli provider rename {from} {to}"))?;
     Ok(())
 }
 
 impl Config {
+    /// An exact choice saved before a family was folded remains selectable by
+    /// its old ID. It is not a new entry in the public model picker.
+    pub fn is_variant_id(&self, id: &str) -> bool {
+        let Some((provider, model)) = id.split_once('/') else {
+            return false;
+        };
+        self.providers.iter().any(|p| {
+            p.id == provider
+                && !self.disabled_providers.contains(provider)
+                && !p.delisted(model)
+                && p.variant_ids().any(|member| member == model)
+        })
+    }
+
     /// Resolve an older qualified model ID only while its provider still offers that model.
     pub fn renamed_model(&self, id: &str) -> Option<String> {
         let (former, model) = id.split_once('/')?;
-        let current = self.former_providers.get(former)?;
-        let provider = self.providers.iter().find(|p| &p.id == current)?;
+        let current = self
+            .former_providers
+            .get(former)
+            .map_or(former, String::as_str);
+        let provider = self.providers.iter().find(|p| p.id == current)?;
+        let model = match provider.former_models.get(model) {
+            Some(id) => id.as_str(),
+            None if former != current => model,
+            None => return None,
+        };
         provider
             .models
             .iter()
+            .chain(provider.variant_ids())
             .any(|m| m == model)
             .then(|| format!("{current}/{model}"))
+    }
+
+    /// Return a complete validated edit. Old grants and limits are resolved
+    /// against the same settings snapshot as the visible directory.
+    pub fn renamed_model_id(&self, id: &str, new: Option<&str>) -> Result<Self> {
+        let (provider, from) = id.split_once('/').context("expected provider/model")?;
+        let provider = self
+            .former_providers
+            .get(provider)
+            .map_or(provider, String::as_str);
+        let mut cfg = self.clone();
+        let p = cfg
+            .providers
+            .iter_mut()
+            .find(|p| p.id == provider)
+            .context("unknown provider")?;
+        ensure!(
+            p.supports_model_ids(),
+            "listing IDs require a conversation provider"
+        );
+        // A directory sync can remove a model from the selection without
+        // removing its listing preference. Editing that preference must not
+        // re-enable the route.
+        let current = p.former_models.get(from).cloned();
+        let from = current.as_deref().unwrap_or(from);
+        let id = format!("{provider}/{from}");
+        let index = p.models.iter().position(|m| m == from);
+        ensure!(
+            index.is_some() || p.model_ids.contains_key(from),
+            "unknown model"
+        );
+        let own = p.original_id(from).to_owned();
+        let to = new.map(str::trim).unwrap_or(&own);
+        if to == from {
+            return Ok(cfg);
+        }
+        ensure!(
+            to == own
+                || valid_model_id(to)
+                    && !to.contains('*')
+                    && !to.starts_with('-')
+                    && !to.starts_with("group/"),
+            "invalid catalog ID"
+        );
+        ensure!(
+            !p.models.iter().any(|m| m == to)
+                && !p.model_ids.contains_key(to)
+                && !p.model_directory.as_ref().is_some_and(|d| d.knows(to))
+                && p.former_models.get(to).is_none_or(|target| target == from),
+            "catalog ID already in use: {to}"
+        );
+        fn move_entry<T>(
+            map: &mut std::collections::BTreeMap<String, T>,
+            from: &str,
+            to: &str,
+        ) -> Result<()> {
+            ensure!(!map.contains_key(to), "conflicting settings for {to}");
+            if let Some(entry) = map.remove(from) {
+                map.insert(to.to_owned(), entry);
+            }
+            Ok(())
+        }
+        if let Some(index) = index {
+            to.clone_into(&mut p.models[index]);
+        }
+        p.model_ids.remove(from);
+        if to != own {
+            p.model_ids.insert(to.into(), own.clone());
+        }
+        p.former_models.remove(to);
+        for target in p.former_models.values_mut().filter(|v| *v == from) {
+            to.clone_into(target);
+        }
+        p.former_models.insert(from.into(), to.into());
+        move_entry(&mut p.catalog_specs, from, to)?;
+        move_entry(&mut p.model_protocols, from, to)?;
+        move_entry(&mut p.model_apis, from, to)?;
+        ensure!(
+            !p.fast_offered.contains(to),
+            "conflicting Fast offer for {to}"
+        );
+        if p.fast_offered.remove(from) {
+            p.fast_offered.insert(to.into());
+        }
+        move_entry(&mut p.model_reasoning_levels, from, to)?;
+        move_entry(&mut p.model_variants, from, to)?;
+        move_entry(&mut p.upstream_names, from, to)?;
+        move_entry(&mut p.contexts, from, to)?;
+        move_entry(&mut p.outputs, from, to)?;
+        if p.free_models.remove(from) {
+            p.free_models.insert(to.into());
+        }
+        if let Some(directory) = &mut p.model_directory {
+            directory.rename(from, to);
+        }
+        for window in &mut p.rate_windows {
+            for model in &mut window.models {
+                if model == from {
+                    to.clone_into(model);
+                }
+            }
+        }
+        let target = format!("{provider}/{to}");
+        cfg.remap_model_refs(
+            |old| (old == id).then(|| target.clone()),
+            |glob| glob.eq_ignore_ascii_case(&id).then(|| target.clone()),
+        )?;
+        cfg.remap_templates()?;
+        cfg.validate()?;
+        Ok(cfg)
     }
 
     pub(crate) fn rename_provider(&mut self, from: &str, to: &str) -> Result<()> {
@@ -62,6 +195,13 @@ impl Config {
             provider.catalog = super::groups::default_catalog(from).to_owned();
         }
         provider.id = to.to_owned();
+        if super::search_provider(&self.web_search) == Some(from) {
+            self.web_search = if self.web_search == from && super::search_provider(to).is_some() {
+                to.to_owned()
+            } else {
+                format!("provider:{to}")
+            };
+        }
         if self.disabled_providers.remove(from) {
             self.disabled_providers.insert(to.to_owned());
         }
@@ -70,7 +210,35 @@ impl Config {
             id.strip_prefix(&prefix)
                 .map(|model| format!("{to}/{model}"))
         };
+        self.remap_model_refs(rename, |glob| {
+            let (provider, tail) = glob.split_once('/')?;
+            provider
+                .eq_ignore_ascii_case(from)
+                .then(|| format!("{to}/{tail}"))
+        })?;
+        if self.auto_group_skip.remove(from) {
+            self.auto_group_skip.insert(to.to_owned());
+        }
+        self.former_providers.remove(to);
+        for current in self.former_providers.values_mut().filter(|id| *id == from) {
+            *current = to.to_owned();
+        }
+        self.former_providers.insert(from.to_owned(), to.to_owned());
+        self.remap_templates()?;
+        self.validate()
+    }
+
+    fn remap_model_refs(
+        &mut self,
+        rename: impl Fn(&str) -> Option<String> + Copy,
+        pattern: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
         self.rename_client_limits(rename)?;
+        for current in [&mut self.vision, &mut self.web_search] {
+            if let Some(id) = rename(current) {
+                *current = id;
+            }
+        }
         for members in self
             .groups
             .values_mut()
@@ -89,10 +257,8 @@ impl Config {
                 let (qualifier, glob) = text
                     .strip_prefix("free:")
                     .map_or(("", text), |s| ("free:", s));
-                if let Some((provider, tail)) = glob.split_once('/')
-                    && provider.eq_ignore_ascii_case(from)
-                {
-                    *rule = MemberPattern::try_from(format!("{qualifier}{to}/{tail}"))?;
+                if let Some(new) = pattern(glob) {
+                    *rule = MemberPattern::try_from(format!("{qualifier}{new}"))?;
                 }
             }
         }
@@ -131,6 +297,27 @@ impl Config {
             .into_iter()
             .map(|(id, model)| (rename(&id).unwrap_or(id), model))
             .collect();
+        for tiers in std::iter::once(&mut self.model_tiers).chain(self.agent_tiers.values_mut()) {
+            for (id, tier) in std::mem::take(tiers) {
+                let id = rename(&id).unwrap_or(id);
+                ensure!(
+                    tiers.insert(id, tier).is_none_or(|old| old == tier),
+                    "conflicting model speeds"
+                );
+            }
+        }
+        for policy in self.group_tiers.values_mut() {
+            for (id, tier) in std::mem::take(&mut policy.members) {
+                let id = rename(&id).unwrap_or(id);
+                ensure!(
+                    policy
+                        .members
+                        .insert(id, tier)
+                        .is_none_or(|old| old == tier),
+                    "conflicting member speeds"
+                );
+            }
+        }
         for (id, tiers) in std::mem::take(&mut self.model_price_tiers) {
             let id = rename(&id).unwrap_or(id);
             ensure!(
@@ -161,22 +348,28 @@ impl Config {
             );
             self.model_efforts.insert(id, levels);
         }
-        if self.auto_group_skip.remove(from) {
-            self.auto_group_skip.insert(to.to_owned());
-        }
-        self.former_providers.remove(to);
-        for current in self.former_providers.values_mut().filter(|id| *id == from) {
-            *current = to.to_owned();
-        }
-        self.former_providers.insert(from.to_owned(), to.to_owned());
-        self.remap_templates()?;
-        self.validate()
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_search_renames_do_not_switch_to_external_services() -> Result<()> {
+        let mut cfg = Config::parse(
+            r#"{"web_search":"daily","providers":[{"id":"daily","models":["m"],"endpoints":{"chat":"http://localhost/v1"}}]}"#,
+        )?;
+        cfg.rename_provider("daily", "deepseek")?;
+        assert_eq!(cfg.web_search, "provider:deepseek");
+        cfg.rename_provider("deepseek", "brave")?;
+        assert_eq!(cfg.web_search, "provider:brave");
+        cfg.web_search = "brave".into();
+        cfg.rename_provider("brave", "daily")?;
+        assert_eq!(cfg.web_search, "brave");
+        Ok(())
+    }
 
     #[test]
     fn former_names_follow_the_provider_until_reclaimed() -> Result<()> {

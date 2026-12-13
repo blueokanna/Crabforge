@@ -51,7 +51,7 @@ pub(super) struct Remote {
     watcher: Option<Reader>,
 }
 
-fn events(response: Response) -> Events {
+pub(super) fn events(response: Response) -> Events {
     let mut stream = response.into_body().into_data_stream();
     Box::pin(async_stream::try_stream! {
         let mut parser=sse::Parser::default();
@@ -64,13 +64,42 @@ fn events(response: Response) -> Events {
     })
 }
 
-fn decode(bytes: &[u8]) -> Result<Value> {
+pub(super) fn decode(bytes: &[u8]) -> Result<Value> {
     let message = nextjson::from_slice::<Value>(bytes).map_err(anyhow::Error::msg)?;
     ensure!(
         message.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
         "invalid RPC response"
     );
     Ok(message)
+}
+
+pub(super) fn session_id(headers: &HeaderMap) -> Result<Option<HeaderValue>> {
+    let mut values = headers.get_all("mcp-session-id").iter();
+    let Some(mut session) = values.next().cloned() else {
+        return Ok(None);
+    };
+    ensure!(
+        values.next().is_none()
+            && (1..=1024).contains(&session.len())
+            && session.as_bytes().iter().all(u8::is_ascii_graphic),
+        "invalid MCP session"
+    );
+    session.set_sensitive(true);
+    Ok(Some(session))
+}
+
+pub(super) fn rpc_result(mut message: Value, id: u64) -> Result<Value> {
+    ensure!(
+        message.get("method").is_none()
+            && message.get("id").and_then(crate::json::unsigned) == Some(id)
+            && message.get("error").is_none_or(Value::is_null),
+        "MCP request failed"
+    );
+    message
+        .as_object_mut()
+        .and_then(|m| m.remove("result"))
+        .filter(Value::is_object)
+        .context("missing MCP result")
 }
 
 async fn receive(stream: &mut Events, id: u64, changes: &Changes) -> Result<Value> {
@@ -190,14 +219,9 @@ impl Remote {
             return stream.reply().await;
         }
         if id == 1
-            && let Some(session) = response.headers().get("mcp-session-id")
+            && let Some(session) = session_id(response.headers())?
         {
-            ensure!(
-                (1..=1024).contains(&session.len())
-                    && session.as_bytes().iter().all(u8::is_ascii_graphic),
-                "invalid MCP session"
-            );
-            self.headers.insert("mcp-session-id", session.clone());
+            self.headers.insert("mcp-session-id", session);
         }
         if sse::is_event_stream(response.headers()) {
             return receive(&mut events(response), id, &self.changes).await;
@@ -364,22 +388,13 @@ impl Transport {
     }
 
     pub(super) async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
-        let mut message = self
+        let message = self
             .send(
                 Some(id),
                 json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
             )
             .await?;
-        ensure!(
-            message.get("id").and_then(crate::json::unsigned) == Some(id)
-                && message.get("error").is_none(),
-            "MCP request failed"
-        );
-        message
-            .as_object_mut()
-            .and_then(|m| m.remove("result"))
-            .filter(Value::is_object)
-            .context("missing MCP result")
+        rpc_result(message, id)
     }
 
     async fn send(&mut self, id: Option<u64>, message: Value) -> Result<Value> {

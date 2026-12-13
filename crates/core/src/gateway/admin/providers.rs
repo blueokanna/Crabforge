@@ -12,12 +12,13 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 pub(super) fn list(cfg: &config::Config) -> Response {
     let rows=cfg.providers.iter().map(|p|json!({
         "id":p.id,"on":!cfg.disabled_providers.contains(&p.id),"models":p.models,"hasKey":!p.key_env.is_empty(),
-        "fallback":p.fallback,"patience":p.patience,"no_stand_in":p.no_stand_in,
+        "fallback":p.fallback,"patience":p.patience,"no_stand_in":p.no_stand_in,"native_fetch":p.native_fetch,"searches":p.searches,
         "price_rate":p.price_rate,"rate_windows":p.rate_windows,
         "max_concurrency":p.max_concurrency,"account_concurrency":p.account_concurrency,
         "max_accounts":p.max_accounts,"max_sessions":p.max_sessions,"max_rpm":p.max_rpm,
         "queue_limit":p.queue_limit,"queue_wait":p.queue_wait,
-        "contexts":p.contexts,"outputs":p.outputs,
+        "contexts":p.contexts,"outputs":p.outputs,"upstream_names":p.upstream_names,"model_ids":p.model_ids,"model_apis":p.model_apis,"fast_offered":p.fast_offered,
+        "model_tiers":cfg.model_tiers.iter().filter_map(|(id,t)| id.split_once('/').filter(|(pid,_)| *pid == p.id).map(|(_,m)|(m,t))).collect::<std::collections::BTreeMap<_,_>>(),
         "subscription":p.subscription().is_some()||p.subscription_plugin.is_some(),
         "browser":p.web_site.is_some(),"offline":p.offline_gguf.is_some(),"remote":p.remote_gateway
     })).collect();
@@ -180,6 +181,10 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
             "provider/save"
                 | "provider/delete"
                 | "provider/name"
+                | "provider/model-id"
+                | "provider/model-api"
+                | "provider/model-tier"
+                | "provider/model-fast-offered"
                 | "provider/on"
                 | "provider/off"
                 | "provider/efforts"
@@ -232,10 +237,13 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                         "fallback",
                         "patience",
                         "no_stand_in",
+                        "native_fetch",
+                        "searches",
                         "refresh_every",
                         "auto_include",
                         "contexts",
                         "outputs",
+                        "upstream_names",
                         "price_rate",
                         "rate_windows",
                         "max_concurrency",
@@ -258,8 +266,12 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                             .insert(field.to_owned(), setting.clone());
                     }
                 }
-                let replacement: config::Provider =
+                let mut replacement: config::Provider =
                     nextjson::from_value(value).map_err(anyhow::Error::msg)?;
+                replacement.reconcile_endpoints(p);
+                if data.get("models").is_some() && data.get("upstream_names").is_none() {
+                    replacement.retain_upstream_names();
+                }
                 ensure!(api(&replacement), "expected an HTTP provider");
                 ensure!(
                     p.key_env.is_empty()
@@ -331,6 +343,47 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                 fields(&data, &["name"])?;
                 cfg.rename_provider(id, text(&data, "name")?)?;
             }
+            "provider/model-id" => {
+                fields(&data, &["model", "name"])?;
+                let model = text(&data, "model")?;
+                let name: Option<String> =
+                    nextjson::from_value(data.get("name").context("missing name")?.clone())
+                        .map_err(anyhow::Error::msg)?;
+                cfg = cfg.renamed_model_id(&format!("{id}/{model}"), name.as_deref())?;
+            }
+            "provider/model-api" => {
+                fields(&data, &["model", "api"])?;
+                let choice = text(&data, "api")?;
+                let api = (choice != "auto")
+                    .then(|| config::ModelApi::parse(choice))
+                    .transpose()?;
+                p.set_model_api(text(&data, "model")?, api)?;
+            }
+            "provider/model-fast-offered" => {
+                fields(&data, &["model", "on"])?;
+                p.set_fast_offered(
+                    text(&data, "model")?,
+                    data.get("on")
+                        .and_then(Value::as_bool)
+                        .context("expected boolean on")?,
+                )?;
+            }
+            "provider/model-tier" => {
+                fields(&data, &["model", "tier", "agent"])?;
+                let model = text(&data, "model")?;
+                let tier: Option<String> =
+                    nextjson::from_value(data.get("tier").context("missing tier")?.clone())
+                        .map_err(anyhow::Error::msg)?;
+                let agent = data
+                    .get("agent")
+                    .map(|_| text(&data, "agent").map(str::to_ascii_lowercase))
+                    .transpose()?;
+                cfg.set_model_tier(
+                    &format!("{id}/{model}"),
+                    agent.as_deref(),
+                    config::ModelTier::parse(tier.as_deref().unwrap_or_default())?,
+                )?;
+            }
             "provider/on" | "provider/off" => {
                 fields(&data, &[])?;
                 if route == "provider/off" {
@@ -347,6 +400,7 @@ pub(super) fn edit(root: &Path, route: &str, data: Value) -> Result<Response> {
                 fields(&data, &["models"])?;
                 ensure!(data.get("models").is_some(), "missing models");
                 p.models = strings(&data, "models")?;
+                p.retain_upstream_names();
             }
             "provider/efforts" => {
                 fields(&data, &["model", "levels"])?;

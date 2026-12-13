@@ -104,7 +104,7 @@ struct Manifest {
     max_concurrency: u16,
     #[njson(default, alias = "maxAccounts")]
     max_accounts: u16,
-    routing: Option<QuotaStrategy>,
+    routing: Option<config::GroupStrategy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, NsonDeserialize)]
@@ -187,7 +187,11 @@ impl Manifest {
             "plugin concurrency and simultaneous account limits must be 0 to 1000"
         );
         ensure!(
-            manifest.routing.is_none_or(|m| m.accounts() == Some(m)),
+            manifest
+                .routing
+                .as_ref()
+                .and_then(config::GroupStrategy::builtin)
+                .is_none_or(|m| m.accounts() == Some(m)),
             "invalid account routing strategy"
         );
         ensure!(
@@ -406,6 +410,20 @@ pub(crate) struct AccountStatus {
     plan: Option<String>,
     #[njson(default)]
     pub(crate) models: Vec<String>,
+    #[njson(
+        default,
+        alias = "modelLabels",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    model_labels: BTreeMap<String, String>,
+    #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rates: BTreeMap<String, crate::catalog::CreditRate>,
+    #[njson(
+        default,
+        alias = "serviceTiers",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    service_tiers: BTreeMap<String, BTreeSet<config::ModelTier>>,
     #[njson(default)]
     pub(crate) quotas: Vec<Quota>,
 }
@@ -414,6 +432,33 @@ impl AccountStatus {
     fn read(value: Value) -> Result<Self> {
         let status: Self = nextjson::from_value(value)
             .map_err(|_| anyhow::anyhow!("invalid subscription account status"))?;
+        if !status.rates.is_empty()
+            || !status.service_tiers.is_empty()
+            || !status.model_labels.is_empty()
+        {
+            let listed: BTreeSet<_> = status.models.iter().collect();
+            ensure!(
+                status
+                    .model_labels
+                    .iter()
+                    .all(|(id, label)| listed.contains(id) && label.len() <= 512),
+                "invalid subscription model label"
+            );
+            ensure!(
+                status
+                    .service_tiers
+                    .keys()
+                    .all(|model| listed.contains(model)),
+                "invalid subscription service tiers"
+            );
+            ensure!(
+                status
+                    .rates
+                    .iter()
+                    .all(|(model, rate)| listed.contains(model) && rate.valid()),
+                "invalid subscription credit rate"
+            );
+        }
         ensure!(
             status.plan.as_deref().is_none_or(valid_window_id)
                 && status
@@ -437,11 +482,23 @@ impl AccountStatus {
         Ok(status)
     }
 
-    fn allowance(&self, model: &str, now: u64) -> Allowance {
-        let windows = self
-            .quotas
+    // An Ultrafast-only account cannot serve Priority. Never upgrade a
+    // request to a potentially more expensive tier to fill a gap.
+    fn tier(&self, model: &str, requested: config::ModelTier) -> Option<config::ModelTier> {
+        self.service_tiers
+            .get(model)?
+            .range(..=requested)
+            .next_back()
+            .copied()
+    }
+
+    fn windows<'a>(
+        &'a self,
+        model: &'a str,
+    ) -> impl Iterator<Item = crate::quota::Window<'a>> + Clone {
+        self.quotas
             .iter()
-            .filter(|q| q.model.as_deref().is_none_or(|id| id == model))
+            .filter(move |q| q.model.as_deref().is_none_or(|id| id == model))
             .map(|quota| crate::quota::Window {
                 left: quota.remaining_percent,
                 reset: quota.reset_at,
@@ -451,8 +508,11 @@ impl AccountStatus {
                 unit: quota.unit.as_deref(),
                 expires_at: quota.expires_at,
                 expiring: quota.expiring,
-            });
-        let mut value = Allowance::from_windows(windows, now);
+            })
+    }
+
+    fn allowance(&self, model: &str, now: u64) -> Allowance {
+        let mut value = Allowance::from_windows(self.windows(model), now);
         value.set_plan(self.plan.as_deref());
         value
     }
@@ -599,6 +659,9 @@ async fn start(
         }
     }
     if matches!(operation, Operation::Catalog) {
+        if plugin == "antigravity-plugin" {
+            command.env("CRABFORGE_SUBSCRIPTION_MODEL_LABELS", "1");
+        }
         command.env("CRABFORGE_SUBSCRIPTION_CATALOG_ONLY", "1");
     }
     command
@@ -626,6 +689,7 @@ async fn start(
     );
     let head: Head = timeout_at(deadline, async {
         if let Operation::Complete(_, lane, model, scope) = operation {
+            scope.revalidate().await?;
             lane.submit(model)?;
             scope.submitted();
         }
@@ -651,9 +715,11 @@ async fn start(
         "unsupported subscription plugin response version"
     );
     let status = StatusCode::from_u16(head.status)?;
-    if let Operation::Complete(_, _, model, scope) = operation
+    if (status.is_success() || !head.retryable)
+        && let Operation::Complete(_, _, model, scope) = operation
         && let Some(name) = head.sent_model.as_deref()
-        && name != model && config::valid_model_id(name)
+        && (name != model || scope.has_wire_override())
+        && config::valid_model_id(name)
         && !name.chars().any(char::is_whitespace)
         && !name.contains('*')
     {
@@ -804,20 +870,82 @@ pub(crate) async fn models(root: &Path, plugin: &str) -> Result<ModelCatalog> {
         results.is_empty() || results.iter().any(Result::is_ok),
         "subscription plugin account directories are unavailable"
     );
-    let models: BTreeSet<_> = manifest
+    // Only publish a plan rate when every eligible account agrees. A missing
+    // or conflicting reading must not make a paid model look free.
+    let mut models = BTreeMap::new();
+    let mut labels = BTreeMap::new();
+    let mut offers = BTreeMap::<String, BTreeSet<config::ModelTier>>::new();
+    for (account, status) in manifest
         .accounts
         .iter()
         .filter(|a| !a.disabled)
         .zip(results)
         .filter_map(|(account, status)| Some((account, status.ok()?)))
         .filter(|(_, s)| s.connected)
-        .flat_map(|(account, s)| s.models.into_iter().filter(move |id| account.serves(id)))
-        .collect();
-    Ok(ModelCatalog {
-        models: models.into_iter().collect(),
+    {
+        for id in status.models.into_iter().filter(|id| account.serves(id)) {
+            if plugin == "antigravity-plugin" {
+                // Mixing labels from unrelated account menus can invert the
+                // meaning of a selector. Use only unanimous labels.
+                let label = status.model_labels.get(&id).cloned();
+                labels
+                    .entry(id.clone())
+                    .and_modify(|prior| {
+                        if *prior != label {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(label);
+            }
+            if !manifest.text_prompt
+                && let Some(tiers) = status.service_tiers.get(&id)
+            {
+                offers.entry(id.clone()).or_default().extend(tiers);
+            }
+            let rate = status.rates.get(&id).copied();
+            models
+                .entry(id)
+                .and_modify(|old| {
+                    if *old != rate {
+                        *old = None;
+                    }
+                })
+                .or_insert(rate);
+        }
+    }
+    let mut catalog = ModelCatalog {
         partial,
+        antigravity_labels: labels
+            .into_iter()
+            .filter_map(|(id, label)| Some((id, label?)))
+            .collect(),
         ..Default::default()
-    })
+    };
+    for (model, rate) in models {
+        if let Some(tiers) = offers.remove(&model)
+            && !tiers.is_empty()
+        {
+            catalog.model_service_tiers.insert(
+                model.clone(),
+                tiers
+                    .into_iter()
+                    .map(|t| crate::catalog::ServiceTier::named(t.id()))
+                    .collect(),
+            );
+        }
+        if !partial && let Some(rate) = rate {
+            if rate.rate == 0. {
+                catalog.free_models.insert(model.clone());
+            }
+            catalog
+                .catalog_specs
+                .entry(model.clone())
+                .or_default()
+                .credits = Some(Box::new(rate));
+        }
+        catalog.models.push(model);
+    }
+    Ok(catalog)
 }
 
 pub fn refresh_registered_providers(root: &Path, plugin: &str) -> Result<Vec<String>> {
@@ -950,6 +1078,8 @@ pub(crate) struct GroupChoice<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Selection<'a> {
+    pub orders: &'a crate::routing_plugins::Orders<'a>,
+    pub tier: Option<config::ModelTier>,
     pub free_model: bool,
     pub provider: &'a str,
     pub grants: Option<&'a BTreeMap<String, String>>,
@@ -966,6 +1096,7 @@ pub(crate) struct Selection<'a> {
 pub(crate) struct Prepared {
     pub lanes: Vec<Choice>,
     pub drain: bool,
+    prepared_at: Instant,
     manifest: Manifest,
     accounts: Vec<(usize, Arc<AsyncMutex<Reading>>, Weak<crate::quota::Recent>)>,
     session: Option<SessionKey>,
@@ -979,6 +1110,10 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn text_prompt(&self) -> bool {
+        self.manifest.text_prompt
+    }
+
     pub(crate) fn defaults(&self) -> (u16, u16) {
         (self.manifest.max_concurrency, self.manifest.max_accounts)
     }
@@ -986,6 +1121,8 @@ impl Prepared {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ranking<'a> {
+    pub orders: &'a crate::routing_plugins::Orders<'a>,
+    pub plugin_group: bool,
     pub free: &'a [bool],
     pub strategy: QuotaStrategy,
     pub pin: Option<&'a str>,
@@ -994,14 +1131,21 @@ pub(crate) struct Ranking<'a> {
     pub provider: &'a str,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub(crate) struct Rating {
+    pub seat: Option<Box<crate::routing_plugins::Seat>>,
     pub allowance: Allowance,
     pub retained: bool,
     pub seconds: Option<f64>,
 }
 
-type AuthStamp = Option<([u8; 16], SystemTime)>;
+impl Rating {
+    fn resting(&self) -> bool {
+        self.seat.as_ref().is_some_and(|seat| seat.resting)
+    }
+}
+
+pub(crate) type AuthStamp = Option<([u8; 16], SystemTime)>;
 
 fn revision(auth: AuthStamp) -> String {
     auth.map(|(bytes, ts)| {
@@ -1042,12 +1186,15 @@ struct Reading {
     status: Option<AccountStatus>,
     rejection: Option<AntigravityRejection>,
     auth: AuthStamp,
+    inspected_at: Option<Instant>,
     refresh_at: Option<Instant>,
     pause: Option<(Instant, StatusCode)>,
     model_pauses: BTreeMap<String, (Instant, StatusCode)>,
 }
 
 struct Eligible<'a> {
+    seat: Option<Box<crate::routing_plugins::Seat>>,
+    tier: Option<config::ModelTier>,
     index: usize,
     account: &'a Account,
     state: &'a Arc<AsyncMutex<Reading>>,
@@ -1059,11 +1206,40 @@ struct Eligible<'a> {
 enum Availability<'a> {
     Ready(Eligible<'a>),
     Paused(Duration, StatusCode),
-    Cooling(Instant, StatusCode, Weak<crate::quota::Recent>),
+    Cooling(
+        Instant,
+        StatusCode,
+        Weak<crate::quota::Recent>,
+        Option<Box<crate::routing_plugins::Seat>>,
+    ),
     Rejected(AntigravityRejection),
 }
 
 impl Reading {
+    fn seat(
+        &self,
+        provider: &str,
+        account: &Account,
+        model: &str,
+        allowance: Allowance,
+        now: u64,
+    ) -> Box<crate::routing_plugins::Seat> {
+        let mut seat = crate::routing_plugins::Seat::new(
+            format!("{provider}@{}", account.id),
+            true,
+            allowance,
+        );
+        seat.revision = self.auth;
+        seat.resting = self
+            .model_pauses
+            .get(model)
+            .is_some_and(|(until, _)| *until > Instant::now());
+        if let Some(status) = &self.status {
+            seat.windows(status.windows(model), now);
+        }
+        Box::new(seat)
+    }
+
     fn speed(&mut self, model: &str) -> Arc<crate::quota::Speed> {
         if let Some(value) = self.speeds.get(model) {
             return value.clone();
@@ -1139,7 +1315,9 @@ impl Reading {
                 .map(|reset| Duration::from_secs(reset - now))
                 .fold(FRESH, Duration::min)
         });
-        self.refresh_at = Some(Instant::now() + delay);
+        let inspected_at = Instant::now();
+        self.inspected_at = Some(inspected_at);
+        self.refresh_at = Some(inspected_at + delay);
         Ok(())
     }
 
@@ -1292,6 +1470,9 @@ impl Pool {
                         {
                             let mut view = status.clone();
                             view.models.retain(|id| account.serves(id));
+                            view.model_labels.retain(|id, _| account.serves(id));
+                            view.rates.retain(|id, _| account.serves(id));
+                            view.service_tiers.retain(|id, _| account.serves(id));
                             row.status = Some(view);
                         }
                         row
@@ -1361,6 +1542,8 @@ impl Pool {
         ranking: Ranking<'_>,
     ) -> Result<Vec<Rating>> {
         let Ranking {
+            orders,
+            plugin_group,
             free,
             strategy,
             pin,
@@ -1369,8 +1552,19 @@ impl Pool {
             provider,
         } = ranking;
         let manifest = load(root, plugin)?;
+        // Rank a provider by the account its own policy would use. A group
+        // still compares the resulting readings using the group's strategy.
+        let plugin_order = manifest
+            .routing
+            .as_ref()
+            .and_then(config::GroupStrategy::plugin);
+        let strategy = manifest
+            .routing
+            .as_ref()
+            .and_then(config::GroupStrategy::builtin)
+            .unwrap_or(strategy);
         let (readings, _) = self.readings(plugin, &manifest);
-        let accounts = join_all(manifest.accounts.iter().zip(&readings).map(|(a, state)| {
+        let mut accounts = join_all(manifest.accounts.iter().zip(&readings).map(|(a, state)| {
             let manifest = &manifest;
             async move {
                 if a.disabled
@@ -1384,13 +1578,19 @@ impl Pool {
                 if !cached.permitted(grants, plugin, &a.id) {
                     return None;
                 }
-                if models
-                    .iter()
-                    .all(|m| !a.serves(m) || cached.pause_for(m).is_some())
-                {
+                let checked = Instant::now();
+                if cached.pause.is_some_and(|(until, _)| until > checked) {
                     return None;
                 }
-                if strategy != QuotaStrategy::Fast {
+                cached.model_pauses.retain(|_, (until, _)| *until > checked);
+                let custom = plugin_group || plugin_order.is_some();
+                let ready = models
+                    .iter()
+                    .any(|m| a.serves(m) && !cached.model_pauses.contains_key(*m));
+                if !ready && !custom {
+                    return None;
+                }
+                if ready && (plugin_order.is_some() || strategy != QuotaStrategy::Fast) {
                     cached.refresh(root, plugin, manifest, a).await.ok()?;
                 }
                 let status = cached.status.as_ref().filter(|s| s.connected)?;
@@ -1403,7 +1603,8 @@ impl Pool {
                         .map(|(&model, &free_model)| {
                             (a.serves(model)
                                 && listed.contains(model)
-                                && !cached.model_pauses.contains_key(model))
+                                && (!custom || a.capped_until(status, model, now).is_none())
+                                && (custom || !cached.model_pauses.contains_key(model)))
                             .then(|| {
                                 let mut value = status.allowance(model, now);
                                 value.free |= free_model;
@@ -1412,6 +1613,8 @@ impl Pool {
                                 }
                                 value.recent = cached.recent.at(Instant::now());
                                 Rating {
+                                    seat: custom
+                                        .then(|| cached.seat(provider, a, model, value, now)),
                                     allowance: value,
                                     retained: (strategy == QuotaStrategy::Drain
                                         || value.remaining != Some(0.0))
@@ -1433,13 +1636,57 @@ impl Pool {
             }
         }))
         .await;
+        if let Some(strategy) = plugin_order {
+            let mut heads = Vec::with_capacity(models.len());
+            for (i, model) in models.iter().enumerate() {
+                let mut ratings = accounts
+                    .iter_mut()
+                    .filter_map(|ratings| ratings.as_mut()?[i].take())
+                    .collect::<Vec<_>>();
+                if ratings.len() < 2 {
+                    heads.push(
+                        ratings
+                            .pop()
+                            .filter(|r| plugin_group || !r.resting())
+                            .unwrap_or_default(),
+                    );
+                    continue;
+                }
+                if ratings.iter().all(Rating::resting) {
+                    heads.push(if plugin_group {
+                        ratings.swap_remove(0)
+                    } else {
+                        Rating::default()
+                    });
+                    continue;
+                }
+                let mut seats = Vec::with_capacity(ratings.len());
+                ratings.retain_mut(|r| {
+                    let ready = !r.resting();
+                    seats.push(if plugin_group && ready {
+                        r.seat.as_deref().expect("account strategy seat").clone()
+                    } else {
+                        *r.seat.take().expect("account strategy seat")
+                    });
+                    ready
+                });
+                let head = orders
+                    .accounts(strategy, provider, model, seats)
+                    .await
+                    .map_or(0, |order| order[0]);
+                heads.push(ratings.swap_remove(head));
+            }
+            return Ok(heads);
+        }
         let mut best: Vec<Option<Rating>> = vec![None; models.len()];
         for account in accounts.into_iter().flatten() {
             for (allowance, best) in account.into_iter().zip(&mut best) {
                 let Some(rating) = allowance else { continue };
-                let retained = rating.retained || best.is_some_and(|r| r.retained);
-                if best.is_none_or(|old| {
-                    if strategy != QuotaStrategy::Drain && rating.retained != old.retained {
+                let retained = rating.retained || best.as_ref().is_some_and(|r| r.retained);
+                if best.as_ref().is_none_or(|old| {
+                    if rating.resting() != old.resting() {
+                        !rating.resting()
+                    } else if strategy != QuotaStrategy::Drain && rating.retained != old.retained {
                         rating.retained
                     } else if strategy == QuotaStrategy::Fast {
                         rating.seconds.unwrap_or(f64::INFINITY)
@@ -1498,9 +1745,14 @@ impl Pool {
                 "the session's subscription identity has changed".into(),
             ));
         }
-        let strategy = manifest
+        let plugin_order = manifest
             .routing
-            .or_else(|| selection.strategy.and_then(QuotaStrategy::accounts));
+            .as_ref()
+            .and_then(config::GroupStrategy::plugin);
+        let strategy = match &manifest.routing {
+            Some(mode) => mode.builtin(),
+            None => selection.strategy.and_then(QuotaStrategy::accounts),
+        };
         let session = group
             .map(|g| g.session)
             .or(selection.session)
@@ -1547,6 +1799,7 @@ impl Pool {
                 .iter()
                 .find(|b| &b.key == key && b.prefers(policy) && group.is_none_or(|g| g.preferred));
             if preferred.is_none()
+                && plugin_order.is_none()
                 && matches!(policy, SessionPolicy::Session | SessionPolicy::Strict)
                 && !matches!(
                     strategy,
@@ -1615,10 +1868,29 @@ impl Pool {
                                 AntigravityRejection::UnsupportedLocation,
                             ));
                         }
+                        // Do not inspect a suspended account. Only expose a
+                        // cached, authorized model-specific rate limit.
+                        let seat = plugin_order.and_then(|_| {
+                            let info = cached.status.as_ref()?;
+                            let now = unix_seconds();
+                            if status != StatusCode::TOO_MANY_REQUESTS
+                                || !info.connected
+                                || !info.models.iter().any(|m| m == model)
+                                || a.capped_until(info, model, now).is_some()
+                            {
+                                return None;
+                            }
+                            let mut value = info.allowance(model, now);
+                            value.recent = cached.recent.at(Instant::now());
+                            let mut seat = cached.seat(selection.provider, a, model, value, now);
+                            seat.resting = true;
+                            Some(seat)
+                        });
                         return Some(Availability::Cooling(
                             until,
                             status,
                             Arc::downgrade(&cached.recent),
+                            seat,
                         ));
                     }
                     if let Err(reason) = cached.refresh(root, plugin, manifest, a).await {
@@ -1650,6 +1922,12 @@ impl Pool {
                         None => return cached.rejection.map(Availability::Rejected),
                     };
                     Some(Availability::Ready(Eligible {
+                        seat: plugin_order
+                            .map(|_| cached.seat(selection.provider, a, model, allowance, now)),
+                        tier: selection
+                            .tier
+                            .filter(|_| !manifest.text_prompt)
+                            .and_then(|requested| cached.status.as_ref()?.tier(model, requested)),
                         index,
                         account: a,
                         state,
@@ -1667,10 +1945,14 @@ impl Pool {
         let mut status = StatusCode::SERVICE_UNAVAILABLE;
         let mut rejection = None;
         let mut cooling = Vec::new();
+        let mut seats = Vec::new();
         for (index, result) in results.into_iter().enumerate() {
             let Some(result) = result else { continue };
             let (pause, code) = match result {
-                Availability::Ready(candidate) => {
+                Availability::Ready(mut candidate) => {
+                    if let Some(seat) = candidate.seat.take() {
+                        seats.push(*seat);
+                    }
                     candidates.push(candidate);
                     continue;
                 }
@@ -1679,7 +1961,10 @@ impl Pool {
                     continue;
                 }
                 Availability::Paused(pause, code) => (pause, code),
-                Availability::Cooling(until, code, identity) => {
+                Availability::Cooling(until, code, identity, seat) => {
+                    if let Some(seat) = seat {
+                        seats.push(*seat);
+                    }
                     cooling.push((index, until, identity));
                     (until.saturating_duration_since(Instant::now()), code)
                 }
@@ -1691,6 +1976,16 @@ impl Pool {
                 retry_after = Some(seconds);
                 status = code;
             }
+        }
+        if let Some(mode) = plugin_order
+            && seats.len() > 1
+            && !candidates.is_empty()
+            && let Some(order) = selection
+                .orders
+                .accounts(mode, selection.provider, model, seats)
+                .await
+        {
+            crate::routing_plugins::apply(&mut candidates, &order);
         }
         let drain = strategy.is_some_and(QuotaStrategy::drains) && selection.pin.is_none();
         let retained = if drain {
@@ -1761,8 +2056,9 @@ impl Pool {
             }
         }
         candidates.sort_by(|a, b| {
-            if strategy == Some(QuotaStrategy::Drain) {
-                return sticky(b).cmp(&sticky(a));
+            let preference = sticky(b).cmp(&sticky(a)).then_with(|| b.tier.cmp(&a.tier));
+            if plugin_order.is_some() || strategy == Some(QuotaStrategy::Drain) {
+                return preference;
             }
             let draining = |c: &Eligible| {
                 c.allowance.remaining != Some(0.0)
@@ -1780,8 +2076,7 @@ impl Pool {
                         .unwrap_or_default()
                 }
             };
-            sticky(b)
-                .cmp(&sticky(a))
+            preference
                 .then_with(|| draining(b).cmp(&draining(a)))
                 .then_with(|| load(a.state, a.allowance).cmp(&load(b.state, b.allowance)))
                 .then_with(|| {
@@ -1831,6 +2126,7 @@ impl Pool {
         Ok(Box::new(Prepared {
             lanes,
             accounts,
+            prepared_at: Instant::now(),
             drain,
             manifest,
             session,
@@ -1849,16 +2145,21 @@ impl Prepared {
     pub(crate) async fn answer(
         self,
         scope: crate::gateway::lanes::Scope<'_>,
-        plugin: &str,
-        model: &str,
+        provider: &config::Provider,
+        (listed, model): (&str, &str),
         request: &[u8],
         stream: bool,
         mut grant: Option<(usize, Arc<crate::gateway::lanes::Lease>)>,
     ) -> Result<Answer> {
         let root = scope.root();
+        let plugin = provider
+            .subscription_plugin
+            .as_deref()
+            .expect("subscription plugin route");
         let Self {
             mut lanes,
             accounts: mut candidates,
+            prepared_at,
             manifest,
             session,
             policy,
@@ -1936,6 +2237,15 @@ impl Prepared {
             }
             if lane.queued_ms > 0 || cached.refresh_at.is_none_or(|at| at <= Instant::now()) {
                 cached.check_identity(root, plugin, account)?;
+                // A queued request can outlive an account's tier or selector.
+                // Share newer inspections across turns already in the queue.
+                if lane.queued_ms > 0
+                    && (matches!(scope.tier(), Some("priority" | "ultrafast"))
+                        || provider.antigravity_selectors())
+                    && cached.inspected_at.is_none_or(|at| at <= prepared_at)
+                {
+                    cached.refresh_at = None;
+                }
                 if !identity.ptr_eq(&Arc::downgrade(&cached.recent))
                     || cached
                         .refresh(root, plugin, &manifest, account)
@@ -1954,15 +2264,39 @@ impl Prepared {
             }
             let measurement = cached.meter.begin(model);
             let auth = cached.auth;
+            let tier = match scope.tier() {
+                Some(speed @ ("priority" | "ultrafast")) => config::ModelTier::parse(speed)?
+                    .and_then(|requested| cached.status.as_ref()?.tier(model, requested))
+                    .map(config::ModelTier::id),
+                other => other,
+            };
             // The operation lock protects the profile. Other turns must be
             // able to read this account and queue while we await headers.
             drop(cached);
+            // The catalog is a union. A pinned, busy or newly refreshed
+            // account can offer a lower tier than the selected route.
+            let adjusted;
+            let request = if tier != scope.tier() {
+                let mut body: Value = nextjson::from_slice(request).map_err(anyhow::Error::msg)?;
+                let fields = body
+                    .as_object_mut()
+                    .context("invalid subscription request")?;
+                if let Some(tier) = tier {
+                    fields.insert("service_tier".into(), tier.into());
+                } else {
+                    fields.remove("service_tier");
+                }
+                adjusted = nextjson::to_vec(&body).map_err(anyhow::Error::msg)?;
+                adjusted.as_slice()
+            } else {
+                request
+            };
             let exchange = match start(
                 root,
                 plugin,
                 &manifest,
                 account,
-                Operation::Complete(auth, &lane, model, scope),
+                Operation::Complete(auth, &lane, listed, scope.with_tier(tier)),
                 request,
                 deadline,
             )
@@ -2008,12 +2342,22 @@ impl Prepared {
                 drop(cached);
                 let mut response = if let Some(prompt) = decode_tools {
                     let body = complete_json(exchange).await?;
-                    let text = body
+                    let usage = crate::usage::tokens::AdapterUsage::read(&body);
+                    let decoded = body
                         .pointer("/choices/0/message/content")
                         .and_then(Value::as_str)
-                        .context("subscription plugin returned no tool turn text")?;
-                    let (message, finish) = prompt.decode_reply(text)?;
-                    prompt.response(message, finish)?
+                        .filter(|_| !usage.failed())
+                        .context("subscription plugin returned no tool turn text")
+                        .and_then(|text| prompt.decode_reply(text))
+                        .and_then(|(message, finish)| prompt.response(message, finish));
+                    let mut response = decoded.unwrap_or_else(|_| {
+                        crate::gateway::failure(
+                            StatusCode::BAD_GATEWAY,
+                            "invalid subscription tool reply",
+                        )
+                    });
+                    response.extensions_mut().insert(usage);
+                    response
                 } else {
                     reply(exchange, stream).await?
                 };

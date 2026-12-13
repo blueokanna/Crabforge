@@ -6,6 +6,9 @@ use crabforge_test_support::{
 };
 use tokio::net::TcpListener;
 use tokio_rustls::{TlsAcceptor, rustls};
+mod alpha;
+mod deepseek;
+mod hosted_search;
 use ureq::{
     Agent,
     config::Config as HttpConfig,
@@ -201,6 +204,300 @@ async fn minimax_gateway_retries_a_vendor_rate_limit_on_the_next_group_member() 
             .collect::<Vec<_>>(),
         [429, 200]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn deepseek_native_fetch_matches_tools_and_retries_only_named_refusals() -> Result<()> {
+    use crabforge_test_support::server::Json;
+    const BODY: &str = r#"{ "tools":[{"type":"web_search_20250305","name":"web_search"}], "model":"work/daily", "thinking":{"type":"adaptive"}, "output_config":{"effort":"high"}, "messages":[{"role":"user","content":"page"}],"temperature":1.00e-1 }"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture("api.deepseek.com", listener.local_addr()?, None)?;
+    let upstream = tokio::spawn(async move {
+        for step in 0..6 {
+            let (tcp, _) = listener.accept().await?;
+            let router=Router::new().route("/anthropic/v1/messages",post(move |Incoming{body,headers,..}|async move {
+                assert_eq!(headers["x-api-key"],"synthetic-provider-key");
+                assert_eq!(headers[header::CONTENT_LENGTH],body.len().to_string());
+                let v:nextjson::Value=nextjson::from_slice(&body).unwrap();
+                let close=[("connection","close")];
+                let name=if step==5 {"deepseek-v4.1-flash-2026"} else {"deepseek-flash"};
+                assert_eq!(v["model"],json!(name));
+                if matches!(step,3|4) {
+                    assert_eq!(body,BODY.replace("work/daily",name));
+                } else {
+                    assert_eq!(v["tools"],json!([{"type":"deepseek_web_search","name":"deepseek_web_search"},{"type":"deepseek_read_url","name":"deepseek_read_url"}]));
+                }
+                if step==0 {
+                    assert_eq!(v["thinking"]["type"],json!("enabled"));
+                    let frames=[
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"deepseek_web_search","id":"s","input":{}}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"action\":\"open_"}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"page\",\"url\":\"https://hidden.example/\"}"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"content_block_start","index":1,"content_block":{"type":"web_fetch_tool_result","tool_use_id":"s","content":{"type":"web_fetch_result"},"signature":"hidden"}}),
+                        json!({"type":"content_block_stop","index":1}),
+                        json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":"Answer"}}),
+                        json!({"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.org/guide"}}}),
+                        json!({"type":"content_block_stop","index":2}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":100,"output_tokens":15}}),
+                        json!({"type":"message_stop"}),
+                    ];
+                    let data=frames.iter().map(|v|format!("data: {v}\n\n")).collect::<String>();
+                    return (close,[("content-type","text/event-stream")],data).into_response();
+                }
+                assert!(std::str::from_utf8(&body).unwrap().contains("1.00e-1"));
+                if step==1 || step==2 {
+                    let message=if step==1 {"tools: invalid schema"} else {"tools: `deepseek_read_url` is unavailable"};
+                    return (StatusCode::BAD_REQUEST,close,Json(json!({"error":{"message":message}}))).into_response();
+                }
+                (close,Json(json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}))).into_response()
+            }));
+            serve_io(tls.accept(tcp).await?, Arc::new(router)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    let dir = tempfile::tempdir()?;
+    let cfg = json!({"providers":[{"id":"work","models":["daily","deepseek-v4.1-flash-2026"],"model_ids":{"daily":"deepseek-flash"},
+        "model_reasoning_levels":{"daily":["low","high"]},"native_fetch":true,"max_concurrency":1,
+        "endpoints":{"anthropic":"https://api.deepseek.com/anthropic","auth_header":"x-api-key"}}]});
+    assert!(
+        Config::parse(
+            &cfg.to_string()
+                .replace("api.deepseek.com/", "api.deepseek.com.example/")
+        )
+        .is_err()
+    );
+    crate::config::save_with_provider_key(
+        dir.path(),
+        &crate::config::snapshot(dir.path())?,
+        &cfg.to_string(),
+        "work",
+        "synthetic-provider-key",
+    )?;
+    let router = router_with_client(
+        crate::config::load(dir.path())?,
+        "owner".to_owned(),
+        Default::default(),
+        dir.path(),
+        client,
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let gateway = tokio::spawn(crate::service::serve_local(listener, router));
+    let http = Client::with_timeout(Duration::from_secs(8));
+    let call = |path: &str| {
+        http.post(format!("http://{addr}/v1/{path}"))
+            .bearer_auth("owner")
+    };
+    let answer=call("responses").body(json!({"model":"work/daily","input":"page","stream":true,"tools":[{"type":"web_search"}],"reasoning":{"effort":"high"}}).to_string()).send().await?.error_for_status()?.text().await?;
+    assert!(
+        answer.contains("response.completed")
+            && answer.contains("example.org/guide")
+            && !answer.contains("hidden"),
+        "{answer}"
+    );
+    let invalid = call("messages").body(BODY).send().await?;
+    assert_eq!(invalid.status(), 400);
+    assert!(invalid.text().await?.contains("invalid schema"));
+    for model in ["daily", "daily", "deepseek-v4.1-flash-2026"] {
+        call("messages")
+            .body(BODY.replace("daily", model))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+    }
+    gateway.abort();
+    tokio::time::timeout(Duration::from_secs(8), upstream).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ark_responses_search_preserves_client_tools_and_original_fallback_body() -> Result<()> {
+    use crabforge_test_support::server::Json;
+    const HOST: &str = "ark.cn-beijing.volces.com";
+    const MODEL: &str = "doubao-seed-2.1-pro";
+    const BODY: &str = r#"{ "include":["web_search_call.action.sources","reasoning.encrypted_content"], "model":"group/web", "input":"keep", "tools":[{"type":"function","name":"web_search","parameters":{"maximum":1.20e+4}},{"type":"web_search_preview","sources":["doubao"],"limit":6,"max_keyword":3,"external_web_access":true,"user_location":{"type":"approximate","city":"Suzhou","country":"CN","region":"Jiangsu","timezone":"Asia/Shanghai"}}], "metadata":{"include":["nested"]} }"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture(HOST, listener.local_addr()?, None)?;
+    let upstream = tokio::spawn(async move {
+        for first in [true, false] {
+            let (tcp, _) = listener.accept().await?;
+            let socket = tls.accept(tcp).await?;
+            let routes = Router::new().route("/api/coding/v3/responses", post(move |Incoming { body, .. }| async move {
+                let v: nextjson::Value = nextjson::from_slice(&body).unwrap();
+                assert_eq!(v["model"], json!(MODEL));
+                let close = [("connection", "close")];
+                if first {
+                    assert!(v.get("include").is_none());
+                    assert_eq!(v["tools"], json!([{"type":"web_search"}]));
+                    assert!(v["input"].as_str().unwrap().contains("site:example.org"));
+                    let reply = json!({"status":"completed","output":[{"type":"web_search_call","status":"completed"},
+                        {"type":"message","content":[{"type":"output_text","text":"Results","annotations":[
+                            {"type":"url_citation","url":"https://example.org/guide","title":"Guide"},
+                            {"type":"url_citation","url":"https://elsewhere.example"}]}]}]});
+                    return (close,Json(reply)).into_response();
+                }
+                assert_eq!(v["include"], json!(["reasoning.encrypted_content"]));
+                assert_eq!(v["metadata"]["include"], json!(["nested"]));
+                assert!(std::str::from_utf8(&body).unwrap().contains(r#""maximum":1.20e+4"#));
+                assert!(crate::json::equivalent(&v["tools"][1], &json!({"type":"web_search","sources":["doubao"],"limit":6,"max_keyword":3,"user_location":{"type":"approximate","city":"Suzhou","country":"CN","region":"Jiangsu"}})));
+                (StatusCode::TOO_MANY_REQUESTS,close,Json(json!({"error":{"message":"busy"}}))).into_response()
+            }));
+            serve_io(socket, Arc::new(routes)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    search_with_relay(
+        client,
+        json!({"responses":format!("https://{HOST}/api/coding/v3")}),
+        MODEL,
+        "/responses",
+        BODY,
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(8), upstream).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn openrouter_chat_search_uses_native_plugins_and_isolates_fallback() -> Result<()> {
+    use crabforge_test_support::server::Json;
+    const HOST: &str = "openrouter.ai";
+    const MODEL: &str = "openai/gpt-5-mini";
+    const BODY: &str = r#"{ "model":"group/web", "messages":[{"role":"user","content":"keep"}],"web_search_options":{"search_context_size":"high"}, "tools":[{"type":"web_search_preview"},{"type":"function","function":{"name":"web_search","parameters":{"maximum":1.20e+4}}}], "plugins":[{"id":"file-parser"},{"id":"web","engine":"native"}] }"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (client, tls) = tls_fixture(HOST, listener.local_addr()?, None)?;
+    let upstream = tokio::spawn(async move {
+        for request in 0..3 {
+            let (tcp, _) = listener.accept().await?;
+            let socket = tls.accept(tcp).await?;
+            let routes = Router::new().route("/api/v1/chat/completions", post(move |Incoming { body, .. }| async move {
+                let v: nextjson::Value = nextjson::from_slice(&body).unwrap();
+                assert_eq!(v["model"],json!(MODEL));
+                assert!(v.get("web_search_options").is_none());
+                let close = [("connection", "close")];
+                if request == 1 {
+                    assert_eq!(v["messages"][0]["content"],json!("translated"));
+                    assert_eq!(v["plugins"],json!([{"id":"web"}]));
+                    assert_eq!(v["tools"][0]["function"]["name"],json!("lookup"));
+                    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Answer","annotations":[
+                        {"type":"url_citation","url_citation":{"url":"https://example.org/source"}}]}}]});
+                    return (close,Json(reply)).into_response();
+                }
+                if request == 0 {
+                    assert!(v.get("tools").is_none());
+                    assert_eq!(v["plugins"],json!([{"id":"web"}]));
+                    assert!(v["messages"][1]["content"].as_str().unwrap().contains("site:example.org"));
+                    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Results","annotations":[
+                        {"type":"url_citation","url_citation":{"url":"https://example.org/guide","title":"Guide"}},
+                        {"type":"url_citation","url_citation":{"url":"https://elsewhere.example"}}]}}]});
+                    return (close, Json(reply)).into_response();
+                }
+                assert_eq!(v["plugins"],json!([{"id":"file-parser"},{"id":"web","engine":"native"}]));
+                assert_eq!(v["tools"].as_array().unwrap().len(),1);
+                assert_eq!(v["tools"][0]["function"]["name"],json!("web_search"));
+                assert!(std::str::from_utf8(&body).unwrap().contains(r#""maximum":1.20e+4"#));
+                (StatusCode::TOO_MANY_REQUESTS,close,Json(json!({"error":{"message":"busy"}}))).into_response()
+            }));
+            serve_io(socket, Arc::new(routes)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    search_with_relay(
+        client,
+        json!({"chat":"https://openrouter.ai/api/v1","anthropic":"https://openrouter.ai/api"}),
+        MODEL,
+        "/chat/completions",
+        BODY,
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(8), upstream).await???;
+    Ok(())
+}
+
+async fn search_with_relay(
+    client: ForwardClient,
+    endpoints: nextjson::Value,
+    model: &str,
+    path: &'static str,
+    original: &'static str,
+) -> Result<()> {
+    use crabforge_test_support::server::{Json, serve};
+    let relay = TcpListener::bind("127.0.0.1:0").await?;
+    let other = relay.local_addr()?;
+    let relay = tokio::spawn(serve(
+        relay,
+        Router::new().route(
+            path,
+            post(move |Incoming { body, .. }| async move {
+                assert_eq!(body, original.replace("group/web", "backup"));
+                Json(if path == "/responses" { json!({"status":"completed","output":[]}) } else { json!({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}) })
+            }),
+        ),
+    ));
+    let root = tempfile::tempdir()?;
+    let config = json!({"mcp_router":true,"web_search":"auto","providers":[
+        {"id":"a","models":["daily"],"model_ids":{"daily":model},"endpoints":endpoints},
+        {"id":"b","models":["backup"],"endpoints":{"responses":format!("http://{other}"),"chat":format!("http://{other}")}}],
+        "groups":{"web":["a/daily","b/backup"]}});
+    crate::config::save(
+        root.path(),
+        &crate::config::snapshot(root.path())?,
+        &config.to_string(),
+    )?;
+    let router = router_with_client(
+        crate::config::load(root.path())?,
+        "gateway-key".to_owned(),
+        Default::default(),
+        root.path(),
+        client,
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let gateway = tokio::spawn(crate::service::serve_local(listener, router));
+    let client = Client::with_timeout(Duration::from_secs(8));
+    let call = |path: &str| {
+        client
+            .post(format!("http://{addr}{path}"))
+            .bearer_auth("gateway-key")
+            .header("content-type", "application/json")
+    };
+    let answer = call("/mcp/crabforge/web-search").body(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"manual","allowed_domains":["example.org"]}}}).to_string()).send().await?.error_for_status()?.text().await?;
+    assert!(
+        answer.contains("example.org/guide") && !answer.contains("elsewhere"),
+        "{answer}"
+    );
+    let scoped = json!({"model":"a/daily","input":"restricted","tools":[{"type":"web_search","filters":{"allowed_domains":["example.org"]}}]});
+    let refused = call("/v1/responses")
+        .body(scoped.to_string())
+        .send()
+        .await?;
+    assert_eq!(refused.status(), 400);
+    if path == "/chat/completions" {
+        let body = json!({"model":"a/daily","input":"translated","tools":[{"type":"web_search"},{"type":"function","name":"lookup"}]});
+        let reply = call("/v1/responses")
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let reply: nextjson::Value = nextjson::from_slice(&reply).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            reply["output"][0]["content"][0]["text"],
+            json!("Answer\n\n[1] <https://example.org/source>")
+        );
+    }
+    call(&format!("/v1{path}"))
+        .body(original)
+        .send()
+        .await?
+        .error_for_status()?;
+    gateway.abort();
+    relay.abort();
     Ok(())
 }
 
@@ -464,6 +761,11 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
         let server = tokio::spawn(async move {
             let polls = AtomicUsize::new(0);
             let routes = Router::new()
+                .route("/chat/completions", post(|Incoming { body, .. }| async move {
+                    let fields: nextjson::Value = nextjson::from_slice(&body).unwrap();
+                    assert_eq!(fields["model"], json!("text"));
+                    ([("connection", "close")], Json(json!({"model":"text","choices":[{"message":{"role":"assistant","content":"Clouds"},"finish_reason":"stop"}]})))
+                }))
                 .route(create, post(move |Incoming { headers, body, .. }| async move {
                     let fields: nextjson::Value = nextjson::from_slice(&body).unwrap();
                     let fallback = minimax && fields["model"] == json!("MiniMax-H3-Lite");
@@ -520,7 +822,7 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
                     (StatusCode::PARTIAL_CONTENT, [("connection","close"), ("content-range","bytes 1-2/3"), ("content-type","video/mp4")], Bytes::from_static(b"\x01\xff"))
                 }));
             let routes = Arc::new(routes);
-            for _ in 0..(5 + 2 * usize::from(minimax)) {
+            for _ in 0..(6 + 2 * usize::from(minimax)) {
                 let (tcp, _) = vendor.accept().await?;
                 serve_io(tls.accept(tcp).await?, routes.clone()).await;
             }
@@ -561,13 +863,26 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
         let catalog: nextjson::Value =
             nextjson::from_slice(&catalog.bytes().await?).map_err(anyhow::Error::msg)?;
         let catalog = catalog["data"].as_array().unwrap();
-        for id in [format!("vendor/{model}"), "group/films".to_owned()] {
+        for (id, endpoints) in [
+            (direct.as_str(), json!(["/v1/videos"])),
+            ("group/films", json!(["/v1/chat/completions", "/v1/videos"])),
+        ] {
             let row = catalog
                 .iter()
                 .find(|row| row["id"] == json!(id))
                 .context("missing video model or group")?;
-            assert_eq!(row["native_endpoints"], json!(["/v1/videos"]));
+            assert_eq!(row["native_endpoints"], endpoints, "{id}");
         }
+        let chat = client.post(format!("{base}/chat/completions"))
+            .bearer_auth("gateway-key")
+            .body(json!({"model":"group/films", "messages":[{"role":"user","content":"Name the film"}]}).to_string())
+            .send().await?.error_for_status()?;
+        let chat: nextjson::Value =
+            nextjson::from_slice(&chat.bytes().await?).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            chat.pointer("/choices/0/message/content"),
+            Some(&json!("Clouds"))
+        );
         let create = |route: &str, prompt| {
             client
                 .post(format!("{base}/videos"))

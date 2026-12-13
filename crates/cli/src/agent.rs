@@ -2,11 +2,11 @@ use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use crabforge_core::agents::{DesktopClient, omp_catalog, omp_profiles, pi_model};
 use crabforge_core::client_setup::{
-    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_entry, gateway_root,
+    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_catalog_entry, gateway_root,
     opencode_catalog,
 };
 use crabforge_core::config;
-use crabforge_core::gateway::{NativeProtocols, agent_protocols};
+use crabforge_core::gateway::{AgentCatalog, NativeProtocols};
 use nextjson::{Map, Value, json};
 mod crush;
 mod kimi;
@@ -97,33 +97,6 @@ impl Agent {
             cfg.listen.port() != 0,
             "configure a fixed gateway port to launch an agent from the CLI"
         );
-        let groups = cfg.resolved_groups();
-        let mut ids = cfg.agent_model_ids(&groups);
-        let canonical = cfg.canonical_auto_ref(model);
-        let group = canonical.as_deref().unwrap_or(model);
-        let group = groups.aliases.get(group).map_or(group, String::as_str);
-        if (model.starts_with("group/") || canonical.is_some())
-            && group
-                .strip_prefix("group/")
-                .is_some_and(|id| cfg.disabled_groups.contains(id))
-        {
-            anyhow::bail!("route group is switched off");
-        }
-        let selected = if ids.iter().any(|id| id == model) {
-            model.to_owned()
-        } else if let Some(public) = groups.public_refs.get(group) {
-            public.clone()
-        } else if ids.iter().any(|id| id == group) {
-            group.to_owned()
-        } else {
-            cfg.auto_stand_in(model)
-                .or_else(|| cfg.renamed_model(model))
-                .context("model is missing from the gateway configuration")?
-        };
-        let model = selected.as_str();
-        let unlisted = cfg.unlisted_model_ids(&groups);
-        ids.retain(|id| id == model || !unlisted.contains(id));
-        let key = config::token(dir)?;
         let binary = match self {
             Self::Codex => "codex",
             Self::Copilot => "copilot",
@@ -151,7 +124,15 @@ impl Agent {
             binary
         };
         let root = gateway_root(cfg.listen, agent_id);
-        let catalog = || agent_protocols(&cfg, &groups, agent_id);
+        let (
+            AgentCatalog {
+                ids,
+                protocols: catalog,
+            },
+            selected,
+        ) = AgentCatalog::for_launch(&cfg, agent_id, model)?;
+        let model = selected.as_str();
+        let key = config::token(dir)?;
         let mut command = self.command(binary)?;
         let mut args = args.into_iter();
         let mut session_guard = None;
@@ -169,7 +150,7 @@ impl Agent {
                         "OPENCODE_CONFIG",
                         json!({
                         "model":selected, "agents":{"title":{"model":selected}},
-                         "providers":{"crabforge":opencode_catalog(&root, &ids, &catalog()?)}
+                         "providers":{"crabforge":opencode_catalog(&root, &ids, &catalog)}
                         }),
                     )
                 } else {
@@ -207,7 +188,7 @@ impl Agent {
                     .env(GATEWAY_KEY_ENV, key);
             }
             Self::Crush => {
-                crush::configure(&mut command, dir, &root, model, ids, &catalog()?)?;
+                crush::configure(&mut command, dir, &root, model, ids, &catalog)?;
                 command.env("CRABFORGE_GATEWAY_KEY", key);
                 if args
                     .as_slice()
@@ -236,12 +217,12 @@ impl Agent {
                     "-c",
                     &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
                 ]);
-                let info = catalog()?.get(model).copied().unwrap_or_default();
+                let info = catalog[model];
                 if !info.responds_natively() {
                     // Known model names can otherwise enable Responses Lite and
                     // hosted tools from Codex's bundled catalog.
                     codex_catalog = tempfile::NamedTempFile::new()?;
-                    let catalog = json!({"models":[codex_entry(model, 1,info.context_window(),info.compact_at())]});
+                    let catalog = json!({"models":[codex_catalog_entry(model, 1, info)]});
                     codex_catalog
                         .write_all(&nextjson::to_vec(&catalog).map_err(anyhow::Error::msg)?)?;
                     let path = codex_catalog
@@ -286,7 +267,7 @@ impl Agent {
                     .env_remove("COPILOT_PROVIDER_HEADERS");
             }
             Self::Claude => {
-                let info = catalog()?.get(model).copied().unwrap_or_default();
+                let info = catalog[model];
                 for (name, value) in [
                     ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", info.context_window()),
                     (
@@ -361,22 +342,18 @@ impl Agent {
                     _ => "PI_CODING_AGENT_DIR",
                 };
                 command
-                    .env(
-                        profile_var,
-                        pi_profile(dir, binary, ids, &root, &catalog()?)?,
-                    )
+                    .env(profile_var, pi_profile(dir, binary, ids, &root, &catalog)?)
                     .env("CRABFORGE_GATEWAY_KEY", key)
                     .args(["--provider", "crabforge"]);
             }
             Self::Omp => {
-                let protocols = catalog()?;
                 let native = omp_profiles::native_profile(args.as_slice())?;
                 let home = omp_profiles::agent_directory(dir, &mut command, native.or(profile))?;
                 omp_catalog::profile(
                     &home,
                     &ids,
                     &root,
-                    &protocols,
+                    &catalog,
                     omp_catalog::installed_version(&command).as_ref(),
                 )?;
                 command
@@ -412,7 +389,7 @@ impl Agent {
                 } else {
                     (Client::Qwen, "QWEN_HOME")
                 };
-                let (home, selected) = launch_profile(dir, &cfg, client, &ids, model)?;
+                let (home, selected) = launch_profile(dir, &cfg, client, &ids, model, &catalog)?;
                 command
                     .env(variable, home)
                     .env(GATEWAY_KEY_ENV, key)

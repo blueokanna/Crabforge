@@ -218,11 +218,16 @@ impl Entry {
             self.issues as u8,
             self.chat_only as u8,
             self.quotas as u8,
+            self.memory as u8,
             self.redact as u8,
             self.service_tier as u8,
-            self.routing as u8,
+            self.routing.builtin().map_or(u8::MAX, |mode| mode as u8),
             self.admin as u8,
         ]);
+        if let Some(id) = self.routing.plugin() {
+            hash.update((id.len() as u64).to_le_bytes());
+            hash.update(id);
+        }
         // Request capacity is checked live with the budget reservation. A
         // resize must not invalidate queued work or change session affinity.
         hash.update(self.max_sessions.unwrap_or_default().to_le_bytes());

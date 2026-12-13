@@ -48,6 +48,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<GroupCommand>,
     },
+    /// Manage local JavaScript routing strategies.
+    RoutingPlugin {
+        #[command(subcommand)]
+        command: RoutingPluginCommand,
+    },
     /// Preview or atomically import supported settings from a sealed encrypted backup.
     ImportBackup {
         file: PathBuf,
@@ -242,12 +247,12 @@ enum Command {
     },
     /// Add or refresh Crabforge in a client's native configuration.
     ClientSetup {
-        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen"])]
+        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen", "antigravity"])]
         client: String,
         /// Native settings file to update. Omit to use the client's user configuration.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Default model, using its exact ID from the Crabforge catalog.
+        /// Default catalog ID. For Antigravity, append :high or another starting effort.
         #[arg(long)]
         model: Option<String>,
     },
@@ -302,6 +307,23 @@ enum Command {
         /// Select the tool catalog policy for clients without native search.
         #[arg(long, value_parser=["on-demand", "all"])]
         tools: Option<String>,
+        /// Replace the local Sessions MCP allowlist (claude,codex,grok,omp,pi or none).
+        #[arg(long, value_delimiter=',',value_parser=["claude","codex","grok","omp","pi","none"])]
+        sessions: Vec<String>,
+        /// Analyze images with auto, off or a qualified gateway model or group ID.
+        #[arg(long)]
+        vision: Option<String>,
+        /// Select auto, off, provider:ID, a qualified model or group ID, or search APIs (brave, tavily,
+        /// exa, firecrawl, you, deepseek, ollama, volcengine, wsa, tinyfish, jina,
+        /// contextdev, searxng). Use + to merge and comma to fall back, e.g. brave+exa,tavily.
+        #[arg(long)]
+        web_search: Option<String>,
+        /// Default number of web search results (1–20).
+        #[arg(long, value_parser=clap::value_parser!(u8).range(1..=20))]
+        search_count: Option<u8>,
+        /// Enable or pause an API, or set its key selection. Repeat for multiple changes.
+        #[arg(long = "search-api", value_name = "API=on|off|rotate|order")]
+        search_apis: Vec<String>,
     },
     /// Print the gateway API key for configuring an agent.
     Key,
@@ -399,6 +421,52 @@ struct ModelLimit {
 
 #[derive(clap::Subcommand)]
 enum ModelCommand {
+    /// Advertise Fast on a compatible HTTP model without changing its default speed.
+    FastOffered {
+        model: String,
+        #[arg(value_parser = ["on", "off"])]
+        value: Option<String>,
+    },
+    /// Show or set the speed for direct requests. An agent's own choice takes priority.
+    Tier {
+        model: String,
+        #[arg(conflicts_with = "reset", value_name = "fast|ultrafast|usual")]
+        tier: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Show a model's API or set several models to chat, responses, anthropic, gemini, decide or auto.
+    Api {
+        #[arg(required=true, num_args=1.., value_name="PROVIDER/MODEL ... [API]")]
+        values: Vec<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// List saved model APIs, or all API choices for a provider.
+    Apis { provider: Option<String> },
+    /// Show or change a model's local catalog ID. Reset restores the provider's original ID.
+    Id {
+        model: String,
+        #[arg(conflicts_with = "reset")]
+        id: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// List local catalog IDs and their original provider IDs.
+    Ids,
+    /// Show, set or reset the name sent to an HTTP provider. Use provider/* for all models.
+    #[command(alias = "upstream")]
+    Wire {
+        model: String,
+        #[arg(conflicts_with = "reset")]
+        name: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
+    /// List configured upstream model names, including provider defaults.
+    Wires,
     /// Group usage under a common model name, without changing routing or prices.
     Alias {
         model: String,
@@ -533,7 +601,7 @@ enum ProviderCommand {
     AutoInclude { id: String, patterns: Vec<String> },
     /// Show or replace the ordered fallback models and groups. Use none to clear.
     Fallback { id: String, targets: Vec<String> },
-    /// Set fallback-for-others=yes|no, patience=SECONDS or concurrency=N.
+    /// Set fallback-for-others=yes|no, search=yes|no, native-fetch=yes|no, patience=SECONDS or concurrency=N.
     Set {
         id: String,
         #[arg(value_parser = parse_provider_setting)]
@@ -544,8 +612,34 @@ enum ProviderCommand {
 #[derive(Clone)]
 enum ProviderSetting {
     FallbackForOthers(bool),
+    NativeFetch(bool),
+    Search(bool),
     Patience(i32),
     Concurrency(Option<u16>),
+}
+
+fn print_model_apis(cfg: &config::Config, models: &[String]) -> Result<()> {
+    let native = crabforge_core::gateway::native_protocols(cfg, &cfg.resolved_groups())?;
+    let mut rows = BTreeMap::new();
+    for id in models {
+        let (name, model) = id.split_once('/').context("expected provider/model")?;
+        let p = cfg
+            .providers
+            .iter()
+            .find(|p| p.id == name)
+            .context("unknown provider")?;
+        let selected = p.model_apis.get(model);
+        let preferred = native.get(id).and_then(|info| info.preferred_api());
+        rows.insert(
+            id,
+            nextjson::json!({"api":selected,"preferred":preferred,"choices":p.api_choices()}),
+        );
+    }
+    println!(
+        "{}",
+        nextjson::to_string_pretty(&rows).map_err(anyhow::Error::msg)?
+    );
+    Ok(())
 }
 
 fn parse_key_env(input: &str) -> Result<(String, String), String> {
@@ -597,10 +691,17 @@ fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
         Some(("concurrency" | "max-concurrency", value)) => {
             provider_limits::setting(value).map(|n| ProviderSetting::Concurrency(n.0))
         }
-        Some(("fallback-for-others", value)) => match value.to_ascii_lowercase().as_str() {
-            "yes" | "on" => Ok(ProviderSetting::FallbackForOthers(true)),
-            "no" | "off" => Ok(ProviderSetting::FallbackForOthers(false)),
-            _ => Err("expected fallback-for-others=yes|no".into()),
+        Some((key @ ("fallback-for-others" | "native-fetch" | "search"), value)) => {
+            let enabled = match value.to_ascii_lowercase().as_str() {
+                "yes" | "on" => true,
+                "no" | "off" => false,
+                _ => return Err(format!("expected {key}=yes|no")),
+            };
+            Ok(match key {
+                "native-fetch" => ProviderSetting::NativeFetch(enabled),
+                "search" => ProviderSetting::Search(enabled),
+                _ => ProviderSetting::FallbackForOthers(enabled),
+            })
         },
         Some(("patience", value)) => value
             .parse::<i32>()
@@ -608,13 +709,44 @@ fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
             .filter(|seconds| (-1..=240).contains(seconds))
             .map(ProviderSetting::Patience)
             .ok_or_else(|| "patience must be between -1 and 240 seconds".into()),
-        _ => Err("expected fallback-for-others=yes|no, patience=SECONDS or concurrency=N".into()),
+        _ => Err("expected fallback-for-others=yes|no, search=yes|no, native-fetch=yes|no, patience=SECONDS or concurrency=N".into()),
     }
+}
+
+#[derive(Subcommand)]
+enum RoutingPluginCommand {
+    /// Validate and install or replace a self-contained ES module.
+    Install {
+        id: String,
+        file: PathBuf,
+        #[arg(long)]
+        options: Option<PathBuf>,
+    },
+    List,
+    On {
+        id: String,
+    },
+    Off {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum GroupCommand {
     List,
+    /// Show or change the group speed. A member's usual speed follows the client, reset inherits the group.
+    Tier {
+        id: String,
+        #[arg(conflicts_with = "reset", value_name = "fast|ultrafast|usual")]
+        tier: Option<String>,
+        #[arg(long)]
+        member: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
     /// Preview routing templates using the current catalog, including unavailable choices.
     Templates,
     /// Create a group that follows a routing template until its routing is edited.
@@ -738,8 +870,8 @@ enum GroupCommand {
         #[arg(long)]
         rotate: bool,
         /// Rank compatible members by quota, price, context size or recent streaming speed.
-        #[arg(long, visible_alias="rank", value_name="smart|usage|pace|drain|pace-drain|cheap|free|expiring|free-cheap|small|fast", value_parser=config::QuotaStrategy::parse, conflicts_with_all=["rotate", "manual", "pick", "weighted", "weight"])]
-        quota: Option<config::QuotaStrategy>,
+        #[arg(long, visible_alias="rank", value_name="smart|usage|pace|drain|pace-drain|cheap|free|expiring|free-cheap|small|fast|PLUGIN/NAME", conflicts_with_all=["rotate", "manual", "pick", "weighted", "weight"])]
+        quota: Option<config::GroupStrategy>,
         /// Bind the conversation to the model and account that answered it.
         #[arg(long, visible_alias="affinity", value_name="off|turn|auto|session|strict", value_parser=config::GroupAffinity::parse)]
         stays: Option<config::GroupAffinity>,
@@ -1020,15 +1152,53 @@ async fn dispatch(args: Args) -> Result<()> {
                 .context("unknown provider")?;
             match setting {
                 ProviderSetting::FallbackForOthers(allow) => provider.no_stand_in = !allow,
+                ProviderSetting::NativeFetch(allow) => provider.native_fetch = allow,
+                ProviderSetting::Search(enabled) => provider.searches = enabled,
                 ProviderSetting::Patience(seconds) => provider.patience = seconds,
                 ProviderSetting::Concurrency(n) => provider.max_concurrency = n,
             }
             config::save(&dir, &previous, &cfg.to_json()?)?;
         }
+        Command::RoutingPlugin { command } => {
+            use RoutingPluginCommand::*;
+            use crabforge_core::routing_plugins as plugins;
+            match command {
+                Install { id, file, options } => {
+                    plugins::install(&dir, &id, &file, options.as_deref())?
+                }
+                List => (),
+                On { id } => plugins::change(&dir, &id, Some(true))?,
+                Off { id } => plugins::change(&dir, &id, Some(false))?,
+                Remove { id } => plugins::change(&dir, &id, None)?,
+            }
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&plugins::inventory(&dir)?)
+                    .map_err(anyhow::Error::msg)?
+            );
+        }
         Command::Group { command } => {
             let previous = config::snapshot(&dir)?;
             let mut cfg = config::Config::parse(&previous)?;
             match command.unwrap_or(GroupCommand::List) {
+                GroupCommand::Tier {
+                    id,
+                    tier,
+                    member,
+                    reset,
+                } => {
+                    let name = id.strip_prefix("group/").unwrap_or(&id);
+                    ensure!(cfg.groups.contains_key(name), "unknown group {name}");
+                    if tier.is_some() || reset {
+                        cfg.set_group_tier(name, member.as_deref(), tier.as_deref())?;
+                        config::save(&dir, &previous, &cfg.to_json()?)?;
+                    }
+                    let policy = cfg.group_tiers.get(name).cloned().unwrap_or_default();
+                    println!(
+                        "{}",
+                        nextjson::to_string_pretty(&policy).map_err(anyhow::Error::msg)?
+                    );
+                }
                 GroupCommand::Templates => {
                     println!(
                         "{}",
@@ -1477,17 +1647,9 @@ async fn dispatch(args: Args) -> Result<()> {
                         None,
                     )
                     .await?;
-                    p.models.clone_from(&catalog.models);
-                    p.model_directory = None;
-                    p.free_models = catalog.free_models;
-                    p.catalog_specs = catalog.catalog_specs;
-                    p.model_protocols = catalog.model_protocols;
-                    p.model_reasoning_levels = catalog.model_reasoning_levels;
-                    if let Some(mode) = catalog.learned_auth {
-                        p.endpoints.auth_header = mode;
-                    }
+                    let models = catalog.sync_selection(p)?;
                     config::save(&dir, &previous, &cfg.to_json()?)?;
-                    catalog.models
+                    models
                 } else {
                     crabforge_core::catalog::discover_provider(&dir, p).await?
                 }
@@ -1530,6 +1692,256 @@ async fn dispatch(args: Args) -> Result<()> {
                 },
             )?;
             println!("{provider}/{model}");
+        }
+        Command::Model {
+            command: ModelCommand::FastOffered { model, value },
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            let id = cfg.renamed_model(&model).unwrap_or(model);
+            let (pid, m) = id.split_once('/').context("expected provider/model")?;
+            let p = cfg
+                .providers
+                .iter_mut()
+                .find(|p| p.id == pid)
+                .context("unknown provider")?;
+            ensure!(
+                p.models.iter().any(|name| name == m) || p.fast_offered.contains(m),
+                "unknown model {id}"
+            );
+            if let Some(value) = &value {
+                p.set_fast_offered(m, value == "on")?;
+            }
+            let state = if p.fast_offered.contains(m) {
+                "on"
+            } else {
+                "off"
+            };
+            if value.is_some() {
+                config::save(&dir, &previous, &cfg.to_json()?)?;
+            }
+            println!("{id}: {state}");
+        }
+        Command::Model {
+            command:
+                ModelCommand::Tier {
+                    model,
+                    tier,
+                    agent,
+                    reset,
+                },
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            let id = cfg.renamed_model(&model).unwrap_or(model);
+            let agent = agent.map(|s| s.trim().to_ascii_lowercase());
+            let agent = agent.as_deref();
+            if tier.is_some() || reset {
+                cfg.set_model_tier(
+                    &id,
+                    agent,
+                    config::ModelTier::parse(tier.as_deref().unwrap_or_default())?,
+                )?;
+                config::save(&dir, &previous, &cfg.to_json()?)?;
+            } else {
+                let (pid, m) = id.split_once('/').context("expected provider/model")?;
+                ensure!(
+                    cfg.model_tier(&id, agent).is_some()
+                        || cfg
+                            .providers
+                            .iter()
+                            .any(|p| p.id == pid && p.models.iter().any(|name| name == m)),
+                    "unknown model {id}"
+                );
+            }
+            let speed = match cfg.model_tier(&id, agent) {
+                Some(config::ModelTier::Priority) => "fast",
+                Some(config::ModelTier::Ultrafast) => "ultrafast",
+                None if agent.is_some() => "inherit",
+                None => "usual",
+            };
+            println!("{id}: {speed}");
+        }
+        Command::Model {
+            command: ModelCommand::Api { values, reset },
+        } => {
+            let (models, requested) = match values.split_last() {
+                Some((last, models)) if !last.contains('/') && !models.is_empty() => {
+                    ensure!(!reset, "--reset cannot be combined with an API name");
+                    (models, Some(last.as_str()))
+                }
+                _ => (values.as_slice(), reset.then_some("auto")),
+            };
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            let choice = requested
+                .filter(|api| *api != "auto")
+                .map(config::ModelApi::parse)
+                .transpose()?;
+            for id in models {
+                let (provider, model) = id.split_once('/').context("expected provider/model")?;
+                let p = cfg
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == provider)
+                    .context("unknown provider")?;
+                if requested.is_some() {
+                    p.set_model_api(model, choice)?;
+                } else {
+                    ensure!(p.models.iter().any(|m| m == model), "unknown model {id}");
+                }
+            }
+            if requested.is_some() {
+                config::save(&dir, &previous, &cfg.to_json()?)?;
+            }
+            print_model_apis(&cfg, models)?;
+        }
+        Command::Model {
+            command: ModelCommand::Apis { provider },
+        } => {
+            let cfg = config::load(&dir)?;
+            if let Some(provider) = provider {
+                let p = cfg
+                    .providers
+                    .iter()
+                    .find(|p| p.id == provider)
+                    .context("unknown provider")?;
+                let ids = p
+                    .models
+                    .iter()
+                    .map(|m| format!("{provider}/{m}"))
+                    .collect::<Vec<_>>();
+                print_model_apis(&cfg, &ids)?;
+            } else {
+                let saved: BTreeMap<_, _> = cfg
+                    .providers
+                    .iter()
+                    .flat_map(|p| {
+                        p.model_apis
+                            .iter()
+                            .map(move |(m, api)| (format!("{}/{m}", p.id), api))
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    nextjson::to_string_pretty(&saved).map_err(anyhow::Error::msg)?
+                );
+            }
+        }
+        Command::Model {
+            command: ModelCommand::Id { model, id, reset },
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let cfg = config::Config::parse(&previous)?;
+            let canonical = cfg.renamed_model(&model).unwrap_or(model);
+            let (provider, local) = canonical
+                .split_once('/')
+                .context("expected provider/model")?;
+            let p = cfg
+                .providers
+                .iter()
+                .find(|p| p.id == provider)
+                .context("unknown provider")?;
+            let local = p.former_models.get(local).map_or(local, String::as_str);
+            ensure!(
+                p.models.iter().any(|m| m == local) || p.model_ids.contains_key(local),
+                "unknown model"
+            );
+            let own = p.original_id(local);
+            let listed = if id.is_some() || reset {
+                let next = cfg.renamed_model_id(&canonical, id.as_deref())?;
+                config::save(&dir, &previous, &next.to_json()?)?;
+                id.as_deref().map(str::trim).unwrap_or(own)
+            } else {
+                local
+            };
+            println!("{provider}/{listed} ({own})");
+        }
+        Command::Model {
+            command: ModelCommand::Ids,
+        } => {
+            let ids: BTreeMap<_, _> = config::load(&dir)?
+                .providers
+                .into_iter()
+                .flat_map(|p| {
+                    p.model_ids
+                        .into_iter()
+                        .map(move |(id, name)| (format!("{}/{id}", p.id), name))
+                })
+                .collect();
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&ids).map_err(anyhow::Error::msg)?
+            );
+        }
+        Command::Model {
+            command: ModelCommand::Wire { model, name, reset },
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            let (provider, id) = model
+                .split_once('/')
+                .context("expected provider/model or provider/*")?;
+            let p = cfg
+                .providers
+                .iter_mut()
+                .find(|p| p.id == provider)
+                .context("unknown provider")?;
+            ensure!(
+                p.supports_wire_names(),
+                "provider does not support upstream names"
+            );
+            ensure!(
+                id == "*" || p.models.iter().any(|m| m == id),
+                "unknown model {model}"
+            );
+            let changed = if let Some(name) = name {
+                p.upstream_names.insert(id.to_owned(), name);
+                true
+            } else if reset {
+                let removed = p.upstream_names.remove(id).is_some();
+                if !removed {
+                    eprintln!("No upstream name was set for {model}");
+                }
+                removed
+            } else {
+                false
+            };
+            if changed {
+                cfg.validate()?;
+                config::save(&dir, &previous, &cfg.to_json()?)?;
+            }
+            let p = cfg.providers.iter().find(|p| p.id == provider).unwrap();
+            let source = if p.upstream_names.contains_key(id) {
+                model.as_str()
+            } else if p.upstream_names.contains_key("*") {
+                &format!("{provider}/*")
+            } else {
+                "catalog"
+            };
+            println!("{} ({source})", p.wire_name(id));
+            if id == "*" {
+                for key in p.upstream_names.keys().filter(|k| *k != "*") {
+                    println!("{provider}/{key} -> {}", p.wire_name(key));
+                }
+            }
+        }
+        Command::Model {
+            command: ModelCommand::Wires,
+        } => {
+            let names: BTreeMap<_, _> = config::load(&dir)?
+                .providers
+                .into_iter()
+                .flat_map(|p| {
+                    p.upstream_names
+                        .into_iter()
+                        .map(move |(id, name)| (format!("{}/{id}", p.id), name))
+                })
+                .collect();
+            println!(
+                "{}",
+                nextjson::to_string_pretty(&names).map_err(anyhow::Error::msg)?
+            );
         }
         Command::Model {
             command:
@@ -1816,7 +2228,15 @@ async fn dispatch(args: Args) -> Result<()> {
         ),
         Command::Mcp { command } => memory::serve(&dir, command)?,
         Command::Config { file: None } => println!("{}", config::snapshot(&dir)?),
-        Command::McpRouter { state, tools } => {
+        Command::McpRouter {
+            state,
+            tools,
+            sessions,
+            vision,
+            web_search,
+            search_count,
+            search_apis,
+        } => {
             let before = config::snapshot(&dir)?;
             let mut cfg = config::Config::parse(&before)?;
             if let Some(tools) = &tools {
@@ -1825,7 +2245,34 @@ async fn dispatch(args: Args) -> Result<()> {
             if state != "status" {
                 cfg.mcp_router = state == "on";
             }
-            if state != "status" || tools.is_some() {
+            let change_sessions = !sessions.is_empty();
+            if change_sessions {
+                ensure!(
+                    sessions.len() == 1 || !sessions.iter().any(|s| s == "none"),
+                    "use --sessions none on its own"
+                );
+                cfg.mcp_session_agents = sessions.into_iter().filter(|s| s != "none").collect();
+            }
+            if let Some(id) = &vision {
+                cfg.vision = id.trim().to_owned();
+            }
+            if let Some(id) = &web_search {
+                cfg.web_search = id.trim().to_owned();
+            }
+            if let Some(n) = search_count {
+                cfg.search_count = Some(n);
+            }
+            for setting in &search_apis {
+                cfg.set_search_api(setting)?;
+            }
+            if state != "status"
+                || tools.is_some()
+                || change_sessions
+                || vision.is_some()
+                || web_search.is_some()
+                || search_count.is_some()
+                || !search_apis.is_empty()
+            {
                 config::save(&dir, &before, &cfg.to_json()?)?;
             }
             if state != "status" {
@@ -1834,7 +2281,10 @@ async fn dispatch(args: Args) -> Result<()> {
             }
             println!(
                 "{}",
-                nextjson::json!({"mcp_router":cfg.mcp_router,"mcp_all_tools":cfg.mcp_all_tools})
+                nextjson::json!({"mcp_router":cfg.mcp_router,"mcp_all_tools":cfg.mcp_all_tools,"mcp_session_agents":cfg.mcp_session_agents,
+                    "vision":if cfg.vision.is_empty() { "auto" } else { &cfg.vision },
+                    "web_search":if cfg.web_search.is_empty() { "auto" } else { &cfg.web_search },
+                    "search_count":cfg.search_count.unwrap_or(6),"search_apis":cfg.search_apis})
             );
         }
         Command::Sharing { state, allowed } => {

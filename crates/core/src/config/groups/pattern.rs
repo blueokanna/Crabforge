@@ -92,8 +92,7 @@ impl super::Config {
         self.providers
             .iter()
             .map(|p| {
-                p.models
-                    .iter()
+                p.listed_models()
                     .filter(|m| rule.matches(&format!("{}/{}", p.id, m), self.free_model(p, m)))
                     .count()
             })
@@ -167,7 +166,7 @@ impl super::Config {
         };
         let named: HashSet<_> = named.iter().collect();
         for p in &self.providers {
-            for model in &p.models {
+            for model in p.listed_models() {
                 let id = format!("{}/{model}", p.id);
                 let free = self.free_model(p, model);
                 if !named.contains(&id) && rules.iter().any(|r| r.matches(&id, free)) {

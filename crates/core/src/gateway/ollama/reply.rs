@@ -188,11 +188,9 @@ impl Output {
             if sse {
                 let frames = crate::translate::sse::data(body.into_data_stream());
                 futures_util::pin_mut!(frames);
-                let mut budget: usize = 16 * 1024 * 1024;
                 while let Some(frame) = frames.next().await {
                     let frame = frame?;
                     if frame == "[DONE]" { break; }
-                    budget = budget.checked_sub(frame.len()).context("translated stream exceeds 16 MiB")?;
                     let chunk: Value = nextjson::from_str(&frame).map_err(anyhow::Error::msg)?;
                     let (add, thought) = completion.apply(&chunk, self.thinking)?;
                     if add.is_empty() && thought.is_empty() { continue; }

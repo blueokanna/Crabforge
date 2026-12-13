@@ -356,11 +356,11 @@ impl<'a> Classification<'a> {
             headers: &headers,
             bytes: body.to_string().into(),
             ollama: None,
-            classifier: true,
+            origin: super::Origin::Classifier(gateway),
             parent_budget: self.budget.cloned(),
             web_only: false,
         };
-        let response = Box::pin(forward(gateway, &caller, request, self.permit.clone())).await;
+        let response = Box::pin(forward(&caller, request, self.permit.clone())).await;
         if !response.status().is_success() {
             return None;
         }

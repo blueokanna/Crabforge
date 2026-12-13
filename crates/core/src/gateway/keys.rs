@@ -91,15 +91,32 @@ string_enum! {
     }
 }
 
-impl Routing {
+type KeyRouting = crate::routing_plugins::Strategy<Routing>;
+
+impl std::str::FromStr for Routing {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        Self::from_wire(&value.to_ascii_lowercase())
+            .ok_or_else(|| "expected follow or a group routing strategy other than manual".into())
+    }
+}
+
+impl KeyRouting {
     fn follows(&self) -> bool {
-        *self == Self::Follow
+        self.builtin() == Some(Routing::Follow)
     }
 
     pub(super) fn quota(
-        self,
-        configured: Option<config::QuotaStrategy>,
+        &self,
+        configured: Option<&config::GroupStrategy>,
     ) -> Option<config::QuotaStrategy> {
+        self.builtin()?
+            .quota(configured.and_then(config::GroupStrategy::builtin))
+    }
+}
+
+impl Routing {
+    fn quota(self, configured: Option<config::QuotaStrategy>) -> Option<config::QuotaStrategy> {
         use config::QuotaStrategy as Mode;
         Some(match self {
             Self::Follow => return configured,
@@ -174,13 +191,15 @@ struct Entry {
     aliases: BTreeMap<String, String>,
     #[njson(default, skip_serializing_if = "ServiceTier::follows")]
     service_tier: ServiceTier,
-    #[njson(default, skip_serializing_if = "Routing::follows")]
-    routing: Routing,
+    #[njson(default, skip_serializing_if = "KeyRouting::follows")]
+    routing: KeyRouting,
     #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
     mcp: BTreeSet<String>,
     accounts: BTreeMap<String, String>,
     #[njson(default)]
     quotas: bool,
+    #[njson(default)]
+    memory: bool,
     #[njson(default)]
     chat_only: bool,
     #[njson(default)]
@@ -317,10 +336,10 @@ fn models(root: &Path, values: Vec<String>) -> Result<BTreeSet<String>> {
         let found = if provider == "group" {
             model == "*" || config.groups.contains_key(model)
         } else {
-            config
-                .providers
-                .iter()
-                .any(|p| p.id == provider && (model == "*" || p.models.iter().any(|m| m == model)))
+            config.providers.iter().any(|p| {
+                p.id == provider
+                    && (model == "*" || p.models.iter().chain(p.variant_ids()).any(|m| m == model))
+            })
         };
         ensure!(found, "unknown gateway model {value}");
     }
@@ -371,10 +390,11 @@ impl Entry {
             models: models(root, scope.models)?,
             aliases: BTreeMap::new(),
             service_tier: ServiceTier::Follow,
-            routing: Routing::Follow,
+            routing: KeyRouting::default(),
             mcp: super::mcp::grants(root, scope.mcp)?,
             accounts: groups::bind(root, scope.accounts)?,
             quotas: false,
+            memory: false,
             chat_only: false,
             admin: Admin::Off,
             issues: false,
@@ -408,7 +428,7 @@ impl Entry {
             "aliases":self.aliases,"serviceTier":self.service_tier,"routing":self.routing,
             "limits":self.limits.iter().map(budget::Limit::owner_view).collect::<Vec<_>>(),
             "issuer":self.issuer,"expires":self.expires.map(issue::timestamp),"issues":self.issues,"readOnly":self.read_only,
-            "quotas":self.quotas,"kinds":if self.chat_only{"chat"}else{"all"},"admin":self.admin,"redact":self.redact,
+            "quotas":self.quotas,"memory":self.memory,"kinds":if self.chat_only{"chat"}else{"all"},"admin":self.admin,"redact":self.redact,
             "maxConcurrency":self.max_concurrency.unwrap_or_default(),"maxSessions":self.max_sessions.unwrap_or_default()
         })
     }
@@ -483,6 +503,11 @@ pub(super) fn manage_locked(
         return Ok(json!(
             crate::project_mcp::library::gateway_servers(root, None)?
                 .into_keys()
+                .chain([
+                    super::mcp::MEMORY.into(),
+                    super::mcp::VISION.into(),
+                    super::mcp::WEB.into()
+                ])
                 .collect::<Vec<_>>()
         ));
     }
@@ -569,6 +594,13 @@ pub(super) fn manage_locked(
             "rotate" => issued = entry.rotate(custom)?,
             "on" | "off" => entry.enabled = action == "on",
             "quotas-on" | "quotas-off" => entry.quotas = action == "quotas-on",
+            "memory-on" | "memory-off" => {
+                ensure!(
+                    action == "memory-off" || (entry.permanent() && !entry.read_only),
+                    "temporary or read-only keys cannot use gateway memory"
+                );
+                entry.memory = action == "memory-on";
+            }
             "kinds-chat" | "kinds-all" => entry.chat_only = action == "kinds-chat",
             "redact" => {
                 entry.redact = Masking::from_wire(label).context("expected follow, on or off")?;
@@ -582,9 +614,7 @@ pub(super) fn manage_locked(
                     .context("expected follow, standard, fast or ultrafast")?;
             }
             "routing" => {
-                entry.routing = Routing::from_wire(&label.trim().to_ascii_lowercase()).context(
-                    "expected follow or a built-in group routing strategy other than manual",
-                )?;
+                entry.routing = label.trim().parse().map_err(anyhow::Error::msg)?;
             }
             "concurrency" | "sessions" => {
                 let cap = match label {
@@ -613,6 +643,7 @@ pub(super) fn manage_locked(
                     // Restoring model access must not restore a privileged role.
                     entry.issues = false;
                     entry.admin = Admin::Off;
+                    entry.memory = false;
                 }
             }
             "admin" => {
@@ -683,9 +714,10 @@ pub(super) struct Access {
     models: BTreeSet<String>,
     aliases: aliases::Aliases,
     pub(super) service_tier: ServiceTier,
-    pub(super) routing: Routing,
+    pub(super) routing: KeyRouting,
     pub mcp: BTreeSet<String>,
     pub quotas: bool,
+    pub memory: bool,
     pub admin: Admin,
     pub read_only: bool,
     redact: Masking,
@@ -765,7 +797,7 @@ impl Access {
         Ok(current.policy(root)?.0 == self.policy
             && !keys
                 .iter()
-                .any(|k| k.id == target && (k.admin != Admin::Off || k.issues)))
+                .any(|k| k.id == target && (k.admin != Admin::Off || k.issues || k.memory)))
     }
     pub(super) fn no_models(&self) -> bool {
         self.models.contains("none") || self.issuer.as_ref().is_some_and(|p| p.no_models())
@@ -828,7 +860,7 @@ impl Access {
                 }
                 if self.only_selected
                     && self.models.is_empty()
-                    && self.has_member(gw, index, |t| !self.allowed_provider(t.provider))
+                    && gw.group_has(index, None, |t| !self.allowed_provider(t.provider))
                 {
                     return false;
                 }
@@ -840,20 +872,22 @@ impl Access {
         }
     }
     pub(super) fn lists(&self, gw: &Gateway, route: Route) -> bool {
-        if !self.allows(gw, route) {
-            return false;
-        }
-        if !self.chat_only {
-            return true;
-        }
-        let chat = |target: super::Target| {
-            let p = &gw.config.providers[target.provider];
-            self.allowed_provider(target.provider)
-                && target.protocols.conversational(p, &p.models[target.model])
-        };
+        self.allows(gw, route) && (!self.chat_only || self.conversational(gw, route))
+    }
+    // A mixed group may have a text member that this caller cannot use.
+    // Only walk the graph when account grants can change the answer.
+    pub(in crate::gateway) fn conversational(&self, gw: &Gateway, route: Route) -> bool {
         match route {
-            Route::Model(t) => chat(t),
-            Route::Group { index, .. } => self.has_member(gw, index, chat),
+            Route::Model(t) => t.protocols.text && self.allowed_provider(t.provider),
+            Route::Group {
+                index, protocols, ..
+            } => {
+                protocols.text
+                    && (!self.restricted_accounts()
+                        || gw.group_has(index, None, |t| {
+                            t.protocols.text && self.allowed_provider(t.provider)
+                        }))
+            }
             Route::Disabled => false,
         }
     }
@@ -884,7 +918,7 @@ impl Access {
         if !self.restricted_accounts() {
             return true;
         }
-        self.has_member(gw, index, |t| self.allowed_provider(t.provider))
+        gw.group_has(index, None, |t| self.allowed_provider(t.provider))
     }
     pub(super) fn group_contains(&self, gw: &Gateway, group: &str, target: super::Target) -> bool {
         let Some((_, route @ Route::Group { index, .. })) = gw.resolve(group) else {
@@ -892,31 +926,9 @@ impl Access {
         };
         self.allowed_provider(target.provider)
             && self.allows(gw, *route)
-            && self.has_member(gw, *index, |t| {
+            && gw.group_has(*index, None, |t| {
                 t.provider == target.provider && t.model == target.model
             })
-    }
-    fn has_member(
-        &self,
-        gw: &Gateway,
-        index: usize,
-        eligible: impl Fn(super::Target) -> bool,
-    ) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![index];
-        while let Some(i) = pending.pop() {
-            if !seen.insert(i) {
-                continue;
-            }
-            for member in &gw.config.groups[&gw.group_ids[i]["group/".len()..]] {
-                match gw.routes[member] {
-                    Route::Model(t) if eligible(t) => return true,
-                    Route::Group { index, .. } => pending.push(index),
-                    _ => (),
-                }
-            }
-        }
-        false
     }
     pub(super) async fn status(&self, gw: &Gateway) -> anyhow::Result<Value> {
         let updated = budget::refresh(gw, self).await?;
@@ -951,6 +963,7 @@ impl Access {
         let mut status = json!({
             "limited":!limits.is_empty(),"limit":limit,"limits":limits,"heldTo":held,"models":models,
             "quotas":!self.named()||(self.quotas && !self.no_models()),"full":!self.named(),
+            "memory":!self.named()||self.memory,
             "kinds":if self.chat_only{"chat"}else{"all"},"expires":self.expires.map(issue::timestamp),
             "readOnly":self.read_only,"issues":self.issues,"redact":self.redact,"masking":self.masks(gw),
             "serviceTier":self.service_tier,"routing":self.routing,

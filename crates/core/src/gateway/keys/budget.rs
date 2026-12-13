@@ -273,10 +273,12 @@ impl Limit {
             super::names::resolve(cfg, &mut window.pin);
         }
     }
-    pub(super) fn references(&self) -> impl Iterator<Item = &String> {
-        self.models
-            .iter()
-            .chain(self.account.iter().map(|w| &w.pin))
+    pub(super) fn account_reference(&self) -> Option<&String> {
+        self.account.as_ref().map(|w| &w.pin)
+    }
+
+    pub(super) fn model_references(&self) -> impl Iterator<Item = &String> {
+        self.models.iter()
     }
 
     fn reset(&mut self, now: i64, anchor: i64) -> Result<()> {
@@ -847,11 +849,20 @@ impl std::fmt::Display for Revoked {
 }
 impl std::error::Error for Revoked {}
 
+#[derive(Debug)]
 pub(crate) struct Refusal {
     period: String,
     until: Option<i64>,
     models: BTreeSet<String>,
 }
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("gateway key budget exhausted")
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 impl Refusal {
     fn new(l: &Limit, models: BTreeSet<String>) -> Self {

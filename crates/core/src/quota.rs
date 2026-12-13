@@ -111,6 +111,34 @@ pub(crate) struct Window<'a> {
 }
 
 impl Window<'_> {
+    fn expiring_share(self, left: f64) -> f64 {
+        match (self.expiring, self.limit) {
+            (Some(n), Some(total)) if total > 0.0 => (n / total * 100.).clamp(0., left),
+            _ => left,
+        }
+    }
+
+    pub(crate) fn renewal(self, now: u64) -> Option<u64> {
+        let reset = self
+            .reset
+            .filter(|t| *t > now)
+            .or_else(|| self.span.filter(|n| *n > 0).map(|n| now.saturating_add(n)));
+        let Some(expiry) = self
+            .expires_at
+            .filter(|t| *t > now && self.expiring != Some(0.))
+        else {
+            return reset;
+        };
+        // If every remaining credit carries over, nothing is lost at reset.
+        if self
+            .remaining(now)
+            .is_some_and(|left| left > 0. && self.expiring_share(left) >= left)
+        {
+            return Some(expiry);
+        }
+        Some(reset.map_or(expiry, |t| t.min(expiry)))
+    }
+
     fn remaining(self, now: u64) -> Option<f64> {
         self.left
             .filter(|n| (0.0..=100.0).contains(n) && self.reset.is_none_or(|end| end > now))
@@ -124,10 +152,7 @@ impl Window<'_> {
         let Some(expires) = self.expires_at.filter(|t| *t > now) else {
             return self.reset.map(|end| hourly(left, end));
         };
-        let expiring = match (self.expiring, self.limit) {
-            (Some(n), Some(total)) if total > 0.0 => (n / total * 100.).clamp(0., left),
-            _ => left,
-        };
+        let expiring = self.expiring_share(left);
         // Credits that carry over do not have to be spent before this reset.
         let loss = self.reset.map_or(0., |end| {
             hourly(if expires > end { left - expiring } else { left }, end)
@@ -360,6 +385,63 @@ mod tests {
         ] {
             assert!(early.compare(Allowance::default(), strategy).is_gt());
         }
+    }
+
+    #[test]
+    fn expiring_balances_use_the_first_live_loss_and_keep_hour_ties_stable() {
+        let now = 10 * HOUR;
+        let account = |left, reset, lapse, expiring, plan| {
+            let mut a = Allowance::from_windows(
+                [Window {
+                    left: Some(left),
+                    reset,
+                    expires_at: lapse,
+                    expiring,
+                    limit: Some(100.),
+                    ..Default::default()
+                }],
+                now,
+            );
+            a.set_plan(Some(plan));
+            a
+        };
+        let early = account(
+            20.,
+            Some(now + DAY),
+            Some(now + HOUR + 900),
+            Some(10.),
+            "TRIAL",
+        );
+        let tied = account(90., Some(now + HOUR), None, None, "免费");
+        let late = account(30., Some(now + 2 * HOUR), None, None, "Free");
+        let unknown = account(50., None, None, None, "體驗");
+        let paid = account(88., Some(now + 1), None, None, "Plus");
+        let low = account(2., Some(now + 1), None, None, "Free");
+        let exhausted = account(0., Some(now + 1), None, None, "Free");
+        let compare = |a: Allowance, b| a.compare(b, QuotaStrategy::Expiring);
+        assert_eq!(compare(early, tied), Ordering::Equal);
+        assert_eq!(early.pace(), 10. / 1.25);
+        for date in [Some(now), Some(now - 1)] {
+            assert_eq!(
+                compare(account(50., None, date, Some(10.), "trial"), unknown),
+                Ordering::Equal
+            );
+        }
+        assert_eq!(
+            compare(
+                account(50., None, Some(now + 1), Some(0.), "trial"),
+                unknown
+            ),
+            Ordering::Equal
+        );
+        let mut order = [exhausted, paid, unknown, early, low, late, tied];
+        order.sort_by(|a, b| compare(*a, *b));
+        assert_eq!(
+            order.map(|a| a.remaining.unwrap()),
+            [20., 90., 30., 50., 88., 2., 0.]
+        );
+        assert!(early.free_first(paid, || unreachable!()).is_lt());
+        assert!(low.free_first(paid, || unreachable!()).is_gt());
     }
 
     #[test]

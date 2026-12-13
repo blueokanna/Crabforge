@@ -27,22 +27,34 @@ pub fn snapshot(data: &Path) -> Result<String> {
     encode(&load(data)?.0)
 }
 
-fn validate(config: &config::Config, profile: &Profile) -> Result<()> {
+fn validate(config: &config::Config, profile: &mut Profile) -> Result<super::Catalog> {
     ensure!(!profile.is_empty(), "select at least one client");
-    let listed: HashSet<_> = listed_models(config)?.into_iter().collect();
+    let groups = config.resolved_groups();
+    let (models, catalog) = listed_models(config, &groups)?;
+    let listed: HashSet<_> = models.into_iter().collect();
     for (client, models) in profile {
         Client::parse(client)?;
         ensure!(!models.is_empty(), "{client} needs at least one model");
         let mut seen = HashSet::new();
         for model in models {
+            if !listed.contains(model)
+                && !config.is_variant_id(model)
+                && let Some(current) = groups.client_reference(config, model)
+            {
+                *model = current;
+            }
             ensure!(
-                listed.contains(model),
+                listed.contains(model)
+                    || config.is_variant_id(model) && catalog.get(model).is_some_and(|p| p.text),
                 "{client} model {model:?} is no longer listed"
             );
-            ensure!(seen.insert(model), "duplicate {client} model {model:?}");
+            ensure!(
+                seen.insert(model.as_str()),
+                "duplicate {client} model {model:?}"
+            );
         }
     }
-    Ok(())
+    Ok(catalog)
 }
 
 fn checked(data: &Path, previous: &str) -> Result<(Library, Option<String>)> {
@@ -64,8 +76,8 @@ pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -
     );
     let _guard = native_settings::lock(data)?;
     let (mut library, original) = checked(data, previous)?;
-    if let Some(profile) = profile {
-        validate(&config::load(data)?, &profile)?;
+    if let Some(mut profile) = profile {
+        validate(&config::load(data)?, &mut profile)?;
         library.insert(name.into(), profile);
     } else {
         library.remove(name).context("unknown client profile")?;
@@ -79,19 +91,25 @@ pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -
 pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
     let _guard = native_settings::lock(data)?;
     let (mut library, _) = checked(data, previous)?;
-    let profile = library.remove(name).context("unknown client profile")?;
+    let mut profile = library.remove(name).context("unknown client profile")?;
     let config = config::load(data)?;
-    validate(&config, &profile)?;
-    let catalog = super::native_protocols(&config, &config.resolved_groups())?;
+    let catalog = validate(&config, &mut profile)?;
     let mut edits = Vec::new();
     let mut files = HashSet::new();
     let mut paths = Vec::new();
     for (id, models) in profile {
         let client = Client::parse(&id)?;
+        let filtered;
+        let metadata = if client == Client::Antigravity {
+            &catalog
+        } else {
+            filtered = super::for_client(&config, client, &catalog, &models);
+            &filtered
+        };
         let (path, changes) = prepare(
             data,
             &config,
-            &catalog,
+            metadata,
             client,
             Some(&models[0]),
             None,
@@ -135,6 +153,101 @@ pub(super) fn commit(edits: &[Edit]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_launcher_follows_renames_and_advertises_only_the_requested_hidden_variant() -> Result<()>
+    {
+        use crate::{client_setup::launch_profile, gateway::AgentCatalog};
+        let root = tempfile::tempdir()?;
+        let cfg = config::Config::parse(
+            r#"{
+            "listen":"127.0.0.1:4312", "former_providers":{"old":"team"},
+            "providers":[{"id":"team","models":["v4","chat","embedding-3"],
+                "endpoints":{"chat":"https://relay.example/v1"},
+                "model_reasoning_levels":{"v4":["low","high"]},
+                "model_variants":{"v4":{"bare":false,"ids":["v4-low","v4-high"]}}}],
+            "groups":{"work":["team/chat","team/v4"]},"group_unlists":["work"]
+        }"#,
+        )?
+        .renamed_model_id("team/chat", Some("daily"))?
+        .renamed_group("work", "current")?;
+        for (old, current) in [
+            ("old/chat", "team/daily"),
+            ("old/v4-high", "team/v4-high"),
+            ("group/work", "group/current"),
+        ] {
+            let (catalog, selected) = AgentCatalog::for_launch(&cfg, "grok", old)?;
+            assert_eq!(selected, current);
+            assert!(
+                catalog
+                    .ids
+                    .iter()
+                    .all(|id| id == current || id == "group/current"),
+                "{:?}",
+                catalog.ids
+            );
+            let (home, default) = launch_profile(
+                root.path(),
+                &cfg,
+                Client::Grok,
+                &catalog.ids,
+                &selected,
+                &catalog.protocols,
+            )?;
+            let file = std::fs::read_to_string(home.join("config.toml"))?;
+            let doc = file.parse::<toml_edit::DocumentMut>()?;
+            assert_eq!(default, format!("crabforge/{current}"));
+            assert_eq!(doc["models"]["default"].as_str(), Some(default.as_str()));
+            let models = doc["model"].as_table().unwrap();
+            assert_eq!(models.len(), catalog.ids.len());
+            assert_eq!(models[&default]["model"].as_str(), Some(current));
+        }
+        assert!(AgentCatalog::for_launch(&cfg, "qwen", "old/embedding-3").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn profiles_follow_renamed_groups_and_only_offer_conversational_models() -> Result<()> {
+        let config = config::Config::parse(r#"{
+            "listen":"127.0.0.1:4312",
+            "providers":[{"id":"p","models":["art","embedding-3","chat","other"],
+                "endpoints":{"chat":"https://example.org/v1"},
+                "contexts":{"art":300000,"chat":32000,"other":64000},
+                "outputs":{"art":10,"chat":4000,"other":8000},
+                "catalog_specs":{"art":{"modalities":{"output":["image"]}},
+                "chat":{"modalities":{"input":["image","text"]}},"other":{"modalities":{"input":["image","text"]}}}}],
+            "model_efforts":{"p/chat":["low","medium","high"],"p/other":["low","high"]},
+            "groups":{"team":["p/art","p/chat","p/other"],"nested":["group/team","p/embedding-3"],"media":["p/art"]}
+        }"#)?.renamed_group("team","current")?;
+        let mut selected = Profile::from([("grok".into(), vec!["group/team".into()])]);
+        let catalog = validate(&config, &mut selected)?;
+        assert_eq!(selected["grok"], ["group/current"]);
+        let choices = super::super::available_models(&config)?;
+        for name in ["group/current", "group/nested"] {
+            assert!(choices.iter().any(|id| id == name));
+            let info = catalog[name];
+            assert_eq!(
+                (info.context_window(), info.max_output_tokens()),
+                (Some(64000), Some(4000))
+            );
+            assert!(info.images);
+            assert_eq!(info.efforts, (1 << 2) | (1 << 4));
+        }
+        for name in ["group/media", "p/art", "p/embedding-3"] {
+            assert!(!choices.iter().any(|id| id == name));
+            selected.insert("qwen".into(), vec![name.into()]);
+            assert!(validate(&config, &mut selected).is_err());
+        }
+        selected.remove("qwen");
+        selected.get_mut("grok").unwrap().push("group/team".into());
+        assert!(validate(&config, &mut selected).is_err());
+        let mut config = config;
+        config.disabled_groups.insert("current".into());
+        selected.insert("grok".into(), vec!["group/team".into()]);
+        assert!(validate(&config, &mut selected).is_err());
+        Ok(())
+    }
+
     #[test]
     fn rollback_respects_concurrent_edits_to_later_files() -> Result<()> {
         let dir = tempfile::tempdir()?;

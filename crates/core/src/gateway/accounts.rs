@@ -290,11 +290,14 @@ impl Gateway {
         allowed: Option<&[String]>,
         full: bool,
     ) -> Result<Value, DirectoryError> {
-        let selected = allowed.map(|ids| ids.iter().collect::<BTreeSet<_>>());
+        let selected = allowed.map(|ids| ids.iter().map(String::as_str).collect::<BTreeSet<_>>());
         let mut models = Vec::new();
         let mut bytes = 0;
-        for model in &p.models {
-            if selected.as_ref().is_some_and(|ids| !ids.contains(model)) {
+        for model in p.listed_models() {
+            if selected
+                .as_ref()
+                .is_some_and(|ids| !p.selectors(model).any(|id| ids.contains(id)))
+            {
                 continue;
             }
             let id = format!("{}/{model}", p.id);
@@ -332,12 +335,20 @@ impl Gateway {
             }
             let grants = access.and_then(|a| a.accounts(index));
             let enabled = !self.config.disabled_providers.contains(&p.id);
-            let allowed = |model: &str| {
-                visible
-                    .as_ref()
-                    .is_none_or(|v| v[&index].iter().any(|&i| p.models[i] == model))
-            };
             if let Some(plugin) = &p.subscription_plugin {
+                let names = p
+                    .model_ids
+                    .iter()
+                    .map(|(local, own)| (own.as_str(), local.as_str()))
+                    .collect::<BTreeMap<_, _>>();
+                let permitted = visible.as_ref().map(|v| {
+                    v[&index]
+                        .iter()
+                        .flat_map(|&i| p.selectors(&p.models[i]))
+                        .collect::<BTreeSet<_>>()
+                });
+                let allowed =
+                    |model: &str| permitted.as_ref().is_none_or(|set| set.contains(model));
                 let cached_only = q.kept || (!quotas && q.models.is_none());
                 let Ok(accounts) = self
                     .subscription_plugins
@@ -376,7 +387,8 @@ impl Gateway {
                         if let Some(status) = status {
                             let windows=status.quotas.iter().filter(|w|w.model.as_deref().is_none_or(allowed)).map(|w| {
                                 let timestamp=|s:u64| OffsetDateTime::from_unix_timestamp(i64::try_from(s).ok()?).ok()?.format(&Rfc3339).ok();
-                                json!({"name":w.id,"model":w.model,"remaining":w.remaining_percent,"used":w.remaining_percent.map(|n|100.0-n),
+                                let model = w.model.as_deref().map(|id| names.get(id).copied().unwrap_or(id));
+                                json!({"name":w.id,"model":model,"remaining":w.remaining_percent,"used":w.remaining_percent.map(|n|100.0-n),
                                     "resetsAt":w.reset_at.and_then(timestamp),"duration_seconds":w.duration_seconds,
                                     "limit":w.limit,"unit":w.unit,"expiresAt":w.expires_at.and_then(timestamp),"expiring":w.expiring})
                             }).collect();

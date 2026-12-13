@@ -18,18 +18,38 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::time::timeout;
 
 mod about;
+mod builtin;
 mod discovery;
 mod events;
+mod memory;
+mod model;
 mod search;
 mod session;
 mod transport;
+pub(super) mod vision;
+mod web;
+pub(super) use model::Policy;
 pub(super) use session::Sessions;
+pub(super) use web::{Page, bearer, echoes, validate_headers};
+pub(super) use web::{SearchRoutes, alpha_search};
+
+pub(super) async fn search_permit(gw: &Gateway) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    gw.mcp.searches.acquire().await
+}
+pub use web::search_providers;
+
+// Library names cannot contain a colon. A pre-existing library grant must
+// never start granting a built-in tool when its display name collides.
+pub(super) const MEMORY: &str = "crabforge:memory";
+pub(super) const VISION: &str = "crabforge:vision";
+pub(super) const WEB: &str = "crabforge:web-search";
+pub(super) const SMALL_FRAME: usize = 1024 * 1024;
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+use crate::mcp_stdio::VERSIONS;
 
 // The desktop and the serving gateway may be different processes. Consult the
 // saved switch independently of the catalog loaded at gateway startup.
@@ -38,27 +58,92 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 struct Settings {
     mcp_router: bool,
     mcp_all_tools: bool,
+    mcp_session_agents: BTreeSet<String>,
+    vision: String,
+    web_search: String,
+    search_apis: crate::config::SearchApis,
+    group_picks: BTreeMap<String, String>,
+    search_count: Option<u8>,
+    share_lan: bool,
 }
 
 fn settings(root: &Path) -> Option<Settings> {
-    let bytes =
-        crate::config::read_limited(&root.join("settings.json"), crate::config::MAX_CONFIG).ok()?;
-    nextjson::from_slice::<Settings>(&bytes)
-        .ok()
-        .filter(|state| state.mcp_router)
+    saved_settings(root).filter(|state| state.mcp_router)
 }
 
-pub(super) fn grants(root: &Path, entries: Vec<String>) -> Result<BTreeSet<String>> {
+fn saved_settings(root: &Path) -> Option<Settings> {
+    let bytes =
+        crate::config::read_limited(&root.join("settings.json"), crate::config::MAX_CONFIG).ok()?;
+    nextjson::from_slice::<Settings>(&bytes).ok()
+}
+
+// Codex web.run is a native gateway endpoint, independent of MCP discovery.
+// A gateway started with an in-memory configuration may have no settings file.
+async fn tool_settings(gw: &Gateway, codex: bool) -> Option<Settings> {
+    let root = gw.root.clone();
+    let cfg = gw.config.clone();
+    tokio::task::spawn_blocking(move || {
+        if !codex {
+            return settings(&root);
+        }
+        if root.join("settings.json").try_exists().ok()? {
+            return saved_settings(&root);
+        }
+        Some(Settings {
+            web_search: cfg.web_search.clone(),
+            search_apis: cfg.search_apis.clone(),
+            search_count: cfg.search_count,
+            group_picks: cfg.group_picks.clone(),
+            share_lan: cfg.share_lan,
+            ..Default::default()
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(super) fn grants(root: &Path, mut entries: Vec<String>) -> Result<BTreeSet<String>> {
     if entries.is_empty() || entries == ["all"] {
         return Ok(Default::default());
     }
     if entries != ["none"] {
         ensure!(entries.len() <= 512, "too many MCP grants");
         let servers = library::gateway_servers(root, None)?;
-        for entry in &entries {
+        for entry in &mut entries {
             let (name, tool) = entry
                 .split_once('/')
                 .map_or((entry.as_str(), None), |(s, t)| (s, Some(t)));
+            if name == WEB
+                || (matches!(name, "magpie-web-search" | "crabforge-web-search")
+                    && !servers.contains_key(name))
+            {
+                ensure!(tool.is_none_or(web::known), "unknown web search tool");
+                *entry = tool.map_or_else(|| WEB.into(), |tool| format!("{WEB}/{tool}"));
+                continue;
+            }
+            if name == VISION
+                || (matches!(name, "magpie-vision" | "crabforge-vision")
+                    && !servers.contains_key(name))
+            {
+                ensure!(
+                    tool.is_none_or(|name| name == vision::TOOL),
+                    "unknown vision tool"
+                );
+                *entry = tool.map_or_else(|| VISION.into(), |tool| format!("{VISION}/{tool}"));
+                continue;
+            }
+            if name == MEMORY
+                || (matches!(name, "magpie-memory" | "crabforge-memory")
+                    && !servers.contains_key(name))
+            {
+                ensure!(
+                    tool.is_none_or(crate::memory::mcp::known_tool),
+                    "unknown memory tool"
+                );
+                *entry = tool.map_or_else(|| MEMORY.into(), |tool| format!("{MEMORY}/{tool}"));
+                continue;
+            }
             ensure!(
                 !matches!(name, "none" | "all")
                     && servers.contains_key(name)
@@ -90,6 +175,11 @@ impl Access {
 #[derive(Clone, Copy)]
 pub(super) enum Route<'a> {
     Directory,
+    Builtins(&'static str),
+    Memory(&'static str),
+    Vision(&'static str),
+    Web(&'static str),
+    Sessions(&'static str),
     Hub(Option<&'a str>),
     Server(&'a str),
 }
@@ -97,8 +187,19 @@ pub(super) enum Route<'a> {
 impl<'a> Route<'a> {
     pub(super) fn parse(path: &'a str) -> Option<Self> {
         let path = path.strip_prefix("v1/").unwrap_or(path);
-        if matches!(path, "crabforge/mcp" | "magpie/mcp") {
-            return Some(Self::Directory);
+        match path {
+            "crabforge/mcp" => return Some(Self::Directory),
+            "crabforge/mcp/builtins" => return Some(Self::Builtins("crabforge")),
+            "magpie/mcp" => return Some(Self::Builtins("magpie")),
+            "mcp/crabforge/memory" => return Some(Self::Memory("crabforge")),
+            "mcp/magpie/memory" => return Some(Self::Memory("magpie")),
+            "mcp/crabforge/vision" => return Some(Self::Vision("crabforge")),
+            "mcp/magpie/vision" => return Some(Self::Vision("magpie")),
+            "mcp/crabforge/web-search" => return Some(Self::Web("crabforge")),
+            "mcp/magpie/web-search" => return Some(Self::Web("magpie")),
+            "mcp/crabforge/sessions" => return Some(Self::Sessions("crabforge")),
+            "mcp/magpie/sessions" => return Some(Self::Sessions("magpie")),
+            _ => (),
         }
         let tail = path.strip_prefix("mcp/")?;
         for prefix in ["crabforge/hub", "magpie/hub"] {
@@ -160,21 +261,26 @@ pub(super) async fn serve(
     body: impl Future<Output = Result<Bytes>>,
     access: &Arc<Access>,
 ) -> Response {
-    static INPUTS: Semaphore = Semaphore::const_new(8);
-    static DISPATCHES: Semaphore = Semaphore::const_new(8);
-    if access.mcp.contains("none") || matches!(route,Route::Server(name) if !access.server(name)) {
+    if access.mcp.contains("none")
+        || matches!(route,Route::Server(name) if !access.server(name))
+        || matches!(route, Route::Memory(_)) && !memory::allowed(parts, access)
+        || matches!(route, Route::Vision(_)) && !vision::allowed(parts, access)
+        || matches!(route, Route::Web(_)) && !web::allowed(parts, access)
+        || matches!(route, Route::Sessions(_)) && !builtin::local_owner(parts, access)
+    {
         return denied();
     }
     let busy = || failure(StatusCode::TOO_MANY_REQUESTS, "MCP router busy");
-    let Ok(input_slot) = INPUTS.try_acquire() else {
+    let Ok(input_slot) = gw.mcp.capacity.inputs.try_acquire() else {
         return busy();
     };
-    let subscribe = !matches!(route, Route::Directory)
+    let subscribe = matches!(route, Route::Server(_) | Route::Hub(_))
         && parts.method == Method::GET
         && events::accepts(&parts.headers);
-    let parsed = if subscribe {
+    let mut large_frame = None;
+    let mut parsed = if subscribe {
         None
-    } else if matches!(route, Route::Directory) {
+    } else if matches!(route, Route::Directory | Route::Builtins(_)) {
         if parts.method != Method::GET {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "GET required");
         }
@@ -183,14 +289,49 @@ pub(super) async fn serve(
         if parts.method != Method::POST {
             return failure(StatusCode::METHOD_NOT_ALLOWED, "POST required");
         }
-        let (bytes, _permit) = match gw.read_body(body).await {
+        let limit = match route {
+            Route::Sessions(_) | Route::Web(_) => SMALL_FRAME,
+            Route::Vision(_) => {
+                // Keep small requests, including cancellation, available when
+                // the large image upload slots are in use.
+                if parts
+                    .headers
+                    .get(http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+                    .is_none_or(|n| n > MAX_FRAME)
+                {
+                    let Ok(slot) = gw.mcp.capacity.images.clone().try_acquire_owned() else {
+                        return busy();
+                    };
+                    large_frame = Some(Arc::new(slot));
+                }
+                vision::FRAME
+            }
+            _ => MAX_FRAME,
+        };
+        let (bytes, _permit) = match gw.read_body_limited(body, limit).await {
             Ok(v) => v,
             Err((code, message)) => return failure(code, message),
         };
-        if bytes.len() > MAX_FRAME {
-            return failure(StatusCode::PAYLOAD_TOO_LARGE, "MCP message exceeds 2 MiB");
-        }
-        let Ok(input) = nextjson::from_slice::<Value>(&bytes) else {
+        let builtin = matches!(
+            route,
+            Route::Vision(_) | Route::Web(_) | Route::Memory(_) | Route::Sessions(_)
+        );
+        let input = if builtin && bytes.len() > 128 * 1024 {
+            let held = large_frame.clone();
+            tokio::task::spawn_blocking(move || {
+                let _held = (held, _permit);
+                crate::json::bounded_value(&bytes)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else if builtin {
+            crate::json::bounded_value(&bytes)
+        } else {
+            nextjson::from_slice(&bytes).ok()
+        };
+        let Some(input) = input else {
             return error(&Value::Null, -32700, "Parse error");
         };
         Some(input)
@@ -232,10 +373,38 @@ pub(super) async fn serve(
         }
         rpc = Some((method, params, id));
     }
-    let Ok(_slot) = DISPATCHES.try_acquire() else {
+    let Ok(slot) = gw.mcp.capacity.dispatches.clone().try_acquire_owned() else {
         return busy();
     };
     drop(input_slot);
+    if let Route::Vision(brand) = route {
+        let Some((method, _, id)) = rpc else {
+            return denied();
+        };
+        if method.len() > 128 || id.as_str().is_some_and(|id| id.len() > 1024) {
+            return error(&Value::Null, -32600, "Invalid request");
+        }
+        let (method, id) = (method.to_owned(), id.clone());
+        let params = parsed
+            .take()
+            .and_then(|mut input| input.as_object_mut()?.remove("params"))
+            .unwrap_or(Value::Null);
+        return vision::serve(
+            gw,
+            parts,
+            access,
+            brand,
+            (&method, params, &id),
+            large_frame,
+        )
+        .await;
+    }
+    if matches!(
+        route,
+        Route::Memory(_) | Route::Sessions(_) | Route::Builtins(_) | Route::Web(_)
+    ) {
+        return builtin::serve(gw, parts, access, route, rpc, slot).await;
+    }
     let agent = match route {
         Route::Hub(agent) => agent,
         _ => None,

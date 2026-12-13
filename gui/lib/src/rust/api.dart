@@ -129,15 +129,11 @@ Future<String> modelSettings({
 Future<String> changedModelSettings({
   required String configuration,
   required String id,
-  int? context,
-  int? output,
-  String? alias,
+  required ModelEdit edit,
 }) => RustLib.instance.api.crateApiChangedModelSettings(
   configuration: configuration,
   id: id,
-  context: context,
-  output: output,
-  alias: alias,
+  edit: edit,
 );
 
 Future<String> routeGroups({required String configuration}) =>
@@ -858,11 +854,13 @@ Future<String> discoverModelCatalog({
   required String keyEnv,
   required bool remoteGateway,
   String? inlineKey,
+  String? providerId,
 }) => RustLib.instance.api.crateApiDiscoverModelCatalog(
   endpoints: endpoints,
   keyEnv: keyEnv,
   remoteGateway: remoteGateway,
   inlineKey: inlineKey,
+  providerId: providerId,
 );
 
 Future<void> refreshProviderCatalog({required String id}) =>
@@ -983,6 +981,12 @@ Future<String> manageGatewayKeys({
   mcp: mcp,
   credential: credential,
 );
+
+Future<List<String>> clientModels({required String configuration}) =>
+    RustLib.instance.api.crateApiClientModels(configuration: configuration);
+
+Future<List<String>> searchProviders({required String configuration}) =>
+    RustLib.instance.api.crateApiSearchProviders(configuration: configuration);
 
 Future<String> clientProfiles() =>
     RustLib.instance.api.crateApiClientProfiles();
@@ -1139,6 +1143,57 @@ class GatewayLimitScope {
           account == other.account &&
           window == other.window &&
           stopAt == other.stopAt;
+}
+
+class ModelEdit {
+  final int? context;
+  final int? output;
+  final String? alias;
+  final String? wire;
+  final String? listedId;
+  final String? api;
+  final String? tier;
+  final bool? fastOffered;
+  final Map<String, String>? agentTiers;
+
+  const ModelEdit({
+    this.context,
+    this.output,
+    this.alias,
+    this.wire,
+    this.listedId,
+    this.api,
+    this.tier,
+    this.fastOffered,
+    this.agentTiers,
+  });
+
+  @override
+  int get hashCode =>
+      context.hashCode ^
+      output.hashCode ^
+      alias.hashCode ^
+      wire.hashCode ^
+      listedId.hashCode ^
+      api.hashCode ^
+      tier.hashCode ^
+      fastOffered.hashCode ^
+      agentTiers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelEdit &&
+          runtimeType == other.runtimeType &&
+          context == other.context &&
+          output == other.output &&
+          alias == other.alias &&
+          wire == other.wire &&
+          listedId == other.listedId &&
+          api == other.api &&
+          tier == other.tier &&
+          fastOffered == other.fastOffered &&
+          agentTiers == other.agentTiers;
 }
 
 enum ProjectPluginAgent { pi, claude, codex, antigravity }

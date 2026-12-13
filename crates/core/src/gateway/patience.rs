@@ -19,7 +19,10 @@ pub(super) fn retryable(status: StatusCode) -> bool {
 }
 
 // Keep the original response stream available if no retry fits the remaining budget.
-async fn inspect(response: Response) -> (Response, bool) {
+pub(super) async fn inspect_error(
+    response: Response,
+    check: impl FnOnce(&[u8], bool) -> bool,
+) -> (Response, bool) {
     let (head, body) = response.into_parts();
     let mut stream = body.into_data_stream();
     let mut replay = Vec::new();
@@ -28,35 +31,39 @@ async fn inspect(response: Response) -> (Response, bool) {
         while let Some(chunk) = stream.next().await {
             let Ok(bytes) = &chunk else {
                 replay.push(chunk);
-                return false;
+                return None;
             };
             prefix.extend_from_slice(&bytes[..bytes.len().min(ERROR_PREFIX - prefix.len())]);
             replay.push(chunk);
-            if prefix.len() == ERROR_PREFIX {
-                break;
+            if prefix.len() == ERROR_PREFIX || replay.len() >= 256 {
+                return Some(false);
             }
         }
-        true
+        Some(true)
     })
     .await
-    .unwrap_or(false);
-    let text = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
-    let busy = finish
-        && ![
-            "insufficient_quota",
-            "billing_hard_limit",
-            "billing_not_active",
-            "insufficient credits",
-            "insufficient balance",
-            "quota exhausted",
-            "quota has been exhausted",
-            "queued the request",
-            "this plan's queue:",
-        ]
-        .iter()
-        .any(|word| text.contains(word));
+    .ok()
+    .flatten();
+    let matched = finish.is_some_and(|complete| check(&prefix, complete));
     let body = Body::from_stream(stream::iter(replay).chain(stream));
-    (Response::from_parts(head, body), busy)
+    (Response::from_parts(head, body), matched)
+}
+
+fn busy(prefix: &[u8], _: bool) -> bool {
+    let text = String::from_utf8_lossy(prefix).to_ascii_lowercase();
+    ![
+        "insufficient_quota",
+        "billing_hard_limit",
+        "billing_not_active",
+        "insufficient credits",
+        "insufficient balance",
+        "quota exhausted",
+        "quota has been exhausted",
+        "queued the request",
+        "this plan's queue:",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
 struct Waiting<'a> {
@@ -65,6 +72,8 @@ struct Waiting<'a> {
 }
 
 pub(super) struct Context<'a> {
+    pub orders: &'a crate::routing_plugins::Orders<'a>,
+    pub requested_tier: Option<&'static str>,
     pub gateway: &'a Gateway,
     pub scope: lanes::Scope<'a>,
     pub caller: &'a Caller<'a>,
@@ -92,41 +101,53 @@ impl Context<'_> {
         let p = &gw.config.providers[target.provider];
         let Some(plugin) = p.subscription_plugin.as_deref() else {
             let mut lane = self.scope.lane(p)?;
-            lane.set_target(target);
+            if candidate.api_limits(gw).is_some() {
+                lane = lane.for_api(target);
+            } else {
+                lane.set_target(target);
+            }
             lanes.push(lane);
             return Ok(None);
         };
         let model = &p.models[target.model];
+        let own = candidate.selector.unwrap_or_else(|| p.original_id(model));
         let retained = gw.drains.current(
             self.caller.access.policy_id(),
-            candidate
-                .drain_group
-                .unwrap_or(&format!("{}/{model}", p.id)),
+            candidate.drain_group.unwrap_or(&format!("{}/{own}", p.id)),
         );
-        let mut prepared = gw
-            .subscription_plugins
-            .prepare(
-                &gw.root,
-                plugin,
-                model,
-                Selection {
-                    free_model: gw.config.free_model(p, model),
-                    provider: &p.id,
-                    grants: self.caller.access.accounts(target.provider),
-                    pin: self.pin,
-                    client: self.caller.agent.as_deref().unwrap_or(""),
-                    session: self.caller.affinity(),
-                    affinity: self.session.map(|s| GroupChoice {
-                        policy: s.policy,
-                        session: &s.session,
-                        preferred: s.preferred == Some((target.provider, target.model)),
-                        account: s.account.as_ref(),
-                    }),
-                    strategy: candidate.quota,
-                    retained: retained.as_ref(),
-                },
-            )
-            .await;
+        let mut prepared =
+            gw.subscription_plugins
+                .prepare(
+                    &gw.root,
+                    plugin,
+                    own,
+                    Selection {
+                        orders: self.orders,
+                        tier: match (candidate.tier, self.requested_tier) {
+                            (Some(crate::config::ModelTier::Ultrafast), _)
+                            | (_, Some("ultrafast")) => Some(crate::config::ModelTier::Ultrafast),
+                            (tier, Some("priority" | "fast")) => {
+                                tier.or(Some(crate::config::ModelTier::Priority))
+                            }
+                            (tier, _) => tier,
+                        },
+                        free_model: gw.config.free_model(p, model),
+                        provider: &p.id,
+                        grants: self.caller.access.accounts(target.provider),
+                        pin: self.pin,
+                        client: self.caller.agent.as_deref().unwrap_or(""),
+                        session: self.caller.affinity(),
+                        affinity: self.session.map(|s| GroupChoice {
+                            policy: s.policy,
+                            session: &s.session,
+                            preferred: s.preferred == Some((target.provider, target.model)),
+                            account: s.account.as_ref(),
+                        }),
+                        strategy: candidate.quota,
+                        retained: retained.as_ref(),
+                    },
+                )
+                .await;
         if let Ok(plan) = &mut prepared {
             gw.lanes.plugin_defaults(plugin, plan.defaults());
             for lane in &mut plan.lanes {
@@ -203,12 +224,10 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
     ) -> Option<Duration> {
         let timeout = candidate.first_content()?;
         let fallback = self.later_member
-            || self.current.iter().any(|other| {
-                let p = &gw.config.providers[other.target.provider];
-                other
-                    .api_limits(gw)
-                    .is_none_or(|l| l.active(&p.models[other.target.model]).is_none())
-            });
+            || self
+                .current
+                .iter()
+                .any(|other| other.cooldown(gw).is_none());
         fallback.then_some(timeout)
     }
 
@@ -259,11 +278,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         let mut pending = VecDeque::new();
         let mut ready = None;
         while let Some(other) = self.next().await {
-            let p = &gw.config.providers[other.target.provider];
-            if other
-                .api_limits(gw)
-                .is_some_and(|l| l.active(&p.models[other.target.model]).is_some())
-            {
+            if other.cooldown(gw).is_some() {
                 self.cooling.push(other);
                 continue;
             }
@@ -297,7 +312,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
                 let Ok(lane) = scope.lane(&gw.config.providers[other.target.provider]) else {
                     return false;
                 };
-                choices.push(lane.recovering(other.target));
+                choices.push(lane.for_api(other.target));
                 true
             });
             scope.take(&choices).await
@@ -364,7 +379,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
             return response;
         }
         let ready = Instant::now() + delay;
-        let (response, busy) = inspect(response).await;
+        let (response, busy) = inspect_error(response, busy).await;
         if busy {
             self.waiting.push(Waiting { candidate, ready });
         }

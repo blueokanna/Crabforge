@@ -1,16 +1,14 @@
 use super::{
-    Changes, Entry, KINDS, Query, lock_store, markdown_text, read_in, save_locked, scope_key,
+    Changes, Entry, KINDS, Query, lock_store_while, markdown_text, read_in, save_locked, scope_key,
     search_where,
 };
+use crate::mcp_stdio::{self, VERSIONS, rpc_error};
 use anyhow::{Context, Result, bail, ensure};
 use nextjson::{NsonDeserialize, Value, json};
 use std::{
-    io::{BufRead, Read, Write},
+    io::{BufRead, Write},
     path::Path,
 };
-
-const MAX_MESSAGE: usize = 1024 * 1024;
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Default, NsonDeserialize)]
 #[njson(default, deny_unknown_fields)]
@@ -25,8 +23,9 @@ struct Arguments {
     limit: Option<usize>,
 }
 
-struct Server<'a> {
+pub(crate) struct Server<'a> {
     dir: &'a Path,
+    active: Option<&'a dyn Fn() -> bool>,
     agent: Option<String>,
     project: Option<String>,
 }
@@ -35,69 +34,92 @@ pub fn serve(
     dir: &Path,
     agent: Option<&str>,
     project_key: Option<&str>,
-    mut input: impl BufRead,
-    mut output: impl Write,
+    input: impl BufRead,
+    output: impl Write,
 ) -> Result<()> {
-    let server = Server {
-        dir,
-        agent: agent.map(|key| scope_key("agent", key)).transpose()?,
-        project: project_key
-            .map(|key| scope_key("project", key))
-            .transpose()?,
-    };
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if (&mut input)
-            .take((MAX_MESSAGE + 1) as u64)
-            .read_until(b'\n', &mut line)?
-            == 0
-        {
-            return Ok(());
-        }
-        ensure!(line.len() <= MAX_MESSAGE, "MCP message exceeds 1 MiB");
-        let response = match std::str::from_utf8(&line)
-            .ok()
-            .and_then(|line| nextjson::from_str::<Value>(line).ok())
-        {
-            Some(message) => server.message(&message),
-            None => Some(rpc_error(&Value::Null, -32700, "Parse error")),
-        };
-        if let Some(response) = response {
-            writeln!(output, "{response}")?;
-            output.flush()?;
-        }
-    }
+    let server = Server::new(dir, agent, project_key)?;
+    mcp_stdio::serve(input, output, |message| server.message(message))
 }
 
-fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
-}
-
-fn tools() -> Value {
-    let tool = |name, description, properties, required: &[&str], read_only| {
+pub(crate) fn tools(project: Option<&str>) -> Vec<Value> {
+    let tool = |name, description, mut properties: Value, required: &[&str], read_only| {
+        if name != "memory_forget"
+            && let Some(description) = project
+        {
+            properties.as_object_mut().unwrap().insert(
+                "project".into(),
+                json!({"type":"string","description":description}),
+            );
+        }
         json!({"name": name, "description": description,
                "inputSchema": {"type":"object","properties":properties,"required":required,"additionalProperties":false},
                "annotations": {"readOnlyHint":read_only,"openWorldHint":false}})
     };
-    json!({"tools": [
-        tool("memory_search", "Read active memories in your global, project and agent scopes.",
+    vec![
+        tool(
+            "memory_search",
+            "Read active memories in your global, project and agent scopes.",
             json!({"query":{"type":"string"}, "kind":{"type":"string","enum":KINDS},
                    "scope":{"enum":["all","global","project","agent"]},
                    "tags":{"type":"array","items":{"type":"string"}},
-                   "limit":{"type":"integer","minimum":1,"maximum":50}}), &[], true),
-        tool("memory_save", "Remember a single fact or preference. Use an ID to update an agent-created memory. Keep credentials out of memory.",
+                   "limit":{"type":"integer","minimum":1,"maximum":50}}),
+            &[],
+            true,
+        ),
+        tool(
+            "memory_save",
+            "Remember a single fact or preference. Use an ID to update an agent-created memory. Keep credentials out of memory.",
             json!({"text":{"type":"string","maxLength":2000}, "kind":{"type":"string","enum":KINDS},
                    "scope":{"enum":["global","project","agent"]}, "why":{"type":"string"},
-                   "id":{"type":"string"}, "tags":{"type":"array","items":{"type":"string"}}}), &["text"], false),
-        tool("memory_forget", "Archive a memory by ID when the user asks to forget it.",
-            json!({"id":{"type":"string"}}), &["id"], false),
-        tool("memory_context", "Show the agent and project scopes available to this MCP process.",
-            json!({}), &[], true)
-    ]})
+                   "id":{"type":"string"}, "tags":{"type":"array","items":{"type":"string"}}}),
+            &["text"],
+            false,
+        ),
+        tool(
+            "memory_forget",
+            "Archive a memory by ID when the user asks to forget it.",
+            json!({"id":{"type":"string"}}),
+            &["id"],
+            false,
+        ),
+        tool(
+            "memory_context",
+            "Show the agent and project scopes available to this MCP process.",
+            json!({}),
+            &[],
+            true,
+        ),
+    ]
 }
 
-impl Server<'_> {
+pub(crate) fn known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "memory_search" | "memory_save" | "memory_forget" | "memory_context"
+    )
+}
+
+impl<'a> Server<'a> {
+    pub(crate) fn new(
+        dir: &'a Path,
+        agent: Option<&str>,
+        project_key: Option<&str>,
+    ) -> Result<Self> {
+        Ok(Self {
+            dir,
+            active: None,
+            agent: agent.map(|key| scope_key("agent", key)).transpose()?,
+            project: project_key
+                .map(|key| scope_key("project", key))
+                .transpose()?,
+        })
+    }
+
+    pub(crate) fn while_active(mut self, active: &'a dyn Fn() -> bool) -> Self {
+        self.active = Some(active);
+        self
+    }
+
     fn message(&self, message: &Value) -> Option<Value> {
         let id = message.get("id");
         let method = message.get("method").and_then(Value::as_str);
@@ -126,19 +148,20 @@ impl Server<'_> {
                        "serverInfo":{"name":"crabforge-memory","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
-            "tools/list" => tools(),
+            "tools/list" => json!({"tools":tools(None)}),
             "tools/call" => {
                 let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
                 let Some(name) = name else {
                     return Some(rpc_error(id, -32602, "A tool name is required"));
                 };
-                if !matches!(
-                    name,
-                    "memory_search" | "memory_save" | "memory_forget" | "memory_context"
-                ) {
+                if !known_tool(name) {
                     return Some(rpc_error(id, -32602, "Unknown tool"));
                 }
-                let response = self.call(name, params.and_then(|p| p.get("arguments")));
+                let response = self.call(
+                    name,
+                    params.and_then(|p| p.get("arguments")).cloned(),
+                    || Ok(()),
+                );
                 match response {
                     Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
                     Err(error) => {
@@ -177,10 +200,32 @@ impl Server<'_> {
         }
     }
 
-    fn call(&self, tool: &str, arguments: Option<&Value>) -> Result<Value> {
+    // The gateway can lose authorization while waiting for the store lock. Check
+    // at commit and keep its policy guard alive until the write is durable.
+    pub(crate) fn call<G>(
+        &self,
+        tool: &str,
+        arguments: Option<Value>,
+        before_write: impl FnOnce() -> Result<G>,
+    ) -> Result<Value> {
         let args: Arguments = match arguments {
-            Some(value) if value.is_object() => {
-                nextjson::from_str(&value.to_string()).map_err(anyhow::Error::msg)?
+            Some(mut value) if value.is_object() => {
+                let fields = value.as_object_mut().unwrap();
+                if let Some(tags) = fields.get_mut("tags")
+                    && let Some(text) = tags.as_str()
+                {
+                    *tags = json!(text.split([',', '，']).collect::<Vec<_>>());
+                }
+                if let Some(limit) = fields.get_mut("limit")
+                    && let Some(text) = limit.as_str()
+                {
+                    *limit = json!(
+                        text.trim()
+                            .parse::<usize>()
+                            .context("invalid memory limit")?
+                    );
+                }
+                nextjson::from_value(value).map_err(anyhow::Error::msg)?
             }
             Some(_) => bail!("arguments must be an object"),
             None => Arguments::default(),
@@ -188,13 +233,24 @@ impl Server<'_> {
         match tool {
             "memory_context" => Ok(json!({"scopes":self.scopes()})),
             "memory_search" => self.search(args),
-            "memory_save" => self.save(args),
-            "memory_forget" => self.forget(args.id.as_deref().context("memory ID is required")?),
-            _ => unreachable!("tool validated before dispatch"),
+            "memory_save" => self.save(args, before_write),
+            "memory_forget" => self.forget(
+                args.id.as_deref().context("memory ID is required")?,
+                before_write,
+            ),
+            _ => bail!("unknown memory tool"),
         }
     }
 
     fn search(&self, args: Arguments) -> Result<Value> {
+        ensure!(
+            args.query.len() <= 4096 && args.query.split_whitespace().count() <= 128,
+            "memory query too long"
+        );
+        ensure!(
+            args.tags.as_ref().is_none_or(|v| v.len() <= 64),
+            "too many memory tags"
+        );
         let scopes = match args.scope.as_deref() {
             None | Some("all") => self.scopes(),
             Some(name) => vec![self.scope(name)?],
@@ -209,6 +265,7 @@ impl Server<'_> {
                 limit: Some(args.limit.unwrap_or(10).clamp(1, 50)),
                 ..Default::default()
             },
+            self.active,
             |entry| scopes.contains(&entry.scope.as_str()),
         )?;
         Ok(
@@ -217,7 +274,7 @@ impl Server<'_> {
         )
     }
 
-    fn save(&self, args: Arguments) -> Result<Value> {
+    fn save<G>(&self, args: Arguments, before_write: impl FnOnce() -> Result<G>) -> Result<Value> {
         let text = args
             .text
             .as_deref()
@@ -225,7 +282,7 @@ impl Server<'_> {
             .filter(|text| !text.is_empty())
             .context("memory text is required")?;
         let scopes = self.scopes();
-        let (folder, _lock) = lock_store(self.dir)?;
+        let (folder, _lock) = lock_store_while(self.dir, self.active)?;
         let previous = args
             .id
             .as_deref()
@@ -260,6 +317,7 @@ impl Server<'_> {
                     limit: Some(1),
                     ..Default::default()
                 },
+                self.active,
                 |entry| entry.scope == scope && entry.kind == kind && entry.text == text,
             )?;
             if let Some(entry) = duplicate.entries.first() {
@@ -269,6 +327,7 @@ impl Server<'_> {
         let existing = previous
             .as_ref()
             .map(|entry| (entry.id.as_str(), entry.revision.as_str()));
+        let _policy = before_write()?;
         let saved = save_locked(
             &folder,
             existing,
@@ -286,8 +345,8 @@ impl Server<'_> {
         Ok(agent_entry(&saved))
     }
 
-    fn forget(&self, id: &str) -> Result<Value> {
-        let (folder, _lock) = lock_store(self.dir)?;
+    fn forget<G>(&self, id: &str, before_write: impl FnOnce() -> Result<G>) -> Result<Value> {
+        let (folder, _lock) = lock_store_while(self.dir, self.active)?;
         let entry = read_in(&folder, id)?;
         ensure!(
             self.scopes().contains(&entry.scope.as_str()),
@@ -298,6 +357,7 @@ impl Server<'_> {
                 entry.status == "active",
                 "memory is outside the active scopes"
             );
+            let _policy = before_write()?;
             save_locked(
                 &folder,
                 Some((id, &entry.revision)),

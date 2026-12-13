@@ -72,20 +72,36 @@ impl Parser {
 }
 
 pub(crate) fn data<E>(
+    chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+) -> impl Stream<Item = Result<String>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    data_with_limit(chunks, 16 * 1024 * 1024usize)
+}
+
+pub(crate) fn data_with_limit<E>(
     mut chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+    mut limit: impl std::borrow::BorrowMut<usize>,
 ) -> impl Stream<Item = Result<String>>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
     try_stream! {
         let mut parser = Parser::default();
+        // Bound the wire input, including comments, event names and blank
+        // lines. A terminator within the limit can still end a large chunk.
+        let remaining = limit.borrow_mut();
         while let Some(chunk) = chunks.next().await {
             let chunk = chunk?;
-            for &byte in &chunk {
+            let available = (*remaining).min(chunk.len());
+            *remaining -= available;
+            for &byte in chunk.iter().take(available) {
                 if let Some((_, data)) = parser.push(byte)? {
                     yield data;
                 }
             }
+            if available < chunk.len() {Err(anyhow!("translated stream exceeds 16 MiB"))?;}
         }
         parser.finish()?;
     }

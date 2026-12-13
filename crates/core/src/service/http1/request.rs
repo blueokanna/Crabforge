@@ -1,4 +1,3 @@
-use crate::gateway::BODY_LIMIT;
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Buf, Bytes, BytesMut};
 use courierust::{courierust_h1::parse_version, courierust_http::Version as WireVersion};
@@ -149,11 +148,12 @@ impl Input {
         &mut self,
         framing: Framing,
         expect_continue: bool,
+        limit: usize,
         write: &mut (impl AsyncWrite + Unpin),
     ) -> Result<Bytes> {
         // The gateway calls this only after checking credentials and taking a body slot.
         ensure!(
-            !matches!(framing, Framing::Length(n) if n > BODY_LIMIT as u64),
+            !matches!(framing, Framing::Length(n) if n > limit as u64),
             "request body too large"
         );
         if expect_continue && !framing.is_empty() && self.is_empty() {
@@ -175,7 +175,7 @@ impl Input {
                     self.trailers().await?;
                     break;
                 }
-                ensure!(length <= BODY_LIMIT - body.len(), "request body too large");
+                ensure!(length <= limit - body.len(), "request body too large");
                 self.append_data(&mut body, length).await?;
                 while !self.buffer.starts_with(b"\r\n") {
                     ensure!(
@@ -485,7 +485,12 @@ mod tests {
         assert_eq!(head.request.uri().path(), "/v1/responses");
         assert!(head.keep_alive);
         let body = input
-            .body(head.framing, head.expect_continue, &mut tokio::io::sink())
+            .body(
+                head.framing,
+                head.expect_continue,
+                crate::gateway::BODY_LIMIT,
+                &mut tokio::io::sink(),
+            )
             .await?;
         assert_eq!(body, "hello");
         let next = input.head().await.map_err(|status| anyhow!("{status}"))?;

@@ -104,13 +104,17 @@ impl Gateway {
                     GroupAffinity::Session | GroupAffinity::Strict => true,
                 });
         let target = |binding: &Binding| {
+            let id = format!("{}/{}", binding.provider, binding.model);
             let super::Route::Model(t) = self
                 .routes
-                .get(&format!("{}/{}", binding.provider, binding.model))?
+                .get(&id)
+                .or_else(|| self.routes.get(&self.config.renamed_model(&id)?))?
             else {
                 return None;
             };
-            Some((t.provider, t.model))
+            let p = &self.config.providers[t.provider];
+            (p.id == binding.provider && p.original_id(&p.models[t.model]) == binding.model)
+                .then_some((t.provider, t.model))
         };
         let preferred = previous.and_then(target);
         if strict && previous.is_some() && preferred.is_none() {
@@ -123,7 +127,7 @@ impl Gateway {
                 caller
                     .access
                     .routing
-                    .quota(self.config.group_quota.get(name).copied()),
+                    .quota(self.config.group_quota.get(name)),
                 Some(
                     crate::config::QuotaStrategy::Smart
                         | crate::config::QuotaStrategy::Usage

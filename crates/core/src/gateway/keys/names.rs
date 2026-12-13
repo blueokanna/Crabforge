@@ -21,14 +21,31 @@ pub(super) fn resolve(cfg: &Config, id: &mut String) {
     }
 }
 
+fn resolve_model(cfg: &Config, id: &mut String) {
+    resolve(cfg, id);
+    if let Some((provider, model)) = id.split_once('/')
+        && let Some(name) = cfg
+            .providers
+            .iter()
+            .find(|p| p.id == provider)
+            .and_then(|p| p.former_models.get(model))
+    {
+        *id = format!("{provider}/{name}");
+    }
+}
+
 pub(super) fn models(cfg: &Config, values: &mut BTreeSet<String>) {
-    if cfg.former_groups.is_empty() && cfg.former_providers.is_empty() {
+    if values.is_empty()
+        || (cfg.former_groups.is_empty()
+            && cfg.former_providers.is_empty()
+            && cfg.providers.iter().all(|p| p.former_models.is_empty()))
+    {
         return;
     }
     *values = std::mem::take(values)
         .into_iter()
         .map(|mut id| {
-            resolve(cfg, &mut id);
+            resolve_model(cfg, &mut id);
             id
         })
         .collect();
@@ -51,7 +68,7 @@ impl Entry {
     pub(super) fn resolve_names(&mut self, cfg: &Config) -> Result<()> {
         models(cfg, &mut self.models);
         for target in self.aliases.values_mut() {
-            resolve(cfg, target);
+            resolve_model(cfg, target);
         }
         pins(cfg, &mut self.accounts)?;
         for limit in &mut self.limits {
@@ -72,18 +89,53 @@ pub(crate) fn before_edit(root: &Path, old: &Config, next: &Config) -> Result<()
         || old
             .former_groups
             .iter()
-            .any(|(id, target)| next.former_groups.get(id) != Some(target));
+            .any(|(id, target)| next.former_groups.get(id) != Some(target))
+        || old.providers.iter().any(|p| {
+            !p.former_models.is_empty()
+                && next
+                    .providers
+                    .iter()
+                    .find(|n| n.id == p.id)
+                    .is_none_or(|n| {
+                        p.former_models
+                            .iter()
+                            .any(|(k, v)| n.former_models.get(k) != Some(v))
+                    })
+        });
     let previous = old
         .providers
         .iter()
-        .map(|p| p.id.as_str())
-        .collect::<BTreeSet<_>>();
+        .map(|p| (p.id.as_str(), p))
+        .collect::<BTreeMap<_, _>>();
+    // A removed model can still have an exact grant, alias or budget. Giving
+    // its name to a different vendor model would silently transfer that scope.
+    let mut reassigned = BTreeSet::new();
+    for p in &next.providers {
+        let Some(before) = previous.get(p.id.as_str()) else {
+            continue;
+        };
+        if p.model_ids == before.model_ids && p.former_models == before.former_models {
+            continue;
+        }
+        for id in p
+            .model_ids
+            .keys()
+            .chain(before.model_ids.keys())
+            .chain(p.former_models.keys())
+        {
+            let old_target = before.former_models.get(id).unwrap_or(id);
+            let new_target = p.former_models.get(id).unwrap_or(id);
+            if before.original_id(old_target) != p.original_id(new_target) {
+                reassigned.insert(format!("{}/{id}", p.id));
+            }
+        }
+    }
     let added = next
         .providers
         .iter()
         .map(|p| p.id.as_str())
         .chain(next.former_providers.keys().map(String::as_str))
-        .filter(|id| !previous.contains(id) && !old.former_providers.contains_key(*id))
+        .filter(|id| !previous.contains_key(id) && !old.former_providers.contains_key(*id))
         .collect::<BTreeSet<_>>();
     let added_groups = next
         .groups
@@ -92,7 +144,7 @@ pub(crate) fn before_edit(root: &Path, old: &Config, next: &Config) -> Result<()
         .filter(|g| !old.groups.contains_key(*g) && !old.former_groups.contains_key(*g))
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
-    if !retired && added.is_empty() && added_groups.is_empty() {
+    if !retired && added.is_empty() && added_groups.is_empty() && reassigned.is_empty() {
         return Ok(());
     }
     let mut keys = load_locked(root)?;
@@ -109,11 +161,21 @@ pub(crate) fn before_edit(root: &Path, old: &Config, next: &Config) -> Result<()
     for key in &mut keys {
         key.resolve_names(old)?;
         for id in key
+            .models
+            .iter()
+            .chain(key.aliases.values())
+            .chain(key.limits.iter().flat_map(|l| l.model_references()))
+        {
+            check(id)?;
+            ensure!(
+                !reassigned.contains(id),
+                "a gateway key still references {id}, remove that scope before reusing its name"
+            );
+        }
+        for id in key
             .accounts
             .keys()
-            .chain(key.models.iter())
-            .chain(key.aliases.values())
-            .chain(key.limits.iter().flat_map(|l| l.references()))
+            .chain(key.limits.iter().filter_map(|l| l.account_reference()))
         {
             check(id)?;
         }

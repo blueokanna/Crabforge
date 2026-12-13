@@ -206,6 +206,7 @@ pub(super) async fn serve(
         }
         let mut reload = false;
         let response = match body {
+            None if route == "routing-plugins" => Ok(ok(gw.routing_plugins.status(root)?)),
             None => read(root, &route),
             Some(data)
                 if route.starts_with("routing-groups/")

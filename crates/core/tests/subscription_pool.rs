@@ -8,9 +8,51 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "subscription_pool/antigravity.rs"]
+mod antigravity;
+
 fn main() -> Result<()> {
-    if env::args().nth(1).as_deref() == Some("--adapter") {
-        return adapter();
+    match env::args().nth(1).as_deref() {
+        Some("--adapter") => return adapter(),
+        Some("--selectors") => return antigravity::plugin(),
+        Some("acp") => return antigravity::adapter(),
+        Some("--gemini_dir") if env::args().any(|arg| arg == "/usage") => {
+            println!("{{}}");
+            return Ok(());
+        }
+        Some("--zig-acp-check") => {
+            let exe = env::args_os()
+                .nth(2)
+                .expect("provide the built Antigravity plugin path");
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(antigravity::bundled(std::path::Path::new(&exe)));
+        }
+        Some("--acp-check")
+            if env::var_os("CRABFORGE_AGY").as_deref() == Some(env::current_exe()?.as_os_str()) =>
+        {
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    antigravity::exercise().await?;
+                    antigravity::plugin_checks().await
+                });
+        }
+        _ => (),
+    }
+    let exe = env::current_exe()?;
+    ensure!(
+        std::process::Command::new(&exe)
+            .arg("--acp-check")
+            .env("CRABFORGE_AGY", &exe)
+            .status()?
+            .success(),
+        "ACP checks failed"
+    );
+    if env::args().nth(1).as_deref() == Some("--acp-check") {
+        return Ok(());
     }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -44,6 +86,10 @@ fn adapter() -> Result<()> {
         }
         "inspect" => {
             assert_eq!(request, json!({}));
+            if fs::exists("inspection-unavailable")? {
+                println!("{}", json!({"version":1,"status":503}));
+                return Ok(());
+            }
             if fs::exists("delay-inspection")? {
                 fs::write("inspecting", "")?;
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -70,14 +116,63 @@ fn adapter() -> Result<()> {
                 _ => (0, 1),
             };
             let reset = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + hours * 3600;
+            let tiers = if fs::exists("withdraw-tiers")? {
+                json!([])
+            } else if fs::exists("ultra-only")? {
+                json!(["ultrafast"])
+            } else if id == "early" {
+                json!(["priority", "ultrafast"])
+            } else {
+                json!(["priority"])
+            };
             println!("{}", json!({"version":1,"status":200}));
             println!(
                 "{}",
-                json!({"connected":true,"models":["m","n"],"plan":if id == "full" {"Free plan"} else {"Pro"},"quotas":[
+                json!({"connected":true,"models":["m","n"],"serviceTiers":{"n":tiers},"rates":{"m":{"rate":0.03,"rateWas":0.29},"n":{"rate":if id == "full" {0.0} else {1.0}}},"plan":if id == "full" {"Free plan"} else {"Pro"},"quotas":[
                 {"id":"weekly","remaining_percent":remaining,"reset_at":reset}]})
             );
         }
         "complete" => {
+            if let Some(tier) = request.get("service_tier") {
+                ensure!(
+                    !fs::exists("withdraw-tiers")?,
+                    "account no longer offers Fast"
+                );
+                ensure!(
+                    tier == &json!("priority") && !fs::exists("ultra-only")?
+                        || id == "early" && tier == &json!("ultrafast"),
+                    "unsupported account tier"
+                );
+            }
+            ensure!(
+                matches!(request["model"].as_str(), Some("m" | "n")),
+                "unexpected adapter model"
+            );
+            if let Some((_, tail)) = request
+                .pointer("/messages/0/content")
+                .and_then(Value::as_str)
+                .and_then(|text| text.split_once("CRABFORGE_CALL_"))
+            {
+                assert!(request.get("service_tier").is_none());
+                assert_eq!(request["stream"], json!(false));
+                let name = if fs::exists("bad-tool")? {
+                    "unknown"
+                } else {
+                    "lookup"
+                };
+                let calls = json!({"calls":[{"name":name,"arguments":{"query":"test"}}]});
+                let text = format!("CRABFORGE_CALL_{}\n{calls}", &tail[..32]);
+                println!(
+                    "{}",
+                    json!({"version":1,"status":200,"sent_model":"m-variant"})
+                );
+                println!(
+                    "{}",
+                    json!({"model":"m-variant","choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":39,"completion_tokens":11,"credit":0.015}})
+                );
+                return Ok(());
+            }
             if fs::exists("hold")? {
                 fs::write("started", "")?;
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -86,7 +181,10 @@ fn adapter() -> Result<()> {
                 }
             }
             if request.get("stream").and_then(Value::as_bool) == Some(true) {
-                println!("{}", json!({"version":1,"status":200}));
+                println!(
+                    "{}",
+                    json!({"version":1,"status":200,"sent_model":"n-high"})
+                );
                 println!("data: {}\n", json!({"choices":[{"delta":{"content":id}}]}));
                 std::io::stdout().flush()?;
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -97,7 +195,14 @@ fn adapter() -> Result<()> {
                 if fs::exists("stream-error")? {
                     println!("data: {}\n", json!({"error":{"message":"interrupted"}}));
                 } else {
-                    println!("data: {}\n", json!({"usage":{"completion_tokens":101}}));
+                    println!(
+                        "data: {}\n",
+                        json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
+                    );
+                    println!(
+                        "data: {}\n",
+                        json!({"usage":{"completion_tokens":101,"credit":0.03917757782857143}})
+                    );
                 }
                 println!("data: [DONE]\n");
             } else if id == "early" && fs::exists("reject-briefly")? {
@@ -111,12 +216,15 @@ fn adapter() -> Result<()> {
                     json!({"version":1,"status":429,"retry_after":3600,"retryable":false})
                 );
             } else {
-                println!("{}", json!({"version":1,"status":200}));
+                println!(
+                    "{}",
+                    json!({"version":1,"status":200,"sent_model":request["model"]})
+                );
                 let input = if fs::exists("cached")? { 2048 } else { 20 };
                 println!(
                     "{}",
                     json!({"choices":[{"message":{"role":"assistant","content":id},"finish_reason":"stop"}],
-                           "usage":{"prompt_tokens":input,"completion_tokens":4}})
+                           "usage":{"prompt_tokens":input,"completion_tokens":4,"credit":0.01}})
                 );
             }
         }
@@ -267,9 +375,9 @@ async fn exercise() -> Result<()> {
     assert!(!root.join("subscription-accounts/overflow").exists());
     let providers = ["primary", "secondary"].map(|id| {
         json!({"id":id,"subscription_plugin":id,"models":["m","n"],
-        "model_directory":{"fetched_at":1,"available":["m","n"]}})
+        "model_directory":{"fetched_at":1,"available":["m","n"],"service_tiers":{"n":[{"id":"priority"},{"id":"ultrafast"}]}}})
     });
-    let cfg = json!({"listen":"127.0.0.1:0","providers":providers,
+    let cfg = json!({"listen":"127.0.0.1:0","providers":providers,"usage_history":true,
         "groups":{"smart":["secondary/m","primary/m"],"usage":["secondary/m","primary/m"],
                   "pace":["primary/m","secondary/m"],"single":["primary/n"],
                   "trial":["secondary/n","primary/n"],"sequential":["primary/n","secondary/n"],
@@ -351,6 +459,11 @@ async fn exercise() -> Result<()> {
         [Some("fast"), Some("full"), Some("early")]
     );
     let usage = attempts.last().unwrap().tokens.unwrap();
+    assert!(
+        attempts
+            .iter()
+            .all(|a| a.sent_model.is_none() && a.credits == Some(0.01))
+    );
     assert_eq!(
         (usage.input, usage.output, usage.estimated_usd),
         (Some(20), Some(4), Some(0.00006))
@@ -759,6 +872,39 @@ async fn exercise() -> Result<()> {
             nextjson::from_value(json!({"enabled":enabled,"session_policy":"off"})).unwrap(),
         )
     };
+    let module = root.join("account-routing.mjs");
+    fs::write(
+        &module,
+        r#"
+        let turns=0, observed=false;
+        export const strategies={pick(pool, seats) {
+            if (seats.some(s=>s.resting)) {
+                observed = seats.length===2 && seats.some(s=>s.resting && s.key==='primary@early') && seats.some(s=>!s.resting && s.key==='primary@full');
+                return seats.map((_,i)=>i).sort((a,b)=>Number(seats[b].resting)-Number(seats[a].resting));
+            }
+            if (!observed) throw Error();
+            if (pool !== 'primary' || !seats.every(s=>s.account && !s.resting && !('revision' in s)) || !seats.some(s=>s.known && s.soon[0]>1000000000000)) throw Error();
+            const wanted = ++turns % 2 === 1 ? 'primary@early' : 'primary@full';
+            return seats.map((_,i)=>i).sort((a,b)=>Number(seats[b].key===wanted)-Number(seats[a].key===wanted));
+        }}"#,
+    )?;
+    crabforge_core::routing_plugins::install(root, "pool", &module, None)?;
+    change("full", json!({"routing":"pool/pick"}))?;
+    answer("primary/m", "full").await?;
+    // The earlier refusal cooled only m. Both n accounts still participate
+    // when the outer group weighs the provider and dispatches its choice.
+    answer("group/smart", "fast").await?;
+    answer("group/nested", "early").await?;
+    assert!(
+        pinned("primary/n", "early", "pin")
+            .await?
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("early")
+    );
+    answer("primary/n", "full").await?;
+    answer("primary/n", "early").await?;
     change("full", json!({"routing":"default"}))?;
     answer("group/trial", "full").await?;
     answer("group/sequential", "full").await?;
@@ -823,21 +969,35 @@ async fn exercise() -> Result<()> {
         503
     );
     assert!(response.text().await?.contains("full"));
+    // An active strict session and adapter limits follow the vendor identity.
+    let before = config::snapshot(root)?;
+    let mut cfg = config::load(root)?;
+    cfg.set_model_tier("primary/n", None, Some(config::ModelTier::Ultrafast))?;
+    let relabeled = cfg
+        .renamed_model_id("primary/n", Some("fast-local"))?
+        .renamed_model_id("primary/m", Some("daily-local"))?;
+    config::save(root, &before, &relabeled.to_json()?)?;
+    gateway.reload_model_catalog()?;
+    let listed = directory("crabforge/accounts?models=1&provider=primary").await?;
+    assert_eq!(listed[0]["models"], json!(["daily-local", "fast-local"]));
     assert_eq!(
-        pinned("primary/n", "early", "failed-stream")
+        pinned("primary/fast-local", "early", "failed-stream")
             .await?
             .status(),
         503
     );
-    assert!(
-        stream("early", "measure")
-            .await?
-            .error_for_status()?
-            .text()
-            .await?
-            .contains("early")
-    );
+    // Synchronize with the first observed chunk. Otherwise an overloaded
+    // runner may read both writes together and have no measurable interval.
+    fs::write(profile.join("hold-stream"), "")?;
+    let mut measured_stream = stream("early", "measure").await?.error_for_status()?;
+    assert!(String::from_utf8_lossy(&measured_stream.chunk().await?.unwrap()).contains("early"));
+    fs::remove_file(profile.join("hold-stream"))?;
+    assert!(measured_stream.text().await?.contains("[DONE]"));
     let measured = &gateway.attempts().1[0];
+    assert_eq!(measured.upstream_model, "fast-local");
+    assert_eq!(measured.tier_sent, Some("ultrafast"));
+    assert_eq!(measured.sent_model.as_deref(), Some("n-high"));
+    assert_eq!(measured.credits, Some(0.03917757782857143));
     assert!(
         measured.finished
             && measured.first_token_ms.is_some()
@@ -847,8 +1007,73 @@ async fn exercise() -> Result<()> {
     answer("primary/n", "early").await?;
     change("early", json!({"max_used_percent":80}))?;
     answer("primary/n", "full").await?;
+    for path in ["messages", "responses"] {
+        for stream in [false, true] {
+            let data = if path == "messages" {
+                json!({"model":"primary/n","messages":[{"role":"user","content":"hi"}],"max_tokens":16,"stream":stream})
+            } else {
+                json!({"model":"primary/n","input":"hi","stream":stream})
+            };
+            let response = client
+                .post(format!("http://{}/v1/{path}", gateway.addr))
+                .bearer_auth(&token)
+                .body(data.to_string())
+                .send()
+                .await?
+                .error_for_status()?;
+            assert!(!response.headers().contains_key("x-magpie-sent-model"));
+            assert!(response.text().await?.contains("full"));
+            let attempt = &gateway.attempts().1[0];
+            assert_eq!(
+                attempt.credits,
+                Some(if stream { 0.03917757782857143 } else { 0.01 })
+            );
+            assert_eq!(attempt.upstream_model, "fast-local");
+            assert_eq!(attempt.tier_sent, Some("priority"));
+            assert_eq!(
+                attempt.sent_model.as_deref(),
+                Some(if stream { "n-high" } else { "n" })
+            );
+        }
+    }
+    gateway.flush_usage().await;
+    let mut csv = vec![];
+    crabforge_core::usage::history::csv(root, 1, &mut csv)?;
+    assert!(
+        String::from_utf8(csv)?
+            .lines()
+            .any(|line| line.ends_with(r#",0.03917757782857143,"n-high",0,0"#))
+    );
     gateway.stop().await;
+    crabforge_core::catalog::refresh_provider(root, "primary").await?;
+    let config = config::load(root)?;
+    let specs = &config.providers[0].catalog_specs;
+    assert_eq!(
+        specs["daily-local"].credits.as_ref().unwrap().rate_was,
+        0.29
+    );
+    assert!(!specs.contains_key("fast-local"));
+    assert_eq!(config.providers[0].models, ["daily-local", "fast-local"]);
+    assert_eq!(
+        config.providers[0].max_tier("fast-local"),
+        Some(config::ModelTier::Ultrafast)
+    );
     register("primary", &["full", "early"])?;
+    fs::write(profile.join("inspection-unavailable"), "")?;
+    crabforge_core::catalog::refresh_provider(root, "primary").await?;
+    let partial = config::load(root)?;
+    assert!(partial.providers[0].catalog_specs.is_empty());
+    assert_eq!(
+        partial.providers[0].max_tier("fast-local"),
+        Some(config::ModelTier::Priority)
+    );
+    assert_eq!(
+        partial.model_tiers["primary/fast-local"],
+        config::ModelTier::Ultrafast
+    );
+    assert!(!partial.providers[0].free_models.contains("fast-local"));
+    fs::remove_file(profile.join("inspection-unavailable"))?;
+    fs::write(profile.join("ultra-only"), "")?;
     let manifest_path = root.join("manifest.json");
     let mut manifest: Value =
         nextjson::from_slice(&fs::read(&manifest_path)?).map_err(anyhow::Error::msg)?;
@@ -956,6 +1181,13 @@ async fn exercise() -> Result<()> {
             .await?
             .contains("full")
     );
+    let priority = client.post(format!("http://{}/v1/chat/completions",gateway.addr))
+        .bearer_auth(&token).header("x-magpie-account","pool/early").header("x-crabforge-session","two")
+        .body(r#"{"model":"pool/n","service_tier":"priority","messages":[{"role":"user","content":"pinned fast"}]}"#)
+        .send().await?.error_for_status()?;
+    assert_eq!(priority.headers()["x-magpie-tier-sent"], "none");
+    assert!(priority.text().await?.contains("early"));
+    fs::remove_file(profile.join("ultra-only"))?;
     // An adapter waiting for its first header still occupies the account.
     // A pin and an established strict binding must both wait for that account.
     fs::remove_file(full.join("started"))?;
@@ -977,6 +1209,15 @@ async fn exercise() -> Result<()> {
             .body(r#"{"model":"group/mixed","messages":[{"role":"user","content":"pinned"}]}"#)
             .send(),
     );
+    let with_tier = tokio::spawn(
+        client
+            .post(format!("http://{}/v1/chat/completions", gateway.addr))
+            .bearer_auth(&token)
+            .header("x-crabforge-session", "one")
+            .header("x-magpie-account", "pool/full")
+            .body(r#"{"model":"pool/n","service_tier":"ultrafast","messages":[{"role":"user","content":"fast"}]}"#)
+            .send(),
+    );
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let response = client
@@ -987,19 +1228,20 @@ async fn exercise() -> Result<()> {
                 .error_for_status()?;
             let view: Value =
                 nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
-            if view["data"]["pool@full"]["waiting"] == json!(2) {
+            if view["data"]["pool@full"]["waiting"] == json!(3) {
                 return Ok::<_, anyhow::Error>(());
             }
             anyhow::ensure!(
-                !strict.is_finished() && !pinned.is_finished(),
+                !strict.is_finished() && !pinned.is_finished() && !with_tier.is_finished(),
                 "a bound request left its queue: {view}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await??;
+    fs::write(full.join("withdraw-tiers"), "")?;
     fs::remove_file(full.join("hold"))?;
-    for request in [blocker, strict, pinned] {
+    for request in [blocker, strict, pinned, with_tier] {
         assert!(
             request
                 .await??
@@ -1009,6 +1251,15 @@ async fn exercise() -> Result<()> {
                 .contains("full")
         );
     }
+    let attempts = gateway.attempts().1;
+    let downgraded = attempts
+        .iter()
+        .find(|a| a.tier_asked == Some("ultrafast"))
+        .unwrap();
+    assert!(downgraded.queued_ms > 0);
+    assert_eq!(downgraded.account.as_deref(), Some("full"));
+    assert_eq!(downgraded.tier_sent, None);
+    fs::remove_file(full.join("withdraw-tiers"))?;
     // A waiting turn can move to a sibling whose model cooldown expires.
     // The rejected turn itself must not be replayed on the other account.
     let mut settings = config::load(root)?;
@@ -1042,5 +1293,52 @@ async fn exercise() -> Result<()> {
     active.text().await?;
     gateway.stop().await;
     upstream.abort();
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .insert("text_prompt".into(), json!(true));
+    fs::write(&manifest_path, manifest.to_string())?;
+    subscription_plugins::register(root, "primary", &manifest_path)?;
+    let gateway = Service::start(root).await?;
+    let key =
+        crabforge_core::gateway::keys::manage(root, "add", "", "Text adapter", vec![], vec![])?;
+    crabforge_core::gateway::keys::manage(
+        root,
+        "tier",
+        key["id"].as_str().unwrap(),
+        "fast",
+        vec![],
+        vec![],
+    )?;
+    for (stream, bad) in [(false, false), (true, false), (false, true)] {
+        if bad {
+            fs::write(full.join("bad-tool"), "")?;
+        }
+        let response = client.post(format!("http://{}/v1/chat/completions",gateway.addr))
+            .bearer_auth(key["key"].as_str().unwrap())
+            .header("x-crabforge-session","tools").header("x-magpie-account","pool/full")
+            .body(json!({"model":"pool/m","stream":stream,"service_tier":"flex",
+                "messages":[{"role":"user","content":"lookup test"}],
+                "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}).to_string())
+            .send().await?;
+        let status = response.status();
+        assert_eq!(response.headers()["x-magpie-tier-sent"], "none");
+        let text = response.text().await?;
+        assert_eq!(status, if bad { 502 } else { 200 }, "{text}");
+        assert_eq!(text.contains("tool_calls"), !bad, "{text}");
+        let a = &gateway.attempts().1[0];
+        assert_eq!(
+            (a.tier_asked, a.tier_sent, a.upstream_stop),
+            (Some("flex"), None, Some("stop"))
+        );
+        assert_eq!(a.credits, Some(0.015));
+        assert_eq!(a.tokens.unwrap().input, Some(39));
+        assert_eq!(a.tokens.unwrap().output, Some(11));
+        assert_eq!(a.sent_model.as_deref(), Some("m-variant"));
+        assert_eq!(a.served_model, a.sent_model);
+        assert!(!a.swapped);
+        assert_eq!(a.body_error.is_some(), bad);
+    }
+    gateway.stop().await;
     Ok(())
 }

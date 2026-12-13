@@ -61,9 +61,15 @@ Iterable<String> availableModels(JsonMap provider) {
   final delisted = Set<String>.from(
     provider['model_directory']?['delisted'] ?? [],
   );
-  return (provider['models'] as List).cast<String>().where(
-    (model) => !delisted.contains(model),
-  );
+  final models = (provider['models'] as List).cast<String>();
+  if (provider['model_variants'] case final Map families) {
+    for (final id in models) {
+      if (families[id]?['ids'] case final List members) {
+        delisted.addAll(members.cast<String>());
+      }
+    }
+  }
+  return models.where((model) => !delisted.contains(model));
 }
 
 bool managesModelDirectory(JsonMap provider) =>
@@ -273,10 +279,13 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   List<JsonMap> providers = const [];
   Set<String> subscriptionProviders = const {};
   Map<String, String> catalogGroupRefs = const {};
+  List<String>? cachedClientModels;
+  List<String>? cachedSearchProviders;
   JsonMap groups = {};
   List<MapEntry<String, dynamic>> groupRows = const [];
   JsonMap expandedGroups = {};
   List<String> harnessGroups = [];
+  List<String> routingPlugins = const [];
   List<String> displayMembers(String id) =>
       ((expandedGroups[id] ?? savedGroups[id] ?? groups[id] ?? const [])
               as List)
@@ -295,7 +304,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   GroupStrategy groupStrategy(String? id) {
     if (id == null) return GroupStrategy.order;
     if (settings['group_quota']?[id] case final String mode) {
-      return GroupStrategy.values.firstWhere((s) => s.wire == mode);
+      return GroupStrategy(mode);
     }
     if (groupPicks.containsKey(id)) return GroupStrategy.manual;
     if (groupWeights.containsKey(id)) return GroupStrategy.weight;
@@ -608,6 +617,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     context: context,
     barrierDismissible: false,
     builder: (_) => SubscriptionPluginAccounts(
+      routingPlugins: routingPlugins,
       plugin: provider['subscription_plugin'] as String,
       provider: provider['id'] as String,
       onChanged: reloadConfiguration,
@@ -623,12 +633,18 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
 
   void applyConfiguration(String saved, (JsonMap, Set<String>) details) {
     final (resolved, subscriptions) = details;
+    if (snapshot != saved) {
+      cachedClientModels = null;
+      cachedSearchProviders = null;
+    }
     snapshot = saved;
     settings = jsonDecode(saved);
     providers = (settings['providers'] as List).cast<JsonMap>();
     subscriptionProviders = subscriptions;
     expandedGroups = resolved['expanded'] ?? {};
     harnessGroups = (resolved['harness_groups'] as List? ?? []).cast<String>();
+    routingPlugins = (resolved['routing_plugins'] as List? ?? [])
+        .cast<String>();
     groups = {
       for (final name in resolved['order']) name: resolved['members'][name],
     };
@@ -654,6 +670,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                   attempt.firstToken == row['first_token_ms'] &&
                   attempt.tokensPerSecond == row['tokens_per_second'] &&
                   attempt.served == row['served_model'] &&
+                  attempt.sentModel == row['sent_model'] &&
+                  attempt.credits == row['credits'] &&
                   attempt.tierAsked == row['tier_asked'] &&
                   attempt.tierSent == row['tier_sent'] &&
                   attempt.tierServed == row['tier_served'] &&
@@ -774,7 +792,33 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     }
   }
 
+  Future<List<String>?> clientModelChoices({bool search = false}) async {
+    final saved = snapshot;
+    if (saved == null || busy) return null;
+    if (cachedClientModels != null &&
+        (!search || cachedSearchProviders != null)) {
+      return cachedClientModels;
+    }
+    await act(() async {
+      final (models, providers) = await (
+        cachedClientModels == null
+            ? api.clientModels(configuration: saved)
+            : Future.value(cachedClientModels!),
+        search
+            ? api.searchProviders(configuration: saved)
+            : Future.value(cachedSearchProviders),
+      ).wait;
+      if (mounted && saved == snapshot) {
+        cachedClientModels = models;
+        cachedSearchProviders = providers;
+      }
+    });
+    return search && cachedSearchProviders == null ? null : cachedClientModels;
+  }
+
   Future<void> quickClientSetup() async {
+    final models = await clientModelChoices();
+    if (!mounted || models == null) return;
     final selection = await showDialog<String>(
       context: context,
       builder: (_) => QuickClientSetup(
@@ -783,14 +827,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             if (!providers.any((p) => p['id'] == preset['id']))
               preset['id'] as String: preset['name'] as String,
         },
-        models: {
-          ...catalogGroupRefs.values,
-          for (final p in providers)
-            if (!(settings['disabled_providers'] as List? ?? []).contains(
-              p['id'],
-            ))
-              for (final model in availableModels(p)) '${p['id']}/$model',
-        }.toList(),
+        models: models,
         root: clientOrigin?.toString(),
         canAdd: !busy,
         running: running,
@@ -1085,7 +1122,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         off: List<String>.from(settings['group_off']?[id] ?? []),
         pick: groupPicks[id] ?? settings['group_last_picks']?[id],
         strategy: groupStrategy(id),
+        routingPlugins: routingPlugins,
         affinity: settings['group_affinity']?[id] ?? '',
+        tiers: settings['group_tiers']?[id] ?? const {},
         window: settings['group_context']?[id],
         weights: Map<String, int>.from(
           groupWeights[id] ?? settings['group_last_weights']?[id] ?? {},
@@ -1093,7 +1132,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         members: List<String>.from(savedGroups[id] ?? groups[id] ?? []),
         choices: [
           for (final p in providers)
-            for (final m in p['models']) '${p['id']}/$m',
+            for (final m in availableModels(p)) '${p['id']}/$m',
           for (final g in groups.keys)
             if (g != id) publicGroupRefs['group/$g'] ?? 'group/$g',
         ],
@@ -1137,6 +1176,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         for (final e in (base['group_context'] as JsonMap? ?? {}).entries)
           if (e.key != name) e.key: e.value,
         if (value.window != null) name: value.window,
+      },
+      'group_tiers': {
+        for (final e in (base['group_tiers'] as JsonMap? ?? {}).entries)
+          if (e.key != name) e.key: e.value,
+        if (value.tiers.isNotEmpty) name: value.tiers,
       },
       'group_match': {
         ...?base['group_match'] as JsonMap?,
@@ -1261,9 +1305,17 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             ...clientLimitSettings(base, id, edit.clients),
           }),
           id: id,
-          context: edit.window,
-          output: edit.output,
-          alias: edit.alias,
+          edit: api.ModelEdit(
+            context: edit.window,
+            output: edit.output,
+            alias: edit.alias,
+            wire: edit.wire,
+            listedId: edit.listedId,
+            api: edit.api,
+            tier: edit.tier,
+            fastOffered: edit.fastOffered,
+            agentTiers: edit.agentTiers.isEmpty ? null : edit.agentTiers,
+          ),
         ),
       ),
     );
@@ -1322,9 +1374,15 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   });
 
   Future<void> network() async {
+    final models = await clientModelChoices(search: true);
+    if (!mounted || models == null) return;
     final data = await showDialog<JsonMap>(
       context: context,
-      builder: (_) => NetworkEditor(config: settings),
+      builder: (_) => NetworkEditor(
+        config: settings,
+        models: models,
+        searchProviders: cachedSearchProviders!,
+      ),
     );
     if (data == null || !mounted) return;
     await act(() async {
@@ -2274,6 +2332,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                           'group_context': {
                             ...?settings['group_context'] as JsonMap?,
                           }..remove(e.key),
+                          'group_tiers': {
+                            ...?settings['group_tiers'] as JsonMap?,
+                          }..remove(e.key),
                           ...clientLimitSettings(settings, 'group/${e.key}', (
                             compact: null,
                             windows: const {},
@@ -2465,7 +2526,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               [
                 '#${attempt.requestId}',
                 if (attempt.served != null &&
-                    attempt.served != attempt.upstream)
+                    attempt.served != (attempt.sentModel ?? attempt.upstream))
                   strings.routeServedModel(attempt.served!),
                 attempt.agent ?? strings.routeUnknownClient,
                 ?attempt.gatewayKey,
@@ -2597,6 +2658,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                             : () => showDialog<void>(
                                 context: context,
                                 builder: (_) => GatewayKeys(
+                                  routingPlugins: routingPlugins,
                                   portal: clientOrigin?.replace(path: '/me'),
                                   models: [
                                     if (savedGroups.isNotEmpty) 'group/*',
@@ -2972,7 +3034,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 builder: (_) => AgentSessions(
                   models: {
                     for (final provider in providers)
-                      for (final model in provider['models'] as List)
+                      for (final model in availableModels(provider))
                         '${provider['id']}/$model',
                     ...catalogGroupRefs.values,
                   }.toList()..sort(),

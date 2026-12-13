@@ -93,7 +93,7 @@ pub(crate) fn advertised(p: &Provider, model: &str) -> bool {
 pub(crate) fn only(p: &Provider, model: &str) -> bool {
     route(p, model).is_some_and(|(kind, url)| {
         kind != Kind::OpenAi
-            || sora(&url, model)
+            || sora(&url, p.original_id(model))
             || p.model_protocols
                 .get(model)
                 .and_then(|hints| hints.native_endpoints.as_ref())
@@ -111,8 +111,9 @@ pub(crate) fn route(p: &Provider, model: &str) -> Option<(Kind, Url)> {
     if p.web_site.is_some() || p.endpoints.vertex.is_some() {
         return None;
     }
+    let original = p.original_id(model);
     if !p.remote_gateway
-        && let Some(native) = native(&p.endpoints, model)
+        && let Some(native) = native(&p.endpoints, original)
     {
         return Some(native);
     }
@@ -120,7 +121,7 @@ pub(crate) fn route(p: &Provider, model: &str) -> Option<(Kind, Url)> {
     let mut url = [&p.endpoints.chat, &p.endpoints.responses]
         .into_iter()
         .filter_map(|base| api_base(base, "openai").ok())
-        .find(|url| explicit || sora(url, model))?;
+        .find(|url| explicit || sora(url, original))?;
     url.path_segments_mut().ok()?.pop_if_empty().push("videos");
     Some((Kind::OpenAi, url))
 }

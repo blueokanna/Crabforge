@@ -8,7 +8,7 @@ use bytes::Bytes;
 use http::{HeaderMap, StatusCode, header};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::time::Instant;
 
 const HEARTBEAT: Duration = Duration::from_secs(25);
 const CHANGED: Bytes = Bytes::from_static(
@@ -52,14 +52,20 @@ pub(super) fn subscribe(
     servers: &BTreeMap<String, Config>,
     all_tools: bool,
 ) -> Response {
-    static SLOTS: Semaphore = Semaphore::const_new(16);
-    let Ok(permit) = SLOTS.try_acquire() else {
+    let Ok(permit) = gw.mcp.capacity.subscriptions.clone().try_acquire_owned() else {
         return failure(StatusCode::TOO_MANY_REQUESTS, "MCP event streams busy");
     };
     let (scope, single) = match route {
         Route::Hub(scope) => (scope.map(str::to_owned), None),
         Route::Server(name) => (None, Some(name.to_owned())),
-        Route::Directory => unreachable!(),
+        Route::Directory
+        | Route::Builtins(_)
+        | Route::Memory(_)
+        | Route::Sessions(_)
+        | Route::Web(_)
+        | Route::Vision(_) => {
+            unreachable!()
+        }
     };
     let mut hasher = Sha256::new();
     hasher.update([u8::from(all_tools && single.is_none())]);

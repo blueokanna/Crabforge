@@ -98,16 +98,15 @@ fn configure(
     let mut command = profiles::installed()?;
     let home = profiles::agent_directory(dir, &mut command, selected)?;
     let groups = cfg.resolved_groups();
-    let hidden = cfg.unlisted_model_ids(&groups);
-    let mut ids = cfg.agent_model_ids(&groups);
-    ids.retain(|id| !hidden.contains(id));
+    let crate::gateway::AgentCatalog { ids, protocols } =
+        crate::gateway::AgentCatalog::new(&cfg, &groups, "omp")?;
     let count = ids.len();
     let _lock = profiles::lock(&home)?;
     write_provider_with_protocol(
         &home,
         &ids,
         &format!("http://{}/agent/omp", cfg.listen),
-        &crate::gateway::agent_protocols(&cfg, &groups, "omp")?,
+        &protocols,
         installed_version(&command).as_ref(),
         change,
     )?;

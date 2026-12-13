@@ -63,6 +63,38 @@ Measurement starts at an observed 100% reading with a known end time. Each autho
 
 Recent traffic uses a one-hour half-life. A measured attempt starts at one unit and adds the reported input and output count less that initial unit, with a floor of zero for the increment. Speed estimates have a twenty-minute half-life and expire after one hour of inactivity. A sample requires a recognized streaming output, at least two reported output tokens, at least one millisecond of generation time and a successful protocol terminator. `fast` uses ordinary requests for exploration. It issues no extra inference requests.
 
+## Local routing plugins
+
+Install a self-contained ES module on each gateway that needs it. Installation validates its exports, copies its source and enables the module. Reinstall the same ID to replace it. The optional options file must contain a JSON object of at most 64 KiB.
+
+```sh
+crabforge-cli routing-plugin install local ./routes.mjs --options ./options.json
+crabforge-cli routing-plugin list
+crabforge-cli group set review primary/model secondary/model --quota local/Pick
+crabforge-cli gateway-key routing <id> local/Pick
+crabforge-cli subscription-plugin configure copilot-subscription work --routing local/Pick
+crabforge-cli routing-plugin off local
+crabforge-cli routing-plugin on local
+crabforge-cli routing-plugin remove local
+```
+
+Export `strategies`, `onUsage`, or both as named exports or properties of a default object. A strategy entry can be a function or an object with an `order` method. Module IDs and strategy names accept up to 128 ASCII letters, digits, dots, underscores or hyphens. Strategy names start with a letter or digit. Case matters. The local `routing-plugins.json` registry holds up to eight modules and 1 MiB in total. Shared group definitions retain only `module/strategy`.
+
+`order(pool, seats, options)` returns a zero-based permutation containing each seat exactly once. For a group, `pool` is `group/<id>` and each seat describes the first eligible route in one branch. For a subscription policy, `pool` is the provider ID and seats describe eligible accounts. The gateway keeps control of grants, account pins, session bindings, cooldowns, context fit and fallback. A missing or disabled strategy, invalid order, exception, full queue or timeout preserves the input order.
+
+| Seat field | Meaning |
+| --- | --- |
+| `key`, `account` | Route identifier and subscription flag. Account pools use `provider@account`. Model routes use `provider/original-model`. |
+| `known`, `used`, `learns` | Whether the allowance is known, percentage used and whether an unmeasured account can learn its allowance from a request. Check `known` before using `used`. |
+| `soon`, `pace` | Renewal times in Unix milliseconds, longest window first, and estimated allowance available per hour. |
+| `weight`, `tokens`, `resting` | Current or saved weight, recent traffic with an hourly half-life and the model's cooldown flag. A strategy must include resting seats in its permutation. The gateway skips them until the cooldown expires. |
+
+`soon` uses the applicable renewal times. Credits that expire before reset contribute their earlier expiry. If the entire remaining balance survives a reset, its expiry determines the date. A window with a known duration and no future reset uses the current time plus its duration. Authorization revisions distinguish successive logins in the ordering cache and stay private to the gateway.
+
+`onUsage(row, options)` receives completed upstream attempts even when `usage_history` is off. Rows include Unix time in milliseconds, operation, agent, provider, requested and routed model IDs, available account and key IDs, token counts, elapsed time, first-token latency, HTTP status, attempt number and estimated USD cost (`null` if unknown). An upstream model ID and error category can also be present. Prompts, replies, credentials, session IDs, request IDs and error text are excluded. An observer can run without exporting a strategy.
+
+Both hooks can return promises. They share one serialized JavaScript runtime per active module. Each invocation gets fresh inputs. The runtime has an 8 MiB JavaScript memory limit and a 256 KiB stack limit. It provides no module loader, environment access, filesystem or network bindings. Ordering has a five-second deadline and a 16-entry queue. Usage delivery is asynchronous with a one-second execution deadline and a separate 1,024-row queue. Orders have priority. A full usage queue drops incoming rows. Replacing or disabling a module retires its state. Interrupted runtimes restart on the next call.
+
 ## Group affinity
 
 `group set <name> ... --stays <mode>` sets `group_affinity[name]`. Shared groups carry the value in `stays`. The setting applies to the group the client addresses, including its aliases. A nested group contributes its actual answering model. Without a group setting or a session identifier, the gateway uses the provider's normal selection policy. An existing setting survives `group set` when `--stays` is omitted.
@@ -78,6 +110,83 @@ Recent traffic uses a one-hour half-life. A measured attempt starts at one unit 
 Bindings use the canonical group ID, client identity and session ID. The in-memory table holds up to 1,024 entries and expires them after 30 minutes without a successful response. Manual picks, pause rules, protocol compatibility, model exclusions and cooldowns constrain the eligible set. A strict plugin policy remains in force when a group requests a weaker policy. A disabled, reauthorized or capped plugin account cannot serve an existing strict binding. A fresh session can select a different account.
 
 The gateway publishes a binding only after the response completes successfully. A failed or cancelled turn releases a strict reservation. If concurrent responses finish out of order, the older attempt cannot overwrite a newer successful binding.
+
+## Catalog IDs and API selection
+
+Native client menus, saved profiles and `/agent/CLIENT/v1/models` list conversational routes. The shared `/v1/models` directory also includes authorized media, embedding and other specialized routes. A mixed group derives its conversation limits, image support and reasoning levels from its conversational members. Saved selections follow provider, model and group renames. Exact IDs take precedence over historical names.
+
+Use **Model settings** or `model id` to change a model's name in client catalogs. Quote names containing spaces. The provider's `model_ids` maps each local ID to the original vendor ID. An occupied ID cannot be reassigned to another model. If a later directory lists a vendor model with the same ID as a local mapping, the mapping takes precedence.
+
+```sh
+crabforge-cli model id relay/vendor-model daily
+crabforge-cli model ids
+crabforge-cli model apis relay
+crabforge-cli model api relay/daily responses
+crabforge-cli model api relay/daily --reset
+crabforge-cli model id relay/daily --reset
+```
+
+Renaming updates group references, limits and model settings. Earlier IDs remain resolvable for grants, budgets and saved profiles. The gateway uses the original ID for manufacturer metadata, model families, subscription requests and provider quota observations. A relay can require a separate [submission name](#upstream-names-and-plan-credits).
+
+`models relay --sync` replaces the selected HTTP models and their directory snapshot after complete discovery. It keeps ID mappings, API preferences and wildcard submission rules. It removes exact submission overrides for models that leave the selection. Resetting a retained ID mapping leaves a removed model unselected.
+
+`model api` accepts one or more qualified models followed by `chat`, `responses`, `anthropic`, `gemini`, `decide` or `auto`. A batch is saved only if all changes are valid. An explicit `model_apis` entry takes precedence over directory hints. `auto` and `--reset` restore discovery. A conversation API choice requires at least two configured conversation endpoints. Compatible incoming protocols pass through directly. Other conversation requests are translated to the selected API.
+
+With `gemini` selected, translated requests use `streamGenerateContent?alt=sse` even when the client asks for JSON. The gateway assembles text and tool calls from a single candidate, skips hidden thoughts and requires a finish reason or an explicit prompt block. It combines cumulative usage across events and counts reported reasoning tokens once. Translated event streams allow 16 MiB of wire input, including comments. Buffered replies have a 2 MiB content budget. A malformed, incomplete or oversized JSON-bound stream can fall back before publication. The failed attempt retains its reported usage.
+
+`decide` requires a System One endpoint alongside a conversation endpoint on an eligible HTTP provider. Google AI Studio and Ark can supply an inferred decision endpoint. Decision-only models can serve classifiers. Conversational catalogs omit them and groups composed entirely of them. In a mixed group, conversation members determine client context limits and protocol preferences.
+
+### Web search in translated conversations
+
+Clients can request hosted search with Chat `web_search_options`, Responses `web_search` or `web_search_preview`, the Messages web search tool, or Gemini `googleSearch`. The gateway checks the original model ID and the [destination service](#web-search-over-mcp) for each attempt. Conversation search runs on that upstream and requires no MCP server. A client function named `web_search` remains a client function.
+
+Responses and Messages can exchange allowed-domain lists and a forced search choice. A destination that cannot enforce a domain restriction, an offline-only search or a required search is skipped before submission. If no compatible destination remains, the gateway returns HTTP 400. Search context size is a hint on protocols that support it.
+
+Translated JSON and streaming answers append cited HTTP(S) links as numbered endnotes. The gateway retains up to 32 unique links totaling 64 KiB, with an 8 KiB limit per URL. Search arguments, encrypted result blocks and hidden thoughts stay out of the answer. Search progress alone does not start the client reply. A failed or stalled search can fall back until the first visible text or client tool call is published.
+
+Responses clients can request `"include":["web_search_call.action.sources"]`. When the upstream supplies usable URLs, the translated `web_search_call` lists them under `action.sources`. Uncited results stay out of the endnotes. On the next turn, translation skips completed search items and rejects unfinished ones.
+
+On the official Kimi Code and DeepSeek Messages endpoints, the gateway moves deferred Claude Code tool definitions into `tools` once per name. Existing declarations take precedence. Definitions inside tool results become references. DeepSeek also omits replayed client calls with reserved `srvtoolu_` IDs and their paired results. Native server blocks and `advisor` calls are retained. This compatibility handling applies even when page reading is off.
+
+Other compatible Messages relays receive deferred blocks on the first request. If an HTTP 400 or 422 explicitly rejects a deferred block type, the gateway retries once with the definitions in `tools`. Each submission counts against the provider's RPM limit. A successful retry enables this conversion for the provider until the catalog reloads.
+
+### DeepSeek Flash page reading
+
+Set `native_fetch` on the provider or run `crabforge-cli provider set work native-fetch=yes` for provider `work`. Use `native-fetch=no` to restore the default. Both the original model ID and the submitted name must be `deepseek-flash` or start with `deepseek-v4.1-flash`. The destination must be `https://api.deepseek.com/anthropic/v1/messages`. The option applies to client conversations with automatic tool choice and a single unrestricted web search declaration. Internal MCP and classifier calls are excluded.
+
+* With thinking enabled and no client functions, DeepSeek receives `deepseek_web_search` and `deepseek_read_url`. An HTTP 400 explicitly rejecting these tools permits one retry with the original search declaration. A successful retry disables the substitution for that provider and model in the current catalog.
+* With thinking off or client functions present, the gateway keeps the search tool and can supply `web_fetch` through DeepSeek's Fetch API. Client tools named `WebFetch`, `web_fetch`, `fetch_url` or `read_url` take precedence. If the model requests both a client function and the managed reader together, the gateway returns the client calls without reading any pages.
+
+The managed reader sends public HTTP(S) URLs to DeepSeek using the same provider key. It checks resolved addresses before submission. Each read has a 30-second deadline and a 2 MiB response limit. The default window is 20,000 characters, with a maximum of 100,000. Failed reads return a tool error. The gateway allows up to six rounds of reads and twelve calls per turn. Each submitted HTTP request counts toward RPM. The turn holds one concurrency slot and rechecks access and budgets before each follow-up.
+
+### Reasoning levels on HTTP relays
+
+Discovery groups compatible IDs such as `nova-4-low` and `nova-4-High` under `nova-4`. The last component of the base ID must contain a digit. At least two distinct suffixes are required from `minimal`, `low`, `medium`, `high` and `xhigh`, matched case-insensitively. Ambiguous levels, conflicting local names, incompatible APIs and non-conversational models stay separate. Preset vendor hosts, remote gateways, Azure, Bedrock and Vertex use their own catalogs.
+
+`model_variants` preserves the upstream spelling for each level. The gateway reads the incoming effort before protocol translation and applies any matching routing rule for the current attempt. It fits the nearest available level, preferring the higher one on a tie. Without an effort, it uses the bare ID when available or fits `medium`. A provider-wide submission template expands against the chosen variant. An exact override for a family expands against its local ID.
+
+The picker, automatic groups, patterns and templates use the family. An existing profile or group can still request a specific member. A grant or budget for a member remains separate from the family. If a refresh splits a family, selected members still present in the directory remain usable. A catalog edit that changes the submitted ID for any level invalidates queued selections.
+
+## Model and group service tiers
+
+```sh
+crabforge-cli model tier relay/daily fast
+crabforge-cli model tier relay/daily ultrafast --agent codex
+crabforge-cli model tier relay/daily --agent codex --reset
+crabforge-cli group tier review ultrafast
+crabforge-cli group tier review usual --member relay/daily
+crabforge-cli group tier review --reset --member relay/daily
+```
+
+The gateway first applies the [key policy](#per-key-model-and-routing-settings) to the requested OpenAI tier. For a direct request, an entry in `agent_tiers` takes precedence over `model_tiers`. `usual` clears a direct preference. A direct preference applies only to the requested model. Each fallback starts with the original request.
+
+`group_tiers` stores a group `speed` and optional `members` map. Each direct member inherits the group speed. An explicit `null` for a member follows the request after key policy. Resetting the member removes its entry. Nested groups use their own settings. Group sharing encodes these choices as `speed`, `fast`, `ultra` and `standard`.
+
+Fast selects `priority` and preserves a supported `ultrafast` request. A group requesting Ultrafast uses Fast where that is the highest available tier. An eligible Anthropic Messages request uses `speed` set to `fast` and includes `fast-mode-2026-02-01` in `anthropic-beta`. `/v1/models` and Codex catalogs reflect the selected API, reachable protocols and advertised offers. An Ultrafast-only offer omits Fast and its legacy `additional_speed_tiers` entry. A Priority request never upgrades to Ultrafast. A temporary loss of capability leaves the saved preference intact.
+
+`model fast-offered relay/daily on` advertises priority on a compatible Chat or Responses relay that omits it from the directory. The provider stores the ID in `fast_offered`. `off` restores capability detection. Neither operation changes the saved speed. If the upstream explicitly rejects the top-level `service_tier` on a priority or Ultrafast submission with HTTP 400 or 422, the gateway can retry once without that field. The retry uses the same credential and concurrency slot and consumes another RPM allowance. A successful retry suppresses the field for that provider and API until the gateway configuration is reloaded. The attempt records the tier of the final submission.
+
+Encrypted imports recognize `modelIDs`, `modelAPIs`, `modelFastOffered`, `modelTiers`, `fastPicks` and `ultraPicks` in `settings`. The import report lists skipped entries for unavailable models or unsupported choices.
 
 ## Client catalogs and compaction
 
@@ -134,7 +243,7 @@ All models and gateway keys share the limits of the selected credential within o
 
 The gateway reserves capacity before sending. Only submissions consume RPM. Classification, token counting, retries, authentication negotiation and additional media exchanges each consume a request. The rolling window includes a one-second allowance for connection setup. An RPM wait lasts at most 120 seconds or the configured queue timeout, whichever is shorter. The initial capacity wait precedes the first-content deadline. Subsequent HTTP exchanges in one attempt keep the same concurrency slot and enter the RPM queue in submission order.
 
-While a request waits, the gateway rechecks eligible alternatives as slots open and cooldowns expire. A cooldown alone does not start a queue. If a later group member goes first, its stream uses the configured first-content deadline while an eligible fallback remains. The last eligible member in dispatch order uses the ordinary transport timeout.
+While a request waits, the gateway rechecks eligible alternatives as slots open and cooldowns change. A new `Retry-After` window wakes waiters. The gateway rechecks the original model ID before the first submission and releases an unsent reservation without charging RPM. A cooldown alone does not start a queue. If a later group member goes first, its stream uses the configured first-content deadline while an eligible fallback remains. The last eligible member in dispatch order uses the ordinary transport timeout.
 
 When a limit drops, active streams keep their slots. The gateway checks pending reservations again immediately before submission. Dispatched requests take precedence, followed by earlier reservations. An invalidated slot or account reservation returns HTTP 503. A new conversation over the revised session cap returns `account_sessions`. Neither consumes an RPM allowance.
 
@@ -188,7 +297,7 @@ crabforge-cli gateway-key tier <id> fast
 
 `aliases` replaces the whole map. Use `none` to clear it. A key accepts up to 200 case-insensitive names of at most 120 UTF-8 bytes each. Names cannot contain whitespace, control characters or `*`, or start with `re:`. Targets are qualified model or group IDs of at most 300 bytes. Aliases replace the target’s catalog entry and resolve once on input. A name matching another model takes precedence for that key. Grants, account restrictions and budgets apply to the resolved route. Responses and usage records retain actual model IDs. Narrowing permissions can make a saved alias unavailable.
 
-`routing` accepts `follow`, `order`, `rotate`, `weight`, `smart`, `usage`, `pace`, `drain`, `pace-drain`, `fast`, `cheap`, `free`, `expiring`, `free-cheap` and `fit` (also `small`). See [ranking](#ranking). The override applies to the group the client requests. Manual picks, nested groups, configured fallback groups and explicit plugin policies keep their own settings. Each override has its own rotation state. `weight` uses current or saved member weights, defaulting to one. `follow` uses the issuing key’s current strategy when present, then the group’s strategy. Aliases and service tiers are local to each key.
+`routing` accepts `follow`, `order`, `rotate`, `weight`, `smart`, `usage`, `pace`, `drain`, `pace-drain`, `fast`, `cheap`, `free`, `expiring`, `free-cheap`, `fit` (also `small`) and [local strategies](#local-routing-plugins). See [ranking](#ranking). The override applies to the group the client requests. Manual picks, nested groups, configured fallback groups and explicit plugin policies keep their own settings. Each override has its own rotation state. `weight` uses current or saved member weights, defaulting to one. `follow` uses the issuing key’s current strategy when present, then the group’s strategy. Aliases and service tiers are local to each key.
 
 `tier` controls the top-level `service_tier` on OpenAI Chat Completions and Responses requests. `follow` uses the client’s request. `standard` removes the field. `fast` requests `priority`. `ultrafast` falls back to `priority` for unconfirmed bare model IDs, Codex models and catalogs that omit support for that level. A destination with an explicit list of supported tiers receives only an advertised override. Each fallback starts from the original request. `GET /v1/crabforge/limit` reports `routing` and `serviceTier`. The upstream may serve a different tier or omit it.
 
@@ -202,7 +311,7 @@ crabforge-cli gateway-key concurrency <id> off
 
 Both commands accept 1–1,000 or `off`. Omit the value to inspect the key. The desktop exposes both controls under **Gateway keys**. Each running gateway keeps its own counters. Compatible catalog refreshes retain them. Restarting the gateway clears them.
 
-`concurrency` applies to model requests, including image generation, audio and embeddings. Token counting, discovery and MCP calls are exempt. A request waits for capacity on both the caller and its issuer. Eligible requests proceed in arrival order. Raising or removing a cap releases eligible requests already waiting. Lowering a cap lets admitted requests finish. The gateway checks the latest cap before reserving budget and rechecks waiting credentials every two seconds.
+`concurrency` applies to model requests, including image generation, audio and embeddings, and to built-in image analysis, web searches and page reads. Token counting, discovery and library tool calls are exempt. A request waits for capacity on both the caller and its issuer. Eligible requests proceed in arrival order. Raising or removing a cap releases eligible requests already waiting. Lowering a cap lets admitted requests finish. The gateway checks the latest cap before reserving budget and rechecks waiting credentials every two seconds.
 
 Classifiers and retries share the original slot until the HTTP response ends or the caller disconnects. A stream can settle its budget at a protocol terminator such as `[DONE]` while the connection still occupies a slot. Waiting requests occupy part of the gateway’s overall 16-request capacity. The gateway can return HTTP 429 when that capacity is full.
 
@@ -301,7 +410,12 @@ The listener checks the socket peer address, including IPv4-mapped IPv6 addresse
 | Method and path | Operation |
 | --- | --- |
 | `GET providers`, `GET accounts`, `GET login/usage` | Inspect provider metadata, selectable accounts and quotas. Provider credentials are omitted. |
+| `GET routing-plugins` | Inspect module IDs, enabled state, qualified strategy names, `onUsage` support and per-module `orders`, `rows`, `failures` and `dropped` counters. Source and options stay local. |
 | `POST provider/{action}` | `save`, `delete`, `name`, `on`, `off`, `arrange`, `models`, `list`, `efforts`, `route` and `refresh`. `save` can create an HTTP provider or edit its endpoints and settings. `refresh` accepts `id` and reads an HTTP model directory using the configured credential. |
+| `POST provider/model-id` | `{"id":"relay","model":"vendor-model","name":"daily"}` changes the listed ID. Pass the current local ID and `name` set to `null` to reset it. |
+| `POST provider/model-api` | `{"id":"relay","model":"daily","api":"responses"}` selects an API. `auto` restores discovery. |
+| `POST provider/model-tier` | `{"id":"relay","model":"daily","tier":"fast","agent":"codex"}` changes a client preference. Omit `agent` to set the direct model default. A `null` tier clears the selected preference. |
+| `POST provider/model-fast-offered` | `{"id":"relay","model":"daily","on":true}` advertises Fast. `false` restores automatic detection. |
 | `POST provider/concurrency`, `provider/at-once`, `provider/sessions`, `provider/rpm` | Send `{"id":"work","limit":2}`. Zero clears the bound. For `concurrency` and `at-once`, `null` restores the plugin default. `provider/save` also accepts the [provider limit fields](#provider-limits) for HTTP providers. |
 | `POST provider/account-concurrency` | Send `{"id":"work","account":"primary","limit":1}`. Use `null` to restore inheritance or `0` to clear the cap for this account. |
 | `POST provider/queue` | Send `{"id":"work","limit":4,"wait":15}`. `wait` is optional and measured in seconds. |
@@ -315,14 +429,15 @@ The listener checks the socket peer address, including IPv4-mapped IPv6 addresse
 | `POST gateway-keys/move-key`, `reset-limit-key` | Supply the target ID and a zero-based `index`. Omit the index on reset to clear all budget counters. |
 | `GET account-groups`, `POST account-groups/{action}` | List groups or use `add`, `set` and `remove` with `name`. Creation and edits require an `accounts` array of pins. |
 | `GET routing-groups`, `GET routing-groups/{id}` | Inspect the routing order or one group definition. |
+| `POST routing-groups/tier` | `{"id":"review","member":"relay/daily","tier":"usual"}` follows the requested tier for one member. A `null` tier restores inheritance. Omit `member` to edit the group default. |
 | `GET routing-templates`, `POST routing-groups/template` | Preview all six templates or create a group with `{"kind":"fast","name":"Quick replies"}`. Only `kind` is required. The server resolves members from its current catalog. |
 | `POST routing-groups/{action}` | `create`, `update`, `save`, `copy`, `delete`, `switch`, `arrange`, `pick`, `defaults`, `show`, `share`, `import` and `refind`. Group fields use the routing share format. Partial updates retain omitted fields. Use `from` and the new `id` to rename. |
 
-Changing a credential destination requires submitting a replacement key. Executable paths, credential environment variables and browser profiles are configured locally. Directory refresh and device authorization recheck the issuing administrator before saving the catalog. The gateway rechecks key permissions before returning delayed quota, account directory and self-service responses. Administrator and issuer keys must be edited locally.
+Changing a credential destination requires submitting a replacement key. Executable paths, credential environment variables and browser profiles are configured locally. Directory refresh and device authorization recheck the issuing administrator before saving the catalog. The gateway rechecks key permissions before returning delayed quota, account directory and self-service responses. Edit administrator, issuer and memory-enabled keys locally.
 
 ## MCP router
 
-Set `mcp_router` with `crabforge-cli mcp-router on` or the desktop network editor. The default is off. The running gateway checks the saved switch on requests and again before dispatch. Restart the gateway to bind a changed listen address. `GET /v1/crabforge/mcp` lists permitted library server names. The hub at `/mcp/crabforge/hub` exposes tools as `server__tool`. Append `/{agent}` to select servers assigned to that agent. `/mcp/{server}` and `/mcp/run/{server}` accept original tool names. `magpie` is accepted in place of `crabforge` for the directory and hub.
+Set `mcp_router` with `crabforge-cli mcp-router on` or the desktop network editor. The default is off. The running gateway checks the saved switch on requests and again before dispatch. Restart the gateway to bind a changed listen address. `GET /v1/crabforge/mcp` lists permitted library server names. The hub at `/mcp/crabforge/hub` or `/mcp/magpie/hub` exposes tools as `server__tool`. Append `/{agent}` to select servers assigned to that agent. `/mcp/{server}` and `/mcp/run/{server}` accept original tool names. Each gateway has eight input slots and eight dispatch slots. Catalog reloads preserve those bounds.
 
 Changing the router setting or the active router's listen address in the CLI or desktop synchronizes supported project assignments after saving the settings. A fixed port is required for generated project entries. For Codex, Claude Code, OpenCode, Grok Build and Qwen Code, sync writes one `crabforge` entry per project and client. Its URL adds a SHA-256 fingerprint of the canonical project path after the agent ID. A project URL filters discovery and dispatch by assignment. Key permissions determine which other URLs the caller can use.
 
@@ -357,6 +472,107 @@ The gateway selects a configured stdio, Streamable HTTP or SSE transport. Upstre
 `notifications/cancelled` cancels a matching active request. Match the original path, credential, request ID and `Mcp-Session-Id` when supplied. For concurrent callers sharing a key, distinct session headers or request IDs allow independent cancellation. A cancellation, timeout or disconnect can occur after the upstream tool has started work.
 
 `gateway-key add Reader --model none --mcp files/read_file` issues a tool-only key. `gateway-key mcp <id> files search/query` replaces its scope with every tool on `files` and just `query` on `search`. `all` clears the restriction. `none` rejects all MCP endpoints with `gateway_key_no_mcp`. Keys without an MCP restriction can use every library server when the router is enabled. Model budgets do not meter external tool operations.
+
+### Web search over MCP
+
+Run `crabforge-cli mcp-router on --web-search auto --search-count 6` or use **Network settings → MCP web search and page reading**. Mount `/mcp/crabforge/web-search` or `/mcp/magpie/web-search` with the gateway key. The directory lists the server when the caller has an eligible backend and at least one tool grant. `--web-search off` disables both tools. Browser and peer requests are rejected.
+
+`auto` selects a visible model the caller can use. The gateway checks the original model ID and actual HTTPS endpoint. It prefers models outside a `Retry-After` window, then uses the protocol order below and the configured provider order. Within a provider it favors smaller models and lower combined input and output prices. OpenRouter gives priority to Anthropic, OpenAI, Google and xAI models.
+
+| Protocol | Recognized search services |
+| --- | --- |
+| Messages | Anthropic, DeepSeek and selected Claude models on Command Code |
+| Responses | OpenAI, xAI, DeepSeek, Zhipu, Z.ai, Volcengine Ark and selected GPT, Muse Spark and Grok models on Command Code |
+| Chat | OpenAI search models and OpenRouter's `web` plugin |
+| Gemini | Google Search on the Gemini API |
+
+If a relay runs hosted search, enable the search switch in its advanced settings or run `crabforge-cli provider set work search=yes`. The provider setting `searches` enables automatic selection and cross-protocol search on its configured Messages and Responses endpoints. A model pinned to Chat stays on Chat. `search=no` removes the declaration. The gateway still recognizes built-in services by endpoint and model.
+
+To restrict automatic selection to one provider, select **provider ID · Automatic** or use `--web-search provider:work`. A bare provider ID also works unless it names a search API or a reserved setting. For example, `deepseek` uses the dedicated search API and `provider:deepseek` uses the configured provider. The setting follows provider renames. If the provider has no eligible model, the search server is unavailable to that caller.
+
+Select `provider/model` or `group/name` explicitly for a compatible relay. Discovery respects manual picks in nested groups and prefers a protocol with a ready member. Group fallbacks must accept that native format. Model permissions, request masking, queues, token accounting and budgets apply. Provider support can vary by plan and model revision. A plain answer without search evidence is rejected.
+
+For both MCP and direct requests, the gateway adapts search options separately for each destination. Ark receives `web_search` and the approximate city, region and country when supplied. It omits the timezone and retains only `reasoning.encrypted_content` in `include`. OpenRouter Chat converts `web_search_options` and web search tools into a single `web` plugin, preserving existing plugin settings. A fallback to another service receives its own options from the original request. For Messages and Responses, MCP lists links cited in the answer before additional results.
+
+To use a coding plan's search allowance, select its `provider/model` or `provider:ID`. A provider-only selection uses the first visible, permitted plan model when there is no eligible native search model. The gateway uses the provider credential and applies the selected model's grants, budgets and account queue. `auto` excludes these plan services.
+
+| Plan | Search service |
+| --- | --- |
+| Kimi Code | International and mainland China accounts use `/coding/v1/search` on their respective hosts. |
+| GLM Coding Plan | Zhipu and Z.ai use `web_search_prime`. The Chat base must end in `/api/coding/paas/v4` on `open.bigmodel.cn` or `api.z.ai`. The selected model must use the same origin. The shared Anthropic base alone cannot identify a plan. |
+
+Each GLM search opens a separate MCP session. Initialization, notification and tool call share one concurrency slot. If the server assigns a session ID, the gateway also attempts to close the session. Each HTTP exchange counts toward the account's RPM limit. Session management does not count as a search retry. The gateway rechecks permissions before sending the query.
+
+To use dedicated APIs, choose a service in **Network settings**. **Merge results with…** adds a service to the last parallel search. **Add fallback…** starts a new step. The equivalent CLI setting `--web-search 'brave+exa,tavily'` searches Brave and Exa together and tries Tavily if neither returns an eligible source. Each service can appear once. Up to three services run concurrently per call and eight API exchanges across calls. Each exchange has a 30-second deadline and a 2 MiB reply limit.
+
+| Service IDs | Gateway environment |
+| --- | --- |
+| `brave`, `tavily`, `exa`, `firecrawl`, `deepseek`, `ollama`, `volcengine`, `wsa`, `tinyfish`, `jina` | Set `CRABFORGE_<ID>_API_KEY` using the uppercase ID, such as `CRABFORGE_BRAVE_API_KEY`. `volcengine` uses Doubao Search and `wsa` uses Tencent Cloud Yuanbao Search. |
+| `you`, `contextdev` | You.com and Context.dev also accept keyless queries. Set `CRABFORGE_YOU_API_KEY` or `CRABFORGE_CONTEXTDEV_API_KEY` to use an account. |
+| `searxng` | Set `CRABFORGE_SEARXNG_URL` to the base URL of a SearXNG instance with JSON search enabled. `CRABFORGE_SEARXNG_API_KEY` is optional. |
+
+Restart the gateway after changing its environment. One variable accepts up to 32 distinct keys separated by commas, semicolons or whitespace. Calls rotate through keys by default. An explicit authentication, quota or rate-limit refusal moves that key behind available keys and tries the next one. A timeout or transport failure ends that service's attempt. API redirects are rejected.
+
+In **Network settings**, drag a service onto another service or use the up arrow to move it earlier. On a touch screen, press and hold before dragging. Each stage keeps the same number of parallel services. Select a service chip to pause or resume it and use the menu beside its environment variable to change key selection.
+
+`crabforge-cli mcp-router --search-api exa=order --search-api exa=off` sets listed order and pauses Exa. `--search-api exa=on` restores its place in the plan. `--search-api exa=rotate` restores rotation. Both modes defer recently refused keys. `search_apis` stores these preferences separately from the plan and contains no key values. If all configured services are paused or unavailable, the web search server disappears from the MCP directory.
+
+Each service returns up to `count` matching pages. A parallel search interleaves sources by rank in configured order and removes duplicates across schemes, fragments and trailing slashes. It returns at most twice `count`, capped at 20. A successful service can supply results even when another fails.
+
+With `images: true`, Brave, Tavily, Firecrawl and SearXNG return original image links. Domain filters apply to the image host. Results without an original image URL are skipped.
+
+API searches and page reads check global key budgets, caller and issuer concurrency, and conversation limits for identified sessions. Each submitted search exchange records the service, status, duration and a keyed credential fingerprint when available. Parallel calls to the first set of services count as initial attempts. Key rotation and subsequent fallback attempts count as retries. All attempts share one request ID and settle as one tool call. Queries, page URLs and credentials stay out of the usage log. These operations use no model tokens. Vendor service fees are separate.
+
+Use `crabforge:web-search` for both tools or `crabforge:web-search/web_search` and `crabforge:web-search/web_fetch` individually. The endpoint accepts JSON-RPC messages up to 1 MiB. Send the `mcp-session-id` returned by `initialize` with calls and cancellation notifications to distinguish clients using the same key.
+
+| Tool | Arguments and limits |
+| --- | --- |
+| `web_search` | Supply `query` and optionally `count` (1–20, default 6). `allowed_domains` and `blocked_domains` accept up to 20 sites each. Domain filters return matching source links and snippets. Support for `recency_days`, `images` and `search_context_size` depends on the backend. The deadline is 120 seconds. |
+| `web_fetch` | Supply `url`, optionally `offset` and `max_chars`. Reads start at character zero and return 20,000 characters by default, up to 100,000. Follow the next offset in the result. HTML becomes Markdown with absolute links. Each gateway allows two page reads at once, up to 5 MiB and 30 seconds each. |
+
+Page reads use a direct connection and check public addresses at every redirect. Gateway credentials and client cookies stay out of the page request. With request masking enabled, the gateway rejects URLs containing recognized sensitive text.
+
+### Image recognition over MCP
+
+`/mcp/crabforge/vision` and `/mcp/magpie/vision` expose `analyze_image`. Set **Network settings → MCP image recognition** or use `crabforge-cli mcp-router on --vision auto`. The default `auto` picks a visible HTTP conversation route that advertises image input. It prefers a ready model, honoring manual picks in nested groups. If every eligible model is cooling down, the tool remains listed and reports the rate limit. Use `--vision provider/model` or `--vision group/name` to select a route explicitly, including a relay with missing modality metadata. `--vision off` disables analysis. The built-in directory omits the server when the caller has no eligible route.
+
+The required `image` argument accepts an HTTP(S) URL or a base64 image data URL. An optional `prompt` asks a specific question. Without one the model describes the image and transcribes visible text. The gateway passes remote URLs to the model. Only the local owner can supply an absolute file path, a local `file:` URL or `~/` path. The gateway checks the image signature and sends the file as an inline image. Browser and peer requests are excluded.
+
+Use `crabforge:vision` or `crabforge:vision/analyze_image` in an MCP allowlist. The caller also needs permission for the selected model or group. Normal routing, provider queues, key budgets, usage accounting and request masking apply. The gateway checks the saved policy before submission and again before returning the answer. Each gateway allows two image analyses at once. Requests are limited to 32 MiB, local files to 20 MiB, prompts to 64 KiB and model replies to 2 MiB. The analysis deadline is 120 seconds.
+
+Masking covers the prompt and remote URL. The gateway validates inline base64 in blocks and preserves its bytes. It does not redact text inside pixels. Use the `mcp-session-id` from initialization for cancellation when clients share a key.
+
+### Shared memory over MCP
+
+`GET /v1/crabforge/mcp/builtins` and `GET /v1/magpie/mcp` return an object with a `servers` array. Each visible entry gives its `name`, `title` and `path`. The memory server accepts JSON-RPC POST requests at `/mcp/crabforge/memory` and `/mcp/magpie/memory`. It uses the same local store as `crabforge-cli mcp memory`. The `signedIn` array is empty on eligible connections because the gateway has no managed MCP sign-ins.
+
+The owner can use memory on loopback. For a permanent named key, enable **Allow reading and writing shared memory via MCP** locally or run `crabforge-cli gateway-key memory <id> on`. An MCP allowlist still applies. `crabforge:memory` grants all four tools. To replace the allowlist with just context and search, run `crabforge-cli gateway-key mcp <id> crabforge:memory/memory_context crabforge:memory/memory_search`. The names `magpie-memory` and `crabforge-memory` are accepted for new grants when no library entry has that name. Use the colon form to select the built-in server unambiguously.
+
+The permission defaults to off for named keys, including on loopback. Browser requests, peer tunnels, read-only and temporary keys cannot use the memory server. Conversion to read-only clears the permission. The gateway checks authorization again before committing a write and returning the result. Memory calls time out after 30 seconds. Cancellation interrupts lock waits and scans. A write that has already committed remains in the store.
+
+| Tool | Behavior |
+| --- | --- |
+| `memory_context` | Reports active global, agent and project scopes. `initialize` can identify the agent with `clientInfo.name`. Reuse the returned `Mcp-Session-Id` on calls. |
+| `memory_search` | Returns active entries in scope. Optional filters include `query`, `scope`, `kind`, `tags` and `limit` (1–50, default 10). |
+| `memory_save` | Saves one fact or preference. Repeating identical text in the same scope and kind reuses the entry. Supply `id` to update an agent-created entry. |
+| `memory_forget` | Archives an entry in scope by `id`. Archived entries disappear from searches. |
+
+For owner requests, `X-Crabforge-Cwd` or the file URIs in `_meta["crabforge/roots"]` identify the project. A named key supplies a repository ID such as `github.com/org/repo` in `X-Crabforge-Memory-Project-Key`. Folder-only IDs beginning with `dir:` are isolated by key. Named callers cannot ask the gateway to inspect local folders. `X-Crabforge-Mcp-Client` identifies the agent. The corresponding `X-Magpie-` headers and `magpie/` metadata keys are accepted. Global entries are shared across authorized callers. Agent and repository identifiers select a scope and do not authenticate a client.
+
+### Local sessions over MCP
+
+Select the agents whose conversations local MCP clients can read in **Network settings**. The `mcp_session_agents` list starts empty. `crabforge-cli mcp-router on --sessions claude,codex` replaces the list and enables the HTTP router. Supported IDs are `claude`, `codex`, `grok`, `omp` and `pi`. Use `crabforge-cli mcp-router --sessions none` to clear the list. The desktop session browser and memory distillation have separate controls.
+
+`/mcp/crabforge/sessions` and `/mcp/magpie/sessions` require the local owner key over loopback. Named keys, browser requests and tunnels cannot access the server. The built-in directory lists it only while at least one agent is enabled. `crabforge-cli mcp sessions` uses the same list over stdio, independently of the HTTP switch. Both transports check the saved selection again before returning a tool result.
+
+| Tool | Arguments and results |
+| --- | --- |
+| `search_sessions` | `query` matches every word within a single message, tool call or result. Double quotes group adjacent words. Optional `agent` and `days` restrict the search. Returns the newest sessions first. `limit` defaults to 10 and allows up to 50. |
+| `read_session` | Pass `session` as the `agent:id` returned by search and copy the corresponding `profile`. `find` shows a matching message with up to three earlier messages. An explicit zero-based `from` takes precedence. `max_chars` accepts 1,000–100,000 and defaults to 20,000. `full=true` lifts the usual 8,000-character message and 400-character tool previews within that page. |
+
+Search keeps the newest copy of each session per agent and profile. `profile` is an opaque 24-digit hexadecimal identifier. A read without it fails if multiple profiles contain the same session ID. Search skips the current session when the client supplies a session header or stdio inherits `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`. Logs are scanned on demand in modification-time order. The gateway keeps a page of paths and compact identity digests during the scan and builds no persistent transcript index.
+
+The gateway accepts two simultaneous session scans, with a 30-second deadline and a 1 MiB request limit. Each log is limited to 16 MiB after decompression. Search reports skipped unreadable or oversized logs. Pi and Oh My Pi use the active branch. The tools mask recognized sensitive text and common credential fields in structured tool arguments. Conversation text and tool output may still contain private information.
 
 ## Local gateway queries
 
@@ -429,6 +645,26 @@ Normalized input includes cache reads and writes. Reported reasoning is included
 
 `model alias MODEL TARGET` sets an aggregation label across providers. Supply model names without provider prefixes. `model aliases` lists saved mappings and `model alias MODEL --reset` removes one. Matching normalizes vendor prefixes, case, separators and release dates. Chains are resolved and cycles rejected. Each attempt is priced before aggregation. Aliased rows with missing prices omit the combined cost. Request, route and CSV identifiers remain available in their original form.
 
+### Upstream names and plan credits
+
+Set **Model sent upstream** in the desktop model settings or use the CLI. `model upstream` is an alias for `model wire`.
+
+```sh
+crabforge-cli model wire 'relay/*' 'vendor/*'
+crabforge-cli model wire relay/m vendor/m-preview
+crabforge-cli model wire relay/m
+crabforge-cli model wire relay/m --reset
+crabforge-cli model wires
+```
+
+The provider field `upstream_names` maps catalog IDs to submission names. A provider default under `*` expands each `*` in its value to the original vendor ID. A model-specific rule takes precedence and expands each `*` to the local catalog ID. For a model listed as `daily` with vendor ID `vendor-model`, the default `relay/*` submits `relay/vendor-model`, while the same pattern on `daily` submits `relay/daily`. Clearing an entry restores inheritance. `provider/save` accepts the map. Backup import reads `settings.modelWires` and reports skipped providers and models.
+
+The gateway applies the name separately to each outgoing HTTP Chat, Responses or Messages attempt, including Anthropic token counts and translated requests. Image requests keep the catalog ID. Catalogs, grants, routing, reasoning levels and budget selection use the original route. A queued request loses its reservation if a configuration change changes its effective submission name before dispatch.
+
+`upstream_model` identifies the routed model. When a request uses another ID, `sent_model` records that ID and the session route exposes it as `tries[].wire`. A local adapter can report the submitted variant in its completion header. HTTP response headers cannot supply it. The gateway compares recognized `served_model` values with the submitted ID to determine `swapped`. A relay echoing its configured name retains the routed tariff.
+
+`/v1/models` and individual model records expose `rate`, `rateWas` and `free` when a subscription rate or free status is known. `rateWas` is zero without a previous rate. Unreported rates on paid models remain absent. `usage.credit` on the upstream reply supplies the actual plan credits for an attempt. The last finite, nonnegative snapshot before completion wins, including zero. Missing values stay unknown. Credit amounts are independent of USD estimates, token counts and budget settlement.
+
 ### Local usage history
 
 `usage_history` defaults to `false`. Stop the gateway to change **Gateway → Local usage history** or run `crabforge-cli usage on` or `usage off` before the next start. **Routes → Local usage history** can read saved data even when recording is disabled.
@@ -447,6 +683,10 @@ Each CSV row represents one gateway dispatch attempt. `handed_on` indicates that
 JSONL and CSV distinguish `tier_asked` (client), `tier_sent` (submission) and `tier_served` (provider report). Claude's `speed` value of `fast` takes precedence over `service_tier`. ChatGPT's `auto` and `default` replies leave the reported tier unknown. Only configured remote gateways can override the sent tier or mark these replies ambiguous through `X-Magpie-Tier-Sent` and `X-Magpie-Tier-Unsaid`. `upstream_stop` preserves recognized protocol codes such as `tool_calls`, `end_turn`, `completed` and `MAX_TOKENS`. Missing and unrecognized values stay empty. These fields do not change tariff calculations.
 
 Historical reports, CSV and self-service estimates use a snapshot of current prices with the original admission time. Renamed providers follow their saved aliases. Removed providers retain their original estimates. Budget settlement is independent of historical repricing.
+
+CSV ends with `credits,sent_model,web_searches,page_reads` after `upstream_stop`. Older JSONL rows remain readable. `credited` counts attempts reporting credits, including those without token counts. A subtotal includes `credit_provider` and `credits` when all credit readings come from one provider. Use `--by model` or `--by account` to separate providers with different units.
+
+`web_searches` and `page_reads` count hosted operations even when token usage is missing. Within a model round, the gateway takes the highest count for each operation across stream events, the complete message and cumulative usage. Managed page requests count on submission. All rounds of one managed attempt share a history row. Billing and historical repricing apply the context tier to each model round separately. Cancellation preserves usage already received. These counters store neither queries nor URLs.
 
 Daily files under `usage/YYYY-MM-DD.jsonl` use the local date of the attempt. Rows include the provider, model, plugin account ID, timing, status and available token counts. HMAC-SHA256 fingerprints of session IDs, unrecognized client products and provider credentials use separate domains and retain 128 bits. Changing the gateway key changes these fingerprints. Prompt text, response bodies, raw credentials and raw session IDs are excluded. The live Routes view can still display session IDs.
 

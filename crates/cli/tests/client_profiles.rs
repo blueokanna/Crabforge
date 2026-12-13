@@ -2,6 +2,206 @@ use anyhow::{Result, ensure};
 use nextjson::{Value, json};
 use std::{fs, process::Command};
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_sync_preserves_names_and_batch_api_edits_are_atomic() -> Result<()> {
+    use crabforge_test_support::server::{Router, get, serve};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("settings.json");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let count = Arc::new(AtomicUsize::new(0));
+    let app=Router::new().route("/v1/models",get(move |_| {
+        let n=count.fetch_add(1,Ordering::Relaxed);
+        async move { match n {
+            1 => json!({"data":[{"id":"stable"},{"id":"daily","free":true}]}),
+            _ => json!({"data":[{"id":"stable"},{"id":"vendor/a","context_length":64000,"service_tiers":["priority",{"id":"ultrafast"},null,"priority"]},{"id":"daily","context_length":7}]}),
+        }.to_string() }
+    }));
+    let server = tokio::spawn(serve(listener, app));
+    fs::write(&path,json!({"providers":[{"id":"p","models":["stable","vendor/a"],"endpoints":{"chat":base,"responses":base,"models_url":format!("{base}/models")},"upstream_names":{"*":"relay/*","vendor/a":"special"}}]}).to_string())?;
+    let run = |args: &[&str]| -> Result<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_carbforge-cli"))
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let before = fs::read(&path)?;
+    for bad in ["missing", "other"] {
+        assert!(run(&["model", "api", "p/stable", &format!("p/{bad}"), "responses"]).is_err());
+    }
+    assert!(run(&["model", "api", "p/stable", "gemini"]).is_err());
+    assert_eq!(fs::read(&path)?, before);
+    run(&["model", "api", "p/stable", "p/vendor/a", "responses"])?;
+    run(&["model", "id", "p/vendor/a", "daily"])?;
+    assert_eq!(
+        run(&["models", "p"])?.lines().collect::<Vec<_>>(),
+        ["stable", "daily"]
+    );
+    assert_eq!(run(&["models", "p", "--sync"])?.trim(), "stable");
+    let cfg = crabforge_core::config::load(dir.path())?;
+    assert_eq!(cfg.providers[0].upstream_names.len(), 1);
+    assert!(cfg.providers[0].free_models.is_empty());
+    assert_eq!(
+        nextjson::from_str::<Value>(&run(&["model", "apis"])?).unwrap(),
+        json!({"p/daily":"responses","p/stable":"responses"})
+    );
+    run(&["model", "api", "p/daily", "--reset"])?;
+    run(&["model", "id", "p/vendor/a", "temporary"])?;
+    assert_eq!(
+        crabforge_core::config::load(dir.path())?.providers[0].models,
+        ["stable"]
+    );
+    run(&["model", "id", "p/temporary", "daily"])?;
+    run(&["models", "p", "--sync"])?;
+    let cfg = crabforge_core::config::load(dir.path())?;
+    let p = &cfg.providers[0];
+    assert_eq!(p.models, ["stable", "daily"]);
+    assert_eq!(p.wire_name("daily"), "relay/vendor/a");
+    assert_eq!(p.token_limits("daily").0, Some(64000));
+    let choices = nextjson::from_str::<Value>(&run(&["model", "apis", "p"])?).unwrap();
+    assert_eq!(choices["p/daily"]["preferred"], json!("chat"));
+    assert_eq!(choices["p/stable"]["preferred"], json!("responses"));
+    assert!(run(&["model", "tier", "p/stable", "fast"]).is_err());
+    run(&["model", "fast-offered", "p/stable", "on"])?;
+    assert_eq!(
+        run(&["model", "tier", "p/stable"])?.trim(),
+        "p/stable: usual"
+    );
+    run(&["model", "tier", "p/stable", "fast"])?;
+    run(&["model", "fast-offered", "p/stable", "off"])?;
+    let saved = crabforge_core::config::load(dir.path())?;
+    assert_eq!(saved.providers[0].max_tier("stable"), None);
+    assert_eq!(saved.model_tiers["p/stable"].id(), "priority");
+    run(&["model", "tier", "p/stable", "--reset"])?;
+    run(&["model", "tier", "p/daily", "ultra-fast"])?;
+    run(&["model", "tier", "p/daily", "fast", "--agent", "Codex"])?;
+    run(&["model", "id", "p/vendor/a", "--reset"])?;
+    assert_eq!(
+        run(&["model", "tier", "p/vendor/a"])?.trim(),
+        "p/vendor/a: ultrafast"
+    );
+    assert_eq!(
+        run(&["model", "tier", "p/vendor/a", "--agent", "codex"])?.trim(),
+        "p/vendor/a: fast"
+    );
+    run(&["model", "tier", "p/vendor/a", "usual"])?;
+    run(&["model", "tier", "p/vendor/a", "--reset", "--agent", "codex"])?;
+    let cfg = crabforge_core::config::load(dir.path())?;
+    assert!(cfg.agent_tiers.is_empty() && cfg.model_tiers.is_empty());
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn antigravity_setup_stages_both_app_versions_and_respects_unmanaged_gateways() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let modern = root.join(".gemini/config/config.json");
+    let legacy = root.join(".antigravity/settings.json");
+    fs::create_dir_all(modern.parent().unwrap())?;
+    fs::create_dir_all(legacy.parent().unwrap())?;
+    fs::write(root.join("settings.json"),json!({"listen":"127.0.0.1:39465","providers":[{
+        "id":"r","models":["flash","other","flash:high","retired","retired:high"],"endpoints":{"chat":"http://127.0.0.1:1/v1"},
+        "model_directory":{"fetched_at":1,"available":["flash","other","flash:high","retired"],"delisted":["retired:high"]},
+        "model_reasoning_levels":{"flash":["low","medium","high"],"other":["medium","high"],"retired":["low","high"]},
+        "contexts":{"flash":92000,"other":80000}}],"groups":{"team":["r/flash","r/other"]},
+        "group_labels":{"team":"Review"},"agent_windows":{"antigravity":{"group/team":64000}}}).to_string())?;
+    let run = |args: &[&str]| -> Result<()> {
+        let out = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"))
+            .arg("--data-dir")
+            .arg(root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("AGY_LLM_GATEWAY_API_KEY", "not-for-settings")
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    let setup = ["client-setup", "antigravity", "--model", "group/team"];
+    let user = r#"{"userSettings":{"theme":"dark"},"models":{"favorite":true}}"#;
+    fs::write(&modern, user)?;
+    fs::write(&legacy, r#"{"gateway":{"url":"https://custom.example"}}"#)?;
+    assert!(run(&setup).is_err());
+    assert_eq!(fs::read_to_string(&modern)?, user);
+    fs::write(
+        &legacy,
+        "{\n // preserve this comment\n \"plugins\":[]\n}\n",
+    )?;
+    run(&setup)?;
+    run(&setup)?;
+    let saved = fs::read_to_string(&modern)?;
+    assert!(!saved.contains("not-for-settings") && !saved.contains("apiKey"));
+    let app: Value = nextjson::from_str(&saved).unwrap();
+    assert_eq!(app["userSettings"]["theme"], json!("dark"));
+    assert_eq!(app["models"]["favorite"], json!(true));
+    assert_eq!(app["gateway"]["wireProtocol"], json!("openai"));
+    assert_eq!(app["models"]["defaultModelId"], json!("group/team:medium"));
+    assert_eq!(
+        app["models"]["listSource"],
+        json!(
+            "http://127.0.0.1:39465/agent/antigravity/v1/models?format=antigravity&start=group%2Fteam"
+        )
+    );
+    assert!(fs::read_to_string(&legacy)?.contains("preserve this comment"));
+    assert!(run(&["client-setup", "antigravity", "--model", "r/retired:high"]).is_err());
+    for (id, expected) in [
+        ("r/retired", "r/retired"),
+        ("group/team:max", "group/team:high"),
+        ("r/flash:high", "r/flash:high"),
+    ] {
+        run(&["client-setup", "antigravity", "--model", id])?;
+        let saved: Value = nextjson::from_slice(&fs::read(&modern)?).unwrap();
+        assert_eq!(saved["models"]["defaultModelId"], json!(expected));
+    }
+    run(&[
+        "profile",
+        "save",
+        "project",
+        "--client",
+        "antigravity=group/team",
+        "--client",
+        "antigravity=r/flash",
+    ])?;
+    run(&["profile", "use", "project"])?;
+    let app: Value = nextjson::from_slice(&fs::read(&modern)?).unwrap();
+    assert!(app["models"].get("listSource").is_none());
+    let list = app["models"]["list"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0]["displayName"], json!("Review (Medium)"));
+    assert_eq!(list[1]["maxTokens"], json!(64000));
+    assert_eq!(list[2]["modelId"], json!("r/flash"));
+    let custom = fs::read_to_string(&legacy)?.replace("39465", "39466");
+    fs::write(&legacy, &custom)?;
+    assert!(run(&setup).is_err());
+    assert_eq!(fs::read_to_string(&legacy)?, custom);
+    run(&[
+        "client-setup",
+        "antigravity",
+        "--model",
+        "r/flash",
+        "--file",
+        modern.to_str().unwrap(),
+    ])?;
+    assert_eq!(fs::read_to_string(&legacy)?, custom);
+    Ok(())
+}
+
 #[test]
 fn profile_switch_checks_all_clients_before_publishing_and_preserves_user_settings() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -88,6 +288,38 @@ fn profile_switch_checks_all_clients_before_publishing_and_preserves_user_settin
     run(&["profile", "remove", "work"])?;
     assert!(!run(&["profile", "list"])?.contains("work"));
     run(&["model", "price", "p/m", "--input", "2", "--output", "5"])?;
+    run(&["model", "wire", "p/*", "relay/*-preview"])?;
+    assert_eq!(run(&["model", "id", "p/m", "daily"])?.trim(), "p/daily (m)");
+    assert_eq!(run(&["model", "id", "p/m"])?.trim(), "p/daily (m)");
+    run(&["profile", "use", "second"])?;
+    assert!(fs::read_to_string(&codex)?.contains("model = \"p/daily\""));
+    assert!(run(&["model", "id", "p/daily", "n"]).is_err());
+    assert_eq!(
+        run(&["model", "wire", "p/daily"])?.trim(),
+        "relay/m-preview (p/*)"
+    );
+    assert_eq!(
+        nextjson::from_str::<Value>(&run(&["model", "ids"])?).unwrap(),
+        json!({"p/daily":"m"})
+    );
+    run(&["model", "id", "p/daily", "--reset"])?;
+    run(&["model", "upstream", "p/m", "vendor/production"])?;
+    assert_eq!(
+        run(&["model", "wire", "p/m"])?.trim(),
+        "vendor/production (p/m)"
+    );
+    assert!(run(&["model", "wire", "p/*"])?.contains("p/m -> vendor/production"));
+    assert!(run(&["model", "wire", "p/absent", "bad"]).is_err());
+    assert!(run(&["model", "wire", "p/n", "bad name"]).is_err());
+    assert_eq!(
+        run(&["model", "wire", "p/m", "--reset"])?.trim(),
+        "relay/m-preview (p/*)"
+    );
+    assert_eq!(
+        nextjson::from_str::<Value>(&run(&["model", "wires"])?).unwrap(),
+        json!({"p/*":"relay/*-preview"})
+    );
+    run(&["model", "wire", "p/*", "--reset"])?;
     run(&["model", "alias", "m", "family_a"])?;
     run(&["model", "alias", "family-A", "n"])?;
     assert_eq!(run(&["model", "alias", "M-2026-10-01"])?.trim(), "n");

@@ -34,6 +34,14 @@ impl Access {
             .map_or(name, |(_, id)| id)
     }
 
+    pub(in crate::gateway) fn agent_catalog<'a>(
+        &'a self,
+        gw: &'a Gateway,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.catalog(gw)
+            .filter(|(_, id)| self.conversational(gw, gw.routes[*id]))
+    }
+
     // Keep metadata and client-specific limits keyed by the original ID.
     // Use the canonical group ID for auto/... entries. A name shadowing a
     // different route must never advertise that other route's capabilities.

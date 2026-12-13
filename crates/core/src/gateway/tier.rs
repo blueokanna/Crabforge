@@ -1,18 +1,62 @@
-//! Apply the caller's OpenAI service tier to each selected destination. Only
-//! the top-level member changes. Keep the original body for later fallbacks.
-use super::{AccountSubscription, Api, Conversation, Destination, Provider, keys::ServiceTier};
+//! Resolve service tiers independently for each destination. Keep the original
+//! request for later fallbacks and preserve unrelated native JSON bytes.
+use super::{
+    AccountSubscription, Api, Conversation, Destination, Provider, keys::ServiceTier,
+    routing::Candidate,
+};
+use crate::config::ModelTier;
 use bytes::Bytes;
 use std::ops::Range;
+
+mod refusal;
+pub(super) use refusal::Negotiation;
+
+pub(super) fn anthropic_beta(
+    mut request: http::request::Builder,
+    incoming: Option<&http::HeaderMap>,
+    fast: bool,
+) -> http::request::Builder {
+    const HEADER: &str = "anthropic-beta";
+    const FAST: &str = "fast-mode-2026-02-01";
+    let mut add = fast;
+    if let Some(headers) = incoming {
+        for value in headers.get_all(HEADER) {
+            if add
+                && value
+                    .as_bytes()
+                    .split(|&b| b == b',')
+                    .any(|v| v.trim_ascii() == FAST.as_bytes())
+            {
+                add = false;
+            }
+            request = request.header(HEADER, value);
+        }
+    }
+    if add {
+        request = request.header(HEADER, FAST);
+    }
+    request
+}
 
 pub(super) struct Field {
     pub member: usize,
     pub value: Range<usize>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Edit {
     Preserve,
     Remove,
     Set(&'static str),
+}
+
+pub(super) fn requested(policy: ServiceTier, asked: Option<&'static str>) -> Option<&'static str> {
+    match policy {
+        ServiceTier::Follow => asked,
+        ServiceTier::Standard => None,
+        ServiceTier::Priority => Some("priority"),
+        ServiceTier::Ultrafast => Some("ultrafast"),
+    }
 }
 
 pub(super) fn decide(
@@ -20,23 +64,39 @@ pub(super) fn decide(
     asked: Option<&'static str>,
     route: &str,
     provider: &Provider,
-    model: &str,
-    destination: &Destination<'_>,
+    candidate: &Candidate<'_>,
 ) -> Edit {
+    let model = &provider.models[candidate.target.model];
+    let destination = &candidate.destination;
+    let max = candidate.target.protocols.max_tier;
+    let speed = candidate.tier.zip(max).map(|(tier, max)| tier.min(max));
+    let requested = requested(policy, asked);
+    let mut chat_only = false;
     let codex = match destination {
         Destination::Conversation(Conversation::Subscription(AccountSubscription::Codex), _) => {
             true
         }
-        Destination::Upstream(url, Api::Chat(_) | Api::Responses(_), _) => {
+        Destination::Upstream(url, Api::Messages("messages"), _) => {
+            return if url.host_str() == Some("api.anthropic.com")
+                && (speed.is_some()
+                    || matches!(requested, Some("priority" | "ultrafast" | "fast"))
+                        && max.is_some())
+            {
+                Edit::Set("fast")
+            } else {
+                Edit::Preserve
+            };
+        }
+        Destination::Upstream(url, api @ (Api::Chat(_) | Api::Responses(_)), _) => {
+            chat_only = matches!(api, Api::Chat(_)) && url.host_str() == Some("api.openai.com");
+            if provider.endpoints.vertex.is_some() || crate::bedrock::scope(url).is_some() {
+                return Edit::Remove;
+            }
             url.host_str() == Some("chatgpt.com")
         }
         Destination::SubscriptionPlugin(_) => false,
         _ => {
-            return if policy == ServiceTier::Follow {
-                Edit::Preserve
-            } else {
-                Edit::Remove
-            };
+            return Edit::Remove;
         }
     };
     let tiers = provider
@@ -44,20 +104,26 @@ pub(super) fn decide(
         .as_ref()
         .and_then(|d| d.service_tiers.get(model));
     let ultra = tiers.is_some_and(|entries| entries.iter().any(|t| t.id == "ultrafast"));
-    let desired = match policy {
-        ServiceTier::Follow if asked == Some("fast") => "priority",
-        ServiceTier::Follow if codex && !matches!(asked, Some("priority" | "ultrafast")) => {
-            return Edit::Remove;
+    let desired = match (speed, requested) {
+        (Some(ModelTier::Ultrafast), _) | (_, Some("ultrafast")) => {
+            if chat_only
+                || max == Some(ModelTier::Priority)
+                || !ultra && (codex || tiers.is_some() || speed.is_none() && !route.contains('/'))
+            {
+                "priority"
+            } else {
+                "ultrafast"
+            }
         }
-        ServiceTier::Follow => return Edit::Preserve,
-        ServiceTier::Standard => return Edit::Remove,
-        ServiceTier::Priority => "priority",
-        ServiceTier::Ultrafast if !ultra && (codex || !route.contains('/') || tiers.is_some()) => {
-            "priority"
-        }
-        ServiceTier::Ultrafast => "ultrafast",
+        (Some(ModelTier::Priority), _) | (_, Some("fast" | "priority")) => "priority",
+        _ if codex || policy == ServiceTier::Standard => return Edit::Remove,
+        _ => return Edit::Preserve,
     };
-    if tiers.is_some_and(|entries| !entries.is_empty() && !entries.iter().any(|t| t.id == desired))
+    if !(desired == "priority" && provider.fast_offered.contains(model))
+        && tiers.is_some_and(|entries| {
+            (!entries.is_empty() || provider.model_variants.contains_key(model))
+                && !entries.iter().any(|t| t.id == desired)
+        })
     {
         return Edit::Remove;
     }
@@ -65,6 +131,23 @@ pub(super) fn decide(
 }
 
 impl Edit {
+    pub(super) fn translated(self, out: &mut nextjson::Map) {
+        match self {
+            Self::Preserve => (),
+            Self::Remove => {
+                out.remove("service_tier");
+            }
+            Self::Set(tier) => {
+                let key = if tier == "fast" {
+                    "speed"
+                } else {
+                    "service_tier"
+                };
+                out.insert(key.into(), tier.into());
+            }
+        }
+    }
+
     pub(super) fn apply(
         self,
         bytes: &Bytes,
@@ -77,15 +160,8 @@ impl Edit {
                 return (bytes.clone(), model.clone(), original);
             }
             (Self::Remove, Some(field)) => {
-                let left = bytes[..field.member].trim_ascii_end();
-                let end = field.value.end;
-                let remove = if left.ends_with(b",") {
-                    left.len() - 1..end
-                } else {
-                    // The model is a required, separate member, so a comma
-                    // always follows the tier when it is first.
-                    field.member..bytes.len() - bytes[end..].trim_ascii_start().len() + 1
-                };
+                let remove =
+                    crate::json::member_range(bytes, field.member, field.value.end, model.start);
                 (remove, String::new(), None)
             }
             (Self::Set(tier), Some(field)) => {
@@ -97,7 +173,14 @@ impl Edit {
             }
             (Self::Set(tier), None) => (
                 model.end..model.end,
-                format!(",\"service_tier\":\"{tier}\""),
+                format!(
+                    ",\"{}\":\"{tier}\"",
+                    if tier == "fast" {
+                        "speed"
+                    } else {
+                        "service_tier"
+                    }
+                ),
                 Some(tier),
             ),
         };
@@ -119,6 +202,54 @@ impl Edit {
 mod tests {
     use super::*;
     use crate::gateway::selection;
+
+    #[test]
+    fn messages_fast_preserves_beta_flags_and_edits_only_the_speed_field() {
+        let api = Api::Messages("messages");
+        let bytes = Bytes::from_static(
+            br#"{"speed":"standard","model":"relay/m","metadata":{"speed":"other"},"messages":[]}"#,
+        );
+        let selected = selection(&bytes, api).unwrap();
+        let (out, pos, sent) = Edit::Set("fast").apply(
+            &bytes,
+            &selected.range,
+            selected.field.as_ref(),
+            selected.tier,
+        );
+        assert_eq!(sent, Some("fast"));
+        assert_eq!(&out[pos], br#""relay/m""#);
+        assert_eq!(
+            out,
+            br#"{"speed":"fast","model":"relay/m","metadata":{"speed":"other"},"messages":[]}"#[..]
+        );
+        assert!(selection(br#"{"model":"m","speed":"fast","sp\u0065ed":null}"#, api).is_err());
+        let mut headers = http::HeaderMap::new();
+        headers.append("anthropic-beta", "context-1".parse().unwrap());
+        headers.append(
+            "anthropic-beta",
+            "tools-2, fast-mode-2026-02-01".parse().unwrap(),
+        );
+        for (incoming, expected) in [
+            (
+                Some(&headers),
+                vec!["context-1", "tools-2, fast-mode-2026-02-01"],
+            ),
+            (None, vec!["fast-mode-2026-02-01"]),
+        ] {
+            let request = anthropic_beta(http::Request::builder(), incoming, true)
+                .body(())
+                .unwrap();
+            assert_eq!(
+                request
+                    .headers()
+                    .get_all("anthropic-beta")
+                    .iter()
+                    .map(|v| v.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn editing_tiers_preserves_model_offsets_and_unrelated_wire_bytes() {

@@ -6,6 +6,269 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[tokio::test]
+async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_stdio() -> Result<()>
+{
+    use anyhow::Context;
+    use crabforge_core::{config, gateway::keys};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        time::{Duration, timeout},
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let exe = env!("CARGO_BIN_EXE_carbforge-cli");
+    let sessions = root.join("agents/pi/sessions");
+    fs::create_dir_all(&sessions)?;
+    fs::write(
+        root.join("settings.json"),
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let long = format!(
+        "{} unambiguous 位置 {}",
+        "文".repeat(9200),
+        "字".repeat(800)
+    );
+    let rows = [
+        json!({"type":"session","version":3,"id":"history","cwd":"/work"}),
+        json!({"type":"message","id":"unused","parentId":null,"message":{"role":"user","content":"unselected prompt"}}),
+        json!({"type":"message","id":"start","parentId":null,"message":{"role":"user","content":"Review this change"}}),
+        json!({"type":"message","id":"answer","parentId":"start","message":{"role":"assistant","content":[{"type":"thinking","thinking":"invisible"},{"type":"text","text":"The adapter has two branches"},{"type":"toolCall","name":"inspect","arguments":{"path":"lib","password":"hidden-value"}}]}}),
+        json!({"type":"message","id":"result","parentId":"answer","message":{"role":"toolResult","content":[{"type":"text","text":"Release WINDOWS build\npassed"}]}}),
+        json!({"type":"message","id":"end","parentId":"result","message":{"role":"assistant","content":long}}),
+    ];
+    fs::write(
+        sessions.join("session.jsonl"),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )?;
+    let owner = config::token(root)?;
+    let named = keys::manage(root, "add", "", "Named", vec![], vec![])?;
+    let set_agents = |agents: &str| -> Result<Value> {
+        let output = Command::new(exe)
+            .arg("--data-dir")
+            .arg(root)
+            .args(["mcp-router", "--sessions", agents])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        nextjson::from_slice(&output.stdout).map_err(anyhow::Error::msg)
+    };
+    let mut gateway = tokio::process::Command::new(exe)
+        .arg("--data-dir")
+        .arg(root)
+        .arg("serve")
+        .env("PI_CODING_AGENT_DIR", root.join("pi-personal"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(gateway.stderr.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(15), lines.next_line())
+        .await??
+        .context("missing gateway address")?;
+    let base = line
+        .strip_prefix("HTTP ")
+        .context("missing HTTP address")?
+        .trim_end_matches("/v1");
+    let client = crabforge_test_support::Client::default();
+    let request = |brand: &str, key: &str, body: &Value| {
+        client
+            .post(format!("{base}/mcp/{brand}/sessions"))
+            .bearer_auth(key)
+            .body(body.to_string())
+    };
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    assert_eq!(
+        request("crabforge", &owner, &list).send().await?.status(),
+        404
+    );
+    assert_eq!(set_agents("pi")?["mcp_session_agents"], json!(["pi"]));
+    let directory = client
+        .get(format!("{base}/v1/magpie/mcp"))
+        .bearer_auth(&owner)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(directory.contains("/mcp/magpie/sessions"));
+    assert_eq!(
+        request("magpie", named["key"].as_str().unwrap(), &list)
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(
+        request("magpie", &owner, &list)
+            .header("sec-fetch-site", "same-origin")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    let get = async |input: &Value| -> Result<Value> {
+        let response = request("magpie", &owner, input)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        nextjson::from_slice(&response).map_err(anyhow::Error::msg)
+    };
+    let init = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}});
+    let initialized = request("magpie", &owner, &init)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(initialized.headers()["mcp-session-id"].len(), 32);
+    let hello: Value =
+        nextjson::from_slice(&initialized.bytes().await?).map_err(anyhow::Error::msg)?;
+    let supplied = request("crabforge", &owner, &init)
+        .header("mcp-session-id", "history")
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(supplied.headers()["mcp-session-id"], "history");
+    assert_eq!(
+        hello["result"]["serverInfo"]["name"],
+        json!("magpie-sessions")
+    );
+    assert_eq!(
+        get(&list).await?["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let call = |name: &str, arguments: Value| json!({"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let hits = call(
+        "search_sessions",
+        json!({"query":"release \"windows build passed\"","limit":"1","days":1}),
+    );
+    let found = get(&hits).await?;
+    assert!(found.to_string().contains("pi:history"), "{found}");
+    assert!(found.to_string().contains("[3] result"));
+    let own_search = request("crabforge", &owner, &hits)
+        .header("x-session-id", "history")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(own_search.contains("No matching sessions"));
+    for q in [
+        "unselected",
+        "release adapter",
+        "\"release build\"",
+        "hidden-value",
+        "invisible",
+    ] {
+        let result = get(&call("search_sessions", json!({"query":q}))).await?;
+        assert!(
+            result.to_string().contains("No matching sessions"),
+            "{q} {result}"
+        );
+    }
+    let disabled = get(&call("read_session", json!({"session":"claude:history"}))).await?;
+    assert_eq!(disabled["result"]["isError"], json!(true));
+    let read = async |options: Value| -> Result<String> {
+        let output = get(&call("read_session", options)).await?;
+        Ok(output["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned())
+    };
+    let page =
+        read(json!({"session":"pi:history","from":"0","find":"位置","max_chars":1000})).await?;
+    assert!(
+        page.contains("from=4")
+            && page.contains("[REDACTED]")
+            && !page.contains("hidden-value")
+            && !page.contains("unselected"),
+        "{page}"
+    );
+    let focus = read(json!({"session":"pi:history","find":"位置","max_chars":"1000"})).await?;
+    assert!(
+        focus.contains("unambiguous 位置") && focus.chars().count() <= 1000,
+        "{focus}"
+    );
+    let full = read(json!({"session":"pi:history","from":4,"full":"yes"})).await?;
+    assert!(full.contains(&long));
+    let mut process = Command::new(exe)
+        .arg("--data-dir")
+        .arg(root)
+        .args(["mcp", "sessions"])
+        .env("PI_CODING_AGENT_DIR", root.join("pi-personal"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(process.stdin.take().unwrap(), "{hits}")?;
+    let output = process.wait_with_output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        nextjson::from_slice::<Value>(&output.stdout).unwrap(),
+        found
+    );
+    let other = root.join("pi-personal/sessions");
+    fs::create_dir_all(&other)?;
+    fs::write(
+        other.join("copy.jsonl"),
+        format!(
+            "{}\n{}",
+            rows[0],
+            json!({"type":"message","id":"start","parentId":null,"message":{"role":"user","content":"Personal review notes"}})
+        ),
+    )?;
+    let duplicate = get(&call("search_sessions", json!({"query":"review"}))).await?;
+    let body = duplicate["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(body.matches("pi:history").count(), 2, "{body}");
+    assert!(!body.contains("pi-personal"));
+    let ambiguous = get(&call("read_session", json!({"session":"pi:history"}))).await?;
+    assert_eq!(ambiguous["result"]["isError"], json!(true));
+    for line in body.lines().filter(|l| l.starts_with("pi:history")) {
+        let profile = line
+            .split_once("profile=")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let page = read(json!({"session":"pi:history", "profile":profile})).await?;
+        assert_eq!(
+            page.contains("Personal review notes"),
+            line.contains("Personal review notes")
+        );
+        assert_ne!(
+            page.contains("Personal review notes"),
+            page.contains("Review this change")
+        );
+    }
+    let huge = other.join("huge.jsonl");
+    fs::write(
+        &huge,
+        "{\"type\":\"session\",\"version\":3,\"id\":\"huge\",\"cwd\":\"/work\"}\n",
+    )?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&huge)?
+        .set_len(16 * 1024 * 1024 + 1)?;
+    assert!(read(json!({"session":"pi:huge"})).await?.contains("16 MiB"));
+    let skipped = get(&call("search_sessions", json!({"query":"absent"}))).await?;
+    assert!(skipped.to_string().contains("Skipped 1"), "{skipped}");
+    assert_eq!(set_agents("none")?["mcp_session_agents"], json!([]));
+    assert_eq!(request("magpie", &owner, &hits).send().await?.status(), 404);
+    gateway.kill().await?;
+    Ok(())
+}
+
 #[test]
 fn credential_import_rotation_and_scoped_limits_survive_cli_restarts() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -47,9 +310,13 @@ fn credential_import_rotation_and_scoped_limits_survive_cli_restarts() -> Result
     assert!(run(&add, "existing-client-key").is_err());
     let id = key["id"].as_str().unwrap();
     assert_eq!(run(&["admin", id, "local"], "")?["admin"], json!("local"));
+    assert_eq!(run(&["memory", id, "on"], "")?["memory"], json!(true));
     run(&["access", id, "read-only"], "")?;
+    assert!(run(&["memory", id, "on"], "").is_err());
     assert_eq!(run(&["access", id], "")?["readOnly"], json!(true));
-    assert_eq!(run(&["access", id, "full"], "")?["admin"], json!("off"));
+    let restored = run(&["access", id, "full"], "")?;
+    assert_eq!(restored["admin"], json!("off"));
+    assert_eq!(restored["memory"], json!(false));
     for mode in ["on", "off", "follow"] {
         run(&["redact", id, mode], "")?;
         assert_eq!(run(&["redact", id], "")?["redact"], json!(mode));
@@ -170,6 +437,41 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
         nextjson::from_slice(&reply.stdout).map_err(anyhow::Error::msg)
     };
     assert_eq!(run(&["sharing"])?["share_lan"], json!(false));
+    let paused = run(&[
+        "mcp-router",
+        "--web-search",
+        "brave+exa,tavily",
+        "--search-api",
+        "exa=order",
+        "--search-api",
+        "exa=off",
+    ])?;
+    assert_eq!(paused["search_apis"]["exa"]["disabled"], json!(true));
+    assert!(
+        run(&[
+            "mcp-router",
+            "--search-api",
+            "exa=on",
+            "--search-api",
+            "unknown=off"
+        ])
+        .is_err()
+    );
+    assert!(run(&["mcp-router", "--search-api", "exa=first"]).is_err());
+    assert_eq!(run(&["mcp-router"])?["search_apis"], paused["search_apis"]);
+    let resumed = run(&["mcp-router", "--search-api", "exa=on"])?;
+    assert_eq!(resumed["web_search"], json!("brave+exa,tavily"));
+    assert_eq!(resumed["search_apis"]["exa"], json!({"pick":"order"}));
+    assert_eq!(
+        run(&[
+            "mcp-router",
+            "--search-api",
+            "exa=rotate",
+            "--web-search",
+            "off"
+        ])?["search_apis"],
+        json!({})
+    );
     assert!(run(&["sharing", "on", "--allow", "bad"]).is_err());
     let saved = run(&[
         "sharing",

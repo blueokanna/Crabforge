@@ -12,7 +12,7 @@ import 'memory_tidy.dart';
 import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
 
-const _agentNames = {
+const sessionAgentNames = {
   'claude': 'Claude Code',
   'codex': 'Codex',
   'grok': 'Grok Build',
@@ -53,7 +53,7 @@ class _AgentSessionsState extends State<AgentSessions> {
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: Text(_agentNames[session['agent']]!),
+        title: Text(sessionAgentNames[session['agent']]!),
         content: SizedBox(
           width: 540,
           child: Column(
@@ -141,7 +141,7 @@ class _AgentSessionsState extends State<AgentSessions> {
                           value: '',
                           child: Text(strings.allAgents),
                         ),
-                        for (final entry in _agentNames.entries)
+                        for (final entry in sessionAgentNames.entries)
                           DropdownMenuItem(
                             value: entry.key,
                             child: Text(entry.value),
@@ -189,7 +189,8 @@ class _AgentSessionsState extends State<AgentSessions> {
                                   count: sessions.length,
                                   itemBuilder: (context, index) {
                                     final session = sessions[index];
-                                    final name = _agentNames[session['agent']];
+                                    final name =
+                                        sessionAgentNames[session['agent']];
                                     final status = session['archived'] == true
                                         ? ' · ${strings.memoryState('archived')}'
                                         : '';

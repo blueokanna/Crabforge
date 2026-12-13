@@ -275,6 +275,10 @@ pub fn save(
 }
 
 pub(crate) fn lock_store(dir: &Path) -> Result<(PathBuf, fs::File)> {
+    lock_store_while(dir, None)
+}
+
+fn lock_store_while(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<(PathBuf, fs::File)> {
     let folder = dir.join("memory");
     fs::create_dir_all(&folder)?;
     let lock = fs::File::options()
@@ -283,7 +287,7 @@ pub(crate) fn lock_store(dir: &Path) -> Result<(PathBuf, fs::File)> {
         .read(true)
         .write(true)
         .open(dir.join("memory.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
     Ok((folder, lock))
 }
 
@@ -418,15 +422,30 @@ fn save_locked(
 }
 
 pub fn search(dir: &Path, query: Query) -> Result<Results> {
-    search_where(&dir.join("memory"), query, |_| true)
+    search_where(&dir.join("memory"), query, None, |_| true)
 }
 
-fn search_where(folder: &Path, query: Query, include: impl Fn(&Entry) -> bool) -> Result<Results> {
+fn search_where(
+    folder: &Path,
+    query: Query,
+    active: Option<&dyn Fn() -> bool>,
+    include: impl Fn(&Entry) -> bool,
+) -> Result<Results> {
     let wanted = query.text.trim().to_lowercase();
     let terms: Vec<_> = wanted.split_whitespace().collect();
     let wanted_tags = tags(query.tags);
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let window = query.offset.saturating_add(limit);
+    let mut total = 0;
+    type Hit = (
+        Reverse<usize>,
+        Reverse<bool>,
+        Reverse<Option<OffsetDateTime>>,
+        Entry,
+    );
+    let compare = |a: &Hit, b: &Hit| (&a.0, &a.1, &a.2, &a.3.id).cmp(&(&b.0, &b.1, &b.2, &b.3.id));
     let mut entries = Vec::new();
-    let mut unreadable = scan(folder, |entry| {
+    let mut unreadable = scan_while(folder, active, |entry| {
         if !include(&entry)
             || query
                 .status
@@ -460,20 +479,25 @@ fn search_where(folder: &Path, query: Query, include: impl Fn(&Entry) -> bool) -
             rank += usize::from(body.contains(&wanted)) * terms.len();
         }
         let updated = OffsetDateTime::parse(&entry.updated, &Rfc3339).ok();
+        total += 1;
         entries.push((
             Reverse(rank),
             Reverse(entry.pinned),
             Reverse(updated),
             entry,
         ));
+        // Count every match, but retain only candidates for the requested page.
+        if entries.len() >= window.saturating_mul(2) {
+            entries.select_nth_unstable_by(window, compare);
+            entries.truncate(window);
+        }
     })?;
-    entries.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2, &a.3.id).cmp(&(&b.0, &b.1, &b.2, &b.3.id)));
+    entries.sort_unstable_by(compare);
     unreadable.sort_unstable();
-    let total = entries.len();
     let entries = entries
         .into_iter()
         .skip(query.offset)
-        .take(query.limit.unwrap_or(100).clamp(1, 500))
+        .take(limit)
         .map(|(_, _, _, entry)| entry)
         .collect();
     Ok(Results {
@@ -483,7 +507,15 @@ fn search_where(folder: &Path, query: Query, include: impl Fn(&Entry) -> bool) -
     })
 }
 
-fn scan(folder: &Path, mut visit: impl FnMut(Entry)) -> Result<Vec<String>> {
+fn scan(folder: &Path, visit: impl FnMut(Entry)) -> Result<Vec<String>> {
+    scan_while(folder, None, visit)
+}
+
+fn scan_while(
+    folder: &Path,
+    active: Option<&dyn Fn() -> bool>,
+    mut visit: impl FnMut(Entry),
+) -> Result<Vec<String>> {
     let paths = match fs::read_dir(folder) {
         Ok(paths) => paths,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -491,6 +523,7 @@ fn scan(folder: &Path, mut visit: impl FnMut(Entry)) -> Result<Vec<String>> {
     };
     let mut unreadable = Vec::new();
     for path in paths {
+        ensure!(active.is_none_or(|check| check()), "operation cancelled");
         let path = path?.path();
         if path.extension().is_none_or(|ext| ext != "md") {
             continue;
@@ -508,6 +541,49 @@ fn scan(folder: &Path, mut visit: impl FnMut(Entry)) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranked_pages_preserve_pins_ties_filters_and_total_matches() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join("memory");
+        fs::create_dir(&folder)?;
+        for i in (0..36).rev() {
+            let text = ["blue sky", "sky and blue", "blue", "rain"][i % 4];
+            fs::write(
+                folder.join(format!("m_{i:02}.md")),
+                format!(
+                    "---\nkind: fact\nscope: global\npinned: {}\nupdated: '2026-11-26T04:09:42Z'\n---\n\n{text}\n",
+                    i >= 24
+                ),
+            )?;
+        }
+        let expected = [
+            24, 28, 32, 0, 4, 8, 12, 16, 20, 25, 29, 33, 1, 5, 9, 13, 17, 21, 26, 30, 34, 2, 6, 10,
+            14, 18, 22,
+        ];
+        for offset in [0, 2, 7, 11, 24, 27, usize::MAX] {
+            let page = search(
+                home.path(),
+                Query {
+                    text: "blue sky".into(),
+                    limit: Some(4),
+                    offset,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(page.total, expected.len());
+            assert_eq!(
+                page.entries.into_iter().map(|e| e.id).collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .skip(offset)
+                    .take(4)
+                    .map(|i| format!("m_{i:02}"))
+                    .collect::<Vec<_>>()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn reads_imported_markdown_and_preserves_provenance_when_archiving() -> Result<()> {

@@ -12,6 +12,50 @@ const MARK: &str = "⟦cf_";
 const TAG_LEN: usize = MARK.len() + 32 + '⟧'.len_utf8();
 
 impl Replacements {
+    pub(crate) fn tool_text(&self, text: String) -> anyhow::Result<String> {
+        Ok(self.restore_tool_text(&text)?.unwrap_or(text))
+    }
+
+    pub(crate) fn restore_tool_text(&self, text: &str) -> anyhow::Result<Option<String>> {
+        if self.0.is_empty() || !text.contains(MARK) {
+            return Ok(None);
+        }
+        let result = self.expand(text, false, &mut 0)?;
+        anyhow::ensure!(
+            result.len() <= 2 * 1024 * 1024,
+            "Restored tool reply exceeds 2 MiB"
+        );
+        Ok((result != text).then_some(result))
+    }
+
+    fn expand(&self, mut rest: &str, escaped: bool, expanded: &mut usize) -> io::Result<String> {
+        let mut result = String::new();
+        while let Some((prefix, after)) = rest.split_once(MARK) {
+            result.push_str(prefix);
+            rest = after;
+            if let Some(end) = rest.get(..TAG_LEN - MARK.len())
+                && let Some(secret) = self.0.get(&format!("{MARK}{end}"))
+            {
+                *expanded = expanded.saturating_add(secret.len());
+                if *expanded > LIMIT {
+                    return Err(io::Error::other("reply restoration limit exceeded"));
+                }
+                if escaped {
+                    let quoted = nextjson::to_string(secret.as_str())
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                    result.push_str(&quoted[1..quoted.len() - 1]);
+                } else {
+                    result.push_str(secret);
+                }
+                rest = &rest[end.len()..];
+            } else {
+                result.push_str(MARK);
+            }
+        }
+        result.push_str(rest);
+        Ok(result)
+    }
+
     /// Only generated text and tool inputs are eligible. Leave metadata, signatures,
     /// headers, unsuccessful responses and foreign tags alone.
     pub(crate) fn restore(self, response: Response) -> Response {
@@ -160,31 +204,7 @@ impl Batch {
                         self.tails.insert(path.to_owned(), joined.split_off(at));
                     }
                 }
-                let mut result = String::new();
-                let mut rest = joined.as_str();
-                while let Some((prefix, after)) = rest.split_once(MARK) {
-                    result.push_str(prefix);
-                    rest = after;
-                    if let Some(end) = rest.get(..TAG_LEN - MARK.len())
-                        && let Some(secret) = table.0.get(&format!("{MARK}{end}"))
-                    {
-                        self.expanded = self.expanded.saturating_add(secret.len());
-                        if self.expanded > LIMIT {
-                            return Err(io::Error::other("reply restoration limit exceeded"));
-                        }
-                        if escaped {
-                            let quoted = nextjson::to_string(secret.as_str())
-                                .map_err(|e| io::Error::other(e.to_string()))?;
-                            result.push_str(&quoted[1..quoted.len() - 1]);
-                        } else {
-                            result.push_str(secret);
-                        }
-                        rest = &rest[end.len()..];
-                    } else {
-                        result.push_str(MARK);
-                    }
-                }
-                result.push_str(rest);
+                let result = table.expand(&joined, escaped, &mut self.expanded)?;
                 modified |= *text != result;
                 *text = result;
                 Ok(())

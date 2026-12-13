@@ -617,6 +617,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mcpOnDemand => '工具超过 10 个时，为不支持工具搜索的客户端按需加载';
 
   @override
+  String get mcpSessionAgents => '允许本机 MCP 客户端搜索和读取以下智能体的对话与工具输出';
+
+  @override
   String get mcpKeepAlive => '空闲时保持服务运行';
 
   @override
@@ -833,6 +836,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionThinking => '会话思考级别';
+
+  @override
+  String get mcpVision => 'MCP 图像识别';
+
+  @override
+  String get mcpWebSearch => 'MCP 网页搜索与读取';
+
+  @override
+  String get mcpSearchCount => '默认搜索结果数';
+
+  @override
+  String get mcpMergeSearch => '添加并行搜索服务…';
+
+  @override
+  String get mcpFallbackSearch => '添加备用搜索服务…';
+
+  @override
+  String get mcpOptionalKey => '可选';
+
+  @override
+  String get mcpKeySelection => 'API 密钥选择方式';
+
+  @override
+  String get mcpRotateKeys => '轮换密钥';
+
+  @override
+  String get mcpOrderedKeys => '按顺序使用密钥';
 
   @override
   String get thinkingAuto => '自动';
@@ -1155,6 +1185,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get anthropicAuthHeader => 'Anthropic API 密钥请求头';
 
   @override
+  String get deepseekNativeFetch => '允许 DeepSeek Flash 在搜索时读取网页';
+
+  @override
+  String get providerSearches => '此服务商的 Messages 或 Responses 接口支持网页搜索';
+
+  @override
   String get automaticAuthHeader => '自动选择';
 
   @override
@@ -1222,6 +1258,55 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get routeTierSent => '发送等级';
+
+  @override
+  String get sentModel => '实际提交模型';
+
+  @override
+  String get listedModelId => '目录模型 ID';
+
+  @override
+  String get modelApi => '上游 API';
+
+  @override
+  String get modelSpeed => '服务等级';
+
+  @override
+  String get inheritTier => '继承默认等级';
+
+  @override
+  String get offerFast => '向客户端提供 Fast 选项';
+
+  @override
+  String get offerFastHelp => '适用于支持 Fast 但未在目录中列出该等级的中转服务。默认服务等级保持不变。';
+
+  @override
+  String get clientSpeeds => '按客户端设置服务等级';
+
+  @override
+  String get memberSpeeds => '按成员设置服务等级';
+
+  @override
+  String get tierUnavailable => '当前 API 不支持此等级';
+
+  @override
+  String get listedModelIdHelp => '客户端和路由组使用此 ID。清空后恢复供应商的原始 ID。';
+
+  @override
+  String get sentModelHelp =>
+      '用 * 代表目录中的模型 ID，清空后继承默认值。适用于 Chat、Responses、Messages 及 Messages 的 token 计数。';
+
+  @override
+  String get usageCredits => '消耗积分';
+
+  @override
+  String get usageWebSearches => '联网搜索次数';
+
+  @override
+  String get usagePageReads => '网页读取次数';
+
+  @override
+  String get creditRate => '每次请求积分';
 
   @override
   String get routeTierServed => '上游报告等级';
@@ -1306,7 +1391,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tokenRates => '每百万 token 单价（美元）';
 
   @override
-  String get modelLimits => 'Token 上限与用量统计';
+  String get modelLimits => '模型设置';
 
   @override
   String get contextWindow => '上下文窗口';
@@ -1413,6 +1498,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get keyShareQuotas => '允许在本机查询授权范围内的额度';
+
+  @override
+  String get keyShareMemory => '允许通过 MCP 读写共享记忆';
 
   @override
   String get keyChatOnly => '模型列表仅显示对话模型';

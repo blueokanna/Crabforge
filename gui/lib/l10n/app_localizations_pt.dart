@@ -643,6 +643,10 @@ class AppLocalizationsPt extends AppLocalizations {
       'Acima de 10 ferramentas, carregar sob demanda em clientes sem busca de ferramentas';
 
   @override
+  String get mcpSessionAgents =>
+      'Permitir que clientes MCP locais pesquisem e leiam conversas e resultados de ferramentas destes agentes';
+
+  @override
   String get mcpKeepAlive => 'Manter o servidor em execução quando ocioso';
 
   @override
@@ -867,6 +871,33 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get sessionThinking => 'Nível de raciocínio da sessão';
+
+  @override
+  String get mcpVision => 'Reconhecimento de imagens via MCP';
+
+  @override
+  String get mcpWebSearch => 'Pesquisa e leitura de páginas web via MCP';
+
+  @override
+  String get mcpSearchCount => 'Número padrão de resultados';
+
+  @override
+  String get mcpMergeSearch => 'Combinar resultados com…';
+
+  @override
+  String get mcpFallbackSearch => 'Adicionar alternativa…';
+
+  @override
+  String get mcpOptionalKey => 'opcional';
+
+  @override
+  String get mcpKeySelection => 'Seleção de chaves de API';
+
+  @override
+  String get mcpRotateKeys => 'Alternar chaves';
+
+  @override
+  String get mcpOrderedKeys => 'Usar chaves em ordem';
 
   @override
   String get thinkingAuto => 'Automático';
@@ -1204,6 +1235,14 @@ class AppLocalizationsPt extends AppLocalizations {
   String get anthropicAuthHeader => 'Cabeçalho da chave de API da Anthropic';
 
   @override
+  String get deepseekNativeFetch =>
+      'Permitir que o DeepSeek Flash abra páginas durante pesquisas na web';
+
+  @override
+  String get providerSearches =>
+      'Este provedor oferece pesquisa na web via Messages ou Responses';
+
+  @override
   String get automaticAuthHeader => 'Automático';
 
   @override
@@ -1271,6 +1310,57 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get routeTierSent => 'Nível enviado';
+
+  @override
+  String get sentModel => 'Modelo enviado ao provedor';
+
+  @override
+  String get listedModelId => 'ID do modelo no catálogo';
+
+  @override
+  String get modelApi => 'API do provedor';
+
+  @override
+  String get modelSpeed => 'Nível de serviço';
+
+  @override
+  String get inheritTier => 'Herdar nível de serviço';
+
+  @override
+  String get offerFast => 'Oferecer Fast aos clientes';
+
+  @override
+  String get offerFastHelp =>
+      'Para provedores que aceitam Fast, mas não o indicam no catálogo. O nível padrão é mantido.';
+
+  @override
+  String get clientSpeeds => 'Nível por cliente';
+
+  @override
+  String get memberSpeeds => 'Nível por membro';
+
+  @override
+  String get tierUnavailable => 'Indisponível nesta API';
+
+  @override
+  String get listedModelIdHelp =>
+      'Clientes e grupos de roteamento usam este ID. Limpe o campo para restaurar o ID original do provedor.';
+
+  @override
+  String get sentModelHelp =>
+      'Use * para o ID do modelo no catálogo. Deixe o campo em branco para herdar o padrão. Aplica-se a Chat, Responses e Messages, incluindo a contagem de tokens.';
+
+  @override
+  String get usageCredits => 'Créditos consumidos';
+
+  @override
+  String get usageWebSearches => 'Pesquisas na Web';
+
+  @override
+  String get usagePageReads => 'Páginas lidas';
+
+  @override
+  String get creditRate => 'Créditos por solicitação';
 
   @override
   String get routeTierServed => 'Nível informado';
@@ -1357,7 +1447,7 @@ class AppLocalizationsPt extends AppLocalizations {
   String get tokenRates => 'USD por milhão de tokens';
 
   @override
-  String get modelLimits => 'Limites de tokens e uso';
+  String get modelLimits => 'Configurações do modelo';
 
   @override
   String get contextWindow => 'Janela de contexto';
@@ -1466,6 +1556,10 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'Permitir consultas locais de cota';
+
+  @override
+  String get keyShareMemory =>
+      'Permitir leitura e gravação na memória compartilhada via MCP';
 
   @override
   String get keyChatOnly => 'Listar apenas modelos de chat';

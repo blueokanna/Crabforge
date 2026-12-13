@@ -113,6 +113,12 @@ pub(super) enum Command {
         #[arg(value_parser=["on","off"])]
         state: String,
     },
+    /// Permit a permanent key to use the built-in memory server within its MCP grants.
+    Memory {
+        id: String,
+        #[arg(value_parser=["on","off"])]
+        state: String,
+    },
     /// Choose all models or chat models only for discovery. Does not grant access.
     Kinds {
         id: String,
@@ -397,6 +403,17 @@ pub(super) fn run(root: &Path, command: Command) -> Result<()> {
                 "kinds-chat"
             } else {
                 "kinds-all"
+            },
+            id,
+            String::new(),
+            vec![],
+            vec![],
+        ),
+        Command::Memory { id, state } => (
+            if state == "on" {
+                "memory-on"
+            } else {
+                "memory-off"
             },
             id,
             String::new(),

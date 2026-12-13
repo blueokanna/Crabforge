@@ -185,8 +185,12 @@ pub(super) async fn retrieve(
             let current = gateway.config.former_providers.get(&job.provider)?;
             gateway.config.providers.iter().find(|p| &p.id == current)
         });
-    let Some((provider, (kind, url))) = provider.and_then(|p| Some((p, route(p, &job.model)?)))
-    else {
+    // The signature covers the original payload. Resolve the current local
+    // model for endpoint hints, grants and lane checks without rewriting it.
+    let Some((provider, model, (kind, url))) = provider.and_then(|p| {
+        let model = p.former_models.get(&job.model).unwrap_or(&job.model);
+        Some((p, model, route(p, model)?))
+    }) else {
         return failure(StatusCode::NOT_FOUND, "unknown video ID");
     };
     if gateway.config.disabled_providers.contains(&provider.id) {
@@ -206,7 +210,7 @@ pub(super) async fn retrieve(
     let key = key.as_ref().map(|key| key.as_str());
     if access.named() {
         let Some((_, super::Route::Model(target))) =
-            gateway.resolve(&format!("{}/{}", provider.id, job.model))
+            gateway.resolve(&format!("{}/{model}", provider.id))
         else {
             return super::keys::forbidden();
         };
@@ -287,7 +291,7 @@ pub(super) async fn retrieve(
     let client = lanes::Client {
         scope,
         lease: &lease,
-        model: &job.model,
+        model,
     };
     let mut request = Request::get(url.as_str());
     if content && kind == Kind::OpenAi {
@@ -375,10 +379,7 @@ pub(super) async fn retrieve(
         };
     }
     object.insert("id".into(), json!(id));
-    object.insert(
-        "model".into(),
-        json!(format!("{}/{}", provider.id, job.model)),
-    );
+    object.insert("model".into(), json!(format!("{}/{model}", provider.id)));
     json_response(status, &Value::Object(object))
 }
 

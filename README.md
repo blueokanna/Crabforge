@@ -92,6 +92,7 @@ Catalog updates refresh the generated selection. Renaming the group or editing i
 | Free quota, then price | `--quota free-cheap` | Use the same free quota order, then select paid members by current price. |
 | Smallest context | `--quota small` | Prefer the smallest known context window that fits the estimated request size. |
 | Fastest response | `--quota fast` | Compare recent streaming latency and throughput. Periodically try unmeasured members. |
+| Local strategy | `--quota local/Pick` | Let an installed [routing plugin](docs/gateway-behavior.md#local-routing-plugins) order eligible members. |
 
 For the two model IDs below, the group exposes `group/review` to clients. Substitute IDs from the local catalog.
 
@@ -101,11 +102,15 @@ crabforge-cli group show review
 crabforge-cli group share review
 ```
 
+Install a self-contained JavaScript module with `crabforge-cli routing-plugin install local ./routes.mjs`. Run `crabforge-cli routing-plugin list` to see the exported strategy names and usage observers. Groups, gateway keys and subscription policies can reference a strategy by its case-sensitive name. Shared groups carry the name only. Each gateway keeps its own source and options.
+
 `--first-content` limits the wait for meaningful streamed output when a compatible fallback remains. Heartbeats do not satisfy the deadline. An explicit terminal event or upstream error is preserved. `--patience` sets a separate retry budget for temporary upstream failures. A valid HTTP 429 `Retry-After` pauses that API provider and model across requests. Subscription plugins maintain their own account and model cooldowns.
 
 `--stays` sets [group affinity](docs/gateway-behavior.md#group-affinity) for clients that send a session ID. `turn` keeps tool continuations together, `auto` also favors recent cache reuse, `session` prefers the last successful model and plugin account, and `strict` rejects a different selection. `off` disables group affinity. New groups inherit provider behavior when the option is omitted.
 
 The owner key grants local access to [accounts, quotas and session routes](docs/gateway-behavior.md#local-gateway-queries). Send a `pin` from `/v1/crabforge/accounts` in `X-Crabforge-Account` to select a subscription account or provider API key. Exclusions, authorization checks and usage caps still apply.
+
+Custom HTTP relays can publish a separate ID for each reasoning level. Crabforge groups compatible IDs into [one model with an effort menu](docs/gateway-behavior.md#reasoning-levels-on-http-relays). Existing exact IDs keep their own permissions and budgets.
 
 ### Context and output limits
 
@@ -163,6 +168,16 @@ The management API requires an administrative role on a named key. It manages HT
 
 `crabforge-cli mcp-router on` lets authenticated clients invoke library tools, including commands on the gateway host. Set [MCP permissions](docs/gateway-behavior.md#mcp-router) before enabling the router. `gateway-key mcp <id> none` blocks MCP access. A grant such as `files/read_file` permits an individual tool. The router and LAN sharing are both off by default.
 
+For [web search and page reading](docs/gateway-behavior.md#web-search-over-mcp), mount `/mcp/crabforge/web-search`. In **Network settings**, choose a provider or model, use Kimi Code or GLM Coding Plan search, or combine search APIs. `web_search` returns sources and `web_fetch` reads a public page. Each tool has a separate grant. [Hosted search in translated conversations](docs/gateway-behavior.md#web-search-in-translated-conversations) works independently of MCP.
+
+For [DeepSeek Flash page reading](docs/gateway-behavior.md#deepseek-flash-page-reading), enable **Let DeepSeek Flash open pages during web searches** in the provider settings. This option defaults to off. Eligible conversations use the provider's own page reader and API key.
+
+For [image recognition](docs/gateway-behavior.md#image-recognition-over-mcp), mount `/mcp/crabforge/vision` and call `analyze_image`. Choose the model in **Network settings** or use `crabforge-cli mcp-router --vision auto`. Model permissions, concurrency limits and budgets apply to each call. Use `--vision off` to disable the tool.
+
+Mount [shared memory](docs/gateway-behavior.md#shared-memory-over-mcp) at `/mcp/crabforge/memory`. The local owner can use it when the router is on. For a permanent named key, enable `crabforge-cli gateway-key memory <id> on` and include `crabforge:memory` or individual tools in any MCP allowlist. Temporary and read-only keys cannot access shared memory.
+
+To [search local conversations](docs/gateway-behavior.md#local-sessions-over-mcp), select agents in **Network settings** or run `crabforge-cli mcp-router on --sessions claude,codex`. Connect to `/mcp/crabforge/sessions` with the local owner key. `crabforge-cli mcp sessions` provides the same tools over stdio. No agents are enabled by default.
+
 The running gateway reads the saved router switch. With a fixed port, saving a router or address change updates supported project files automatically. Codex, Claude Code, OpenCode, Grok Build and Qwen Code receive one hub per project and client. The client reads `CRABFORGE_GATEWAY_KEY` from its environment. Turning routing off restores supported direct entries, including their native transport settings. Manually edited entries are preserved. After resolving conflicts, run `crabforge-cli project-mcp library sync`.
 
 In **Project MCP → MCP library**, each server can stay direct, be disabled, exclude tools or use a custom idle timeout. Use `${NAME}` in `headers` and `env` for credentials. Shared servers with literal headers or recognized inline credentials require attention before direct restoration. For clients without built-in tool search, project hubs with more than ten visible tools offer `find_tools` and `call_tool` by default. Other apps can request the same behavior at `/mcp/crabforge/hub?tools=on-demand`. Use `crabforge-cli mcp-router --tools all` to send all permitted schemas, or `--tools on-demand` to restore the default. Connected clients can subscribe to tool changes from the library and upstream servers.
@@ -177,6 +192,7 @@ Each hub request checks up to four servers in parallel. When some servers are un
 crabforge-cli model price openai/gpt-4.1
 crabforge-cli model prices
 crabforge-cli model aliases
+crabforge-cli model wires
 crabforge-cli quota --json
 crabforge-cli provider usage deepseek
 crabforge-cli usage on
@@ -189,7 +205,11 @@ crabforge-cli usage 30d --csv > usage.csv
 
 With the gateway stopped, **Models → USD per million tokens** edits model or provider prices, one-hour cache writes and long-context tiers. Provider settings support multipliers and ordered UTC rate windows. `model price <id>` shows current rates and their source. `--reset` removes the override. Historical reports and CSV use current tariffs at the original request time. Settled budgets keep their original charges. Usage aliases merge labels after pricing each request. Estimates exclude subscription fees. [Prices and reporting](docs/gateway-behavior.md#usage-and-prices)
 
-**Routes** shows queue time and lets you search by service tier or upstream stop reason. Usage history and CSV record the requested, sent and reported tiers separately. Missing or unrecognized values stay empty.
+**Routes** shows queue time and lets you search by service tier or upstream stop reason. Usage history and CSV record the requested, sent and reported tiers separately. Missing or unrecognized values stay empty. Search and page counts include attempts without reported tokens. When a page read leads to another model round, each prompt is priced separately.
+
+In **Model settings**, change the ID clients see, select an upstream API or set a service tier for direct requests. `crabforge-cli model id relay/vendor-model daily` lists the model as `relay/daily`. Directory refreshes retain the mapping. `model api relay/daily responses` selects Responses on a compatible provider. `model tier relay/daily fast --agent codex` sets Fast for Codex. Groups have their own defaults and member overrides. [Catalog IDs, APIs and service tiers](docs/gateway-behavior.md#catalog-ids-and-api-selection)
+
+If a relay requires a different submission name, set **Model sent upstream** or run `crabforge-cli model wire relay/daily vendor/preview`. In a provider default such as `model wire 'relay/*' 'vendor/*'`, `*` expands to the original provider ID. An exact rule takes precedence and expands `*` to the local ID. **Routes** and CSV show the submitted name when it differs, plus the credits reported for the attempt. An explicit zero means the provider reported no charge. [Upstream names and plan credits](docs/gateway-behavior.md#upstream-names-and-plan-credits)
 
 [OTLP/HTTP export](docs/gateway-behavior.md#opentelemetry) is optional and independent of local history. It sends request and attempt spans to a configured collector and can include latency and token histograms. Export is disabled by default.
 
@@ -210,7 +230,9 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 ## Client configuration
 
-**Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate model lists for Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
+**Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
+
+Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) with `crabforge-cli client-setup antigravity --model group/review:high`. Launch the app with `AGY_LLM_GATEWAY_API_KEY` in its environment. `crabforge-cli agent antigravity` launches the `agy` CLI.
 
 **Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings. The Grok and Qwen launchers set `CRABFORGE_GATEWAY_KEY` for the client process and keep their profiles under the gateway data directory.
 

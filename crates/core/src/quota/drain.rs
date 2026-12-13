@@ -124,6 +124,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn circular_progression_keeps_a_live_pick_and_skips_spent_successors() {
+        let mut routes = ['a', 'b', 'c', 'd'];
+        order(&mut routes, |id| *id == 'c', |id| *id == 'b');
+        assert_eq!(routes, ['c', 'd', 'a', 'b']);
+        order(&mut routes, |id| *id == 'c', |id| matches!(*id, 'c' | 'd'));
+        assert_eq!(routes, ['a', 'b', 'c', 'd']);
+        order(&mut routes, |id| *id == 'd', |_| true);
+        assert_eq!(routes, ['d', 'a', 'b', 'c']);
+        order(&mut routes, |_| false, |id| *id == 'd');
+        assert_eq!(routes, ['a', 'b', 'c', 'd']);
+    }
+
+    #[test]
     fn late_success_cannot_resurrect_a_failed_choice_or_cross_an_access_policy() {
         let choices = Arc::new(Choices::default());
         let turn = |i| Turn::new(&choices, [1; 32], Some("group/review"), i, "p", "m");

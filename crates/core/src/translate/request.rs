@@ -3,7 +3,49 @@ use super::*;
 pub struct Converted {
     pub body: Vec<u8>,
     pub tier: Option<&'static str>,
+    pub reply: ReplyOptions,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ReplyOptions {
     pub stream: bool,
+    pub(super) sources: bool,
+}
+
+impl ReplyOptions {
+    pub fn new(stream: bool) -> Self {
+        Self {
+            stream,
+            sources: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct RequestOptions {
+    pub default_output: Option<u32>,
+    pub stream_in_path: bool,
+    pub search: Option<Search>,
+}
+
+pub(super) fn gemini_declarations(tool: &Value) -> Result<&[Value]> {
+    keys(tool, &["functionDeclarations"])?;
+    let declarations = array(tool, "functionDeclarations")?;
+    ensure!(
+        !declarations.is_empty(),
+        "empty Gemini function declarations"
+    );
+    for declaration in declarations {
+        ensure!(
+            !text(declaration, "name")?.trim().is_empty(),
+            "empty Gemini function name"
+        );
+        ensure!(
+            declaration.get("parameters").is_none_or(Value::is_object),
+            "invalid Gemini function parameters"
+        );
+    }
+    Ok(declarations)
 }
 
 fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
@@ -29,8 +71,7 @@ fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
                 tool
             }
             Format::Gemini => {
-                keys(tool, &["functionDeclarations"])?;
-                for declaration in array(tool, "functionDeclarations")? {
+                for declaration in gemini_declarations(tool)? {
                     definitions.push(
                         declaration
                             .as_object()
@@ -141,11 +182,27 @@ pub fn convert_request(
     to: Format,
     bytes: &[u8],
     model: &str,
-    default_output: Option<u32>,
-    stream_in_path: bool,
+    options: RequestOptions,
     reasoning: impl FnOnce(&Value, &mut Map) -> Result<()>,
 ) -> Result<Converted> {
-    let v: Value = nextjson::from_slice(bytes).map_err(anyhow::Error::msg)?;
+    let RequestOptions {
+        default_output,
+        stream_in_path,
+        search,
+    } = options;
+    let mut v: Value = nextjson::from_slice(bytes).map_err(anyhow::Error::msg)?;
+    // A forced hosted tool is removed before translating client functions.
+    // Preserve the Messages parallelism switch carried by that choice.
+    let disable_parallel = (from == Format::Messages)
+        .then(|| {
+            v.pointer("/tool_choice/disable_parallel_tool_use")
+                .and_then(Value::as_bool)
+        })
+        .flatten();
+    let web = search
+        .map(|target| target.extract(from, &mut v))
+        .transpose()?
+        .flatten();
     let allowed: &[&str] = match from {
         Format::Chat => &[
             "model",
@@ -180,6 +237,7 @@ pub fn convert_request(
             "thinking",
             "output_config",
             "context_management",
+            "speed",
         ],
         Format::Responses => &[
             "model",
@@ -209,13 +267,18 @@ pub fn convert_request(
         ],
     };
     keys(&v, allowed)?;
+    let mut sources = false;
     if let Some(include) = v.get("include").filter(|include| !include.is_null()) {
-        ensure!(
-            include.as_array().is_some_and(|entries| entries
-                .iter()
-                .all(|entry| entry.as_str() == Some("reasoning.encrypted_content"))),
-            "cannot translate requested Responses extensions"
-        );
+        for entry in include
+            .as_array()
+            .context("expected a Responses include list")?
+        {
+            match entry.as_str() {
+                Some("reasoning.encrypted_content") => (),
+                Some("web_search_call.action.sources") => sources = web.is_some(),
+                _ => bail!("cannot translate requested Responses extensions"),
+            }
+        }
     }
     if let Some(options) = v.get("text").filter(|options| !options.is_null()) {
         keys(options, &["format", "verbosity"])?;
@@ -276,6 +339,15 @@ pub fn convert_request(
         });
     } else {
         for m in input.as_array().context("expected message array")? {
+            // Search items are provider-owned history. Only the assistant's
+            // visible answer is portable to a different API on the next turn.
+            if from == Format::Responses && field(m, "type").as_str() == Some("web_search_call") {
+                ensure!(
+                    field(m, "status").as_str() == Some("completed"),
+                    "incomplete search in conversation history"
+                );
+                continue;
+            }
             turns.push(read_turn(from, m)?);
         }
     }
@@ -318,12 +390,10 @@ pub fn convert_request(
     let messages = write_turns(to, &turns)?;
     ensure!(!messages.is_empty(), "empty conversation");
     if let Some(tier) = v.get("service_tier").filter(|tier| !tier.is_null()) {
-        ensure!(
-            matches!(to, Format::Chat | Format::Responses),
-            "cannot translate service_tier"
-        );
         ensure!(tier.as_str().is_some(), "service_tier must be a string");
-        out.insert("service_tier".into(), tier.clone());
+        if matches!(to, Format::Chat | Format::Responses) {
+            out.insert("service_tier".into(), tier.clone());
+        }
     }
     let message_key = match to {
         Format::Responses => "input",
@@ -413,6 +483,14 @@ pub fn convert_request(
         out.insert("store".into(), false.into());
     }
     let defs = read_tools(from, &v)?;
+    if web.is_some() && to == Format::Messages {
+        ensure!(
+            !defs
+                .iter()
+                .any(|def| def.get("name").and_then(Value::as_str) == Some("web_search")),
+            "Messages cannot distinguish a client function named web_search from hosted search"
+        );
+    }
     if !defs.is_empty() {
         out.insert("tools".into(), write_tools(to, defs));
     }
@@ -431,11 +509,12 @@ pub fn convert_request(
         };
         out.insert(key.into(), choice(from, to, c)?);
     }
+    if let Some(web) = web {
+        web.write(&mut out)?;
+    }
     let parallel = match from {
         Format::Chat | Format::Responses => field(&v, "parallel_tool_calls").as_bool(),
-        Format::Messages => tool_choice
-            .and_then(|c| field(c, "disable_parallel_tool_use").as_bool())
-            .map(|disabled| !disabled),
+        Format::Messages => disable_parallel.map(|disabled| !disabled),
         Format::Gemini => None,
     };
     if let Some(parallel) = parallel {
@@ -461,9 +540,10 @@ pub fn convert_request(
     Ok(Converted {
         tier: out
             .get("service_tier")
+            .or_else(|| out.get("speed"))
             .and_then(Value::as_str)
             .and_then(crate::usage::outcome::tier),
         body: nextjson::to_vec(&out).map_err(anyhow::Error::msg)?,
-        stream,
+        reply: ReplyOptions { stream, sources },
     })
 }

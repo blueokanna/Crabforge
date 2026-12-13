@@ -8,6 +8,9 @@ macro_rules! string_enum {
         }
 
         impl $name {
+            pub(crate) fn wire_value(&self) -> &'static str {
+                match self { $( Self::$variant => $wire, )+ }
+            }
             fn from_wire(value: &str) -> Option<Self> {
                 match value { $( $wire $(| $alias)* => Some(Self::$variant), )+ _ => None }
             }
@@ -18,7 +21,7 @@ macro_rules! string_enum {
         }
         impl nextjson::NsonSerialize for $name {
             fn nextencode<E: nextjson::FormatEncoder>(&self, encoder: &mut E) -> Result<(), E::Error> {
-                encoder.write_str(match self { $( Self::$variant => $wire, )+ })
+                encoder.write_str(self.wire_value())
             }
         }
         impl<'de> nextjson::NsonDeserialize<'de> for $name {
@@ -48,6 +51,7 @@ pub mod environment;
 pub mod gateway;
 pub mod hooks;
 pub mod json;
+mod mcp_stdio;
 mod media;
 pub mod memory;
 mod model_name;
@@ -63,6 +67,7 @@ pub mod project_instructions;
 pub mod project_mcp;
 mod quota;
 pub mod redaction;
+pub mod routing_plugins;
 pub mod rules;
 pub mod service;
 pub mod sessions;

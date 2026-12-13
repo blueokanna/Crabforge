@@ -188,7 +188,7 @@ impl<'a> Ranking<'a> {
             .filter(|p| !cfg.disabled_providers.contains(&p.id))
         {
             let plan = plan(p);
-            for model in p.models.iter().filter(|m| !p.delisted(m)) {
+            for model in p.listed_models().filter(|m| !p.delisted(m)) {
                 let protocols = NativeProtocols::endpoints_for(p, model);
                 if protocols.decision_classifier() {
                     decision.get_or_insert_with(|| format!("{}/{model}", p.id));

@@ -19,6 +19,7 @@ use std::{
 };
 use toml_edit::{DocumentMut, value};
 
+mod antigravity;
 mod dsh;
 mod grok;
 mod limits;
@@ -32,6 +33,7 @@ const OPENCODE_SCHEMA: &str = "https://opencode.ai/config.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Client {
+    Antigravity,
     Opencode,
     Codex,
     Claude,
@@ -43,6 +45,7 @@ pub enum Client {
 impl Client {
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "antigravity" => Self::Antigravity,
             "opencode" => Self::Opencode,
             "codex" => Self::Codex,
             "claude" => Self::Claude,
@@ -55,6 +58,7 @@ impl Client {
 
     fn id(self) -> &'static str {
         match self {
+            Self::Antigravity => "antigravity",
             Self::Opencode => "opencode",
             Self::Codex => "codex",
             Self::Claude => "claude",
@@ -70,6 +74,7 @@ impl Client {
                 .context("cannot locate the user configuration directory")
         };
         Ok(match self {
+            Self::Antigravity => home()?.join(".gemini/config/config.json"),
             Self::Opencode => {
                 if let Some(file) = env_path("OPENCODE_CONFIG") {
                     file
@@ -169,10 +174,8 @@ impl ModelList<'_> {
     }
 
     fn efforts(&self, id: &str) -> impl Iterator<Item = u8> {
-        self.provider_model(id)
-            .into_iter()
-            .flat_map(|(p, m)| self.config.model_levels(p, m))
-            .filter_map(|level| config::effort::rank(level))
+        let mask = self.catalog.get(id).map_or(0, |info| info.efforts);
+        (0..8).filter(move |rank| mask & (1 << rank) != 0)
     }
 }
 
@@ -252,6 +255,22 @@ pub fn codex_entry(
     entry
 }
 
+pub fn codex_catalog_entry(
+    model: &str,
+    priority: usize,
+    info: crate::gateway::NativeProtocols,
+) -> Value {
+    let mut entry = codex_entry(model, priority, info.context_window(), info.compact_at());
+    if let Some(tiers) = info.speeds() {
+        let fields = entry.as_object_mut().unwrap();
+        fields.insert("service_tiers".into(), json!(tiers));
+        if info.priority {
+            fields.insert("additional_speed_tiers".into(), json!(["fast"]));
+        }
+    }
+    entry
+}
+
 pub fn install(
     data: &Path,
     client: Client,
@@ -259,10 +278,41 @@ pub fn install(
     file: Option<&Path>,
 ) -> Result<PathBuf> {
     let config = config::load(data)?;
-    let models = listed_models(&config)?;
+    let groups = config.resolved_groups();
+    let (mut models, base) = listed_models(&config, &groups)?;
+    let (model, effort) = match (client, model) {
+        (Client::Antigravity, Some(id)) if !antigravity::reserved(&config, &base, id) => {
+            if let Some((name, effort)) = id.rsplit_once(':')
+                && crate::config::effort::rank(effort).is_some_and(|r| r > 0)
+            {
+                (Some(name), Some(effort))
+            } else {
+                (model, None)
+            }
+        }
+        _ => (model, None),
+    };
+    let renamed = model
+        .filter(|&id| !models.iter().any(|m| m == id) && !config.is_variant_id(id))
+        .and_then(|id| groups.client_reference(&config, id));
+    let model = renamed.as_deref().or(model);
+    if let Some(id) = model
+        && config.is_variant_id(id)
+        && base.get(id).is_some_and(|p| p.text)
+    {
+        models.push(id.to_owned());
+    }
     let _lock = native_settings::lock(data)?;
-    let catalog = native_protocols(&config, &config.resolved_groups())?;
-    let (path, edits) = prepare(data, &config, &catalog, client, model, file, &models)?;
+    let (path, edits) = if client == Client::Antigravity {
+        ensure!(
+            model.is_none_or(|id| models.iter().any(|m| m == id)),
+            "select a listed gateway model by its full ID"
+        );
+        antigravity::prepare(data, &config, &base, model, effort, file, None)?
+    } else {
+        let catalog = for_client(&config, client, &base, &models);
+        prepare(data, &config, &catalog, client, model, file, &models)?
+    };
     profiles::commit(&edits)?;
     Ok(path)
 }
@@ -274,20 +324,30 @@ pub fn launch_profile(
     client: Client,
     models: &[String],
     model: &str,
+    catalog: &Catalog,
 ) -> Result<(PathBuf, String)> {
     let name = match client {
         Client::Grok => "config.toml",
         Client::Qwen => "settings.json",
         _ => bail!("unsupported launcher profile"),
     };
+    ensure!(
+        config.listen.port() != 0,
+        "configure a fixed gateway port before launching a client"
+    );
+    ensure!(
+        models
+            .iter()
+            .all(|id| catalog.get(id).is_some_and(|info| info.text)),
+        "launcher profile contains an unavailable conversation model"
+    );
     let home = std::path::absolute(data.join("agents").join(client.id()))?;
     let file = home.join(name);
-    let catalog = native_protocols(config, &config.resolved_groups())?;
     let _lock = native_settings::lock(data)?;
     let (target, edits) = prepare(
         data,
         config,
-        &catalog,
+        catalog,
         client,
         Some(model),
         Some(&file),
@@ -310,13 +370,36 @@ pub fn launch_profile(
     Ok((home, selected))
 }
 
-fn listed_models(config: &config::Config) -> Result<Vec<String>> {
+/// The picker also works before the user chooses a permanent listening port.
+pub fn available_models(config: &config::Config) -> Result<Vec<String>> {
+    let groups = config.resolved_groups();
+    let catalog = native_protocols(config, &groups)?;
+    Ok(choices(config, &groups, &catalog))
+}
+
+fn listed_models(
+    config: &config::Config,
+    groups: &config::ResolvedGroups,
+) -> Result<(Vec<String>, Catalog)> {
     ensure!(
         config.listen.port() != 0,
         "save a fixed gateway port before configuring a client"
     );
-    let groups = config.resolved_groups();
-    let hidden = config.unlisted_model_ids(&groups);
+    let catalog = native_protocols(config, groups)?;
+    let models = choices(config, groups, &catalog);
+    ensure!(
+        !models.is_empty(),
+        "the gateway has no listed conversational models"
+    );
+    Ok((models, catalog))
+}
+
+fn choices(
+    config: &config::Config,
+    groups: &config::ResolvedGroups,
+    catalog: &Catalog,
+) -> Vec<String> {
+    let hidden = config.unlisted_model_ids(groups);
     let mut models = groups.listed_refs(config);
     models.extend(
         config
@@ -331,11 +414,13 @@ fn listed_models(config: &config::Config) -> Result<Vec<String>> {
                     .map(|name| format!("{}/{name}", provider.id))
             }),
     );
-    models.retain(|id| !hidden.contains(id));
     let mut seen = std::collections::HashSet::new();
-    models.retain(|id| seen.insert(id.clone()));
-    ensure!(!models.is_empty(), "the gateway has no listed models");
-    Ok(models)
+    models.retain(|id| {
+        !hidden.contains(id)
+            && catalog.get(id).is_some_and(|info| info.text)
+            && seen.insert(id.clone())
+    });
+    models
 }
 
 struct Edit {
@@ -353,10 +438,25 @@ impl Edit {
     }
 }
 
+fn for_client(
+    config: &config::Config,
+    client: Client,
+    base: &Catalog,
+    models: &[String],
+) -> Catalog {
+    models
+        .iter()
+        .filter_map(|id| {
+            base.get(id)
+                .map(|info| (id.clone(), info.for_agent(config, client.id(), id)))
+        })
+        .collect()
+}
+
 fn prepare(
     data: &Path,
     config: &config::Config,
-    base: &Catalog,
+    catalog: &Catalog,
     client: Client,
     model: Option<&str>,
     file: Option<&Path>,
@@ -368,6 +468,9 @@ fn prepare(
             "select a listed gateway model by its full ID"
         );
     }
+    if client == Client::Antigravity {
+        return antigravity::prepare(data, config, catalog, model, None, file, Some(models));
+    }
     let file = match file {
         Some(file) => file.to_owned(),
         None => client.default_path()?,
@@ -375,13 +478,6 @@ fn prepare(
     let file = native_settings::path(&file)?;
     let before = native_settings::read(&file)?;
     let root = gateway_root(config.listen, client.id());
-    let catalog = &models
-        .iter()
-        .filter_map(|id| {
-            base.get(id)
-                .map(|info| (id.clone(), info.for_agent(config, client.id(), id)))
-        })
-        .collect::<Catalog>();
     use sha2::{Digest, Sha256};
     let id = hex::encode(Sha256::digest(file.as_os_str().as_encoded_bytes()));
     let mut limits = ManagedLimits::default();
@@ -403,6 +499,7 @@ fn prepare(
         });
     }
     let updated = match client {
+        Client::Antigravity => unreachable!("handled as a paired installation"),
         Client::Grok | Client::Qwen => {
             let list = ModelList {
                 config,
@@ -811,7 +908,7 @@ fn edit_codex(
         .enumerate()
         .map(|(index, model)| {
             let info = metadata.get(model).copied().unwrap_or_default();
-            codex_entry(model, index + 1, info.context_window(), info.compact_at())
+            codex_catalog_entry(model, index + 1, info)
         })
         .collect();
     let catalog =

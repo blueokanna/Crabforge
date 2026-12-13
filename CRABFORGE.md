@@ -48,13 +48,21 @@ crabforge-cli provider account-concurrency work primary default
 
 填 `0` 或 `off` 解除对应上限。`concurrency` 和 `at-once` 设为 `default` 时沿用插件声明，账号单独设置为 `default` 时沿用供应商配置。桌面端留空即可恢复继承。插件账号的操作锁仍然有效。并发名额在响应体结束或客户端断开后释放，已发出的请求不受降低上限的影响。
 
-路由组优先选择可用成员。等待期间，其他可选成员释放名额或结束冷却后可接手请求。指定账号或严格绑定的会话仍受原有约束。首个有效内容的超时按实际尝试顺序生效，最后一个可用成员沿用常规传输超时。
+路由组优先选择可用成员。等待期间，其他可选成员释放名额或结束冷却后可接手请求。收到新的 `Retry-After` 冷却时间后，网关会唤醒等待请求，并在首次提交前按原始模型 ID 复查冷却状态。未发送的请求释放预留名额，不计入每分钟请求数。指定账号或严格绑定的会话仍受原有约束。首个有效内容的超时按实际尝试顺序生效，最后一个可用成员沿用常规传输超时。
 
 调低上限后，已发出的请求保留并发名额。网关在提交前按预留顺序复核名额。如果并发数或同时使用的账号数已达新上限，失效的预留会返回 HTTP 503。新会话超过调整后的上限时返回 `account_sessions`。这两种情况都不会消耗 RPM 额度。
 
 网关按实际发出的请求计算 RPM。分类、计数、重试、认证协商和媒体下载产生的 HTTP 请求分别计数。同一次尝试中的后续请求保留并发名额，按开始等待的顺序获取频率额度。滚动窗口包含一秒连接时间余量。等待频率额度最长 120 秒，设置了更短的排队超时时间时采用较短值。
 
 队列已满、排队超时、请求频率超限和账号会话数超限均返回 HTTP 429，对应 `queue_full`、`queue_timeout`、`rpm_limit` 和 `account_sessions`。前三种响应提供 `Retry-After`，最后一种提供 `X-Should-Retry: false`。可通过 `GET /v1/crabforge/concurrency` 查看排队和执行状态。`slot` 表示等待并发名额，`rpm` 表示等待频率额度，`upstream` 表示已预留名额或正在处理上游请求。
+
+### 中转站推理档位
+
+自定义 HTTP 中转站返回 `nova-4-low` 和 `nova-4-High` 等兼容 ID 时，网关会将它们合并为 `nova-4`。基础 ID 的最后一段须含数字，并至少有两个不同的档位后缀。支持 `minimal`、`low`、`medium`、`high` 和 `xhigh`，忽略大小写。档位重复、本地名称冲突、协议不兼容或非对话模型会保留独立条目。预设供应商主机、远程网关、Azure、Bedrock 和 Vertex 使用各自的目录。
+
+`model_variants` 记录上游选择器的原始拼写。网关在转换协议前读取请求的推理档位，并应用当前尝试匹配的路由规则。没有完全匹配的档位时取最接近的一档，距离相同时取较高档。未指定档位时优先使用基础 ID，缺少基础 ID 时按 `medium` 匹配。供应商通用提交名称模板使用选中的原始 ID，模型专属模板使用本地 ID。
+
+模型选择器、自动组、匹配规则和模板使用合并后的 ID。已有的组和客户端方案仍可指定精确成员，各自的授权和预算独立生效。目录刷新后若系列拆分，仍可用的已选成员会保留。轮换凭据后重新读取模型，可恢复改名过的系列和档位映射。
 
 ### 按网关密钥设置模型和路由
 
@@ -81,6 +89,31 @@ crabforge-cli gateway-key tier <id> fast
 `smart` 用分类器区分常规任务和复杂任务，对话压缩优先使用低价模型。`thrifty` 优先尝试低价模型，推理强度达到 `high` 时先用综合排名最高的模型。两种模板都可为图片请求生成单独的路由规则。`steady` 按排名跨供应商回退，`plan` 优先使用订阅和令牌套餐，`fast` 按实测流式响应速度排序，`even` 在提供同一模型的供应商间轮询。`group set --quota smart` 按剩余额度和重置时间排序。
 
 模板组随模型目录更新。暂时停用的供应商可在恢复后重新入选。删除部分成员且暂时无法重新生成模板时，保留仍有配置的成员。全部成员都将失效时，先修改或移除该组。修改组名、备注或上下文窗口会保留模板关联。手动修改成员、策略、规则或分类器后，组按保存的设置运行。复制、分享得到的组独立管理。
+
+### 本地路由插件
+
+路由组、网关密钥和订阅账号策略均可选择本地 JavaScript 模块导出的策略。安装时网关校验导出项，复制源码并启用模块。使用相同 ID 再次安装可替换模块。`--options` 可省略，指定时文件须为不超过 64 KiB 的 JSON 对象。
+
+```powershell
+crabforge-cli routing-plugin install local ./routes.mjs --options ./options.json
+crabforge-cli routing-plugin list
+crabforge-cli group set review primary/model secondary/model --quota local/Pick
+crabforge-cli gateway-key routing <id> local/Pick
+crabforge-cli subscription-plugin configure copilot-subscription work --routing local/Pick
+crabforge-cli routing-plugin off local
+crabforge-cli routing-plugin on local
+crabforge-cli routing-plugin remove local
+```
+
+模块可具名导出 `strategies`、`onUsage`，也可把它们放在默认导出对象中。`strategies` 的每个属性为一个函数或带 `order` 方法的对象。模块 ID 和策略名区分大小写，各最多 128 个 ASCII 字母、数字、点、下划线或连字符，策略名须以字母或数字开头。`routing-plugins.json` 最多保存 8 个模块，总计不超过 1 MiB。共享路由组仅携带策略名，接收方需在本地安装对应模块。
+
+`order(pool, seats, options)` 返回从零开始的完整索引排列，每个候选项恰好出现一次。组内排序时，`pool` 为 `group/<组名>`，每个分支以首个可用路由参与排序。账号排序时，`pool` 为供应商 ID。`key` 标识路由，`account` 区分订阅账号，`known` 表示是否已知额度，`used` 为已用百分比，`soon` 按窗口时长从长到短列出重置时间，单位为 Unix 毫秒。`pace`、`weight`、`tokens` 分别表示每小时可用额度、权重和近期流量。权限、指定账号、会话绑定、冷却、上下文容量和回退由网关控制。策略缺失、停用、执行失败、超时或返回无效排列时沿用原顺序。
+
+`onUsage(row, options)` 异步接收每次已完成的上游尝试，关闭用量历史后仍可使用。记录包含时间、操作、客户端、供应商、模型、可用的账号和密钥 ID、词元统计、耗时、首段延迟、状态码、尝试序号及费用估算。提示词、回复正文、凭据、会话 ID、请求 ID 和错误原文均不传入回调。模块可仅导出 `onUsage`。
+
+同一模块的两个回调共享运行状态，串行执行，均支持 Promise。每次调用使用独立的输入对象。JavaScript 内存上限为 8 MiB，栈上限为 256 KiB。运行环境不提供外部模块加载、环境变量、文件或网络接口。排序队列容量为 16，时限为 5 秒。用量队列容量为 1,024，每条限时 1 秒，队满时丢弃新增记录。排序优先。管理员可通过 `GET /v1/crabforge/admin/routing-plugins` 查看模块、策略及调用、失败和丢弃计数。
+
+`soon` 只列出适用的更新或到期时间。积分提前失效时采用更早的到期日，剩余积分全部可结转时采用其实际到期日。只有窗口时长时，从当前时间推算下次更新。模型处于冷却期时，`resting` 为 `true`。策略返回的排列必须包含这些候选项，网关在冷却结束前跳过它们。账号重新授权或冷却状态变化后，旧排序缓存失效。插件无法读取授权版本号。
 
 ### 命令行
 
@@ -162,6 +195,99 @@ Qwen Code 和 Grok Build 的启动器分别使用 `agents/qwen` 和 `agents/grok
 
 直接启动使用原生配置的客户端时，需在客户端环境中设置 `CRABFORGE_GATEWAY_KEY`。同步时会分别核对上下文窗口和输出上限，保留手动修改的数值。更换 Qwen 版本或移除模型时，只有整条配置仍与写入记录一致的生成项才会被清理。项目 MCP 路由关闭时，自动恢复直连会跳过包含明文请求头或可识别内嵌凭证的共享服务。可在服务库中改用 `${变量名}` 引用后重新同步。
 
+### 通过 MCP 搜索和读取网页
+
+执行 `crabforge-cli mcp-router on --web-search auto --search-count 6`，或打开「网络设置 → MCP 网页搜索与读取」。客户端用网关密钥连接 `/mcp/crabforge/web-search` 或 `/mcp/magpie/web-search`。有可用后端且至少获准使用一项工具时，内置目录会显示该服务。执行 `--web-search off` 可关闭两项工具。浏览器和对等连接无法访问该服务。
+
+`auto` 从调用者有权访问的可见模型中选择搜索模型，按原始模型 ID 和实际 HTTPS 地址识别服务。网关优先选择不在 `Retry-After` 冷却期内的模型，再按下表中的协议顺序和供应商配置顺序选择。同一供应商下优先使用小型模型，再比较输入与输出单价之和。OpenRouter 优先使用 Anthropic、OpenAI、Google 和 xAI 的模型。
+
+| 协议 | 可自动识别的搜索服务 |
+| --- | --- |
+| Messages | Anthropic、DeepSeek、Command Code 的部分 Claude 模型 |
+| Responses | OpenAI、xAI、DeepSeek、智谱、Z.ai、火山方舟、Command Code 的部分 GPT、Muse Spark 和 Grok 模型 |
+| Chat | OpenAI 搜索模型、OpenRouter 的 `web` 插件 |
+| Gemini | Gemini API 的 Google 搜索 |
+
+如果中转站自行执行网页搜索，可在供应商高级设置中打开搜索开关，或执行 `crabforge-cli provider set work search=yes`。供应商字段 `searches` 允许网关在自动选择和跨协议转换时使用该站已配置的 Messages 和 Responses 搜索接口。指定使用 Chat 的模型仍走 Chat。`search=no` 取消这项声明，网关仍会根据地址和模型识别内置服务。
+
+要限定自动选择范围，可在「网络设置」中选择「供应商 ID · 自动」，或使用 `--web-search provider:work`。供应商 ID 与独立 API 名称或保留设置不冲突时，可省略 `provider:`。例如，`deepseek` 使用独立搜索 API，`provider:deepseek` 使用已配置的同名供应商。此设置跟随供应商重命名。该供应商没有调用者能使用的搜索模型时，目录会隐藏搜索服务。
+
+兼容中转站可显式指定 `供应商/模型` 或 `group/组名`。网关按嵌套组的当前手选项判断可用性，优先选择有成员能立即处理请求的协议。组内回退仅选择支持该原生协议的成员。模型调用沿用权限、脱敏、排队、用量统计和预算规则。实际可用性取决于模型版本和订阅方案。上游仅返回普通回答且没有搜索记录或来源时，工具会报告错误。
+
+MCP 和直接请求均按实际转发地址适配搜索参数。火山方舟使用 `web_search`，近似位置保留城市、地区和国家，省略时区。`include` 仅保留 `reasoning.encrypted_content`。OpenRouter Chat 将 `web_search_options` 和搜索工具合并为一个 `web` 插件，并保留已有插件设置。回退到其他服务时，网关从原始请求重新生成参数。对于 Messages 和 Responses，MCP 优先列出正文引用的链接，再补充其他搜索结果。
+
+使用套餐搜索额度时，显式指定 `供应商/模型` 或 `provider:供应商ID`。仅指定供应商且没有符合条件的原生搜索模型时，网关按配置顺序选择首个可见且已授权的套餐模型。搜索沿用供应商密钥、所选模型的权限和预算，以及账号队列。`auto` 不会自动使用下列套餐搜索服务。
+
+| 套餐 | 搜索服务 |
+| --- | --- |
+| Kimi Code | 国际站和中国站分别使用本站的 `/coding/v1/search` 接口。 |
+| GLM Coding Plan | 智谱和 Z.ai 使用 `web_search_prime`。Chat 基础地址须位于 `open.bigmodel.cn` 或 `api.z.ai`，路径为 `/api/coding/paas/v4`，且与模型实际使用的接口同源。仅填写与按量付费账号共用的 Anthropic 地址无法识别套餐。 |
+
+每次 GLM 搜索单独建立 MCP 会话，初始化、通知和工具调用共用一个并发名额。服务端分配会话 ID 后，网关还会尝试关闭会话。每个实际发出的 HTTP 请求均计入账号的每分钟请求数，管理会话的请求不计为搜索重试。网关在发送查询前重新核验权限。
+
+使用独立搜索 API 时，在「网络设置」中选择服务。「添加并行搜索服务」将服务加入最后一组，「添加备用搜索服务」新建下一组。命令行参数 `--web-search 'brave+exa,tavily'` 表示同时搜索 Brave 和 Exa，两者都没有符合条件的来源时再尝试 Tavily。每个服务只能出现一次。单次调用最多并行查询三家服务，每个网关最多同时发送八个搜索 API 请求。每个请求超时为 30 秒，响应上限为 2 MiB。
+
+| 服务 ID | 网关进程环境变量 |
+| --- | --- |
+| `brave`、`tavily`、`exa`、`firecrawl`、`deepseek`、`ollama`、`volcengine`、`wsa`、`tinyfish`、`jina` | 将服务 ID 转为大写，设置 `CRABFORGE_<ID>_API_KEY`，例如 `CRABFORGE_BRAVE_API_KEY`。`volcengine` 对应火山引擎豆包搜索，`wsa` 对应腾讯云元宝搜索。 |
+| `you`、`contextdev` | You.com 和 Context.dev 允许无密钥查询。使用账号时设置 `CRABFORGE_YOU_API_KEY` 或 `CRABFORGE_CONTEXTDEV_API_KEY`。 |
+| `searxng` | 将 `CRABFORGE_SEARXNG_URL` 设为已开启 JSON 搜索的 SearXNG 实例基础地址。`CRABFORGE_SEARXNG_API_KEY` 可选。 |
+
+环境变量变更后重启网关。每个密钥变量最多接受 32 个不同密钥，用英文逗号、分号或空白分隔。网关默认轮流使用这些密钥。服务明确拒绝认证、提示额度不足或限流时，网关暂时降低该密钥的优先级，并尝试下一个密钥。超时或传输失败时结束该服务的尝试。网关不跟随搜索 API 的重定向。
+
+在「网络设置」中，将服务标签拖到另一项上即可调整顺序，也可点击向上箭头将服务前移一位。触屏上先长按再拖动。调整顺序时，每个阶段的并行服务数量保持不变。点击标签可暂停或恢复该服务，点击环境变量旁的菜单可更改密钥选择方式。
+
+执行 `crabforge-cli mcp-router --search-api exa=order --search-api exa=off` 可将 Exa 设为按列表顺序使用密钥并暂停服务。`--search-api exa=on` 在原位置恢复服务，`--search-api exa=rotate` 恢复密钥轮换。两种模式都会优先使用近期未被拒绝的密钥。`search_apis` 独立保存各服务的偏好，不含密钥值。所有已选服务均暂停或不可用时，MCP 目录隐藏网页搜索服务。
+
+每个服务最多提供 `count` 条符合条件的结果。并行搜索按配置顺序交错合并各服务的同名次结果，忽略协议、片段和末尾斜杠差异后去重。返回数量最多为 `count` 的两倍，上限 20 条。部分服务失败时仍可返回其他服务的结果。
+
+设置 `images: true` 后，Brave、Tavily、Firecrawl 和 SearXNG 返回原图链接。网关按原图所在域名筛选，跳过缺少原图地址的结果。
+
+独立搜索 API 和网页读取受密钥全局预算、调用方及签发方并发限制，已标识的会话还受会话数限制。用量日志按实际提交的请求分别记录服务、状态、耗时和可用的密钥指纹，省略查询内容、网页地址和凭证明文。首批并行搜索均算首次尝试，换钥和后续回退算重试。同一次调用的所有尝试共用请求 ID，最终只计一次工具调用。这些调用不计入模型令牌数，第三方服务费另计。
+
+用 `crabforge:web-search` 授予两项工具权限，或用 `crabforge:web-search/web_search`、`crabforge:web-search/web_fetch` 分别授权。JSON-RPC 消息上限为 1 MiB。多个客户端共用密钥时，调用和取消请求均应携带初始化返回的 `mcp-session-id`。
+
+| 工具 | 参数和限制 |
+| --- | --- |
+| `web_search` | `query` 为查询内容。`count` 范围为 1–20，默认 6。`allowed_domains` 和 `blocked_domains` 各接受最多 20 个站点。使用域名筛选时返回符合条件的来源和摘要。`recency_days`、`images` 和 `search_context_size` 的支持程度取决于后端。超时为 120 秒。 |
+| `web_fetch` | `url` 为公开网页地址。`offset` 从字符 0 开始，`max_chars` 默认 20,000，上限 100,000。长页面按结果中的下一偏移量续读。HTML 转为包含绝对链接的 Markdown。每个网关最多并发读取两个页面，每页上限 5 MiB，超时 30 秒。 |
+
+网页读取采用直连，逐次检查重定向和实际连接地址，仅允许访问公网。请求不会携带网关密钥或客户端 Cookie。开启脱敏后，网关拒绝读取包含可识别敏感文本的 URL。
+
+### 通过 MCP 识别图像
+
+在「网络设置」中打开「MCP 图像识别」，或执行 `crabforge-cli mcp-router on --vision auto`。默认从调用方有权访问、明确支持图像输入的 HTTP 对话路由中选择，遵循嵌套组的当前手选项，优先使用未冷却的模型。所有候选都在冷却时，目录仍会列出工具，调用时返回限流错误。用 `--vision 供应商/模型` 或 `--vision group/组名` 指定路由，可用于未声明输入类型的中转站。`--vision off` 关闭识别。没有可用路由时，内置服务目录会隐藏此入口。
+
+向 `/mcp/crabforge/vision` 或 `/mcp/magpie/vision` 调用 `analyze_image`。必填参数 `image` 接受 HTTP(S) 地址或 Base64 图像数据 URL。可用 `prompt` 指定问题，省略时描述画面并转录可辨认的文字。远程地址直接传给上游模型。仅本机所有者可指定绝对路径、`file:` 本地文件地址或 `~/` 路径。网关校验文件签名并内嵌图像发送。浏览器和对等连接无法调用此工具。
+
+按需在密钥 MCP 授权列表中加入 `crabforge:vision` 或 `crabforge:vision/analyze_image`，并授予所选模型或组的访问权限。普通请求的脱敏、排队、预算和用量统计规则同样适用。提交前和返回答案前均会复查权限。每个网关最多同时分析两张图片。请求上限 32 MiB，本地文件上限 20 MiB，提示词上限 64 KiB，模型回复上限 2 MiB，分析超时为 120 秒。
+
+脱敏范围包括提示词和远程 URL。网关分块验证内联 Base64 并保留图像原始数据，图片中的文字不会被遮盖。多个客户端共用密钥时，请使用初始化返回的 `mcp-session-id` 区分取消请求。
+
+### 通过 MCP 访问共享记忆
+
+开启 `mcp-router` 后，`GET /v1/crabforge/mcp` 返回已授权的服务库名称，`GET /v1/crabforge/mcp/builtins` 返回可用的内置服务。兼容路径 `GET /v1/magpie/mcp` 返回含 `servers` 数组的对象。内置记忆入口为 `/mcp/crabforge/memory`，兼容 `/mcp/magpie/memory`。
+
+在桌面端的网关密钥设置中开启「允许通过 MCP 读写共享记忆」，或执行 `crabforge-cli gateway-key memory <id> on`。该设置仅适用于永久命名密钥。切换到只读会清除授权，恢复完整访问后需重新开启。临时密钥不继承记忆权限。
+
+仅需查询时，可执行 `crabforge-cli gateway-key mcp <id> crabforge:memory/memory_context crabforge:memory/memory_search`。此命令会替换该密钥的全部 MCP 授权。`memory_context` 返回当前客户端和项目范围，`memory_search` 仅检索有效条目。授予整个 `crabforge:memory` 服务后，还可用 `memory_save` 保存或更新记忆，用 `memory_forget` 归档条目。
+
+命名密钥通过 `X-Crabforge-Memory-Project-Key` 传递项目标识。仓库项目可按 `主机/组织/仓库` 跨客户端共享。以 `dir:` 开头的本地目录标识按密钥隔离。网关不会根据命名密钥提交的目录路径读取主机文件。全局记忆对所有获得相应工具权限的调用方可见。
+
+记忆调用超时为 30 秒。取消操作可中断等待文件锁和扫描记录，已经提交的写入会保留。写入前网关会在持有存储锁和设置锁时复查授权。
+
+### 通过 MCP 搜索本机会话
+
+在「网络设置」中开启 MCP 路由，选择允许读取的智能体。也可执行 `crabforge-cli mcp-router on --sessions claude,codex`。`--sessions` 替换整个列表，支持 `claude`、`codex`、`grok`、`omp` 和 `pi`。执行 `crabforge-cli mcp-router --sessions none` 清空列表。此设置仅控制会话 MCP 工具，默认为空。
+
+HTTP 入口 `/mcp/crabforge/sessions` 和 `/mcp/magpie/sessions` 仅接受本机所有者通过回环地址发起的非浏览器请求。通过标准输入输出连接时，启动 `crabforge-cli mcp sessions`，沿用同一份智能体列表，无需开启 HTTP 路由。
+
+`search_sessions` 按最近修改时间查找包含全部关键词的单条消息、工具调用或工具结果。用双引号指定连续短语。`agent` 限定智能体，`days` 限定最近天数，`limit` 默认 10、最多 50。将返回的 `智能体:会话ID` 传给 `read_session` 的 `session` 参数。`find` 可定位长消息中的匹配位置，`from` 从指定消息序号开始，`from=0` 也优先于 `find`。每次默认返回 20,000 个字符，`max_chars` 上限为 100,000。`full=true` 可展开工具结果和长消息。
+
+搜索按智能体、配置目录和会话 ID 去重，优先读取最新副本。将结果中的 24 位十六进制标识 `profile` 一并传给 `read_session`，即可区分多个配置目录中的同名会话。缺少 `profile` 且有多个匹配项时，读取会被拒绝。客户端传入会话标头，或标准输入输出进程继承 `CODEX_THREAD_ID`、`CLAUDE_CODE_SESSION_ID` 时，搜索会排除当前会话。网关按需分批扫描日志，无需持久化会话索引。
+
+每个网关最多同时处理两个会话读取请求，单次调用限时 30 秒。单个日志解压后最大为 16 MiB。搜索时会标出跳过的不可读或超限日志数。Pi 和 Oh My Pi 仅读取活动分支。工具会遮蔽可识别的敏感文本和工具参数中的常见凭证字段。会话内容仍可能包含私人信息。
+
 Pi、mu、OmO 和 Prime Agent 各用 `agents/<客户端>/models.json`。启动器只更新其中的 `crabforge` 供应商，保留个人供应商条目，并为每个客户端写入它能解析的环境变量引用。
 
 连接另一个模型网关时，用 `carbforge-cli models 供应商 --sync` 或桌面的「读取模型目录」再保存。目录中的 `native_endpoints` 表示模型能直接处理的协议，`preferred_endpoint` 表示上游首选协议。启动器据此配置每个模型。Pi 和 mu 的 Gemini 模型默认经 Chat 转换，OmO 和 Prime Agent 可直接使用 Gemini。Responses 模型支持严格模式，Messages 模型使用网关根地址。
@@ -197,6 +323,38 @@ carbforge-cli omp-roles --profile work --role default --reset
 
 会话路由查询结果中的 `tier_asked` 属于整个请求，`tries` 中每次尝试的 `tier`、`tier_served` 和 `upstream_stop` 分别表示提交等级、报告等级和停止原因。启用 OTLP 后，初次排队时间计入尝试跨度，`crabforge.queued_ms` 汇总该次尝试的所有等待时间，未排队时省略。
 
+原生客户端菜单、已保存的模型方案和 `/agent/CLIENT/v1/models` 只列出对话路由。通用目录 `/v1/models` 还会列出已授权的媒体、向量等专用模型。混合路由组根据对话成员推导上下文和输出上限、图像输入能力及推理档位。已保存的选择会跟随供应商、模型和路由组重命名，当前 ID 的精确匹配优先于历史名称。
+
+在「模型设置」中可编辑目录模型 ID。`crabforge-cli model id relay/vendor-model daily` 将 `relay/vendor-model` 改为 `relay/daily`。供应商的 `model_ids` 将本地名称映射到原始 ID。`model ids` 列出映射，`model id relay/daily --reset` 恢复原名。重命名会更新路由引用，并保留已授权的模型、预算和客户端配置中的旧名称。已占用的名称不能直接覆盖。HTTP 目录同步 `models relay --sync` 会替换所选模型，保留 ID 映射和手动 API 选择，移除已取消选择的模型专属提交名称。目录不完整时同步失败。
+
+`crabforge-cli model apis relay` 列出可选协议。`model api relay/daily responses` 覆盖目录提示，可用 `chat`、`responses`、`anthropic`、`gemini` 或 `decide`，`auto` 或 `--reset` 恢复自动选择。选定 `decide` 的模型用于分类，客户端对话目录会隐藏该模型及仅由决策模型组成的路由组。混合组仍可对话。
+
+显式选择 `gemini` 后，需要协议转换的请求统一调用 `streamGenerateContent?alt=sse`。客户端需要 JSON 时，网关按顺序合并相邻文本、保留工具调用边界、过滤隐藏思考并校验结束原因。转换时读取的事件流总量上限为 16 MiB，包含注释。合并后的内容上限为 2 MiB。响应残缺或超限时，本次尝试失败。
+
+跨协议对话支持 Chat 的 `web_search_options`、Responses 的 `web_search` 或 `web_search_preview`、Messages 的网页搜索工具和 Gemini 的 `googleSearch`。网关根据原始模型 ID 和[实际服务地址](#通过-mcp-搜索和读取网页)判断每个候选能否执行搜索。搜索由上游直接处理，无需启用 MCP。名为 `web_search` 的客户端函数仍由客户端执行。
+
+Responses 和 Messages 可互相转换域名允许列表和强制搜索选项。目标无法保留域名限制、仅离线搜索或强制搜索要求时，网关在提交前跳过该候选。没有兼容目标时返回 HTTP 400。搜索上下文大小仅在支持的协议中传递。
+
+转换后的 JSON 和流式回答在末尾按编号列出引用的 HTTP(S) 链接。去重后最多保留 32 个链接，单个链接不超过 8 KiB，合计不超过 64 KiB。搜索参数、加密结果和隐藏思考不会写入答案。仅收到搜索进度时，网关仍可在失败或超时后回退。首段可见文本或客户端工具调用发出后停止回退。
+
+Responses 客户端可指定 `"include":["web_search_call.action.sources"]`。上游提供有效网址时，转换后的 `web_search_call` 会在 `action.sources` 中列出这些网址。未引用的结果不进入尾注。下一轮转换历史消息时，网关跳过已完成的搜索记录，拒绝未完成的记录。
+
+在 Kimi Code 和 DeepSeek 官方 Messages 接口上，网关将 Claude Code 延迟加载的工具定义按名称合并到 `tools`，优先保留已有声明。工具结果中的定义会改为引用。对 DeepSeek，网关还会移除客户端回放的 `srvtoolu_` 调用及其配对结果，保留原生服务端记录和 `advisor` 调用。关闭读页功能后，这些兼容处理仍然生效。
+
+对其他兼容 Messages 的中转站，首次请求保留延迟工具块。仅当 HTTP 400 或 422 明确指出不支持相应块类型时，网关才将定义合并到 `tools` 并重试一次。每次提交均计入供应商的每分钟请求数。重试成功后，该供应商后续请求会直接转换，直至模型目录重新加载。
+
+`model tier relay/daily fast` 为直连请求设置默认服务等级。加 `--agent codex` 可单独设置 Codex。网关先应用密钥的 OpenAI 等级策略，再应用客户端专属设置或模型默认等级。路由组使用 `group tier review ultrafast` 设置组内默认等级。`group tier review usual --member relay/daily` 让成员跟随请求，`group tier review --reset --member relay/daily` 恢复继承。嵌套组按自身设置选择。回退请求重新计算等级。暂时缺少 Ultrafast 时，可用的账号会降至 Fast。
+
+`/v1/models` 和 Codex 目录按实际可用协议、选定的 API 和上游声明展示等级。仅提供 Ultrafast 的模型不会额外显示 Fast，Priority 请求也不会自动升至 Ultrafast。经过排队的订阅请求在提交前会[复查账号等级](docs/subscription-plugins.md#订阅插件)。
+
+中转服务支持 Fast 但未在目录中声明时，可用 `model fast-offered relay/daily on` 向客户端提供选项。默认等级保持不变。HTTP Chat 或 Responses 明确拒绝顶层 `service_tier` 时，网关会移除该字段，向同一上游重试一次。重试成功后，当前网关配置下该供应商的同一协议会省略该字段。管理接口支持 `provider/model-id`、`provider/model-api`、`provider/model-tier`、`provider/model-fast-offered` 和 `routing-groups/tier`。详见[管理接口](docs/gateway-behavior.md#management-api)。
+
+中转服务使用独立模型名称时，可在模型设置中填写「实际提交模型」。`crabforge-cli model wire 'relay/*' 'vendor/*'` 的 `*` 代表供应商原始 ID。单个模型的规则优先，例如 `model wire relay/daily 'vendor/*-preview'` 提交 `vendor/daily-preview`。`model wire relay/daily --reset` 恢复继承。配置保存在供应商的 `upstream_names` 中，适用于 Chat、Responses、Messages 和 Messages 的 token 计数。图片请求仍使用目录名称。路由、权限、预算和单价以目录 ID 为准。用量记录的 `sent_model` 和会话查询的 `tries[].wire` 仅在提交名称不同时提供。`served_model` 为可识别的回复模型，网关根据实际提交名称判断是否发生模型切换。
+
+模型目录中的 `rate` 和 `rateWas` 表示套餐当前与折扣前的积分费率。实际消耗取自回复的 `usage.credit`，流式回复采用最后一次有效的累计值。CSV 末尾四列为 `credits,sent_model,web_searches,page_reads`。上游明确报告零消耗时记录 `0`，未报告时留空。历史报表仅汇总同一供应商的积分，`credited` 表示上报积分的尝试次数。积分与美元费用分开统计。
+
+`web_searches` 和 `page_reads` 分别统计搜索和读页次数，包含未报告令牌用量的尝试。对于同一轮模型调用，网关按操作类型分别取流式事件、完整消息和累计用量中的最大值。网关代发的读页请求在提交时计数。同一次尝试的所有轮次合并为一条历史记录，结算和历史重算均按每轮实际上下文单独分档。请求取消后保留已收到的用量。计数记录不含查询词和网址。
+
 浏览器页面需要跨来源访问网关时，在「网关 → 网络设置」中每行填一个来源，例如 `https://app.example.com` 或 `http://localhost:3000`，保存并启动网关。对应配置为 `"cors_origins":["https://app.example.com"]`。支持 HTTP、HTTPS 和具有完整 ID 的 Chrome、Firefox、Safari 扩展来源。页面的实际请求需要网关密钥，获得授权后可用 `response.headers.get('X-Crabforge-Session')` 读取会话 ID。Obsidian 的 `app://obsidian.md` 窗口也可以使用网关密钥访问。
 
 OpenCode V2 启动器在 `agents/opencode` 下生成单次运行的供应商配置，从子进程环境读取网关密钥。它通过 `--standalone` 启动私有服务，把本次选定的模型同时用于对话和会话标题，并在退出时清除临时配置。
@@ -230,6 +388,15 @@ Windows 数据目录默认为 `%LOCALAPPDATA%\com.blue.crabforge`。可通过绝
   "groups": {"default": ["local/example-model"]}
 }
 ```
+
+### DeepSeek Flash 网页读取
+
+在供应商配置中设置 `native_fetch`，或执行 `crabforge-cli provider set work native-fetch=yes` 为供应商 `work` 启用读页。使用 `native-fetch=no` 恢复默认关闭状态。原始模型 ID 和实际提交名称均须为 `deepseek-flash` 或以 `deepseek-v4.1-flash` 开头，且请求发往 `https://api.deepseek.com/anthropic/v1/messages`。仅当客户端对话使用自动工具选择且只有一个未附加限制的网页搜索声明时生效。内部 MCP 和分类器调用不启用读页。
+
+* 开启思考且没有客户端函数时，网关使用 `deepseek_web_search` 和 `deepseek_read_url`。仅当上游返回 HTTP 400 并明确拒绝这些工具时，才用原搜索声明重试一次。重试成功后，当前目录中该供应商的同一模型将沿用原声明。
+* 关闭思考或存在客户端函数时，网关保留搜索工具，可通过 DeepSeek Fetch API 提供 `web_fetch`。客户端声明的 `WebFetch`、`web_fetch`、`fetch_url` 和 `read_url` 优先。模型在同一批次中同时请求客户端函数和网关读页时，网关直接返回客户端调用，跳过该批读页。
+
+网关先验证域名解析结果，再使用同一供应商密钥将公开的 HTTP(S) 地址发给 DeepSeek。单次读取限时 30 秒，响应上限为 2 MiB。默认返回 20,000 个字符，最多 100,000 个。读取失败时返回工具错误。每次对话请求最多执行六轮读页，合计最多十二次。每次实际提交的 HTTP 请求均计入 RPM。整个过程占用一个并发名额，每次后续提交前重新核对权限和预算。
 
 ### 网页供应商
 

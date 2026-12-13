@@ -15,6 +15,7 @@ pub mod history;
 pub(crate) mod outcome;
 mod plans;
 pub(crate) mod tokens;
+mod web;
 pub use tokens::{BodyError, Prices, Tokens};
 
 const MAX_REPLY: usize = 1024 * 1024;

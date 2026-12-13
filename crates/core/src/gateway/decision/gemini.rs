@@ -12,9 +12,11 @@ pub(super) fn host(url: &Url) -> bool {
 }
 
 pub(in crate::gateway) fn gemini_url(provider: &Provider, model: &str) -> Option<Url> {
-    (model == GEMINI_MODEL && advertised(provider, model, RelayEndpoint::SystemOne))
-        .then(|| gemini_decision_base(&provider.endpoints))
-        .flatten()
+    ((provider.original_id(model) == GEMINI_MODEL
+        || provider.model_apis.get(model) == Some(&config::ModelApi::Decide))
+        && advertised(provider, model, RelayEndpoint::SystemOne))
+    .then(|| gemini_decision_base(&provider.endpoints))
+    .flatten()
 }
 
 pub(crate) fn gemini_decision_base(bases: &Endpoints) -> Option<Url> {

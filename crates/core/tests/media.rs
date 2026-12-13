@@ -26,7 +26,7 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
             while let Some(field) = multipart.next_field().await.unwrap() {
                 match field.name().unwrap() {
                     "model" => {
-                        assert_eq!(field.text().await.unwrap(), "m");
+                        assert_eq!(field.text().await.unwrap(), "vendor/m");
                         model_count += 1;
                     }
                     "file" | "image[]" => {
@@ -61,7 +61,7 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
     let server =
         tokio::spawn(async move { crabforge_test_support::server::serve(listener, app).await });
     let dir = tempfile::tempdir()?;
-    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":["m"],"endpoints":{"chat":format!("http://{addr}/v1")}}]});
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":["m"],"model_ids":{"m":"vendor/m"},"upstream_names":{"*":"chat/*"},"endpoints":{"chat":format!("http://{addr}/v1")}}]});
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
     let key = config::token(dir.path())?;
@@ -196,9 +196,9 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         "listen":"127.0.0.1:0",
         "providers":[
             {"id":"busy","models":["video-model"],"model_protocols":{"video-model":{"native_endpoints":["/v1/videos"]}},"endpoints":{"chat":format!("http://{addr}/busy/v1")}},
-            {"id":"video","max_concurrency":1,"queue_wait":1,"models":["video-model"],"model_protocols":{"video-model":{"native_endpoints":["/v1/videos"]}},"endpoints":{"responses":format!("http://{addr}/video/v1")}}
+            {"id":"video","max_concurrency":1,"queue_wait":1,"models":["short"],"model_ids":{"short":"video-model"},"model_protocols":{"short":{"native_endpoints":["/v1/videos"]}},"endpoints":{"responses":format!("http://{addr}/video/v1")}}
         ],
-        "groups":{"films":["busy/video-model","video/video-model"]}
+        "groups":{"films":["busy/video-model","video/short"]}
     });
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
@@ -214,7 +214,7 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     let created: Value =
         nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
     assert_eq!(created["status"], json!("queued"));
-    assert_eq!(created["model"], json!("video/video-model"));
+    assert_eq!(created["model"], json!("video/short"));
     let id = created["id"].as_str().unwrap();
     assert!(id.starts_with("video_"));
     assert_ne!(id, "vendor-42");
@@ -296,12 +296,21 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         "video",
         "studio",
     )?;
-    let cfg = config::load(dir.path())?.renamed_group("films", "features")?;
+    let cfg = config::load(dir.path())?
+        .renamed_group("films", "features")?
+        .renamed_model_id("studio/short", Some("daily"))?;
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_json()?)?;
     let service = Service::start(dir.path()).await?;
     let address = format!("http://{}/v1/videos/{named_id}", service.addr);
     let status = |auth: &str| client.get(&address).bearer_auth(auth).send();
-    assert_eq!(status(credential).await?.status(), 200);
+    let checked = status(credential)
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let checked: Value = nextjson::from_slice(&checked).unwrap();
+    assert_eq!(checked["model"], json!("studio/daily"));
+    assert_eq!(checked["id"], json!(named_id));
     assert_eq!(status(other["key"].as_str().unwrap()).await?.status(), 404);
     let mut slow = tokio::net::TcpStream::connect(service.addr).await?;
     let head = format!(
@@ -389,7 +398,7 @@ async fn speech_routes_native_gemini_audio_and_keeps_openai_relays_native() -> R
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
     let dir = tempfile::tempdir()?;
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
-        {"id":"gemini","models":[MODEL,WAV_MODEL],"endpoints":{"gemini":format!("http://{addr}/v1beta")}},
+        {"id":"gemini","models":[MODEL,"wave"],"model_ids":{"wave":WAV_MODEL},"endpoints":{"gemini":format!("http://{addr}/v1beta")}},
         {"id":"bad","models":[MODEL],"endpoints":{"gemini":format!("http://{addr}/bad/v1beta")}},
         {"id":"relay","models":[MODEL],"endpoints":{"chat":format!("http://{addr}/v1"),"gemini":format!("http://{addr}/v1beta")}}
     ],"groups":{"voice":[format!("bad/{MODEL}"),format!("gemini/{MODEL}")]}});
@@ -429,7 +438,7 @@ async fn speech_routes_native_gemini_audio_and_keeps_openai_relays_native() -> R
     assert!(rejected.text().await?.contains("single audio response"));
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 
-    let pcm_from_wav = send(&format!("gemini/{WAV_MODEL}"), "pcm", "audio")
+    let pcm_from_wav = send("gemini/wave", "pcm", "audio")
         .await?
         .error_for_status()?;
     assert_eq!(pcm_from_wav.headers()["content-type"], "audio/pcm");
@@ -518,9 +527,9 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
     let dir = tempfile::tempdir()?;
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
-        {"id":"qwen","models":[MODEL],"endpoints":{"chat":format!("http://{addr}/compatible-mode/v1")}},
+        {"id":"qwen","models":["draw"],"model_ids":{"draw":MODEL},"endpoints":{"chat":format!("http://{addr}/compatible-mode/v1")}},
         {"id":"relay","models":[MODEL],"endpoints":{"chat":format!("http://{addr}/v1")}}
-    ],"groups":{"draw":[format!("qwen/{MODEL}"),format!("relay/{MODEL}")]}});
+    ],"groups":{"draw":["qwen/draw",format!("relay/{MODEL}")]}});
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
     let client = crabforge_test_support::Client::default();
@@ -533,7 +542,7 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
             .body(body.to_string())
             .send()
     };
-    let model = format!("qwen/{MODEL}");
+    let model = String::from("qwen/draw");
     let response = send(
         "generations",
         json!({"model":model,"prompt":"draw","size":"1024x768","n":2}),
@@ -699,7 +708,7 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
     let dir = tempfile::tempdir()?;
     let config = json!({"listen":"127.0.0.1:0","providers":[
-        {"id":"qwen","models":[TTS,ASR],"endpoints":{"chat":format!("http://{addr}/compatible-mode/v1")}},
+        {"id":"qwen","models":[TTS,"transcribe"],"model_ids":{"transcribe":ASR},"endpoints":{"chat":format!("http://{addr}/compatible-mode/v1")}},
         {"id":"relay","models":[TTS],"endpoints":{"chat":format!("http://{addr}/v1")}}
     ],"groups":{"speech":[format!("qwen/{TTS}"),format!("relay/{TTS}")]}});
     config::save(
@@ -764,7 +773,7 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
                 courierust_http::{header::HeaderValue, request::Request},
             };
             let form = Multipart::new()?
-                .text("model", format!("qwen/{ASR}"))
+                .text("model", "qwen/transcribe")
                 .text("language", "zh")
                 .text("response_format", format)
                 .text("prompt", "术语提示")

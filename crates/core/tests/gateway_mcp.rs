@@ -14,6 +14,1411 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+async fn data(reply: crabforge_test_support::Response) -> Result<Value> {
+    nextjson::from_slice(&reply.error_for_status()?.bytes().await?).map_err(anyhow::Error::msg)
+}
+
+#[tokio::test]
+async fn web_mcp_auto_discovery_checks_each_key_against_original_model_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"providers":[
+        {"id":"official","models":["local","gpt-4o-audio-preview","gpt-5-search-api"],"model_ids":{"local":"gpt-4.1"},"endpoints":{"responses":"https://api.openai.com/v1","chat":"https://api.openai.com/v1"}},
+        {"id":"relay","models":["gpt-4.1","grok-4"],"endpoints":{"responses":"https://relay.example.org/v1"}},
+        {"id":"ark","models":["daily","gpt-5","deepseek-v4-flash"],"model_ids":{"daily":"doubao-seed-2.1-pro"},
+          "endpoints":{"responses":"https://ark.cn-beijing.volces.com/api/plan/v3","chat":"https://ark.cn-beijing.volces.com/api/plan/v3"},
+          "model_apis":{"deepseek-v4-flash":"chat"}},
+        {"id":"ds","models":["deepseek-v4-flash","deepseek-v4-pro"],"endpoints":{"responses":"https://api.deepseek.com/v1","anthropic":"https://api.deepseek.com/anthropic"},"model_apis":{"deepseek-v4-pro":"anthropic"}},
+        {"id":"xai","models":["grok-4.1-fast"],"endpoints":{"responses":"https://api.x.ai/v1"}},
+        {"id":"glm","models":["glm-5.3"],"endpoints":{"responses":"https://open.bigmodel.cn/api/v1"}},
+        {"id":"plan","models":["glm-5.3"],"endpoints":{"chat":"https://api.z.ai/api/coding/paas/v4","responses":"https://api.z.ai/api/v1"}}
+    ]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let url = format!("http://{}/v1/crabforge/mcp/builtins", svc.addr);
+    let mut local = String::new();
+    for (i, (model, available)) in [
+        ("relay/gpt-4.1", false),
+        ("relay/grok-4", false),
+        ("ark/daily", true),
+        ("ark/gpt-5", false),
+        ("ark/deepseek-v4-flash", false),
+        ("ds/deepseek-v4-pro", true),
+        ("ds/deepseek-v4-flash", true),
+        ("xai/grok-4.1-fast", true),
+        ("glm/glm-5.3", true),
+        ("plan/glm-5.3", false),
+        ("official/local", true),
+        ("official/gpt-4o-audio-preview", false),
+        ("official/gpt-5-search-api", true),
+        ("none", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let account = keys::manage_scoped(
+            root,
+            "add",
+            "",
+            &format!("search {i}"),
+            keys::Scope {
+                models: vec![model.into()],
+                mcp: vec!["crabforge:web-search".into()],
+                ..Default::default()
+            },
+            None,
+        )?;
+        if model == "official/local" {
+            local = account["key"].as_str().unwrap().to_owned();
+        }
+        let inventory = data(
+            client
+                .get(&url)
+                .bearer_auth(account["key"].as_str().unwrap())
+                .send()
+                .await?,
+        )
+        .await?;
+        assert_eq!(
+            inventory["servers"].to_string().contains("web-search"),
+            available,
+            "{model}: {inventory}"
+        );
+    }
+    for disabled in [true, false] {
+        let prev = config::snapshot(root)?;
+        let mut cfg = config::Config::parse(&prev)?;
+        if disabled {
+            cfg.disabled_providers.insert("official".into());
+        } else {
+            cfg.disabled_providers.remove("official");
+        }
+        config::save(root, &prev, &cfg.to_json()?)?;
+        svc.reload_model_catalog()?;
+        let inventory = data(client.get(&url).bearer_auth(&local).send().await?).await?;
+        assert_eq!(
+            inventory["servers"].to_string().contains("web-search"),
+            !disabled,
+            "{inventory}"
+        );
+    }
+    for (provider, available) in [
+        ("ark", false),
+        ("official", true),
+        ("provider:relay", false),
+        ("provider:official", true),
+    ] {
+        let prev = config::snapshot(root)?;
+        let mut cfg = config::Config::parse(&prev)?;
+        cfg.web_search = provider.into();
+        config::save(root, &prev, &cfg.to_json()?)?;
+        let inventory = data(client.get(&url).bearer_auth(&local).send().await?).await?;
+        assert_eq!(
+            inventory["servers"].to_string().contains("web-search"),
+            available,
+            "{provider}: {inventory}"
+        );
+    }
+    svc.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Result<()> {
+    // Keep all environment overrides in a child of this test process. Only
+    // this loopback listener receives the synthetic SearXNG credentials.
+    const CHILD: &str = "CRABFORGE_SEARXNG_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/fixture", listener.local_addr()?);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let ready = started.clone();
+        let release = resume.clone();
+        let routes = Router::new()
+            .route("/fixture/started", get(move |_| {
+                let ready = ready.clone();
+                async move { ready.notified().await; StatusCode::OK }
+            }))
+            .route("/fixture/resume", get(move |_| {
+                release.notify_one();
+                async { StatusCode::OK }
+            }))
+            .route("/fixture/search",get(move |Incoming{headers,uri,..}|{
+                let pairs=url::Url::parse(&format!("http://localhost{uri}"))
+                    .unwrap().query_pairs().into_owned().collect::<std::collections::BTreeMap<_,_>>();
+                let auth=headers["authorization"].to_str().unwrap().to_owned();
+                tx.send((auth.clone(),pairs.clone())).unwrap();
+                let started = started.clone();
+                let resume = resume.clone();
+                async move {
+                    if auth=="Bearer synthetic-first" {return (StatusCode::TOO_MANY_REQUESTS,"synthetic-first".to_owned());}
+                    match pairs["q"].as_str() {
+                        "outage" => return (StatusCode::INTERNAL_SERVER_ERROR,"synthetic-second".to_owned()),
+                        "cancel-search" => {
+                            started.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                        "pause-search" | "revoke-search" => {
+                            started.notify_one();
+                            resume.notified().await;
+                            return (StatusCode::TOO_MANY_REQUESTS,"synthetic-second".to_owned());
+                        }
+                        _=>(),
+                    }
+                    (StatusCode::OK,json!({"results":[{"title":"Hit","content":pairs["q"],"url":"https://example.org/one"}]}).to_string())
+                }
+            }));
+        let task = tokio::spawn(serve(listener, routes));
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "web_mcp_external_search_isolates_credentials_sessions_and_usage",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CRABFORGE_SEARXNG_URL", base)
+            .env(
+                "CRABFORGE_SEARXNG_API_KEY",
+                "synthetic-first,synthetic-second",
+            )
+            .env("CRABFORGE_BRAVE_API_KEY", "")
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        task.abort();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for (expected, query) in [
+            ("Bearer synthetic-first", "⟦cf_"),
+            ("Bearer synthetic-second", "⟦cf_"),
+            ("Bearer synthetic-second", "outage"),
+            ("Bearer synthetic-second", "cancel-search"),
+            ("Bearer synthetic-second", "pause-search"),
+            // Both keys are resting now. The earlier refusal expires first.
+            ("Bearer synthetic-first", "revoke-search"),
+            ("Bearer synthetic-second", "revoke-search"),
+        ] {
+            let (key, pairs) = rx.try_recv()?;
+            assert_eq!(key, expected);
+            assert_eq!(pairs["format"], "json");
+            assert!(!pairs["q"].contains('@'));
+            assert!(pairs["q"].contains(query));
+        }
+        assert!(rx.try_recv().is_err());
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"usage_history":true,"web_search":"brave,searxng","search_apis":{"searxng":{"pick":"order"}},"redact_requests":true,"restore_redactions":true});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let issued = keys::manage_scoped(
+        root,
+        "add",
+        "",
+        "Search only",
+        keys::Scope {
+            models: vec!["none".into()],
+            mcp: vec!["crabforge:web-search/web_search".into()],
+            ..Default::default()
+        },
+        None,
+    )?;
+    let id = issued["id"].as_str().unwrap();
+    keys::manage(root, "sessions", id, "1", vec![], vec![])?;
+    keys::manage(root, "concurrency", id, "1", vec![], vec![])?;
+    keys::budget::edit(
+        root,
+        id,
+        "total",
+        keys::budget::Options {
+            tokens: Some(1000),
+            ..Default::default()
+        },
+    )?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let request = || {
+        client
+            .post(format!("http://{}/mcp/crabforge/web-search", svc.addr))
+            .bearer_auth(issued["key"].as_str().unwrap())
+            .header("mcp-session-id", "fixture")
+    };
+    let send = |session: &str, query: &str| {
+        let body = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"web_search","arguments":{"query":query}}});
+        request()
+            .header("x-crabforge-session", session)
+            .body(body.to_string())
+            .send()
+    };
+    let answer = data(send("original-session", "contact reader@example.org").await?).await?;
+    assert!(
+        answer.to_string().contains("reader@example.org"),
+        "{answer}"
+    );
+    let other = data(send("different-session", "new").await?).await?;
+    assert!(other.to_string().contains("429"), "{other}");
+    let failed = data(send("original-session", "outage").await?).await?;
+    assert!(
+        failed.to_string().contains("500") && !failed.to_string().contains("synthetic"),
+        "{failed}"
+    );
+    let base = std::env::var("CRABFORGE_SEARXNG_URL")?;
+    let started = || async {
+        timeout(
+            Duration::from_secs(5),
+            client.get(format!("{base}/started")).send(),
+        )
+        .await??
+        .error_for_status()?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let pending = tokio::spawn(send("original-session", "cancel-search"));
+    started().await?;
+    let limits = keys::budget::configure(root, id, "list", None, None, false)?;
+    assert!(limits["limits"][0]["reservedTokens"].as_u64().unwrap() > 0);
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}});
+    assert_eq!(
+        request().body(cancel.to_string()).send().await?.status(),
+        202
+    );
+    let cancelled = data(timeout(Duration::from_secs(3), pending).await???).await?;
+    assert_eq!(cancelled["error"]["code"], json!(-32800));
+
+    // Pause only the API without reloading the live gateway or changing the
+    // plan. Its in-flight refusal must not reach the next credential.
+    let pending = tokio::spawn(send("original-session", "pause-search"));
+    started().await?;
+    let mut changed = config::load(root)?;
+    changed.set_search_api("searxng=off")?;
+    config::save(root, &config::snapshot(root)?, &changed.to_json()?)?;
+    client
+        .get(format!("{base}/resume"))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        timeout(Duration::from_secs(3), pending).await???.status(),
+        403
+    );
+    assert_eq!(send("original-session", "paused").await?.status(), 404);
+    assert_eq!(svc.attempts().1.len(), 5, "paused service retried");
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+
+    // The next call needs the same concurrency slot. Revoke it during the
+    // retry and ensure that the result is withheld from the caller.
+    let pending = tokio::spawn(send("original-session", "revoke-search"));
+    started().await?;
+    keys::manage(root, "off", id, "", vec![], vec![])?;
+    client
+        .get(format!("{base}/resume"))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        timeout(Duration::from_secs(3), pending).await???.status(),
+        403
+    );
+    let attempts = svc.attempts().1;
+    assert_eq!(attempts.len(), 7);
+    assert_eq!(
+        attempts.iter().map(|a| a.status).collect::<Vec<_>>(),
+        [429, 429, 429, 0, 500, 200, 429]
+    );
+    assert_eq!(attempts[5].request_id, attempts[6].id);
+    assert_eq!(attempts[0].request_id, attempts[1].id);
+    assert!(attempts.iter().all(|a| a.upstream_model == "searxng"));
+    assert_eq!(attempts[3].reason, "Cancelled");
+    assert!(
+        attempts
+            .iter()
+            .all(|a| a.finished && a.model == "web_search" && a.tokens.is_none())
+    );
+    svc.stop().await;
+    let budget = keys::budget::configure(root, id, "list", None, None, false)?;
+    assert_eq!(budget["limits"][0]["usedTokens"], json!(0));
+    assert_eq!(budget["limits"][0]["reservedTokens"], json!(0));
+    let report = crabforge_core::usage::history::report(root, 1, "key")?;
+    assert_eq!(report.groups.len(), 2);
+    let total = report.total;
+    assert_eq!(
+        (
+            total.requests,
+            total.attempts,
+            total.retried,
+            total.failed,
+            total.cancelled,
+            total.measured
+        ),
+        // Only the first request succeeded after a retry. The last failed.
+        (5, 7, 1, 3, 1, 0)
+    );
+    let mut csv = Vec::new();
+    crabforge_core::usage::history::csv(root, 1, &mut csv)?;
+    let csv = String::from_utf8(csv)?;
+    assert!(csv.contains("web_search"), "{csv}");
+    for private in [
+        "reader@example.org",
+        "outage",
+        "cancel-search",
+        "pause-search",
+        "revoke-search",
+        "synthetic-",
+        "original-session",
+        "/fixture",
+    ] {
+        assert!(!csv.contains(private));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_mcp_dispatches_native_chat_messages_and_gemini() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut routes = Router::new();
+    for (path, reply) in [
+        (
+            "/chat/completions",
+            json!({"model":"chat","choices":[{"message":{"role":"assistant","content":"answer","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/chat"}}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3}}),
+        ),
+        (
+            "/v1/messages",
+            json!({"type":"message","model":"claude","role":"assistant","stop_reason":"end_turn","content":[{"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://example.org/claude"}]},{"type":"text","text":"answer"}],"usage":{"input_tokens":2,"output_tokens":3}}),
+        ),
+        (
+            "/v1beta/models/gemini:generateContent",
+            json!({"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"hidden"},{"text":"answer"}]},"finishReason":"STOP","groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.org/gemini"}}]}}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}),
+        ),
+    ] {
+        let tx = tx.clone();
+        routes = routes.route(
+            path,
+            post(move |request: Incoming| {
+                tx.send(request).unwrap();
+                let body = reply.to_string();
+                async move { ([("content-type", "application/json")], body) }
+            }),
+        );
+    }
+    let server = tokio::spawn(serve(listener, routes));
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"redact_requests":true,"providers":[
+        {"id":"r","endpoints":{"chat":base,"anthropic":base,"gemini":base},"models":["chat","claude","renamed"],"model_ids":{"renamed":"gemini"},"model_apis":{"chat":"chat","claude":"anthropic","renamed":"gemini"}}
+    ]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let svc = Service::start(root).await?;
+    let token = config::token(root)?;
+    let client = Client::default();
+    for (model, vendor) in [
+        ("chat", "chat"),
+        ("claude", "claude"),
+        ("renamed", "gemini"),
+    ] {
+        let prev = config::snapshot(root)?;
+        let mut cfg = config::Config::parse(&prev)?;
+        cfg.web_search = format!("r/{model}");
+        config::save(root, &prev, &cfg.to_json()?)?;
+        let reply=data(client.post(format!("http://{}/mcp/crabforge/web-search",svc.addr)).bearer_auth(&token)
+            .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"ask me@example.org"}}}).to_string()).send().await?).await?;
+        let answer = reply.to_string();
+        assert!(
+            answer.contains(&format!("https://example.org/{vendor}"))
+                && answer.contains("answer")
+                && !answer.contains("hidden"),
+            "{model} returned {reply}"
+        );
+        let request = rx.try_recv()?;
+        let body: Value = nextjson::from_slice(&request.body).map_err(anyhow::Error::msg)?;
+        assert!(!body.to_string().contains("me@example.org"));
+        match vendor {
+            "gemini" => {
+                assert!(body.get("model").is_none());
+                assert!(body.pointer("/tools/0/googleSearch").is_some());
+            }
+            "claude" => {
+                assert!(request.headers.contains_key("anthropic-version"));
+                assert_eq!(body["tools"][0]["type"], json!("web_search_20250305"));
+            }
+            _ => assert!(body.get("web_search_options").is_some()),
+        }
+    }
+    assert_eq!(svc.attempts().1.len(), 3);
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_mcp_requires_a_native_search_route_and_scopes_grants_usage_and_sources() -> Result<()>
+{
+    use keys::budget;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let gate = Arc::new(Notify::new());
+    let release = gate.clone();
+    let mock = Router::new().route("/v1/responses",post(move |Incoming{body,..}| {
+        let gate = gate.clone();
+        let request:Value = nextjson::from_slice(&body).unwrap();
+        let input = request["input"].as_str().unwrap().to_owned();
+        tx.send(request).unwrap();
+        async move {
+            if input == "hold" {gate.notified().await;}
+            let mut output = vec![json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":format!("Found {input}")}]})];
+            if input != "missing" {
+                output.push(json!({"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                    {"url":"https://old.example.org/a"}, {"url":"https://docs.example.org/b"}, {"url":"https://docs.example.org/b#same"}, {"url":"https://example.org/c"}]}}));
+            }
+            ([("content-type","application/json")],json!({"id":"resp_123","object":"response","model":"wire","status":"completed","output":output,"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}).to_string())
+        }
+    }));
+    let server = tokio::spawn(serve(listener, mock));
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"redact_requests":true,"restore_redactions":true,"search_count":9,
+        "providers":[{"id":"r","models":["web","other"],"upstream_names":{"web":"wire"},"endpoints":{"responses":base}}]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let change = |name: &str| -> Result<()> {
+        let before = config::snapshot(root)?;
+        let mut cfg = config::Config::parse(&before)?;
+        cfg.web_search = name.into();
+        config::save(root, &before, &cfg.to_json()?)?;
+        Ok(())
+    };
+    let owner = config::token(root)?;
+    let issue = |label: &str, model: &str, grant: &str| {
+        keys::manage_scoped(
+            root,
+            "add",
+            "",
+            label,
+            keys::Scope {
+                models: vec![model.into()],
+                mcp: vec![grant.into()],
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    let issued = issue("Searcher", "r/web", "magpie-web-search/web_search")?;
+    let key = issued["key"].as_str().unwrap();
+    let id = issued["id"].as_str().unwrap();
+    assert_eq!(issued["mcp"], json!(["crabforge:web-search/web_search"]));
+    let denied = issue("No access", "r/other", "crabforge:web-search")?;
+    let reader = issue("Reader", "r/web", "crabforge:web-search/web_fetch")?;
+    assert!(issue("Bad grant", "r/web", "crabforge:web-search/bad").is_err());
+    budget::edit(
+        root,
+        id,
+        "total",
+        budget::Options {
+            tokens: Some(10),
+            ..Default::default()
+        },
+    )?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let url = format!("http://{}", svc.addr);
+    let rpc = |key: &str, method: &str, params: Value| {
+        client
+            .post(format!("{url}/mcp/magpie/web-search"))
+            .bearer_auth(key)
+            .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
+    };
+    let ask = |key: &str, args: Value| {
+        rpc(
+            key,
+            "tools/call",
+            json!({"name":"web_search","arguments":args}),
+        )
+        .send()
+    };
+    let fetch = |key: &str| {
+        rpc(
+            key,
+            "tools/call",
+            json!({"name":"web_fetch","arguments":{"url":"http://127.0.0.1/"}}),
+        )
+        .send()
+    };
+    let inventory = |key: &str| {
+        client
+            .get(format!("{url}/v1/crabforge/mcp/builtins"))
+            .bearer_auth(key)
+            .send()
+    };
+    assert_eq!(data(inventory(key).await?).await?["servers"], json!([]));
+    change("r/web")?;
+    assert_eq!(
+        data(inventory(key).await?).await?["servers"][0]["path"],
+        json!("/mcp/crabforge/web-search")
+    );
+    assert_eq!(
+        data(inventory(denied["key"].as_str().unwrap()).await?).await?["servers"],
+        json!([])
+    );
+    assert_eq!(
+        rpc(&owner, "initialize", json!({}))
+            .header("origin", "https://example.org")
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    assert_eq!(
+        rpc(&owner, "initialize", json!({}))
+            .header("sec-fetch-mode", "cors")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    let hello = rpc(key, "initialize", json!({})).send().await?;
+    assert_eq!(hello.headers()["mcp-session-id"].len(), 32);
+    let tools = data(rpc(key, "tools/list", json!({})).send().await?).await?;
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tools["result"]["tools"][0]["inputSchema"]["properties"]["count"]["default"],
+        json!(9)
+    );
+    assert_eq!(fetch(key).await?.status(), 403);
+    let read_key = reader["key"].as_str().unwrap();
+    assert_eq!(ask(read_key, json!({"query":"no"})).await?.status(), 403);
+    assert!(
+        data(fetch(read_key).await?)
+            .await?
+            .to_string()
+            .contains("public")
+    );
+    let q = json!({"query":"manuals","count":"1","allowed_domains":["example.org"],"blocked_domains":["old.example.org"],"search_context_size":"high"});
+    let answer = data(ask(key, q.clone()).await?).await?;
+    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("https://docs.example.org/b")
+            && !text.contains("old.example.org")
+            && !text.contains("example.org/c"),
+        "{text}"
+    );
+    let wire = rx.try_recv()?;
+    assert_eq!(wire["model"], json!("wire"));
+    assert_eq!(wire["tools"][0]["type"], json!("web_search"));
+    assert_eq!(wire["tools"][0]["search_context_size"], json!("high"));
+    assert_eq!(
+        wire["tools"][0]["filters"]["allowed_domains"],
+        json!(["example.org"])
+    );
+    assert!(
+        wire["input"]
+            .as_str()
+            .unwrap()
+            .contains("-site:old.example.org")
+    );
+    assert!(data(ask(key, q).await?).await?.to_string().contains("429"));
+    assert!(rx.try_recv().is_err());
+    let limits = budget::configure(root, id, "list", None, None, false)?;
+    assert_eq!(limits["limits"][0]["usedTokens"], json!(10));
+    assert_eq!(limits["limits"][0]["reservedTokens"], json!(0));
+    let answer = data(ask(&owner, json!({"query":"mail viewer@example.org"})).await?).await?;
+    assert!(
+        answer.to_string().contains("viewer@example.org"),
+        "{answer}"
+    );
+    let sent = rx.try_recv()?.to_string();
+    assert!(sent.contains("⟦cf_") && !sent.contains("viewer@example.org"));
+    let missing = data(ask(&owner, json!({"query":"missing"})).await?).await?;
+    assert_eq!(missing["result"]["isError"], json!(true));
+    rx.try_recv()?;
+    let hold = tokio::spawn(ask(&owner, json!({"query":"hold"})));
+    timeout(Duration::from_secs(5), rx.recv()).await?.unwrap();
+    change("off")?;
+    release.notify_one();
+    assert_eq!(hold.await??.status(), 403);
+    assert_eq!(
+        rpc(&owner, "tools/list", json!({})).send().await?.status(),
+        404
+    );
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Result<()> {
+    use keys::budget;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mock = Router::new().route("/v1/chat/completions",post(move |Incoming {body,..}| {
+        let request: Value = nextjson::from_slice(&body).unwrap();
+        tx.send(request).unwrap();
+        async move {
+            ([("content-type","application/json")],json!({"model":"vendor/eye","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","text":"private"},{"type":"text","text":"reading"},{"type":"text","text":"42"}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}).to_string())
+        }
+    }));
+    let server = tokio::spawn(serve(listener, mock));
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"providers":[{
+        "id":"r","models":["blind","eye"],"upstream_names":{"*":"vendor/*"},"endpoints":{"chat":base},
+        "catalog_specs":{"blind":{"modalities":{"input":["text"]}},"eye":{"modalities":{"input":["image","text"],"output":["text"]}}}
+    }],"groups":{"analysis":["r/blind","r/eye"]}});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let owner = config::token(root)?;
+    let create = |label: &str, model: &str, grant: &str| {
+        keys::manage_scoped(
+            root,
+            "add",
+            "",
+            label,
+            keys::Scope {
+                models: vec![model.into()],
+                mcp: vec![grant.into()],
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    let issued = create("View", "r/eye", "magpie-vision/analyze_image")?;
+    let id = issued["id"].as_str().unwrap();
+    let key = issued["key"].as_str().unwrap();
+    assert_eq!(issued["mcp"], json!(["crabforge:vision/analyze_image"]));
+    assert!(create("Invalid", "r/eye", "crabforge:vision/other").is_err());
+    let blocked = create("Other", "r/blind", "crabforge:vision")?;
+    let no_tool = create("No vision", "r/eye", "crabforge:memory")?;
+    budget::edit(
+        root,
+        id,
+        "total",
+        budget::Options {
+            tokens: Some(10),
+            models: vec!["r/eye".into()],
+            ..Default::default()
+        },
+    )?;
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let base = format!("http://{}", svc.addr);
+    let list = |key: &str| {
+        client
+            .get(format!("{base}/v1/magpie/mcp"))
+            .bearer_auth(key)
+            .send()
+    };
+    let rpc = |key: &str, brand: &str, method: &str, params: Value| {
+        client
+            .post(format!("{base}/mcp/{brand}/vision"))
+            .bearer_auth(key)
+            .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
+    };
+    let ask = |key: &str, args: Value| {
+        rpc(
+            key,
+            "crabforge",
+            "tools/call",
+            json!({"name":"analyze_image","arguments":args}),
+        )
+        .send()
+    };
+    let catalog = data(list(key).await?).await?;
+    assert_eq!(catalog["servers"][0]["path"], json!("/mcp/magpie/vision"));
+    assert_eq!(
+        data(list(blocked["key"].as_str().unwrap()).await?).await?["servers"],
+        json!([])
+    );
+    assert_eq!(
+        ask(no_tool["key"].as_str().unwrap(), json!({}))
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(
+        rpc(&owner, "magpie", "tools/list", json!({}))
+            .header("sec-fetch-mode", "cors")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    let hello = rpc(
+        key,
+        "magpie",
+        "initialize",
+        json!({"protocolVersion":"2025-03-26"}),
+    )
+    .send()
+    .await?;
+    let session = hello.headers()["mcp-session-id"].to_str()?;
+    assert_eq!(session.len(), 32);
+    assert!(session.bytes().all(|b| b.is_ascii_hexdigit()));
+    let hello = data(hello).await?;
+    let hello_again = rpc(key, "magpie", "initialize", json!({}))
+        .header("mcp-session-id", "client-one")
+        .send()
+        .await?;
+    assert_eq!(hello_again.headers()["mcp-session-id"], "client-one");
+    let bad = rpc(key, "crabforge", "initialize", json!({}))
+        .header("mcp-session-id", "invalid id")
+        .send()
+        .await?;
+    assert!(!bad.headers().contains_key("mcp-session-id"));
+    assert_eq!(data(bad).await?["error"]["code"], json!(-32602));
+    assert_eq!(
+        hello["result"]["serverInfo"]["name"],
+        json!("magpie-vision")
+    );
+    assert_eq!(hello["result"]["protocolVersion"], json!("2025-03-26"));
+    let tools = data(
+        rpc(key, "crabforge", "tools/list", json!({}))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(tools["result"]["tools"][0]["name"], json!("analyze_image"));
+    assert!(!tools.to_string().contains("local image path"));
+    let file = root.join("image 1.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\nfixture")?;
+    let image = "data:image/png;base64,iVBORw0KGgpmaXh0dXJl";
+    for bad in [
+        file.to_str().unwrap(),
+        "file:///tmp/image.png",
+        "data:image/png;base64,YmFk",
+        "relative.jpg",
+        "https://u:p@example.org/",
+    ] {
+        let reply = data(ask(key, json!({"image":bad})).await?).await?;
+        assert_eq!(reply["result"]["isError"], json!(true));
+    }
+    let first = format!(
+        "data:image/png;base64,iVBORw0KGgph{}",
+        "A".repeat(4096 - 12)
+    );
+    for invalid in [
+        format!("{first}AA=A"),
+        format!("{}==AAAA", &first[..first.len() - 2]),
+        format!("{first}AB=="),
+    ] {
+        let reply = data(ask(key, json!({"image":invalid})).await?).await?;
+        assert_eq!(reply["result"]["isError"], json!(true));
+    }
+    assert!(rx.try_recv().is_err());
+    let args = json!({"image":image,"prompt":"What number?"});
+    let result = data(ask(key, args.clone()).await?).await?;
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        json!("reading\n42"),
+        "{result}"
+    );
+    let actual = rx.try_recv()?;
+    assert_eq!(actual["model"], json!("vendor/eye"));
+    let attempts = svc.attempts().1;
+    let attempt = &attempts[0];
+    assert_eq!(attempt.gateway_key.as_deref(), Some("View"));
+    assert_eq!(attempt.model, "r/eye");
+    assert_eq!(attempt.sent_model.as_deref(), Some("vendor/eye"));
+    assert_eq!(attempt.tokens.as_ref().unwrap().input, Some(7));
+    assert_eq!(
+        actual["messages"][1]["content"][0]["text"],
+        json!("What number?")
+    );
+    assert_eq!(
+        actual["messages"][1]["content"][1]["image_url"]["url"],
+        json!(image)
+    );
+    let spent = data(ask(key, args).await?).await?;
+    assert!(spent.to_string().contains("429"), "{spent}");
+    assert!(rx.try_recv().is_err());
+    let limits = budget::configure(root, id, "list", None, None, false)?;
+    assert_eq!(limits["limits"][0]["usedTokens"], json!(10));
+    assert_eq!(limits["limits"][0]["reservedTokens"], json!(0));
+    let alias = keys::manage(root, "add", "", "Alias", vec![], vec![])?;
+    keys::manage(
+        root,
+        "aliases",
+        alias["id"].as_str().unwrap(),
+        r#"{"r/eye":"r/blind"}"#,
+        vec![],
+        vec![],
+    )?;
+    let reply = data(ask(alias["key"].as_str().unwrap(), json!({"image":image})).await?).await?;
+    assert!(reply.to_string().contains("reading"), "{reply}");
+    assert_eq!(rx.try_recv()?["model"], json!("vendor/eye"));
+    let change = |id: &str| -> Result<()> {
+        let before = config::snapshot(root)?;
+        let mut cfg = config::Config::parse(&before)?;
+        cfg.vision = id.into();
+        config::save(root, &before, &cfg.to_json()?)?;
+        Ok(())
+    };
+    change("group/analysis")?;
+    assert_eq!(data(list(key).await?).await?["servers"], json!([]));
+    let uri = url::Url::from_file_path(&file).unwrap();
+    let answer = data(ask(&owner, json!({"image":uri.as_str()})).await?).await?;
+    assert!(answer.to_string().contains("reading"), "{answer}");
+    let actual = rx.try_recv()?;
+    assert_eq!(actual["model"], json!("vendor/eye"));
+    assert_eq!(
+        actual["messages"][1]["content"][1]["image_url"]["url"],
+        json!(image)
+    );
+    let remote = "https://example.org/image.png";
+    data(ask(&owner, json!({"image":remote})).await?).await?;
+    assert_eq!(
+        rx.try_recv()?["messages"][1]["content"][1]["image_url"]["url"],
+        json!(remote)
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)?
+        .set_len(20 * 1024 * 1024 + 1)?;
+    let oversized = data(ask(&owner, json!({"image":uri.as_str()})).await?).await?;
+    assert!(oversized.to_string().contains("20 MiB"));
+    change("off")?;
+    assert_eq!(ask(&owner, json!({"image":image})).await?.status(), 404);
+    assert!(rx.try_recv().is_err());
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelled_uploads()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = release.clone();
+    let mock=Router::new().route("/v1/chat/completions", post(move |Incoming{body,..}| {
+        let gate=gate.clone();
+        let request:Value=nextjson::from_slice(&body).unwrap();
+        let prompt=request["messages"][1]["content"][0]["text"].as_str().unwrap().to_owned();
+        tx.send((prompt.clone(),body.len())).unwrap();
+        async move {
+            if prompt=="hold" {gate.notified().await;}
+            ([("content-type","application/json")], json!({"choices":[{"message":{"role":"assistant","content":prompt},"finish_reason":"stop"}]}).to_string())
+        }
+    }));
+    let server = tokio::spawn(serve(listener, mock));
+    let cfg = json!({"listen":"127.0.0.1:0","mcp_router":true,"redact_requests":true,"restore_redactions":true,
+        "providers":[{"id":"p","models":["m"],"endpoints":{"chat":format!("http://{addr}/v1")},"max_concurrency":1,"queue_wait":30,
+        "catalog_specs":{"m":{"modalities":{"input":["image","text"]}}}}]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let owner = config::token(root)?;
+    let issued = keys::manage(root, "add", "", "Viewer", vec![], vec![])?;
+    let key = issued["key"].as_str().unwrap();
+    let svc = Service::start(root).await?;
+    let client = Client::default();
+    let post_rpc = |token: &str, session: &str, rpc: Value| {
+        client
+            .post(format!("http://{}/mcp/crabforge/vision", svc.addr))
+            .bearer_auth(token)
+            .header("mcp-session-id", session)
+            .body(rpc.to_string())
+            .send()
+    };
+    let call = |token: &str, id: u64, prompt: &str, image: &str| {
+        post_rpc(
+            token,
+            "viewer",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"analyze_image","arguments":{"image":image,"prompt":prompt}}}),
+        )
+    };
+    let small = "https://example.org/photo.png";
+    let wait = async |n: u64| -> Result<()> {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let state = data(
+                    client
+                        .get(format!("http://{}/v1/crabforge/concurrency", svc.addr))
+                        .bearer_auth(&owner)
+                        .send()
+                        .await?,
+                )
+                .await?;
+                if state["data"]["p"]["waiting"].as_u64() == Some(n) {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await?
+    };
+    let hold = tokio::spawn(post_rpc(
+        &owner,
+        "other",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"analyze_image","arguments":{"image":small,"prompt":"hold"}}}),
+    ));
+    assert_eq!(
+        timeout(Duration::from_secs(5), rx.recv()).await?.unwrap().0,
+        "hold"
+    );
+    let image = format!(
+        "data:image/png;base64,iVBORw0KGgph{}",
+        "A".repeat(8 * 1024 * 1024)
+    );
+    let large = tokio::spawn(call(&owner, 2, "mail viewer@example.org", &image));
+    wait(1).await?;
+    svc.reload_model_catalog()?;
+    assert_eq!(call(key, 3, "full", small).await?.status(), 429);
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}});
+    assert_eq!(post_rpc(key, "viewer", cancel.clone()).await?.status(), 202);
+    assert_eq!(
+        post_rpc(&owner, "unrelated", cancel.clone())
+            .await?
+            .status(),
+        202
+    );
+    assert_eq!(post_rpc(&owner, "viewer", cancel).await?.status(), 202);
+    let cancelled = data(timeout(Duration::from_secs(4), large).await???).await?;
+    assert_eq!(cancelled["error"]["code"], json!(-32800));
+    wait(0).await?;
+    assert!(!hold.is_finished());
+    let queued = tokio::spawn(call(&owner, 8, "text only", small));
+    wait(1).await?;
+    let previous = config::snapshot(root)?;
+    let mut changed = config::Config::parse(&previous)?;
+    changed.providers[0]
+        .catalog_specs
+        .get_mut("m")
+        .unwrap()
+        .modalities
+        .as_mut()
+        .unwrap()
+        .input
+        .retain(|s| s != "image");
+    config::save(root, &previous, &changed.to_json()?)?;
+    svc.reload_model_catalog()?;
+    let withdrawn = data(timeout(Duration::from_secs(5), queued).await???).await?;
+    assert!(withdrawn.to_string().contains("503"), "{withdrawn}");
+    assert!(rx.try_recv().is_err());
+    config::save(root, &config::snapshot(root)?, &previous)?;
+    svc.reload_model_catalog()?;
+    let queued = tokio::spawn(call(key, 4, "revoked", small));
+    wait(1).await?;
+    keys::manage(
+        root,
+        "mcp",
+        issued["id"].as_str().unwrap(),
+        "",
+        vec!["none".into()],
+        vec![],
+    )?;
+    assert_eq!(
+        timeout(Duration::from_secs(6), queued).await???.status(),
+        403
+    );
+    let queued = tokio::spawn(call(&owner, 5, "disabled", small));
+    wait(1).await?;
+    let previous = config::snapshot(root)?;
+    let mut changed = config::Config::parse(&previous)?;
+    changed.vision = "off".into();
+    config::save(root, &previous, &changed.to_json()?)?;
+    release.notify_one();
+    assert_eq!(timeout(Duration::from_secs(5), hold).await???.status(), 403);
+    assert_eq!(
+        timeout(Duration::from_secs(5), queued).await???.status(),
+        403
+    );
+    assert!(rx.try_recv().is_err());
+    config::save(root, &config::snapshot(root)?, &previous)?;
+    let answer = data(call(&owner, 6, "mail viewer@example.org", &image).await?).await?;
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        json!("mail viewer@example.org"),
+        "{answer}"
+    );
+    let (masked, len) = rx.try_recv()?;
+    assert!(masked.contains("⟦cf_") && !masked.contains("viewer@example.org"));
+    assert!(len > 8 * 1024 * 1024);
+    // Masking is a gateway startup setting. Catalog reloads preserve it.
+    svc.stop().await;
+    let previous = config::snapshot(root)?;
+    let mut changed = config::Config::parse(&previous)?;
+    changed.restore_redactions = false;
+    config::save(root, &previous, &changed.to_json()?)?;
+    let svc = Service::start(root).await?;
+    let answer = data(client.post(format!("http://{}/mcp/crabforge/vision",svc.addr)).bearer_auth(&owner)
+        .body(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"analyze_image","arguments":{"image":small,"prompt":"mail viewer@example.org"}}}).to_string())
+        .send().await?).await?;
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        json!("mail [REDACTED]")
+    );
+    assert_eq!(rx.try_recv()?.0, "mail [REDACTED]");
+    svc.stop().await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    config::save(
+        root,
+        &config::snapshot(root)?,
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let owner = config::token(root)?;
+    let create = |label: &str, grant: &str| {
+        keys::manage_scoped(
+            root,
+            "add",
+            "",
+            label,
+            keys::Scope {
+                models: vec!["none".into()],
+                mcp: vec![grant.into()],
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    let full = create("Laptop", "magpie-memory")?;
+    let id = full["id"].as_str().unwrap();
+    let key = full["key"].as_str().unwrap();
+    let edit = |action: &str, id: &str| keys::manage(root, action, id, "", vec![], vec![]);
+    let service = Service::start(root).await?;
+    let base = format!("http://{}", service.addr);
+    let client = Client::default();
+    let directory = |token: &str, path: &str| {
+        client
+            .get(format!("{base}/v1/{path}"))
+            .bearer_auth(token)
+            .send()
+    };
+    let rpc = |token: &str, brand: &str, method: &str, params: Value| {
+        client
+            .post(format!("{base}/mcp/{brand}/memory"))
+            .bearer_auth(token)
+            .body(json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}).to_string())
+    };
+    assert_eq!(
+        data(directory(key, "magpie/mcp").await?).await?["servers"],
+        json!([])
+    );
+    assert_eq!(
+        rpc(key, "magpie", "tools/list", json!({}))
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(
+        data(directory(&owner, "crabforge/mcp/builtins").await?).await?["servers"][0]["name"],
+        json!("crabforge-memory")
+    );
+    edit("memory-on", id)?;
+    let list = data(directory(key, "magpie/mcp").await?).await?;
+    assert_eq!(list["servers"][0]["path"], json!("/mcp/magpie/memory"));
+    assert_eq!(list["signedIn"], json!([]));
+    assert_eq!(
+        data(directory(key, "crabforge/mcp").await?).await?,
+        json!([])
+    );
+    assert_eq!(
+        rpc(key, "magpie", "tools/list", json!({}))
+            .header("sec-fetch-site", "same-origin")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    let hello = rpc(
+        key,
+        "magpie",
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client"}}),
+    )
+    .send()
+    .await?
+    .error_for_status()?;
+    let session = hello.headers()["mcp-session-id"].to_str()?.to_owned();
+    assert_eq!(
+        data(hello).await?["result"]["serverInfo"]["name"],
+        list["servers"][0]["name"]
+    );
+    let call = |token: &str, tool: &str, args: Value| {
+        rpc(
+            token,
+            "crabforge",
+            "tools/call",
+            json!({"name":tool,"arguments":args}),
+        )
+        .header("mcp-session-id", &session)
+        .header("x-magpie-memory-project-key", "dir:/workspace")
+        .header("x-magpie-cwd", root.to_str().unwrap())
+        .send()
+    };
+    let ctx = data(call(key, "memory_context", json!({})).await?).await?;
+    let context = &ctx["result"]["structuredContent"];
+    assert_eq!(context["agent"]["id"], json!("codex"));
+    assert_eq!(
+        context["project"]["key"],
+        json!(format!("dir:remote:{id}:/workspace"))
+    );
+    let save = json!({"text":"Use the nightly build.","scope":"project","tags":"Release，Desktop"});
+    let saved = data(call(key, "memory_save", save.clone()).await?).await?;
+    let note = &saved["result"]["structuredContent"]["id"];
+    assert_eq!(
+        data(call(key, "memory_save", save).await?).await?["result"]["structuredContent"]["id"],
+        *note
+    );
+    let search = json!({"tags":["release","desktop"],"limit":"1"});
+    assert_eq!(
+        data(call(key, "memory_search", search.clone()).await?).await?["result"]["structuredContent"]
+            ["total"],
+        json!(1)
+    );
+    let other = create("Other", "crabforge:memory/memory_search")?;
+    let other_key = other["key"].as_str().unwrap();
+    edit("memory-on", other["id"].as_str().unwrap())?;
+    let tools = data(
+        rpc(other_key, "magpie", "tools/list", json!({}))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(tools["result"]["tools"][0]["name"], json!("memory_search"));
+    assert_eq!(
+        call(other_key, "memory_save", json!({"text":"Forbidden"}))
+            .await?
+            .status(),
+        403
+    );
+    let hidden = data(call(other_key, "memory_search", search.clone()).await?).await?;
+    assert_eq!(hidden["result"]["structuredContent"]["total"], json!(0));
+    assert!(!hidden.to_string().contains("agent:codex"));
+    let hidden = data(
+        call(
+            other_key,
+            "memory_search",
+            json!({"project":context["project"]["key"]}),
+        )
+        .await?,
+    )
+    .await?;
+    assert_eq!(hidden["result"]["structuredContent"]["total"], json!(0));
+    let forgotten = data(call(key, "memory_forget", json!({"id":note})).await?).await?;
+    assert_eq!(
+        forgotten["result"]["structuredContent"]["status"],
+        json!("archived")
+    );
+    assert_eq!(
+        data(call(key, "memory_search", search).await?).await?["result"]["structuredContent"]["total"],
+        json!(0)
+    );
+    let uri = url::Url::from_directory_path(root).unwrap();
+    let ctx = data(rpc(&owner,"magpie","tools/call",json!({"name":"memory_context","_meta":{"magpie/client":"claude-code","magpie/roots":[uri.as_str()]}})).send().await?).await?;
+    assert_eq!(
+        ctx["result"]["structuredContent"]["agent"]["id"],
+        json!("claude")
+    );
+    assert_eq!(
+        ctx["result"]["structuredContent"]["project"]["key"],
+        json!(crabforge_core::memory::project_key(root)?)
+    );
+    keys::manage(root, "issuer", id, "on", vec![], vec![])?;
+    let child = keys::issue(
+        root,
+        Some(id),
+        keys::Issue {
+            ttl: "1h".into(),
+            ..Default::default()
+        },
+    )?;
+    assert!(edit("memory-on", child["id"].as_str().unwrap()).is_err());
+    assert_eq!(
+        call(child["key"].as_str().unwrap(), "memory_context", json!({}))
+            .await?
+            .status(),
+        403
+    );
+    library::edit(
+        root,
+        library::Edit::Save {
+            name: "magpie-memory".into(),
+            expected: None,
+            source: json!({"transport":"http","url":"http://127.0.0.1:1/mcp"}).to_string(),
+        },
+    )?;
+    let collision = create("Library", "magpie-memory")?;
+    edit("memory-on", collision["id"].as_str().unwrap())?;
+    assert_eq!(
+        call(
+            collision["key"].as_str().unwrap(),
+            "memory_context",
+            json!({})
+        )
+        .await?
+        .status(),
+        403
+    );
+    assert_eq!(
+        data(directory(key, "crabforge/mcp").await?).await?,
+        json!([])
+    );
+    edit("memory-off", id)?;
+    assert_eq!(call(key, "memory_context", json!({})).await?.status(), 403);
+    service.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_grant_revocation_prevents_a_waiting_write() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    config::save(
+        root,
+        &config::snapshot(root)?,
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let issued = keys::manage(root, "add", "", "Memory", vec![], vec![])?;
+    let id = issued["id"].as_str().unwrap();
+    keys::manage(root, "memory-on", id, "", vec![], vec![])?;
+    let service = Service::start(root).await?;
+    let lock = std::fs::File::create(root.join("memory.lock"))?;
+    lock.lock()?;
+    assert!(!root.join("memory").exists());
+    let saving = tokio::spawn(Client::default().post(format!("http://{}/mcp/magpie/memory",service.addr))
+        .bearer_auth(issued["key"].as_str().unwrap())
+        .body(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_save","arguments":{"text":"Must not persist"}}}).to_string()).send());
+    // lock_store creates the directory only after the first authorization check.
+    timeout(Duration::from_secs(5), async {
+        while !root.join("memory").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    keys::manage(root, "memory-off", id, "", vec![], vec![])?;
+    drop(lock);
+    assert_eq!(saving.await??.status(), 403);
+    assert_eq!(std::fs::read_dir(root.join("memory"))?.count(), 0);
+    service.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_memory_writes_release_capacity_before_the_store_unlocks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    config::save(
+        root,
+        &config::snapshot(root)?,
+        r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+    )?;
+    let owner = config::token(root)?;
+    let service = Service::start(root).await?;
+    let lock = std::fs::File::create(root.join("memory.lock"))?;
+    lock.lock()?;
+    let client = Client::default();
+    let send = |body: Value| {
+        client
+            .post(format!("http://{}/mcp/crabforge/memory", service.addr))
+            .bearer_auth(&owner)
+            .body(body.to_string())
+            .send()
+    };
+    for id in 0..10 {
+        let saving = tokio::spawn(send(
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"memory_save","arguments":{"text":"cancel before unlocking"}}}),
+        ));
+        timeout(Duration::from_secs(5), async {
+            while !root.join("memory").exists() {
+                assert!(
+                    !saving.is_finished(),
+                    "cancelled writes retained all dispatch slots"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert_eq!(send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})).await?.status(),202);
+        let cancelled = data(timeout(Duration::from_secs(2), saving).await???).await?;
+        assert_eq!(cancelled["error"]["code"], json!(-32800));
+        std::fs::remove_dir(root.join("memory"))?;
+    }
+    drop(lock);
+    let saved = data(send(json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"memory_save","arguments":{"text":"after unlock"}}})).await?).await?;
+    assert_eq!(
+        saved["result"]["structuredContent"]["text"],
+        json!("after unlock")
+    );
+    assert_eq!(std::fs::read_dir(root.join("memory"))?.count(), 1);
+    service.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_mcp_uploads_exhaust_only_their_own_gateway() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let homes = [tempfile::tempdir()?, tempfile::tempdir()?];
+    for home in &homes {
+        config::save(
+            home.path(),
+            &config::snapshot(home.path())?,
+            r#"{"listen":"127.0.0.1:0","mcp_router":true}"#,
+        )?;
+    }
+    let first = Service::start(homes[0].path()).await?;
+    let second = Service::start(homes[1].path()).await?;
+    let key = config::token(homes[0].path())?;
+    let head = format!(
+        "POST /mcp/crabforge/hub HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {key}\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\n",
+        first.addr
+    );
+    let mut uploads = Vec::new();
+    for _ in 0..8 {
+        let mut stream = tokio::net::TcpStream::connect(first.addr).await?;
+        stream.write_all(head.as_bytes()).await?;
+        let mut interim = [0; 25];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut interim)).await??;
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        uploads.push(stream);
+    }
+    let client = Client::default();
+    let directory = |service: &Service, key: &str| {
+        client
+            .get(format!("http://{}/v1/crabforge/mcp", service.addr))
+            .bearer_auth(key)
+            .send()
+    };
+    first.reload_model_catalog()?;
+    assert_eq!(directory(&first, &key).await?.status(), 429);
+    directory(&second, &config::token(homes[1].path())?)
+        .await?
+        .error_for_status()?;
+    let mut finishing = uploads.pop().unwrap();
+    finishing.write_all(b"{}").await?;
+    timeout(
+        Duration::from_secs(5),
+        finishing.read_to_end(&mut Vec::new()),
+    )
+    .await??;
+    directory(&first, &key).await?.error_for_status()?;
+    drop(uploads);
+    first.stop().await;
+    second.stop().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Result<()> {
     let dir = tempfile::tempdir()?;

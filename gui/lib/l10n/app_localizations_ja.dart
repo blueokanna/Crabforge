@@ -632,6 +632,10 @@ class AppLocalizationsJa extends AppLocalizations {
   String get mcpOnDemand => '検索機能のないクライアントでツールが 10 個を超えたら必要時に読み込む';
 
   @override
+  String get mcpSessionAgents =>
+      'ローカルの MCP クライアントに、選択したエージェントの会話とツール出力の検索と閲覧を許可する';
+
+  @override
   String get mcpKeepAlive => 'アイドル時もサーバーを実行';
 
   @override
@@ -852,6 +856,33 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get sessionThinking => 'セッションの思考レベル';
+
+  @override
+  String get mcpVision => 'MCP 画像認識';
+
+  @override
+  String get mcpWebSearch => 'MCP ウェブ検索とページの読み取り';
+
+  @override
+  String get mcpSearchCount => '既定の検索結果数';
+
+  @override
+  String get mcpMergeSearch => '検索結果を統合…';
+
+  @override
+  String get mcpFallbackSearch => '予備の検索サービスを追加…';
+
+  @override
+  String get mcpOptionalKey => '任意';
+
+  @override
+  String get mcpKeySelection => 'API キーの選択方法';
+
+  @override
+  String get mcpRotateKeys => 'キーを交代で使用';
+
+  @override
+  String get mcpOrderedKeys => 'キーを上から順に使用';
 
   @override
   String get thinkingAuto => '自動';
@@ -1178,6 +1209,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get anthropicAuthHeader => 'Anthropic API キーのヘッダー';
 
   @override
+  String get deepseekNativeFetch => 'ウェブ検索中に DeepSeek Flash がページを開くことを許可する';
+
+  @override
+  String get providerSearches =>
+      'このプロバイダーは Messages または Responses でウェブ検索を実行できます';
+
+  @override
   String get automaticAuthHeader => '自動選択';
 
   @override
@@ -1245,6 +1283,57 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get routeTierSent => '送信したサービス階層';
+
+  @override
+  String get sentModel => 'プロバイダーに送信したモデル';
+
+  @override
+  String get listedModelId => 'カタログのモデル ID';
+
+  @override
+  String get modelApi => 'プロバイダー API';
+
+  @override
+  String get modelSpeed => 'サービスレベル';
+
+  @override
+  String get inheritTier => 'サービスレベルを継承';
+
+  @override
+  String get offerFast => 'クライアントで Fast を選択可能にする';
+
+  @override
+  String get offerFastHelp =>
+      'Fast に対応していてもカタログに記載がない中継サービス向けです。既定のレベルは変わりません。';
+
+  @override
+  String get clientSpeeds => 'クライアント別の設定';
+
+  @override
+  String get memberSpeeds => 'メンバー別の設定';
+
+  @override
+  String get tierUnavailable => 'この API では利用できません';
+
+  @override
+  String get listedModelIdHelp =>
+      'クライアントとルーティンググループが使う ID です。空欄にするとプロバイダーの元の ID に戻ります。';
+
+  @override
+  String get sentModelHelp =>
+      '* はカタログのモデル ID を表します。空欄にすると既定値を継承します。Chat、Responses、Messages およびトークン数の計算に適用されます。';
+
+  @override
+  String get usageCredits => '消費クレジット';
+
+  @override
+  String get usageWebSearches => 'ウェブ検索回数';
+
+  @override
+  String get usagePageReads => 'ページ読み取り回数';
+
+  @override
+  String get creditRate => 'リクエストあたりのクレジット';
 
   @override
   String get routeTierServed => '報告されたサービス階層';
@@ -1329,7 +1418,7 @@ class AppLocalizationsJa extends AppLocalizations {
   String get tokenRates => '100 万トークンあたりの単価（米ドル）';
 
   @override
-  String get modelLimits => 'トークン上限と使用量';
+  String get modelLimits => 'モデル設定';
 
   @override
   String get contextWindow => 'コンテキストウィンドウ';
@@ -1437,6 +1526,9 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'ローカルでの割り当て照会を許可';
+
+  @override
+  String get keyShareMemory => 'MCP 経由で共有メモリの読み書きを許可';
 
   @override
   String get keyChatOnly => 'チャットモデルのみ一覧に表示';

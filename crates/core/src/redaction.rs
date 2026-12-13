@@ -67,12 +67,70 @@ pub fn contains_sensitive_text(text: &str) -> bool {
     SENSITIVE_TEXT.is_match(text)
 }
 
+pub(crate) fn masked_text(text: &str) -> std::borrow::Cow<'_, str> {
+    SENSITIVE_TEXT.replace_all(text, MASK)
+}
+
+pub(crate) fn masked_value(value: &mut Value) {
+    mask(value, &mut |_| MASK.to_owned());
+}
+
 pub(crate) fn apply(body: &[u8]) -> anyhow::Result<Option<Bytes>> {
-    rewrite(body, |_| MASK.to_owned())
+    let mut value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
+    let (changed, _) = RequestMask::default().apply(&mut value)?;
+    encode(&value, changed)
 }
 
 #[derive(Default)]
 pub(crate) struct Replacements(BTreeMap<String, Zeroizing<String>>);
+
+#[derive(Default)]
+pub(crate) struct RequestMask(Option<hmac::Context>);
+
+impl RequestMask {
+    pub(crate) fn scoped(key: &[u8], client: Option<&str>, session: Option<&str>) -> Self {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+        let mut scope = hmac::Context::with_key(&key);
+        scope.update(b"crabforge/masking/v1\0");
+        for part in [client, session] {
+            scope.update(part.unwrap_or_default().as_bytes());
+            scope.update(&[0]);
+        }
+        Self(Some(scope))
+    }
+
+    pub(crate) fn apply(self, value: &mut Value) -> anyhow::Result<(bool, Replacements)> {
+        let mut table = Replacements::default();
+        let mut overflow = false;
+        let mut substitute = |secret: &str| {
+            let Some(mut context) = self.0.clone() else {
+                return MASK.to_owned();
+            };
+            context.update(secret.as_bytes());
+            let tag = format!("⟦cf_{}⟧", hex::encode(&context.sign().as_ref()[..16]));
+            if table.0.len() >= 4096 && !table.0.contains_key(&tag) {
+                overflow = true;
+                return MASK.to_owned();
+            }
+            table
+                .0
+                .entry(tag.clone())
+                .or_insert_with(|| Zeroizing::new(secret.to_owned()));
+            tag
+        };
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("expected a JSON object"))?;
+        let mut changed = false;
+        for (key, value) in fields.iter_mut() {
+            if key != "model" {
+                changed |= mask_field(key, value, &mut substitute);
+            }
+        }
+        anyhow::ensure!(!overflow, "masking limits exceeded");
+        Ok((changed, table))
+    }
+}
 
 /// A stable, scoped tag supports prompt caching. Only this request's values are recoverable.
 pub(crate) fn reversible(
@@ -80,59 +138,24 @@ pub(crate) fn reversible(
     key: &[u8],
     client: Option<&str>,
     session: Option<&str>,
+    limit: usize,
 ) -> anyhow::Result<(Option<Bytes>, Replacements)> {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    let mut scope = hmac::Context::with_key(&key);
-    scope.update(b"crabforge/masking/v1\0");
-    for part in [client, session] {
-        scope.update(part.unwrap_or_default().as_bytes());
-        scope.update(&[0]);
-    }
-    let mut table = Replacements::default();
-    let mut overflow = false;
-    let masked = rewrite(body, |secret| {
-        let mut context = scope.clone();
-        context.update(secret.as_bytes());
-        let tag = format!("⟦cf_{}⟧", hex::encode(&context.sign().as_ref()[..16]));
-        if table.0.len() >= 4096 && !table.0.contains_key(&tag) {
-            overflow = true;
-            return MASK.to_owned();
-        }
-        table
-            .0
-            .entry(tag.clone())
-            .or_insert_with(|| Zeroizing::new(secret.to_owned()));
-        tag
-    })?;
+    let mut value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
+    let (changed, table) = RequestMask::scoped(key, client, session).apply(&mut value)?;
+    let masked = encode(&value, changed)?;
     anyhow::ensure!(
-        !overflow
-            && masked
-                .as_ref()
-                .is_none_or(|bytes| bytes.len() <= crate::gateway::BODY_LIMIT),
+        masked.as_ref().is_none_or(|bytes| bytes.len() <= limit),
         "masking limits exceeded"
     );
     Ok((masked, table))
 }
 
-fn rewrite(
-    body: &[u8],
-    mut substitute: impl FnMut(&str) -> String,
-) -> anyhow::Result<Option<Bytes>> {
-    let mut value: Value = nextjson::from_slice(body).map_err(anyhow::Error::msg)?;
-    let fields = value
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("expected a JSON object"))?;
-    let mut changed = false;
-    for (key, value) in fields.iter_mut() {
-        if key != "model" {
-            changed |= mask_field(key, value, &mut substitute);
-        }
-    }
+fn encode(value: &Value, changed: bool) -> anyhow::Result<Option<Bytes>> {
     if !changed {
         return Ok(None);
     }
     Ok(Some(Bytes::from(
-        nextjson::to_vec(&value).map_err(anyhow::Error::msg)?,
+        nextjson::to_vec(value).map_err(anyhow::Error::msg)?,
     )))
 }
 
@@ -149,7 +172,14 @@ mod tests {
         let secret = "line one\n\"line two\"\\";
         let request = json!({"model":"m","password":secret,"messages":[{"content":"mail real@mydomain.net"}]}).to_string();
         let redact = |session| {
-            reversible(request.as_bytes(), b"fixture", Some("agent"), Some(session)).unwrap()
+            reversible(
+                request.as_bytes(),
+                b"fixture",
+                Some("agent"),
+                Some(session),
+                crate::gateway::BODY_LIMIT,
+            )
+            .unwrap()
         };
         let (wire, table) = redact("first");
         assert_eq!(wire, redact("first").0);
@@ -185,7 +215,13 @@ mod tests {
     #[tokio::test]
     async fn split_tags_do_not_cross_stream_choices_or_lose_the_terminal_event()
     -> anyhow::Result<()> {
-        let (_, table) = reversible(br#"{"password":"sensitive"}"#, b"fixture", None, None)?;
+        let (_, table) = reversible(
+            br#"{"password":"sensitive"}"#,
+            b"fixture",
+            None,
+            None,
+            crate::gateway::BODY_LIMIT,
+        )?;
         let tag = table.0.keys().next().unwrap().clone();
         let mut wire = String::from(": keepalive\r\n\r\n");
         for (index, text) in [

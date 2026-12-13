@@ -16,6 +16,22 @@ pub(crate) fn rank(level: &str) -> Option<u8> {
     })
 }
 
+pub(crate) fn fitted<'a>(
+    requested: &str,
+    levels: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let desired = rank(requested)?;
+    levels
+        .filter_map(|level| {
+            let place = rank(level)?;
+            (1..=6).contains(&place).then_some((level, place))
+        })
+        .min_by_key(|&(level, place)| {
+            (desired.abs_diff(place), level != requested, u8::MAX - place)
+        })
+        .map(|(level, _)| level)
+}
+
 pub(super) fn validate_levels(levels: &[String], catalog: bool) -> Result<()> {
     let mut seen = HashSet::new();
     for level in levels {
@@ -31,11 +47,20 @@ pub(super) fn validate_levels(levels: &[String], catalog: bool) -> Result<()> {
 
 impl Config {
     pub(crate) fn model_levels<'a>(&'a self, provider: &'a Provider, model: &str) -> &'a [String] {
+        // ACP only accepts an exact selector. A standalone selector (including
+        // a `-tiered` name) cannot honor independent reasoning controls.
+        if provider.antigravity_selectors() && !provider.model_variants.contains_key(model) {
+            return &[];
+        }
         provider
             .model_reasoning_levels
             .get(model)
             .filter(|levels| !levels.is_empty())
-            .or_else(|| self.model_efforts.get(&format!("{}/{model}", provider.id)))
+            .or_else(|| {
+                (!self.model_efforts.is_empty())
+                    .then(|| self.model_efforts.get(&format!("{}/{model}", provider.id)))
+                    .flatten()
+            })
             .map_or(&[], Vec::as_slice)
     }
 

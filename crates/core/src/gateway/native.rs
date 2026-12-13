@@ -21,10 +21,37 @@ pub struct NativeProtocols {
     system_one: bool,
     videos: bool,
     decision_classifier: bool,
+    decision_only: bool,
+    pub(crate) max_tier: Option<crate::config::ModelTier>,
+    pub(crate) priority: bool,
+    pub(crate) text: bool,
+    pub(crate) images: bool,
+    pub(crate) efforts: u8,
     preferred: Option<Format>,
 }
 
 impl NativeProtocols {
+    pub(crate) fn speeds(self) -> Option<&'static [crate::catalog::ServiceTier]> {
+        let tiers = crate::catalog::ServiceTier::speeds(self.max_tier?);
+        Some(if self.priority { tiers } else { &tiers[1..] })
+    }
+
+    pub(super) fn service_tiers(
+        self,
+        listed: Option<&[crate::catalog::ServiceTier]>,
+    ) -> Option<&[crate::catalog::ServiceTier]> {
+        use crate::catalog::ServiceTier;
+        // A saved API can narrow the directory's offers. Retain upstream
+        // labels when the directory and the selected protocol agree.
+        listed
+            .filter(|entries| {
+                (self.chat || self.responses || self.max_tier.is_some())
+                    && ServiceTier::maximum(entries) == self.max_tier
+                    && self.priority == entries.iter().any(|t| t.id == "priority")
+            })
+            .or_else(|| self.speeds())
+    }
+
     pub fn context_window(self) -> Option<u32> {
         self.context.map(NonZeroU32::get)
     }
@@ -89,6 +116,24 @@ impl NativeProtocols {
         self
     }
 
+    pub(super) fn catalog_model(config: &Config, p: &Provider, model: &str) -> Self {
+        let mut info = Self::model(p, model).with_compact(config.provider_compact(&p.id, model));
+        info.text = info.conversational(p, model);
+        if info.text {
+            info.images = p
+                .catalog_specs
+                .get(model)
+                .and_then(|s| s.modalities.as_ref())
+                .is_some_and(|m| m.input.iter().any(|kind| kind == "image"));
+            for level in config.model_levels(p, model) {
+                if let Some(rank) = crate::config::effort::rank(level) {
+                    info.efforts |= 1 << rank;
+                }
+            }
+        }
+        info
+    }
+
     pub(super) fn model(p: &Provider, model: &str) -> Self {
         let (context, output) = p.token_limits(model);
         let explicit_context = p.contexts.contains_key(model) || p.contexts.contains_key("*");
@@ -101,16 +146,20 @@ impl NativeProtocols {
         } else {
             context.max(extended)
         };
+        let protocols = Self::endpoints_for(p, model);
+        let max_tier = p.tier_for(model, protocols);
         Self {
             context: context.and_then(NonZeroU32::new),
             full_context: full.and_then(NonZeroU32::new),
             output: output.and_then(NonZeroU32::new),
             explicit_context,
-            claude: model.rsplit('/').next().is_some_and(|leaf| {
+            max_tier,
+            priority: p.has_priority(model, max_tier),
+            claude: p.original_id(model).rsplit('/').next().is_some_and(|leaf| {
                 let id = leaf.to_ascii_lowercase();
                 id.starts_with("claude-") || id.contains("anthropic.claude-")
             }),
-            ..Self::endpoints_for(p, model)
+            ..protocols
         }
     }
 
@@ -126,14 +175,28 @@ impl NativeProtocols {
                 ..Self::default()
             };
         }
+        if let Some(&choice) = p.model_apis.get(model) {
+            let preferred = choice.conversation().and_then(Api::format);
+            return Self {
+                chat: preferred == Some(Format::Chat),
+                responses: preferred == Some(Format::Responses),
+                messages: preferred == Some(Format::Messages),
+                system_one: preferred.is_none(),
+                decision_classifier: preferred.is_none(),
+                decision_only: preferred.is_none(),
+                preferred,
+                ..Self::default()
+            };
+        }
         if video::only(p, model) {
             return Self {
                 videos: true,
                 ..Self::default()
             };
         }
-        if minimax::destination(&p.endpoints, model).is_some()
-            || ark::image_model(&p.endpoints, model)
+        let original = p.original_id(model);
+        if minimax::destination(&p.endpoints, original).is_some()
+            || ark::image_model(&p.endpoints, original)
         {
             return Self::default();
         }
@@ -142,6 +205,7 @@ impl NativeProtocols {
                 decisions: decision::decisions_url(p, model).is_some(),
                 system_one: true,
                 decision_classifier: true,
+                decision_only: true,
                 ..Self::default()
             };
         }
@@ -152,7 +216,7 @@ impl NativeProtocols {
         let gemini = Api::Gemini("generateContent").url(p, model).is_some();
         let decisions = decision::decisions_url(p, model).is_some();
         let system_one = decision::system_one_url(p, model).is_some();
-        let leaf = model
+        let leaf = original
             .rsplit('/')
             .next()
             .unwrap_or(model)
@@ -184,7 +248,16 @@ impl NativeProtocols {
             Some(RelayEndpoint::Messages) if messages => Some(Format::Messages),
             _ => None,
         };
-        let preferred = if native.is_some_and(|set| set.is_empty()) {
+        let decision_only = (decisions || system_one)
+            && !chat
+            && !responses
+            && !messages
+            && (!gemini
+                || native.is_some_and(|set| {
+                    set.contains(&RelayEndpoint::Decisions)
+                        || set.contains(&RelayEndpoint::SystemOne)
+                }));
+        let preferred = if decision_only || native.is_some_and(|set| set.is_empty()) {
             None
         } else if advertised.is_some() {
             advertised
@@ -210,11 +283,12 @@ impl NativeProtocols {
             decisions,
             system_one,
             videos: video::route(p, model).is_some(),
-            decision_classifier: (decisions || system_one) && preferred.is_none()
-                || decisions && model == decision::LUNA
+            decision_only,
+            decision_classifier: decision_only
+                || decisions && p.original_id(model) == decision::LUNA
                 || system_one
                     && matches!(
-                        model,
+                        p.original_id(model),
                         "decision-model-preview" | "doubao-seed-2-1-lite-260915"
                     ),
             preferred,
@@ -226,6 +300,29 @@ impl NativeProtocols {
         let mut common = members.next().unwrap_or_default();
         let mut prefers_responses = common.preferred == Some(Format::Responses);
         for member in members {
+            // Media and embedding routes can share the group, but do not
+            // determine a chat client's window, output limit or protocol.
+            if common.text != member.text {
+                let videos = common.videos || member.videos;
+                let classifier = common.decision_classifier || member.decision_classifier;
+                if member.text {
+                    common = member;
+                    prefers_responses = member.preferred == Some(Format::Responses);
+                }
+                common.videos = videos;
+                common.decision_classifier = classifier;
+                continue;
+            }
+            // A classifier is never a conversation candidate. Its smaller
+            // window or different protocol must not constrain a mixed group.
+            if common.decision_only != member.decision_only {
+                if common.decision_only {
+                    common = member;
+                    prefers_responses = member.preferred == Some(Format::Responses);
+                }
+                common.decision_classifier = true;
+                continue;
+            }
             let choose = |a: Option<NonZeroU32>, b| {
                 if window == GroupContext::Smallest {
                     a.into_iter().chain(b).min()
@@ -241,6 +338,11 @@ impl NativeProtocols {
                 || (selected == member.context && member.explicit_context);
             common.context = selected;
             common.claude &= member.claude;
+            // A menu choice must work on every conversational fallback.
+            common.efforts &= member.efforts;
+            common.images &= member.images;
+            common.max_tier = common.max_tier.max(member.max_tier);
+            common.priority |= member.priority;
             common.output = common.output.into_iter().chain(member.output).min();
             common.compact = common.compact.into_iter().chain(member.compact).min();
             common.chat &= member.chat;
@@ -273,6 +375,18 @@ impl NativeProtocols {
         }
     }
 
+    pub fn preferred_api(self) -> Option<super::ModelApi> {
+        use super::ModelApi;
+        Some(match self.preferred {
+            Some(Format::Chat) => ModelApi::Chat,
+            Some(Format::Responses) => ModelApi::Responses,
+            Some(Format::Messages) => ModelApi::Anthropic,
+            Some(Format::Gemini) => ModelApi::Gemini,
+            None if self.system_one => ModelApi::Decide,
+            None => return None,
+        })
+    }
+
     pub fn omp_api(self) -> &'static str {
         self.pi_api()
     }
@@ -281,12 +395,20 @@ impl NativeProtocols {
         self.responses
     }
 
+    pub(crate) fn chats_natively(self) -> bool {
+        self.chat
+    }
+
     pub fn messages_natively(self) -> bool {
         self.messages
     }
 
     pub(crate) fn decision_classifier(self) -> bool {
         self.decision_classifier
+    }
+
+    pub(crate) fn decision_only(self) -> bool {
+        self.decision_only
     }
 
     // This controls catalog presentation only. A shared OpenAI base URL may
@@ -303,23 +425,29 @@ impl NativeProtocols {
         {
             return m.output.iter().any(|kind| kind == "text");
         }
-        let leaf = model.rsplit('/').next().unwrap_or(model);
-        !leaf.split(['-', '_', '.']).any(|part| {
-            [
-                "embed",
-                "embedding",
-                "embeddings",
-                "rerank",
-                "reranker",
-                "tts",
-                "whisper",
-            ]
-            .iter()
-            .any(|kind| part.eq_ignore_ascii_case(kind))
-        }) && !leaf.starts_with("gpt-image-")
-            && !leaf.starts_with("dall-e-")
+        conversational_name(provider.original_id(model))
     }
+}
 
+pub(crate) fn conversational_name(id: &str) -> bool {
+    let leaf = id.rsplit('/').next().unwrap_or(id);
+    !leaf.split(['-', '_', '.']).any(|part| {
+        [
+            "embed",
+            "embedding",
+            "embeddings",
+            "rerank",
+            "reranker",
+            "tts",
+            "whisper",
+        ]
+        .iter()
+        .any(|kind| part.eq_ignore_ascii_case(kind))
+    }) && !leaf.starts_with("gpt-image-")
+        && !leaf.starts_with("dall-e-")
+}
+
+impl NativeProtocols {
     pub(super) fn endpoints(self) -> Vec<&'static str> {
         [
             (self.chat, "/v1/chat/completions"),
@@ -344,12 +472,68 @@ impl NativeProtocols {
     }
 }
 
+pub struct AgentCatalog {
+    pub ids: Vec<String>,
+    pub protocols: BTreeMap<String, NativeProtocols>,
+}
+
+impl AgentCatalog {
+    pub fn new(config: &Config, groups: &ResolvedGroups, agent: &str) -> anyhow::Result<Self> {
+        Self::build(config, groups, agent, config.agent_model_ids(groups), None)
+    }
+
+    /// Launchers accept exact legacy selections, including an explicitly
+    /// requested hidden model. Other hidden models stay out of the menu.
+    pub fn for_launch(
+        config: &Config,
+        agent: &str,
+        requested: &str,
+    ) -> anyhow::Result<(Self, String)> {
+        let groups = config.resolved_groups();
+        let ids = config.agent_model_ids(&groups);
+        let selected = if ids.iter().any(|id| id == requested) || config.is_variant_id(requested) {
+            requested.to_owned()
+        } else {
+            groups
+                .client_reference(config, requested)
+                .ok_or_else(|| anyhow::anyhow!("model is missing from the gateway configuration"))?
+        };
+        let catalog = Self::build(config, &groups, agent, ids, Some(&selected))?;
+        Ok((catalog, selected))
+    }
+
+    fn build(
+        config: &Config,
+        groups: &ResolvedGroups,
+        agent: &str,
+        mut ids: Vec<String>,
+        selected: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let protocols = agent_protocols(config, groups, agent)?;
+        let hidden = config.unlisted_model_ids(groups);
+        ids.retain(|id| {
+            protocols.contains_key(id) && (selected == Some(id.as_str()) || !hidden.contains(id))
+        });
+        if let Some(id) = selected {
+            anyhow::ensure!(
+                protocols.contains_key(id),
+                "model is unavailable for conversations: {id}"
+            );
+            if !ids.iter().any(|m| m == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(Self { ids, protocols })
+    }
+}
+
 pub fn agent_protocols(
     config: &Config,
     groups: &ResolvedGroups,
     agent: &str,
 ) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
     let mut catalog = native_protocols(config, groups)?;
+    catalog.retain(|_, info| info.text);
     for (id, info) in &mut catalog {
         *info = info.for_agent(config, agent, id);
     }
@@ -365,13 +549,29 @@ pub fn native_protocols(
         if config.disabled_providers.contains(&provider.id) {
             continue;
         }
-        let mut p = provider.clone();
-        crate::opencode::Console::fill_missing(&mut p.endpoints);
-        for model in p.models.iter().filter(|m| !p.delisted(m)) {
+        // Most providers already have all their endpoints. Do not duplicate a
+        // large directory and its metadata just to expand Console defaults.
+        let mut endpoints = provider.endpoints.clone();
+        crate::opencode::Console::fill_missing(&mut endpoints);
+        let expanded;
+        let p = if endpoints != provider.endpoints {
+            expanded = Provider {
+                endpoints,
+                ..provider.clone()
+            };
+            &expanded
+        } else {
+            provider
+        };
+        for model in p
+            .models
+            .iter()
+            .chain(p.variant_ids())
+            .filter(|m| !p.delisted(m))
+        {
             catalog.insert(
                 format!("{}/{model}", p.id),
-                NativeProtocols::model(&p, model)
-                    .with_compact(config.provider_compact(&p.id, model)),
+                NativeProtocols::catalog_model(config, p, model),
             );
         }
     }
@@ -404,13 +604,48 @@ pub fn native_protocols(
         }
     }
     for p in &config.providers {
-        for model in &p.models {
+        for model in p.models.iter().chain(p.variant_ids()) {
             if let Some(&info) = catalog.get(&format!("{}/{model}", p.id)) {
                 catalog.entry(model.clone()).or_insert(info);
             }
         }
     }
     Ok(catalog)
+}
+
+#[test]
+fn tier_catalogs_follow_reachable_protocols_and_exact_directory_offers() -> anyhow::Result<()> {
+    use crate::config::{ModelApi, ModelTier};
+    let mut p: Provider = nextjson::from_value(nextjson::json!({
+        "id":"relay","models":["gpt-6-astra","ultra","messages","empty","other"],
+        "endpoints":{"responses":"https://api.openai.com/v1","chat":"https://api.openai.com/v1","anthropic":"https://relay.invalid"},
+        "model_directory":{"fetched_at":1,"available":[],"service_tiers":{
+            "gpt-6-astra":[{"id":"priority"}],"ultra":[{"id":"ultrafast"}],"messages":[{"id":"priority"}],"empty":[{"id":"priority"}],"other":[{"id":"flex"}]}},
+        "model_protocols":{"messages":{"native_endpoints":["/v1/messages"]},"empty":{"native_endpoints":[]}}
+    })).map_err(anyhow::Error::msg)?;
+    for name in ["empty", "messages", "other"] {
+        assert_eq!(p.max_tier(name), None);
+    }
+    assert_eq!(p.max_tier("gpt-6-astra"), Some(ModelTier::Priority));
+    assert!(!p.supports_tier("ultra", ModelTier::Priority));
+    let ultra = NativeProtocols::model(&p, "ultra");
+    let entry = crate::client_setup::codex_catalog_entry("relay/ultra", 1, ultra);
+    assert_eq!(entry["service_tiers"].as_array().unwrap().len(), 1);
+    assert_eq!(entry["service_tiers"][0]["id"].as_str(), Some("ultrafast"));
+    assert!(entry.get("additional_speed_tiers").is_none());
+    let mixed = NativeProtocols::group(
+        GroupContext::default(),
+        [ultra, NativeProtocols::model(&p, "gpt-6-astra")].into_iter(),
+    );
+    assert_eq!(mixed.speeds().unwrap().len(), 2);
+    p.set_model_api("ultra", Some(ModelApi::Chat))?;
+    assert_eq!(p.max_tier("ultra"), None);
+    p.set_model_api("messages", Some(ModelApi::Responses))?;
+    assert_eq!(p.max_tier("messages"), Some(ModelTier::Priority));
+    p.remote_gateway = true;
+    p.model_directory.as_mut().unwrap().service_tiers.clear();
+    assert_eq!(p.max_tier("gpt-6-astra"), None);
+    Ok(())
 }
 
 #[test]

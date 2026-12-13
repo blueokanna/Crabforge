@@ -1,6 +1,7 @@
 mod attachment;
 mod reply;
 mod request;
+mod search;
 pub(crate) mod sse;
 mod stream_input;
 mod stream_output;
@@ -11,7 +12,9 @@ use nextjson::{Map, Value, json};
 use std::collections::HashMap;
 
 pub use reply::convert_reply;
-pub use request::convert_request;
+pub use request::{ReplyOptions, RequestOptions, convert_request};
+pub use search::Search;
+pub(crate) use search::{ServerAction, ServerCalls, ServerInput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -109,11 +112,23 @@ fn read_content(format: Format, content: &Value, reply: bool) -> Result<Vec<Part
         .as_array()
         .context("expected text or content blocks")?
     {
+        if reply && format == Format::Gemini {
+            ensure!(
+                p.get("thought").is_none_or(|t| t.as_bool().is_some()),
+                "invalid Gemini thought flag"
+            );
+        }
         if reply
             && match format {
                 Format::Messages => matches!(
                     field(p, "type").as_str(),
-                    Some("thinking" | "redacted_thinking")
+                    Some(
+                        "thinking"
+                            | "redacted_thinking"
+                            | "server_tool_use"
+                            | "web_search_tool_result"
+                            | "web_fetch_tool_result"
+                    )
                 ),
                 Format::Gemini => field(p, "thought").as_bool() == Some(true),
                 _ => false,
@@ -136,14 +151,29 @@ fn read_content(format: Format, content: &Value, reply: bool) -> Result<Vec<Part
                     keys(p, allowed)?;
                     Part::Text(s.into())
                 } else if let Some(call) = p.get("functionCall") {
-                    keys(p, &["functionCall"])?;
+                    if reply {
+                        keys(p, &["functionCall", "thoughtSignature", "thought"])?;
+                    } else {
+                        keys(p, &["functionCall"])?;
+                    }
                     let name = text(call, "name")?;
+                    if reply {
+                        ensure!(
+                            !name.trim().is_empty()
+                                && call
+                                    .get("id")
+                                    .is_none_or(|id| id.as_str().is_some_and(|s| !s.is_empty()))
+                                && call.get("args").is_none_or(Value::is_object),
+                            "invalid Gemini function call"
+                        );
+                    }
                     Part::Call {
                         id: field(call, "id").as_str().unwrap_or(name).into(),
                         name: name.into(),
-                        args: field(call, "args").clone(),
+                        args: call.get("args").cloned().unwrap_or_else(|| json!({})),
                     }
                 } else if let Some(result) = p.get("functionResponse") {
+                    ensure!(!reply, "unexpected Gemini function response");
                     keys(p, &["functionResponse"])?;
                     let name = text(result, "name")?;
                     Part::Result {

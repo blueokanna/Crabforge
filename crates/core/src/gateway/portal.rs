@@ -59,7 +59,7 @@ pub(super) async fn summary(gw: &Gateway, access: &Access) -> Response {
     let models = if access.read_only {
         Vec::new()
     } else {
-        access.catalog(gw).map(|(name, _)| name).collect()
+        access.agent_catalog(gw).map(|(name, _)| name).collect()
     };
     let mut limits = state["limits"].clone();
     // A limit may name a provider hidden behind a routing group. Never

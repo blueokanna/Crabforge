@@ -23,14 +23,44 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 #[njson(deny_unknown_fields)]
 pub struct ModelDirectory {
     fetched_at: u64,
+    // Distinguish a freshly queried directory from metadata copied through a
+    // source edit, even if the contents and second of discovery are identical.
+    #[njson(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
     available: BTreeSet<String>,
     #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) delisted: BTreeSet<String>,
     #[njson(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) service_tiers: BTreeMap<String, Vec<super::ServiceTier>>,
+    // A renamed family's local ID must survive a temporary split without
+    // treating an unrelated renamed standalone model as a family.
+    #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) former_families: BTreeSet<String>,
 }
 
 impl ModelDirectory {
+    fn next_revision(provider: &Provider) -> Option<u64> {
+        provider
+            .model_directory
+            .as_ref()
+            .map(|d| d.revision.unwrap_or_default().wrapping_add(1))
+    }
+
+    pub(crate) fn rename(&mut self, from: &str, to: &str) {
+        for ids in [
+            &mut self.available,
+            &mut self.delisted,
+            &mut self.former_families,
+        ] {
+            if ids.remove(from) {
+                ids.insert(to.to_owned());
+            }
+        }
+        if let Some(tiers) = self.service_tiers.remove(from) {
+            self.service_tiers.insert(to.to_owned(), tiers);
+        }
+    }
+
     pub(crate) fn knows(&self, id: &str) -> bool {
         self.available.contains(id) || self.delisted.contains(id)
     }
@@ -148,8 +178,30 @@ pub(crate) fn validate_refresh(provider: &Provider) -> Result<()> {
     interval(&provider.refresh_every, provider.remote_gateway)?;
     patterns(&provider.auto_include)?;
     if let Some(list) = &provider.model_directory {
+        let history_only = list.fetched_at == 0
+            && !list.former_families.is_empty()
+            && list.delisted.is_empty()
+            && list.service_tiers.is_empty();
+        // A previously folded family can have its original name back while
+        // split. Its former local name still points to it until rediscovery.
+        let mut unmapped: BTreeSet<_> = list
+            .former_families
+            .iter()
+            .filter(|id| !provider.model_ids.contains_key(*id))
+            .collect();
+        if !unmapped.is_empty() {
+            for target in provider.former_models.values() {
+                unmapped.remove(target);
+            }
+        }
         ensure!(
-            (!list.available.is_empty() || provider.subscription_plugin.is_some())
+            (!list.available.is_empty() || provider.subscription_plugin.is_some() || history_only)
+                && unmapped.is_empty()
+                && list
+                    .former_families
+                    .iter()
+                    .all(|id| config::valid_model_id(id)
+                        && !provider.model_variants.contains_key(id))
                 && list.available.iter().all(|id| config::valid_model_id(id)),
             "invalid cached model directory"
         );
@@ -169,18 +221,29 @@ fn now() -> u64 {
         .as_secs()
 }
 
+fn same_directory(a: &config::Endpoints, b: &config::Endpoints) -> bool {
+    // A learned authentication header is an outcome of discovery. With an
+    // explicit conversational directory, decision endpoints are unrelated.
+    a.chat == b.chat
+        && a.responses == b.responses
+        && a.anthropic == b.anthropic
+        && a.gemini == b.gemini
+        && a.vertex == b.vertex
+        && a.models_url == b.models_url
+        && (a.decisions == b.decisions && a.systemone == b.systemone
+            || !a.models_url.is_empty()
+                && [&a.chat, &a.responses, &a.anthropic, &a.gemini]
+                    .iter()
+                    .any(|base| !base.is_empty()))
+}
+
 fn same_source(a: &Provider, b: &Provider) -> bool {
-    let bare = |p: &Provider| {
-        let mut endpoints = p.endpoints.clone();
-        endpoints.auth_header = Default::default();
-        endpoints
-    };
     a.key_env == b.key_env
         && a.remote_gateway == b.remote_gateway
         && a.web_site == b.web_site
         && a.subscription() == b.subscription()
         && a.subscription_plugin == b.subscription_plugin
-        && bare(a) == bare(b)
+        && same_directory(&a.endpoints, &b.endpoints)
 }
 
 fn take_matching(
@@ -206,17 +269,38 @@ pub(super) fn apply_catalog(
         "part of the upstream model directory was unavailable"
     );
     fetched.models.retain(|id| config::valid_model_id(id));
-    let available: BTreeSet<_> = fetched.models.iter().cloned().collect();
+    let available: BTreeSet<_> = fetched.available();
     ensure!(
         !available.is_empty() || provider.subscription_plugin.is_some(),
         "upstream returned no valid model IDs"
     );
-    let (before, mut delisted) = provider
+    let former_families = fetched.former_families(provider);
+    let revision = ModelDirectory::next_revision(provider);
+    let (mut before, mut delisted) = provider
         .model_directory
         .take()
         .map(|list| (list.available, list.delisted))
         .unwrap_or_default();
+    for (model, family) in &provider.model_variants {
+        before.insert(model.clone());
+        before.extend(family.ids.iter().cloned());
+    }
     let rules = patterns(&provider.auto_include)?;
+    // When a family splits, the caller may still name any surviving member
+    // directly. Do not promote members of an unselected directory entry.
+    if !provider.model_variants.is_empty() {
+        let mut active: BTreeSet<_> = provider.variant_ids().collect();
+        for model in &provider.models {
+            active.remove(model);
+        }
+        let survivors: Vec<_> = fetched
+            .models
+            .iter()
+            .filter(|m| active.contains(m))
+            .cloned()
+            .collect();
+        provider.models.extend(survivors);
+    }
     let added = take_matching(
         provider,
         &rules,
@@ -266,18 +350,24 @@ pub(super) fn apply_catalog(
             .into_iter()
             .filter(|(id, _)| available.contains(id)),
     );
+    provider.model_variants = fetched.model_variants;
     if let Some(mode) = fetched.learned_auth {
         provider.endpoints.auth_header = mode;
     }
     provider.model_directory = Some(ModelDirectory {
         fetched_at: now(),
+        revision,
         service_tiers: fetched
             .model_service_tiers
             .into_iter()
-            .filter(|(id, tiers)| available.contains(id) && !tiers.is_empty())
+            .filter(|(id, tiers)| {
+                available.contains(id)
+                    && (!tiers.is_empty() || provider.model_variants.contains_key(id))
+            })
             .collect(),
         available,
         delisted,
+        former_families,
     });
     Ok(RefreshedModels {
         models: fetched.models,
@@ -286,15 +376,178 @@ pub(super) fn apply_catalog(
     })
 }
 
+impl ModelCatalog {
+    /// Preview a full directory for the provider editor. Reuse the refresh
+    /// rules for delisting, renamed families and tier intersections without
+    /// writing settings or changing the user's current selection.
+    pub fn preview(
+        self,
+        provider: &mut Provider,
+        endpoints: config::Endpoints,
+        remote: bool,
+        key_env: &str,
+        replacing_key: bool,
+    ) -> Result<Vec<String>> {
+        ensure!(
+            !self.partial,
+            "part of the upstream model directory was unavailable"
+        );
+        let changed = replacing_key
+            || provider.key_env != key_env
+            || provider.remote_gateway != remote
+            || !same_directory(&provider.endpoints, &endpoints);
+        let old_endpoints = std::mem::replace(&mut provider.endpoints, endpoints);
+        let old_remote = std::mem::replace(&mut provider.remote_gateway, remote);
+        // Folding needs the previous family's identity even when the key or
+        // endpoint changes. Clear the old availability only after mapping IDs.
+        let fetched = self.listed_as(provider);
+        if !fetched.models.iter().any(|id| config::valid_model_id(id)) {
+            provider.endpoints = old_endpoints;
+            provider.remote_gateway = old_remote;
+            bail!("upstream returned no valid model IDs");
+        }
+        let revision = ModelDirectory::next_revision(provider);
+        let history = changed.then(|| fetched.former_families(provider));
+        if changed {
+            clear_directory(provider);
+        }
+        let report = apply_catalog(provider, fetched)?;
+        if !owns_directory(provider) {
+            provider.model_directory = None;
+        } else if let Some(history) = history
+            && let Some(directory) = &mut provider.model_directory
+        {
+            directory.revision = revision;
+            directory.former_families = history;
+        }
+        Ok(report.models)
+    }
+
+    fn former_families(&self, provider: &Provider) -> BTreeSet<String> {
+        provider
+            .model_directory
+            .iter()
+            .flat_map(|d| &d.former_families)
+            .chain(provider.model_variants.keys())
+            .filter(|id| {
+                provider.model_ids.contains_key(*id) && !self.model_variants.contains_key(*id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn available(&self) -> BTreeSet<String> {
+        self.models
+            .iter()
+            .chain(self.model_variants.values().flat_map(|v| &v.ids))
+            .cloned()
+            .collect()
+    }
+
+    /// An explicit sync replaces the selection. Never remove local settings
+    /// on the strength of one successful page from a partial directory.
+    pub fn sync_selection(self, provider: &mut Provider) -> Result<Vec<String>> {
+        ensure!(
+            !self.partial,
+            "part of the upstream model directory was unavailable"
+        );
+        let catalog = self.listed_as(provider);
+        ensure!(
+            !catalog.models.is_empty()
+                && catalog.models.iter().all(|id| config::valid_model_id(id)),
+            "empty or invalid model directory"
+        );
+        provider.models.clone_from(&catalog.models);
+        let available = catalog.available();
+        let former_families = catalog.former_families(provider);
+        provider
+            .upstream_names
+            .retain(|key, _| key == "*" || available.contains(key));
+        provider.model_directory = owns_directory(provider).then(|| ModelDirectory {
+            fetched_at: now(),
+            revision: ModelDirectory::next_revision(provider),
+            former_families,
+            available,
+            delisted: Default::default(),
+            service_tiers: catalog.model_service_tiers,
+        });
+        provider.free_models = catalog.free_models;
+        provider.catalog_specs = catalog.catalog_specs;
+        provider.model_protocols = catalog.model_protocols;
+        provider.model_reasoning_levels = catalog.model_reasoning_levels;
+        provider.model_variants = catalog.model_variants;
+        if let Some(mode) = catalog.learned_auth {
+            provider.endpoints.auth_header = mode;
+        }
+        Ok(catalog.models)
+    }
+}
+
+fn clear_directory(provider: &mut Provider) {
+    provider.model_directory = None;
+    provider.catalog_specs.clear();
+    provider.model_protocols.clear();
+    provider.model_reasoning_levels.clear();
+    provider.model_variants.clear();
+    provider.free_models.clear();
+}
+
 pub(crate) fn on_save(previous: &Config, updated: &mut Config) -> Result<()> {
     for provider in &mut updated.providers {
         let Some(old) = previous.providers.iter().find(|p| p.id == provider.id) else {
             continue;
         };
-        if !same_source(old, provider) {
-            provider.model_directory = None;
-            if provider.catalog_specs == old.catalog_specs {
-                provider.catalog_specs.clear();
+        if !same_source(old, provider)
+            && (provider.model_directory.is_none()
+                || provider.model_directory == old.model_directory)
+        {
+            // Metadata copied through a source edit is stale. A fresh preview
+            // already carries a replacement directory for the new source.
+            if provider.model_directory.is_some() {
+                clear_directory(provider);
+            } else {
+                if provider.catalog_specs == old.catalog_specs {
+                    provider.catalog_specs.clear();
+                }
+                if provider.model_protocols == old.model_protocols {
+                    provider.model_protocols.clear();
+                }
+                if provider.model_variants == old.model_variants {
+                    provider.model_variants.clear();
+                }
+                if provider.model_reasoning_levels == old.model_reasoning_levels {
+                    provider.model_reasoning_levels.clear();
+                }
+                if provider.free_models == old.free_models {
+                    provider.free_models.clear();
+                }
+            }
+            // Editors may already have omitted stale metadata. Keep only the
+            // provenance of surviving local mappings, never availability,
+            // selectors or capabilities from the previous credential.
+            if owns_directory(provider) {
+                let former_families: BTreeSet<_> = old
+                    .model_directory
+                    .iter()
+                    .flat_map(|d| &d.former_families)
+                    .chain(old.model_variants.keys())
+                    .filter(|id| {
+                        old.model_ids.contains_key(*id)
+                            && old.model_ids.get(*id) == provider.model_ids.get(*id)
+                            && !provider.model_variants.contains_key(*id)
+                    })
+                    .cloned()
+                    .collect();
+                if !former_families.is_empty() {
+                    provider.model_directory = Some(ModelDirectory {
+                        fetched_at: 0,
+                        revision: ModelDirectory::next_revision(old),
+                        available: BTreeSet::new(),
+                        delisted: BTreeSet::new(),
+                        service_tiers: BTreeMap::new(),
+                        former_families,
+                    });
+                }
             }
             continue;
         }
@@ -307,7 +560,17 @@ pub(crate) fn on_save(previous: &Config, updated: &mut Config) -> Result<()> {
                 .filter(|rule| !old.auto_include.contains(rule))
                 .cloned()
                 .collect::<Vec<_>>();
-            let ids = list.available.iter().cloned().collect::<Vec<_>>();
+            let members: BTreeSet<_> = provider
+                .model_variants
+                .values()
+                .flat_map(|v| &v.ids)
+                .collect();
+            let ids = list
+                .available
+                .iter()
+                .filter(|id| !members.contains(id))
+                .cloned()
+                .collect::<Vec<_>>();
             take_matching(provider, &patterns(&rules)?, ids);
         }
     }
@@ -394,7 +657,7 @@ pub(crate) fn sync_subscription_models_locked(
         .iter_mut()
         .filter(|p| p.subscription() == Some(account))
     {
-        report = Some(apply_account_catalog(p, fetched.clone())?);
+        report = Some(apply_account_catalog(p, fetched.clone().listed_as(p))?);
     }
     settings.refresh_templates()?;
     settings.validate()?;
@@ -466,6 +729,7 @@ pub(crate) async fn read_directory(
     })
     .await
     .context("upstream model directory timed out")?
+    .map(|catalog| catalog.listed_as(provider))
 }
 
 pub(crate) fn write_directory_locked(
@@ -474,6 +738,35 @@ pub(crate) fn write_directory_locked(
     fetched: ModelCatalog,
 ) -> Result<RefreshedModels> {
     let mut config = config::load(root)?;
+    let retained = if provider.model_variants.is_empty() {
+        Vec::new()
+    } else {
+        // Saved groups and exact overrides may refer to implicit members. Keep
+        // those selections subject to normal delisting when a family breaks up.
+        let selected: BTreeSet<_> = provider.models.iter().collect();
+        let current: BTreeSet<_> = fetched
+            .model_variants
+            .values()
+            .flat_map(|v| &v.ids)
+            .collect();
+        let pinned: BTreeSet<_> = config
+            .groups
+            .values()
+            .flatten()
+            .chain(config.providers.iter().flat_map(|p| &p.fallback))
+            .filter_map(|id| id.split_once('/'))
+            .filter_map(|(pid, model)| (pid == provider.id).then_some(model))
+            .collect();
+        provider
+            .variant_ids()
+            .filter(|m| {
+                !selected.contains(m)
+                    && !current.contains(m)
+                    && (pinned.contains(m.as_str()) || provider.upstream_names.contains_key(*m))
+            })
+            .cloned()
+            .collect()
+    };
     let p = config
         .providers
         .iter_mut()
@@ -484,9 +777,16 @@ pub(crate) fn write_directory_locked(
     {
         bail!("provider changed during catalog refresh");
     }
+    p.models.extend(retained);
     let report = if p.subscription_plugin.is_some() {
         let mut fetched = fetched;
         if fetched.partial {
+            // A partial selector list cannot determine whether a family split
+            // or which labels are shared by all eligible accounts.
+            ensure!(
+                !p.antigravity_selectors(),
+                "incomplete Antigravity account directory"
+            );
             let mut models: BTreeSet<_> = fetched.models.into_iter().collect();
             if let Some(previous) = &p.model_directory {
                 models.extend(previous.available.iter().cloned());
@@ -568,6 +868,9 @@ pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>) {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
+                let plugins = app.routing_plugins.clone();
+                let path = root.to_owned();
+                let _ = tokio::task::spawn_blocking(move || plugins.reload(&path)).await;
                 if let Err(error) = publish_catalog(root, &app) {
                     eprintln!("Could not update the gateway model directory: {error:#}");
                 }
@@ -600,6 +903,224 @@ mod tests {
     use nextjson::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{net::TcpListener, sync::Notify};
+
+    #[test]
+    fn relay_editor_preview_replaces_directory_and_rejects_partial_results() -> Result<()> {
+        let mut cfg = Config::parse(
+            r#"{"providers":[{"id":"r","models":["v4","manual"],"endpoints":{"chat":"https://relay.example/v1"},"contexts":{"manual":8192}}]}"#,
+        )?;
+        let p = &mut cfg.providers[0];
+        let source = p.endpoints.clone();
+        let mut raw = ModelCatalog {
+            models: vec!["v4-low".into(), "v4-high".into()],
+            ..Default::default()
+        };
+        for id in &raw.models {
+            raw.model_service_tiers.insert(
+                id.clone(),
+                vec![super::super::ServiceTier {
+                    id: "priority".into(),
+                    name: "Fast".into(),
+                    description: String::new(),
+                }],
+            );
+        }
+        assert_eq!(
+            raw.clone().preview(p, source.clone(), false, "", false)?,
+            ["v4"]
+        );
+        assert_eq!(
+            p.model_directory.as_ref().unwrap().service_tiers["v4"][0].id,
+            "priority"
+        );
+        let mut next = cfg.clone();
+        let p = &mut next.providers[0];
+        raw.model_service_tiers.remove("v4-low");
+        raw.preview(p, source.clone(), false, "", false)?;
+        assert!(p.model_directory.as_ref().unwrap().service_tiers["v4"].is_empty());
+        let sparse = ModelCatalog {
+            models: vec!["v4-low".into()],
+            ..Default::default()
+        };
+        sparse.preview(p, source.clone(), false, "", false)?;
+        assert!(p.delisted("v4") && !p.delisted("manual"));
+        assert_eq!(p.models, ["v4", "manual", "v4-low"]);
+        let mut updated = cfg.clone();
+        updated.providers[0].endpoints.chat = "https://new.example/v1".into();
+        on_save(&cfg, &mut updated)?;
+        let p = &updated.providers[0];
+        assert!(p.model_directory.is_none() && p.model_variants.is_empty());
+        assert_eq!(p.contexts["manual"], 8192);
+        let bad = ModelCatalog {
+            partial: true,
+            models: vec!["m".into()],
+            ..Default::default()
+        };
+        assert!(
+            bad.preview(&mut cfg.providers[0], source, false, "", false)
+                .is_err()
+        );
+        cfg.validate()
+    }
+
+    #[test]
+    fn editor_preserves_learned_auth_and_rejects_new_incompatible_overrides() -> Result<()> {
+        let mut cfg = Config::parse(
+            r#"{"providers":[{"id":"r","models":["v4"],
+            "endpoints":{"chat":"https://relay.example/v1","anthropic":"https://relay.example"},
+            "model_apis":{"v4":"chat"},"fast_offered":["v4"]}]}"#,
+        )?;
+        let p = &mut cfg.providers[0];
+        let fetched = ModelCatalog {
+            models: vec!["v4-low".into(), "v4-high".into()],
+            learned_auth: Some(config::AuthHeader::ApiKey),
+            ..Default::default()
+        };
+        fetched.preview(p, p.endpoints.clone(), false, "", false)?;
+        let mut edit = cfg.clone();
+        edit.providers[0].endpoints.auth_header = config::AuthHeader::Bearer;
+        assert_eq!(
+            cfg.providers[0].endpoints.auth_header,
+            config::AuthHeader::ApiKey
+        );
+        on_save(&cfg, &mut edit)?;
+        assert_eq!(
+            edit.providers[0].model_directory,
+            cfg.providers[0].model_directory
+        );
+        assert_eq!(edit.providers[0].sent_id("v4", Some("high")), "v4-high");
+        edit.providers[0].endpoints.chat.clear();
+        let copy = cfg.parse_edit(&edit.to_json()?)?;
+        assert!(
+            copy.providers[0].model_apis.is_empty() && copy.providers[0].fast_offered.is_empty()
+        );
+        edit.providers[0]
+            .model_apis
+            .insert("v4".into(), config::ModelApi::Responses);
+        assert!(cfg.parse_edit(&edit.to_json()?).is_err());
+        edit.providers[0].model_apis.clear();
+        edit.providers[0].fast_offered.insert("another".into());
+        assert!(cfg.parse_edit(&edit.to_json()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn relay_editor_rediscovery_survives_key_rotation_and_protocol_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut initial = Config::parse(
+            r#"{"providers":[{"id":"r","models":["v4"],
+            "endpoints":{"chat":"https://relay.example/v1","responses":"https://relay.example/v1"},
+            "fast_offered":["v4"],"model_apis":{"v4":"responses"}}]}"#,
+        )?;
+        let raw = || ModelCatalog {
+            models: vec!["v4-low".into(), "v4-high".into()],
+            ..Default::default()
+        };
+        let source = initial.providers[0].endpoints.clone();
+        raw().preview(&mut initial.providers[0], source.clone(), false, "", false)?;
+        let initial = initial.renamed_model_id("r/v4", Some("daily"))?;
+        config::save(root, &config::snapshot(root)?, &initial.to_json()?)?;
+        let mut fresh = config::load(root)?;
+        let p = &mut fresh.providers[0];
+        let last = p.model_directory.as_ref().unwrap().fetched_at;
+        assert_eq!(raw().preview(p, source, false, "", true)?, ["daily"]);
+        p.model_directory.as_mut().unwrap().fetched_at = last;
+        config::save_with_provider_key(
+            root,
+            &config::snapshot(root)?,
+            &fresh.to_json()?,
+            "r",
+            "replacement",
+        )?;
+        let mut saved = config::load(root)?;
+        let p = &mut saved.providers[0];
+        assert!(p.model_directory.is_some());
+        assert_eq!(p.sent_id("daily", Some("high")), "v4-high");
+        assert!(p.fast_offered.contains("daily") && p.model_apis.contains_key("daily"));
+        let snapshot = config::snapshot(root)?;
+        config::save_with_provider_key(root, &snapshot, &saved.to_json()?, "r", "next")?;
+        let mut saved = config::load(root)?;
+        let p = &mut saved.providers[0];
+        let history = p.model_directory.as_ref().unwrap();
+        assert!(
+            history.available.is_empty()
+                && history.service_tiers.is_empty()
+                && p.model_variants.is_empty()
+        );
+        assert!(history.former_families.contains("daily"));
+        let restored = saved.renamed_model_id("r/daily", None)?;
+        let mut again = restored.renamed_model_id("r/v4", Some("again"))?;
+        let p = &mut again.providers[0];
+        apply_catalog(p, raw().listed_as(p))?;
+        assert_eq!(p.sent_id("again", Some("low")), "v4-low");
+        let history = p.model_directory.as_mut().unwrap();
+        history.former_families.insert("again".into());
+        assert!(validate_refresh(p).is_err());
+        let mut orphan = saved.clone();
+        let p = &mut orphan.providers[0];
+        p.model_directory
+            .as_mut()
+            .unwrap()
+            .former_families
+            .insert("unrelated".into());
+        assert!(validate_refresh(p).is_err());
+        let mut editor = saved.clone();
+        let p = &mut editor.providers[0];
+        p.model_directory = None;
+        p.key_env = "CRABFORGE_DIFFERENT_KEY".into();
+        on_save(&saved, &mut editor)?;
+        let p = &mut editor.providers[0];
+        assert_eq!(
+            raw().preview(
+                p,
+                p.endpoints.clone(),
+                false,
+                "CRABFORGE_DIFFERENT_KEY",
+                false
+            )?,
+            ["daily"]
+        );
+        assert_eq!(p.sent_id("daily", Some("low")), "v4-low");
+        let p = &mut saved.providers[0];
+        p.endpoints.responses.clear();
+        config::save(root, &config::snapshot(root)?, &saved.to_json()?)?;
+        let mut saved = config::load(root)?;
+        let p = &mut saved.providers[0];
+        assert!(p.model_apis.is_empty() && p.fast_offered.contains("daily"));
+        p.endpoints.anthropic = std::mem::take(&mut p.endpoints.chat);
+        config::save(root, &config::snapshot(root)?, &saved.to_json()?)?;
+        assert!(config::load(root)?.providers[0].fast_offered.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn renamed_relay_families_survive_splits_and_exclude_members_from_patterns() -> Result<()> {
+        let mut cfg = Config::parse(
+            r#"{"providers":[{"id":"r","models":["v4"],"endpoints":{"chat":"https://relay.example/v1"}}],"groups":{"all":[]},"group_match":{"all":["r/*"]}}"#,
+        )?;
+        let directory = |models: &[&str]| ModelCatalog {
+            models: models.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
+        };
+        let folded = || directory(&["v4-low", "v4-high", "v5-low", "v5-high"]);
+        let p = &mut cfg.providers[0];
+        apply_catalog(p, folded().listed_as(p))?;
+        let mut cfg = cfg.renamed_model_id("r/v4", Some("daily"))?;
+        let p = &mut cfg.providers[0];
+        let split = directory(&["v4-low", "v5-low"]).listed_as(p);
+        assert_eq!(apply_catalog(p, split)?.delisted, ["daily"]);
+        assert_eq!(p.models, ["daily", "v4-low"]);
+        assert!(p.delisted("daily") && !p.delisted("v4-low"));
+        let mut cfg = Config::parse(&cfg.to_json()?)?;
+        let p = &mut cfg.providers[0];
+        apply_catalog(p, folded().listed_as(p))?;
+        assert!(!p.delisted("daily"));
+        assert_eq!(p.sent_id("daily", Some("high")), "v4-high");
+        assert_eq!(p.sent_id("v4-low", Some("high")), "v4-low");
+        assert_eq!(cfg.resolved_groups().members["all"], ["r/daily"]);
+        cfg.validate()
+    }
 
     #[tokio::test]
     async fn account_tiers_follow_the_live_model_directory() -> Result<()> {
@@ -870,9 +1391,9 @@ mod tests {
                     assert_eq!(headers["x-magpie-deciders"], "1");
                     assert_eq!(headers["x-magpie-videomakers"], "1");
                     let payload = match call {
-                        0 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-old"},{"id":"chat-muted"}]}),
-                        1 => json!({"data":[{"id":"keep","pricing":{"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"},"context_length":8192,"max_context_window":32768,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},{"id":"steady"},{"id":"chat-muted"},{"id":"CHAT-new","free":true,"native_endpoints":["/v1/chat/completions"],"reasoning_levels":["low","high"]},{"id":"embed-new"}]}),
-                        3 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-old"},{"id":"chat-muted"},{"id":"CHAT-new"},{"id":"embed-new"}]}),
+                        0 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"vendor/old"},{"id":"chat-muted"}]}),
+                        1 => json!({"data":[{"id":"keep","rate":0.03,"rateWas":0.29,"free":false,"pricing":{"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"},"context_length":8192,"max_context_window":32768,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},{"id":"steady"},{"id":"chat-muted"},{"id":"CHAT-new","free":true,"native_endpoints":["/v1/chat/completions"],"reasoning_levels":["low","high"]},{"id":"embed-new"}]}),
+                        3 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"chat-old","free":true,"context_length":12},{"id":"vendor/old","context_length":8000,"reasoning_levels":["low"],"native_endpoints":["/v1/chat/completions"]},{"id":"chat-muted"},{"id":"CHAT-new"},{"id":"embed-new"}]}),
                         _ => return (StatusCode::SERVICE_UNAVAILABLE, String::new()),
                     };
                     (StatusCode::OK, payload.to_string())
@@ -886,7 +1407,7 @@ mod tests {
         let dir = root.path();
         let settings = json!({"providers":[{
             "id":"relay","endpoints":{"chat":origin},"models":["keep","steady","chat-old","chat-muted"],
-            "remote_gateway":true,"auto_include":["chat-*"]
+            "remote_gateway":true,"auto_include":["chat-*"],"model_ids":{"chat-old":"vendor/old"}
         }],"groups":{"backup":["relay/chat-old","relay/keep"],"stable":["relay/keep","relay/steady"]},"rotating_groups":["stable"]});
         config::save(dir, &config::snapshot(dir)?, &settings.to_string())?;
         let active = config::load(dir)?;
@@ -951,6 +1472,9 @@ mod tests {
             json!({"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"})
         );
         assert_eq!(keep["context_window"], json!(8192));
+        assert_eq!(keep["rate"].as_f64(), Some(0.03));
+        assert_eq!(keep["rateWas"].as_f64(), Some(0.29));
+        assert_eq!(keep["free"], json!(false));
         assert_eq!(keep["max_context_window"], json!(32768));
         assert_eq!(keep["max_output_tokens"], json!(4096));
         assert_eq!(keep["modalities"]["input"], json!(["text", "image"]));
@@ -1003,7 +1527,14 @@ mod tests {
         assert!(provider.models.iter().any(|model| model == "embed-new"));
         assert!(!provider.models.iter().any(|model| model == "chat-muted"));
         assert!(refresh_provider(dir, "relay").await?.added.is_empty());
-        assert!(config::load(dir)?.providers[0].catalog_specs.is_empty());
+        let restored = &config::load(dir)?.providers[0];
+        assert!(!restored.catalog_specs.contains_key("keep"));
+        assert_eq!(restored.catalog_specs.len(), 1);
+        assert_eq!(restored.token_limits("chat-old").0, Some(8000));
+        assert!(!restored.free_models.contains("chat-old"));
+        assert_eq!(restored.model_reasoning_levels["chat-old"], ["low"]);
+        assert!(restored.model_protocols.contains_key("chat-old"));
+        assert!(!restored.models.iter().any(|m| m == "vendor/old"));
         publish_catalog(dir, &gateway)?;
         let restored = client
             .get(format!("{base}/v1/models/relay/chat-old"))

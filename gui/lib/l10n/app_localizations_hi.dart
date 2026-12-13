@@ -641,6 +641,10 @@ class AppLocalizationsHi extends AppLocalizations {
       '10 से अधिक टूल होने पर बिना टूल खोज वाले क्लाइंट में ज़रूरत के अनुसार लोड करें';
 
   @override
+  String get mcpSessionAgents =>
+      'स्थानीय MCP क्लाइंट को इन एजेंटों की बातचीत और टूल आउटपुट खोजने और पढ़ने दें';
+
+  @override
   String get mcpKeepAlive => 'निष्क्रिय रहने पर भी सर्वर चालू रखें';
 
   @override
@@ -864,6 +868,33 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get sessionThinking => 'सत्र का तर्क स्तर';
+
+  @override
+  String get mcpVision => 'MCP इमेज पहचान';
+
+  @override
+  String get mcpWebSearch => 'MCP से वेब खोजें और पेज पढ़ें';
+
+  @override
+  String get mcpSearchCount => 'खोज के नतीजों की डिफ़ॉल्ट संख्या';
+
+  @override
+  String get mcpMergeSearch => 'इसके नतीजे भी मिलाएँ…';
+
+  @override
+  String get mcpFallbackSearch => 'वैकल्पिक सेवा जोड़ें…';
+
+  @override
+  String get mcpOptionalKey => 'वैकल्पिक';
+
+  @override
+  String get mcpKeySelection => 'API कुंजी का चयन';
+
+  @override
+  String get mcpRotateKeys => 'बारी-बारी से कुंजियाँ चुनें';
+
+  @override
+  String get mcpOrderedKeys => 'क्रम से कुंजियाँ चुनें';
 
   @override
   String get thinkingAuto => 'स्वचालित';
@@ -1198,6 +1229,14 @@ class AppLocalizationsHi extends AppLocalizations {
   String get anthropicAuthHeader => 'Anthropic API कुंजी का हेडर';
 
   @override
+  String get deepseekNativeFetch =>
+      'वेब खोज के दौरान DeepSeek Flash को पेज खोलने दें';
+
+  @override
+  String get providerSearches =>
+      'यह प्रदाता Messages या Responses पर वेब खोज का समर्थन करता है';
+
+  @override
   String get automaticAuthHeader => 'स्वचालित चयन';
 
   @override
@@ -1266,6 +1305,57 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get routeTierSent => 'भेजा गया सेवा स्तर';
+
+  @override
+  String get sentModel => 'प्रदाता को भेजा गया मॉडल';
+
+  @override
+  String get listedModelId => 'कैटलॉग में मॉडल आईडी';
+
+  @override
+  String get modelApi => 'प्रदाता का API';
+
+  @override
+  String get modelSpeed => 'सेवा स्तर';
+
+  @override
+  String get inheritTier => 'डिफ़ॉल्ट सेवा स्तर अपनाएँ';
+
+  @override
+  String get offerFast => 'क्लाइंट को Fast का विकल्प दें';
+
+  @override
+  String get offerFastHelp =>
+      'उन रिले के लिए जो Fast का समर्थन करते हैं लेकिन इसे कैटलॉग में नहीं दिखाते। डिफ़ॉल्ट स्तर वही रहेगा।';
+
+  @override
+  String get clientSpeeds => 'क्लाइंट के अनुसार स्तर';
+
+  @override
+  String get memberSpeeds => 'सदस्य के अनुसार स्तर';
+
+  @override
+  String get tierUnavailable => 'इस API के साथ उपलब्ध नहीं है';
+
+  @override
+  String get listedModelIdHelp =>
+      'क्लाइंट और रूटिंग समूह इस आईडी का उपयोग करते हैं। प्रदाता की मूल आईडी वापस पाने के लिए इसे खाली करें।';
+
+  @override
+  String get sentModelHelp =>
+      'कैटलॉग के मॉडल आईडी के लिए * का उपयोग करें। डिफ़ॉल्ट मान पाने के लिए फ़ील्ड खाली छोड़ें। यह Chat, Responses और Messages के साथ टोकन गणना पर भी लागू होता है।';
+
+  @override
+  String get usageCredits => 'खर्च हुए क्रेडिट';
+
+  @override
+  String get usageWebSearches => 'वेब खोजें';
+
+  @override
+  String get usagePageReads => 'पढ़े गए पेज';
+
+  @override
+  String get creditRate => 'प्रति अनुरोध क्रेडिट';
 
   @override
   String get routeTierServed => 'बताया गया सेवा स्तर';
@@ -1352,7 +1442,7 @@ class AppLocalizationsHi extends AppLocalizations {
   String get tokenRates => 'प्रति दस लाख टोकन की कीमत (USD)';
 
   @override
-  String get modelLimits => 'टोकन की सीमाएँ और उपयोग';
+  String get modelLimits => 'मॉडल सेटिंग';
 
   @override
   String get contextWindow => 'संदर्भ विंडो';
@@ -1461,6 +1551,10 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get keyShareQuotas => 'स्थानीय कोटा जाँच की अनुमति दें';
+
+  @override
+  String get keyShareMemory =>
+      'MCP के ज़रिए साझा मेमोरी पढ़ने और लिखने की अनुमति दें';
 
   @override
   String get keyChatOnly => 'केवल चैट मॉडल दिखाएँ';
