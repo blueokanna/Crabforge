@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
@@ -15,7 +16,18 @@ const _clients = {
   'claude': 'Claude Code',
   'codex': 'Codex',
   'agy': 'Antigravity · agy',
+  'dsh': 'DeepSeek Harness',
+  'grok': 'Grok Build',
+  'omp': 'Oh My Pi',
+  'opencode': 'OpenCode',
+  'pi': 'Pi',
+  'qoder': 'Qoder',
+  'qoder-cn': 'Qoder CN',
+  'qwen': 'Qwen Code',
 };
+
+bool supportsUserInstructions(String agent) =>
+    agent == 'antigravity' || _clients.containsKey(agent);
 
 class InstructionSets extends StatefulWidget {
   const InstructionSets({super.key, required this.agent});
@@ -110,13 +122,19 @@ class _InstructionSetsState extends State<InstructionSets> {
     }
   }
 
-  Future<void> _preview() => _perform(() async {
-    final result = await decodeLibraryResult(
-      await api.composeInstructions(agent: _agent),
-    );
-    if (!mounted) return;
+  Future<void> _preview() async {
+    LibraryResult? preview;
+    await _perform(() async {
+      preview = await decodeLibraryResult(
+        await api.composeInstructions(agent: _agent),
+      );
+    });
+    final result = preview;
+    if (!mounted || result == null) return;
     final strings = context.strings;
     final text = result['text'] as String;
+    final sources = (result['files'] as List).cast<String>();
+    var follow = result['following'] == true && sources.isNotEmpty;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -133,6 +151,21 @@ class _InstructionSetsState extends State<InstructionSets> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (_agent == 'agy') Text(strings.antigravitySharedInstructions),
+              if (sources.isNotEmpty) ...[
+                SelectableText(
+                  sources.join('\n'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                StatefulBuilder(
+                  builder: (context, update) => SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    key: const ValueKey('instruction-follow'),
+                    title: Text(strings.followInstructions),
+                    value: follow,
+                    onChanged: (value) => update(() => follow = value),
+                  ),
+                ),
+              ],
               const Divider(),
               SelectableText(text.isEmpty ? strings.noInstructions : text),
             ],
@@ -151,12 +184,15 @@ class _InstructionSetsState extends State<InstructionSets> {
       ),
     );
     if (!mounted || confirmed != true) return;
-    await api.composeInstructions(
-      agent: _agent,
-      revision: result['revision'] as String,
-    );
-    if (mounted) Navigator.pop(context, true);
-  });
+    await _perform(() async {
+      await api.composeInstructions(
+        agent: _agent,
+        revision: result['revision'] as String,
+        follow: follow,
+      );
+      if (mounted) Navigator.pop(context, true);
+    });
+  }
 
   Widget _tile(LibraryResult entry, int index, bool grid) {
     final id = entry['id'] as String;
@@ -184,7 +220,11 @@ class _InstructionSetsState extends State<InstructionSets> {
       key: ValueKey('instruction-$id'),
       grid: grid,
       leading: Icon(
-        active ? CrabforgeSymbols.checkCircle : CrabforgeSymbols.article,
+        entry['file'] != null
+            ? CrabforgeSymbols.link
+            : active
+            ? CrabforgeSymbols.checkCircle
+            : CrabforgeSymbols.article,
       ),
       title: Text(
         '${index + 1}. $name',
@@ -260,6 +300,27 @@ class _InstructionSetsState extends State<InstructionSets> {
                                 ),
                               ),
                               Text(strings.instructionSetHelp),
+                              if ((_view?['following'] as List?)?.contains(
+                                    _agent,
+                                  ) ==
+                                  true)
+                                TextButton.icon(
+                                  key: const ValueKey(
+                                    'instruction-stop-following',
+                                  ),
+                                  onPressed: ready
+                                      ? () => _refresh(
+                                          () => api.stopFollowingInstructions(
+                                            agent: _agent,
+                                            revision: _revision,
+                                          ),
+                                        )
+                                      : null,
+                                  icon: const Icon(CrabforgeSymbols.linkOff),
+                                  label: Text(
+                                    strings.stopFollowingInstructions,
+                                  ),
+                                ),
                               Wrap(
                                 spacing: MaterialSpacing.small,
                                 children: [
@@ -367,6 +428,10 @@ class _EditorState extends State<_Editor> {
   late final _text = TextEditingController(
     text: widget.extra ?? widget.entry?['text'] as String?,
   );
+  late final _file = TextEditingController(
+    text: widget.entry?['file'] as String?,
+  );
+  late bool _linked = widget.entry?['file'] != null;
   late final _agents = Set<String>.from(
     widget.entry?['agents'] ?? [widget.agent],
   );
@@ -384,6 +449,7 @@ class _EditorState extends State<_Editor> {
     _id.dispose();
     _name.dispose();
     _text.dispose();
+    _file.dispose();
     super.dispose();
   }
 
@@ -402,7 +468,8 @@ class _EditorState extends State<_Editor> {
           : await api.saveInstructionSet(
               id: _id.text,
               name: _name.text,
-              text: _text.text,
+              text: _linked ? '' : _text.text,
+              file: _linked ? _file.text.trim() : null,
               enabled: _enabled,
               agents: _agents.toList(),
               revision: widget.revision,
@@ -418,6 +485,22 @@ class _EditorState extends State<_Editor> {
     }
   }
 
+  Future<void> _chooseSource() async {
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'Markdown',
+            extensions: ['md', 'markdown', 'mdx', 'txt'],
+          ),
+        ],
+      );
+      if (mounted && file != null) setState(() => _file.text = file.path);
+    } catch (error) {
+      if (mounted) setState(() => _error = backendError(error));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = context.strings;
@@ -427,7 +510,9 @@ class _EditorState extends State<_Editor> {
         !_valid.hasMatch(_id.text) || (create && widget.ids.contains(_id.text));
     final canSave =
         extra ||
-        (!invalid && (_id.text == 'default' || _name.text.trim().isNotEmpty));
+        (!invalid &&
+            (_id.text == 'default' || _name.text.trim().isNotEmpty) &&
+            (!_linked || _file.text.trim().isNotEmpty));
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
@@ -496,15 +581,44 @@ class _EditorState extends State<_Editor> {
                       ),
                   ],
                 ),
+                SwitchListTile(
+                  key: const ValueKey('instruction-link'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(strings.linkInstructions),
+                  value: _linked,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _linked = value),
+                ),
               ],
-              TextField(
-                key: const ValueKey('instruction-set-text'),
-                controller: _text,
-                enabled: !_busy,
-                minLines: 5,
-                maxLines: 12,
-                decoration: const InputDecoration(labelText: 'Markdown'),
-              ),
+              if (_linked) ...[
+                TextField(
+                  key: const ValueKey('instruction-source'),
+                  controller: _file,
+                  enabled: !_busy,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: strings.subagentChooseFile,
+                    suffixIcon: IconButton(
+                      tooltip: strings.chooseClientConfig,
+                      onPressed: _busy ? null : _chooseSource,
+                      icon: const Icon(CrabforgeSymbols.folderOpen),
+                    ),
+                  ),
+                ),
+                Text(
+                  strings.linkedInstructionsHelp,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ] else
+                TextField(
+                  key: const ValueKey('instruction-set-text'),
+                  controller: _text,
+                  enabled: !_busy,
+                  minLines: 5,
+                  maxLines: 12,
+                  decoration: const InputDecoration(labelText: 'Markdown'),
+                ),
               if (_error case final String error)
                 SelectableText(
                   error,

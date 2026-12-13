@@ -1,7 +1,6 @@
 use crate::aws::{Credentials, ENCODE};
 use anyhow::{Context, Result};
-use bytes::Bytes;
-use http::{HeaderMap, Request};
+use courierust::courierust_http::HeaderMap;
 use percent_encoding::utf8_percent_encode;
 use sha2::{Digest, Sha256};
 use std::{env, time::SystemTime};
@@ -22,7 +21,7 @@ pub(crate) fn scope(url: &Url) -> Option<(&str, &'static str)> {
 
 /// A configured API key has priority. Only AWS Bedrock hosts receive IAM signatures.
 pub(crate) fn authenticate(
-    request: &mut Request<Vec<Bytes>>,
+    request: &mut crate::exchange::Outbound,
     url: &Url,
     key_env: &str,
 ) -> Result<()> {
@@ -50,23 +49,23 @@ fn credentials() -> Result<Credentials> {
 }
 
 fn sign_request(
-    request: &mut Request<Vec<Bytes>>,
+    request: &mut crate::exchange::Outbound,
     url: &Url,
     credentials: Credentials,
     now: SystemTime,
 ) -> Result<()> {
     let mut digest = Sha256::new();
-    for segment in request.body() {
+    for segment in &request.request.body {
         digest.update(segment);
     }
     let headers = signature(
-        request.method().as_str(),
+        request.request.method.as_str(),
         url,
         &hex::encode(digest.finalize()),
         credentials,
         now,
     )?;
-    request.headers_mut().extend(headers);
+    request.request.headers.extend(headers.into_vec());
     Ok(())
 }
 
@@ -127,6 +126,7 @@ fn signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -138,7 +138,7 @@ mod tests {
             r#","stream":true}"#,
         ];
         let body = chunks.into_iter().map(Bytes::from).collect();
-        let mut req = Request::post(url).body(body)?;
+        let mut req = crate::exchange::Submission::post(url).segments(body)?;
         let creds = Credentials {
             access: "AKIDEXAMPLE".into(),
             secret: String::from("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY").into(),
@@ -151,15 +151,25 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1795552519),
         )?;
         assert_eq!(
-            req.headers()["authorization"],
+            req.request
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261124/eu-west-1/bedrock/aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=9e43ae46521e59b3521125dc5ed327d424d6cba8f6af769466dd4ff6da00e824"
         );
         assert_eq!(
-            req.headers()["x-amz-security-token"],
+            req.request
+                .headers
+                .get("x-amz-security-token")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "FQoGZXIvYXdzEXAMPLETOKEN"
         );
         assert_eq!(
-            req.body().concat(),
+            req.request.body.concat(),
             br#"{"model":"openai.gpt-oss-120b-1:0","stream":true}"#
         );
         Ok(())
@@ -175,7 +185,7 @@ mod tests {
             secret: String::from("SECRET").into(),
             token: None,
         };
-        let mut request = Request::get(url.as_str()).body(Vec::new())?;
+        let mut request = crate::exchange::Submission::get(url.as_str()).segments(Vec::new())?;
         sign_request(
             &mut request,
             &url,
@@ -183,7 +193,12 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1795552519),
         )?;
         assert_eq!(
-            request.headers()["authorization"].to_str()?,
+            request
+                .request
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()?,
             "AWS4-HMAC-SHA256 Credential=KEY/20261124/us-east-1/bedrock-mantle/aws4_request, SignedHeaders=host;x-amz-date, Signature=e648f29c6809ee812827cdf63a22fe4fc9dacd2908562086a1e7e42abaae2603"
         );
         Ok(())

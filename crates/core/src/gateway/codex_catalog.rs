@@ -1,8 +1,7 @@
 //! Serve the same model records as a local Codex profile. Older clients
 //! reject an oversized document, so truncate at a complete entry boundary.
 use super::{Gateway, keys::Access};
-use axum_core::response::{IntoResponse, Response};
-use http::header;
+use crate::exchange::{IntoResponse, Response};
 
 const LEGACY_LIMIT: usize = 1 << 20;
 
@@ -36,7 +35,7 @@ fn encode<'a>(
         let model = crate::client_setup::codex_catalog_entry(id, index + 1, metadata(id));
         let Ok(bytes) = nextjson::to_vec(&model) else {
             return super::failure(
-                http::StatusCode::INTERNAL_SERVER_ERROR,
+                courierust::courierust_http::StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to encode Codex catalog",
             );
         };
@@ -52,15 +51,17 @@ fn encode<'a>(
     body.extend_from_slice(b"]}");
     let mut response = (
         [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "private, no-store"),
+            ("content-type", "application/json"),
+            ("cache-control", "private, no-store"),
         ],
         body,
     )
         .into_response();
     if omitted != 0 {
         for name in ["x-magpie-left-out", "x-crabforge-left-out"] {
-            response.headers_mut().insert(name, (omitted as u64).into());
+            response
+                .headers
+                .insert(name.into(), omitted.to_string().into());
         }
     }
     response
@@ -88,7 +89,6 @@ pub(super) fn response(gw: &Gateway, access: &Access, query: Option<&str>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http_body_util::BodyExt;
 
     #[tokio::test]
     async fn legacy_catalog_keeps_the_longest_complete_prefix() {
@@ -101,21 +101,38 @@ mod tests {
             std::iter::empty(),
         );
         let expected = encode(ids[..2].iter().copied(), usize::MAX, |_| info)
-            .into_body()
-            .collect()
+            .into_wire()
+            .body
+            .read(usize::MAX)
             .await
-            .unwrap()
-            .to_bytes();
+            .unwrap();
         let capped = encode(ids.into_iter(), expected.len(), |_| info);
-        assert_eq!(capped.headers()["x-magpie-left-out"], "1");
         assert_eq!(
-            capped.into_body().collect().await.unwrap().to_bytes(),
+            capped
+                .headers
+                .get("x-magpie-left-out")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "1"
+        );
+        assert_eq!(
+            capped.into_wire().body.read(usize::MAX).await.unwrap(),
             expected
         );
         let smaller = encode(ids.into_iter(), expected.len() - 1, |_| info);
-        assert_eq!(smaller.headers()["x-crabforge-left-out"], "2");
+        assert_eq!(
+            smaller
+                .headers
+                .get("x-crabforge-left-out")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "2"
+        );
         let data: nextjson::Value =
-            nextjson::from_slice(&smaller.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            nextjson::from_slice(&smaller.into_wire().body.read(usize::MAX).await.unwrap())
+                .unwrap();
         assert_eq!(data["models"][0]["slug"].as_str(), Some(ids[0]));
         assert_eq!(data["models"][0]["context_window"].as_u64(), Some(8192));
     }

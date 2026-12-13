@@ -1,28 +1,17 @@
-use axum_core::response::Response;
-use http::{HeaderMap, StatusCode, header};
+use crate::exchange::Response;
+use courierust::courierust_http::{HeaderMap, StatusCode};
 use std::{
     collections::BTreeMap,
     sync::{Mutex, RwLock},
     time::Duration,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc2822};
 use tokio::time::Instant;
 
 pub(crate) fn retry_after(headers: &HeaderMap) -> Duration {
-    let Some(value) = headers
-        .get(header::RETRY_AFTER)
-        .and_then(|h| h.to_str().ok())
-    else {
+    let Some(value) = headers.get("retry-after").and_then(|h| h.to_str().ok()) else {
         return Duration::ZERO;
     };
-    let value = value.trim();
-    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-        return Duration::from_secs(value.parse().unwrap_or(u64::MAX));
-    }
-    OffsetDateTime::parse(value, &Rfc2822)
-        .ok()
-        .and_then(|date| Duration::try_from(date - OffsetDateTime::now_utc()).ok())
-        .unwrap_or_default()
+    crate::timestamps::retry_after_value(value)
 }
 
 #[derive(Clone, Copy)]
@@ -104,11 +93,6 @@ impl SkippedLimits {
     }
 }
 
-// Internal provenance only. A gateway key or queue can also return HTTP 429,
-// but that must never be interpreted as an upstream quota refusal.
-#[derive(Clone, Copy)]
-pub(super) struct Upstream;
-
 pub(super) fn response(delay: Duration) -> Response {
     let seconds = delay
         .as_secs()
@@ -117,10 +101,10 @@ pub(super) fn response(delay: Duration) -> Response {
         StatusCode::TOO_MANY_REQUESTS,
         "upstream model is rate limited",
     );
-    response.extensions_mut().insert(Upstream);
+    response.meta.upstream_limit = true;
     response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, seconds.into());
+        .headers
+        .insert("retry-after".into(), seconds.to_string().into());
     response
 }
 
@@ -133,7 +117,10 @@ mod tests {
         let limits = RateLimits::default();
         let set = |model, value| {
             let mut headers = HeaderMap::new();
-            headers.insert(header::RETRY_AFTER, http::HeaderValue::from_static(value));
+            headers.insert(
+                "retry-after".into(),
+                courierust::courierust_http::HeaderValue::from_static(value),
+            );
             limits.observe(model, &headers);
         };
         set("a", "10");
@@ -144,7 +131,14 @@ mod tests {
         assert!(skipped.skip(limits.active("a")));
         assert!(skipped.skip(limits.active("b")));
         assert_eq!(
-            skipped.response().unwrap().headers()[header::RETRY_AFTER],
+            skipped
+                .response()
+                .unwrap()
+                .headers
+                .get("retry-after")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "1"
         );
         tokio::time::advance(Duration::from_secs(3)).await;

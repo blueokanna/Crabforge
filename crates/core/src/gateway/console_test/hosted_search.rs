@@ -191,7 +191,7 @@ async fn hosted_search_translates_json_and_streams_in_twelve_directions() -> Res
                     .await?;
                 let status = response.status();
                 let answer = response.text().await?;
-                assert_eq!(status, 200, "{from:?} to {to:?}: {answer}");
+                assert_eq!(status.as_u16(), 200, "{from:?} to {to:?}: {answer}");
                 assert!(
                     answer.contains("answer")
                         && answer.contains(LINK)

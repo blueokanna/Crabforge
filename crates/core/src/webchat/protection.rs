@@ -1,6 +1,6 @@
 use super::{SignInRequired, Site, browser_profile};
 use anyhow::{Result, bail};
-use http::StatusCode;
+use courierust::courierust_http::StatusCode;
 use nextjson::Value;
 use std::{
     fmt, fs,

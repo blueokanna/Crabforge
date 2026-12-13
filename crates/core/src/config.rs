@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::exchange::Submission as RequestBuilder;
 use anyhow::{Context, Result, ensure};
-use http::request::Builder as RequestBuilder;
 use nextjson::{NsonDeserialize, NsonSerialize};
 use tempfile::NamedTempFile;
 use url::Url;
@@ -1710,7 +1710,31 @@ impl Config {
     }
 }
 
+// Native translation can give Android's JVM and the Rust library different
+// process environments. Pin the app-private directory before starting Dart.
+#[cfg(target_os = "android")]
+static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn init_android_data_dir(path: PathBuf) -> Result<()> {
+    ensure!(
+        path.is_absolute(),
+        "expected an absolute Android data directory"
+    );
+    if let Err(next) = ANDROID_DATA_DIR.set(path) {
+        ensure!(
+            ANDROID_DATA_DIR.get() == Some(&next),
+            "Android data directory changed"
+        );
+    }
+    Ok(())
+}
+
 pub fn data_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    if let Some(path) = ANDROID_DATA_DIR.get() {
+        return Ok(path.clone());
+    }
     if let Some(path) = env::var_os("CRABFORGE_HOME") {
         let path = PathBuf::from(path);
         ensure!(path.is_absolute(), "CRABFORGE_HOME must be absolute");
@@ -2283,30 +2307,57 @@ mod tests {
         ] {
             let url = api_base(base, protocol)?;
             let request = authenticate(
-                http::Request::get(url.as_str()),
+                crate::exchange::Submission::get(url.as_str()),
                 &url,
                 protocol,
                 "example",
                 AuthHeader::Both,
             )
-            .body(())?;
-            assert_eq!(request.headers().len(), 1);
-            assert_eq!(request.headers()[header], value);
+            .segments(Vec::new())?;
+            assert_eq!(request.request.headers.len(), 1);
+            assert_eq!(
+                request
+                    .request
+                    .headers
+                    .get(header)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                value
+            );
             if header == "api-key" {
-                assert_eq!(request.uri().path(), "/openai/v1");
+                assert_eq!(request.url.path(), "/openai/v1");
             }
         }
         let url = api_base("https://api.deepseek.com/anthropic", "anthropic")?;
         let request = authenticate(
-            http::Request::get(url.as_str()),
+            crate::exchange::Submission::get(url.as_str()),
             &url,
             "anthropic",
             "example",
             AuthHeader::Both,
         )
-        .body(())?;
-        assert_eq!(request.headers()["authorization"], "Bearer example");
-        assert_eq!(request.headers()["x-api-key"], "example");
+        .segments(Vec::new())?;
+        assert_eq!(
+            request
+                .request
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "Bearer example"
+        );
+        assert_eq!(
+            request
+                .request
+                .headers
+                .get("x-api-key")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "example"
+        );
         Ok(())
     }
 }

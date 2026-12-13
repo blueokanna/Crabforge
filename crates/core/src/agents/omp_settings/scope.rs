@@ -1,6 +1,7 @@
-use super::yaml::{self, Mapping, Value};
+use super::yaml;
 use super::{configuration, persist, source, thinking::single_model};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
+use nextjson::{Map, Value};
 use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{
     collections::HashSet,
@@ -8,7 +9,6 @@ use std::{
     io::{ErrorKind, Write},
     path::Path,
 };
-use yaml_edit::{Sequence, YamlFile};
 
 #[derive(Clone, Default, NsonDeserialize, NsonSerialize, PartialEq, Eq)]
 struct Remembered {
@@ -70,14 +70,7 @@ pub(super) fn rename_history(
     let History { saved, pending } = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
     let recovering = pending.is_some();
     let mut saved = match pending {
-        Some(p)
-            if !super::snapshot::same(
-                p.before.as_ref(),
-                before.map(super::snapshot::json_node).transpose()?.as_ref(),
-            ) =>
-        {
-            p.after
-        }
+        Some(p) if !super::snapshot::same(p.before.as_ref(), before) => p.after,
         _ => saved,
     };
     let renamed: Vec<_> = saved.entries.iter().map(|entry| rename(entry)).collect();
@@ -118,15 +111,8 @@ fn scope_takes(pattern: &str, model: &str) -> bool {
 }
 
 /// An existing global list must include a newly selected default model. Folder scopes stay local.
-pub(super) fn include_default(
-    root: &mut Mapping,
-    doc: &yaml_edit::Document,
-    model: &str,
-) -> Result<()> {
-    let Some(items) = root
-        .get_mut(&yaml::text("enabledModels"))
-        .and_then(Value::as_sequence_mut)
-    else {
+pub(super) fn include_default(root: &mut Map, model: &str) -> Result<()> {
+    let Some(items) = root.get_mut("enabledModels").and_then(Value::as_array_mut) else {
         return Ok(());
     };
     let plain: Vec<_> = items.iter().filter_map(Value::as_str).collect();
@@ -147,14 +133,10 @@ pub(super) fn include_default(
             || (role.model.to_ascii_lowercase().starts_with("crabforge/")
                 && (glob || role.level.is_some()));
     }
-    let seq = doc
-        .get_sequence("enabledModels")
-        .context("cannot edit enabledModels")?;
     let addition = if gateway && !custom {
         for i in (0..items.len()).rev() {
             if items[i].as_str().and_then(direct_model).is_some() {
                 items.remove(i);
-                seq.remove(i);
             }
         }
         "crabforge/**"
@@ -163,17 +145,13 @@ pub(super) fn include_default(
     } else {
         model
     };
-    items.push(yaml::text(addition));
-    seq.push(addition);
+    items.push(addition.into());
     Ok(())
 }
 
 /// Called under the same profile lock as the model catalog write.
-pub(super) fn without_gateway(root: &mut Mapping, doc: &yaml_edit::Document) -> Result<()> {
-    let Some(items) = root
-        .get_mut(&yaml::text("enabledModels"))
-        .and_then(Value::as_sequence_mut)
-    else {
+pub(super) fn without_gateway(root: &mut Map) -> Result<()> {
+    let Some(items) = root.get_mut("enabledModels").and_then(Value::as_array_mut) else {
         return Ok(());
     };
     let removed: Vec<_> = items
@@ -190,15 +168,10 @@ pub(super) fn without_gateway(root: &mut Mapping, doc: &yaml_edit::Document) -> 
         return Ok(());
     }
     if removed.len() == items.len() {
-        root.remove(&yaml::text("enabledModels"));
-        doc.remove("enabledModels");
+        root.remove("enabledModels");
     } else {
-        let seq = doc
-            .get_sequence("enabledModels")
-            .context("cannot edit enabledModels")?;
         for idx in removed.into_iter().rev() {
             items.remove(idx);
-            seq.remove(idx);
         }
     }
     Ok(())
@@ -216,7 +189,7 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
     }
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
-    let before = expected.get(&yaml::text("enabledModels")).cloned();
+    let before = expected.get("enabledModels").cloned();
     let history_file = home.join("crabforge-scope-history.json");
     let saved = match fs::read(&history_file) {
         Ok(bytes) => {
@@ -224,12 +197,7 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
                 .map_err(anyhow::Error::msg)
                 .context("invalid Crabforge scope history")?;
             if let Some(pending) = pending {
-                let current = before
-                    .as_ref()
-                    .map(super::snapshot::json_node)
-                    .transpose()?;
-                let recovered = if super::snapshot::same(pending.before.as_ref(), current.as_ref())
-                {
+                let recovered = if super::snapshot::same(pending.before.as_ref(), before.as_ref()) {
                     saved
                 } else {
                     pending.after
@@ -244,7 +212,7 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
         Err(err) => return Err(err.into()),
     };
     let list = match before.as_ref() {
-        Some(Value::Sequence(items)) => items.as_slice(),
+        Some(Value::Array(items)) => items.as_slice(),
         Some(_) => return Ok(()),
         None if saved.emptied => &[],
         None => {
@@ -285,7 +253,7 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
         if offered.contains(&model) {
             if present.insert(model) {
                 restored.push(entry.as_str());
-                next.push(yaml::text(entry));
+                next.push(entry.into());
             }
         } else if !after.entries.contains(entry) {
             after.entries.push(entry.clone());
@@ -298,42 +266,21 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let yaml: YamlFile = text.parse()?;
-    let doc = yaml.ensure_document();
     if next.is_empty() {
-        expected.remove(&yaml::text("enabledModels"));
-        doc.remove("enabledModels");
+        expected.remove("enabledModels");
     } else {
-        if before.is_none() {
-            doc.set("enabledModels", Sequence::new());
-        }
-        let sequence = doc
-            .get_sequence("enabledModels")
-            .context("cannot edit enabledModels in this YAML document")?;
-        for idx in removed.into_iter().rev() {
-            sequence.remove(idx);
-        }
-        for value in restored {
-            sequence.push(value);
-        }
-        expected.insert(yaml::text("enabledModels"), Value::Sequence(next));
+        expected.insert("enabledModels".into(), Value::Array(next));
     }
-    ensure!(
-        yaml::same_mapping(&configuration(&yaml.to_string())?, &expected),
-        "edited YAML did not preserve the model scope"
-    );
+    let rendered = yaml::edit(&text, &Value::Object(expected))?;
     write_history(
         &history_file,
         &saved,
         Some(Pending {
-            before: before
-                .as_ref()
-                .map(super::snapshot::json_node)
-                .transpose()?,
+            before,
             after: after.clone(),
         }),
     )?;
-    persist(home, &path, &text, &yaml, &expected)?;
+    persist(home, &path, &text, &rendered)?;
     write_history(&history_file, &after, None)
 }
 
@@ -359,8 +306,8 @@ mod tests {
         sync_scope(home, &both)?;
         let restored = fs::read_to_string(&path)?;
         assert_eq!(
-            configuration(&restored)?[&yaml::text("enabledModels")]
-                .as_sequence()
+            configuration(&restored)?["enabledModels"]
+                .as_array()
                 .unwrap()
                 .last()
                 .and_then(Value::as_str),
@@ -375,12 +322,12 @@ mod tests {
         sync_scope(home, &both[..1])?;
         assert!(
             configuration(&fs::read_to_string(&path)?)?
-                .get(&yaml::text("enabledModels"))
+                .get("enabledModels")
                 .is_none()
         );
         sync_scope(home, &both)?;
         assert_eq!(
-            configuration(&fs::read_to_string(&path)?)?[&yaml::text("enabledModels")][0].as_str(),
+            configuration(&fs::read_to_string(&path)?)?["enabledModels"][0].as_str(),
             Some("crabforge/vendor/m:8b:off")
         );
         assert!(!home.join("crabforge-scope-history.json").exists());

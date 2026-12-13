@@ -1,7 +1,7 @@
 use super::{Api, Format};
+use crate::exchange::{Body, Response};
 use crate::translate::sse;
 use anyhow::{Result, bail, ensure};
-use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
 use futures_util::{StreamExt, stream};
 use nextjson::{NsonDeserialize, Value};
@@ -23,10 +23,10 @@ pub(super) fn requested(api: Api<'_>, bytes: &[u8]) -> bool {
 }
 
 pub(super) async fn wait(response: Response, format: Format) -> Result<Response> {
-    if !response.status().is_success() || !sse::is_event_stream(response.headers()) {
+    if !response.status.is_success() || !sse::is_event_stream(&response.headers) {
         return Ok(response);
     }
-    let (head, body) = response.into_parts();
+    let (head, body) = response.split();
     let mut chunks = body.into_data_stream();
     let mut prefix = BytesMut::new();
     let mut parser = sse::Parser::default();
@@ -48,10 +48,7 @@ pub(super) async fn wait(response: Response, format: Format) -> Result<Response>
                     (prefix.freeze(), Some(chunk))
                 };
                 let replay = stream::iter(std::iter::once(first).chain(rest).map(Ok));
-                return Ok(Response::from_parts(
-                    head,
-                    Body::from_stream(replay.chain(chunks)),
-                ));
+                return Ok(head.with_body(Body::from_stream(replay.chain(chunks))));
             }
         }
         ensure!(chunk.len() < remaining, "SSE prelude exceeds 8 MiB");
@@ -174,19 +171,14 @@ fn can_replay(format: Format, name: &str, data: &str) -> bool {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use http_body_util::BodyExt;
 
     #[tokio::test]
     async fn prefetch_rejects_empty_and_truncated_streams_and_replays_an_explicit_end() -> Result<()>
     {
-        let response = |body| {
-            http::Response::builder()
-                .header(http::header::CONTENT_TYPE, "text/event-stream")
-                .body(body)
-        };
+        let response = |body| crate::exchange::reply("text/event-stream", body);
         for body in ["", ": heartbeat\r\n\r\n", "data: {"] {
             assert!(
-                wait(response(Body::from(body))?, Format::Chat)
+                wait(response(Body::from(body)), Format::Chat)
                     .await
                     .is_err()
             );
@@ -196,9 +188,9 @@ mod tests {
             Bytes::from_static(b"\xbfdata: [DONE]\r\n\r\n"),
         ];
         let body = Body::from_stream(stream::iter(chunks.clone().map(Ok::<_, std::io::Error>)));
-        let reply = wait(response(body)?, Format::Chat).await?;
+        let reply = wait(response(body), Format::Chat).await?;
         assert_eq!(
-            reply.into_body().collect().await?.to_bytes(),
+            reply.into_wire().body.read(usize::MAX).await?,
             chunks.concat()
         );
         Ok(())

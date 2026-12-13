@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 use tar::Archive;
-use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
 
 mod git;
@@ -190,33 +189,24 @@ impl Source {
             "https://codeload.github.com/{}/{}/tar.gz/{reference}",
             self.owner, self.repo
         );
-        let client = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(90)))
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .user_agent("crabforge")
-            .build()
-            .new_agent();
-        let mut response = client
-            .get(&url)
-            .call()
+        let client = crate::upstream::client(
+            &url.parse()?,
+            MAX_DOWNLOAD as usize,
+            Duration::from_secs(90),
+        )?;
+        let response = client
+            .request(&url, courierust::courierust_http::Method::GET)
+            .header("user-agent", "crabforge")
+            .timeout(Duration::from_secs(90))
+            .send()
             .context("download GitHub skill archive")?;
         ensure!(
-            response.status().is_success(),
+            response.status.is_success(),
             "GitHub skill archive returned HTTP {}",
-            response.status().as_u16()
+            response.status.as_u16()
         );
-        let mut body = response.body_mut().as_reader().take(MAX_DOWNLOAD + 1);
-        let archive = unpack(&mut body)?;
-        ensure!(
-            body.limit() != 0,
-            "GitHub skill archive exceeds the download limit"
-        );
+        let body = response.body.collect_limited(MAX_DOWNLOAD as usize)?;
+        let archive = unpack(body.as_ref())?;
         Ok(archive)
     }
 }

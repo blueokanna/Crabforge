@@ -90,15 +90,23 @@ fn listen_for_punch(net: &mut Swarm<Network>, address: &Multiaddr) -> Result<()>
     Ok(())
 }
 
-#[derive(NetworkBehaviour)]
-struct Network {
-    access: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
-    limits: connection_limits::Behaviour,
-    relay: relay::client::Behaviour,
-    identify: identify::Behaviour,
-    punch: dcutr::Behaviour,
-    streams: libp2p_stream::Behaviour,
+#[allow(
+    unreachable_code,
+    reason = "libp2p generates event conversions for behaviours with uninhabited events"
+)]
+mod behaviour {
+    use super::*;
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Network {
+        pub(super) access: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
+        pub(super) limits: connection_limits::Behaviour,
+        pub(super) relay: relay::client::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) punch: dcutr::Behaviour,
+        pub(super) streams: libp2p_stream::Behaviour,
+    }
 }
+use behaviour::Network;
 
 fn network(key: Keypair, allowed: impl IntoIterator<Item = PeerId>) -> Result<Swarm<Network>> {
     let mut access = allow_block_list::Behaviour::default();

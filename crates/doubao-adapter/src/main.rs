@@ -1,9 +1,19 @@
 use anyhow::{Context, Result, bail, ensure};
+use courierust::{
+    courierust_body::Body,
+    courierust_client::{Client, ClientConfig, TlsSettings},
+    courierust_h1 as h1,
+    courierust_http::{HeaderMap, HeaderValue, Method, Response, Version, uri::Url},
+    courierust_net,
+    courierust_tls::{ClientConfig as TlsConfig, TlsConnector},
+};
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::net::ToSocketAddrs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -12,42 +22,89 @@ const API: &str = "https://open.doubao.com/open-apis/agent/v1/sessions";
 const INPUT_LIMIT: u64 = 256 * 1024;
 const MAX_STREAM: u64 = 8 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 256 * 1024;
+const REQUEST_LIMIT: Duration = Duration::from_secs(240);
+
+// Apply the same deadline to every TLS record, even if the server keeps
+// sending heartbeats without completing the reply.
+struct EventReader {
+    socket: Arc<std::net::TcpStream>,
+    deadline: std::time::Instant,
+}
+
+impl courierust::courierust_io::Read for EventReader {
+    fn read(&mut self, buf: &mut [u8]) -> courierust::Result<usize> {
+        let remaining = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(courierust::Error::timeout("Doubao event stream expired"));
+        }
+        self.socket.set_read_timeout(Some(remaining))?;
+        courierust::courierust_io::Read::read(&mut self.socket, buf)
+    }
+}
+
+#[cfg(test)]
+impl courierust::courierust_io::Write for EventReader {
+    fn write(&mut self, buf: &[u8]) -> courierust::Result<usize> {
+        courierust::courierust_io::Write::write(&mut self.socket, buf)
+    }
+    fn flush(&mut self) -> courierust::Result<()> {
+        courierust::courierust_io::Write::flush(&mut self.socket)
+    }
+}
 
 struct Doubao {
-    agent: ureq::Agent,
+    agent: Client,
+    events_tls: TlsConnector,
     authorization: Zeroizing<String>,
     sessions: String,
 }
 
 impl Doubao {
-    fn new(token: &str) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(240)))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .build()
-            .into();
-        Self {
+    fn new(token: &str) -> Result<Self> {
+        crabforge_io::check_request_privacy()?;
+        let mut tls = TlsSettings::with_system_roots().map_err(anyhow::Error::msg)?;
+        tls.alpn = vec![b"http/1.1".to_vec()];
+        let events_tls = TlsConnector::new(TlsConfig {
+            roots: tls.roots.clone(),
+            now: tls.now,
+            alpn: tls.alpn.clone(),
+            ..Default::default()
+        });
+        let agent = Client::with_config(ClientConfig {
+            tls: Some(tls),
+            max_redirects: 0,
+            connect_timeout: Some(Duration::from_secs(10)),
+            read_timeout: Some(REQUEST_LIMIT),
+            max_body: INPUT_LIMIT as usize,
+            ..Default::default()
+        });
+        Ok(Self {
             agent,
+            events_tls,
             authorization: Zeroizing::new(format!("Bearer {token}")),
             sessions: API.into(),
-        }
+        })
     }
 
     fn inspect(&self) -> Result<bool> {
         let response = self
             .agent
-            .get(format!("{}?page_size=1", self.sessions))
-            .header("Authorization", self.authorization.as_str())
-            .call()?;
-        if matches!(response.status().as_u16(), 401 | 403) {
+            .request(&format!("{}?page_size=1", self.sessions), Method::GET)
+            .header(
+                "authorization",
+                HeaderValue::from_bytes(self.authorization.as_bytes())?,
+            )
+            .timeout(REQUEST_LIMIT)
+            .send()?;
+        if matches!(response.status.as_u16(), 401 | 403) {
             return Ok(false);
         }
         Ok(response_json(response)?.get("code").and_then(Value::as_i64) == Some(0))
     }
 
-    fn start(&self, request: &Value, model: &str, text: &str) -> Result<ureq::Body> {
+    fn start(&self, request: &Value, model: &str, text: &str) -> Result<String> {
         let mut configuration = json!({"model": model});
         if let Some(effort) = request.get("reasoning_effort").and_then(Value::as_str) {
             configuration
@@ -61,10 +118,15 @@ impl Doubao {
         let request = nextjson::to_vec(&body).map_err(anyhow::Error::msg)?;
         let response = self
             .agent
-            .post(&self.sessions)
-            .header("Authorization", self.authorization.as_str())
+            .request(&self.sessions, Method::POST)
+            .header(
+                "authorization",
+                HeaderValue::from_bytes(self.authorization.as_bytes())?,
+            )
+            .timeout(REQUEST_LIMIT)
             .header("Content-Type", "application/json")
-            .send(request.as_slice())?;
+            .body(request)
+            .send()?;
         let ids = response_json(response)?;
         ensure!(
             ids.get("code").and_then(Value::as_i64) == Some(0),
@@ -79,20 +141,73 @@ impl Doubao {
             .find(|message| message["role"].as_str() == Some("user"))
             .context("missing Doubao user message")?;
         let message = resource_id(&user["id"])?;
-        let response = self
-            .agent
-            .get(format!("{}/{session}/events/{message}", self.sessions))
-            .header("Authorization", self.authorization.as_str())
-            .header("Accept", "text/event-stream")
-            .call()?;
+        let url = Url::parse(&format!("{}/{session}/events/{message}", self.sessions))?;
+        let start = std::time::Instant::now();
+        let mut connected = None;
+        for address in (url.host.as_str(), url.port).to_socket_addrs()? {
+            let left = Duration::from_secs(10).saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            if let Ok(socket) = courierust_net::connect(&address, Some(left)) {
+                connected = Some(socket);
+                break;
+            }
+        }
+        let socket = Arc::new(connected.context("could not connect to Doubao events")?);
+        courierust_net::configure(&socket, Some(REQUEST_LIMIT))?;
+        socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let reader = EventReader {
+            socket: socket.clone(),
+            deadline: start + REQUEST_LIMIT,
+        };
+        #[cfg(test)]
+        if url.scheme == "http" && socket.peer_addr()?.ip().is_loopback() {
+            return self.events(&url, reader);
+        }
+        ensure!(url.scheme == "https", "Doubao events require TLS");
+        let stream = self
+            .events_tls
+            .connect(&url.host, reader, socket)
+            .map_err(anyhow::Error::msg)?;
+        self.events(&url, stream)
+    }
+
+    fn events(
+        &self,
+        url: &Url,
+        mut stream: impl courierust::courierust_io::Read + courierust::courierust_io::Write,
+    ) -> Result<String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "host".into(),
+            HeaderValue::from_bytes(url.authority().as_bytes())?,
+        );
+        headers.insert(
+            "authorization".into(),
+            HeaderValue::from_bytes(self.authorization.as_bytes())?,
+        );
+        headers.insert("accept".into(), "text/event-stream".into());
+        headers.insert("connection".into(), "close".into());
+        let mut head = Vec::new();
+        h1::write_request_head(
+            &mut head,
+            &Method::GET,
+            &url.path_and_query,
+            Version::HTTP_11,
+            &headers,
+        )?;
+        stream.write_all(&head)?;
+        stream.flush()?;
+        let (response, payload) = crabforge_io::stream::receive(stream, &Method::GET)?;
         ensure!(
-            response.status().is_success(),
+            response.status.is_success(),
             "Doubao stream returned HTTP {}",
-            response.status()
+            response.status
         );
         ensure!(
             response
-                .headers()
+                .headers
                 .get("content-type")
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value
@@ -101,22 +216,17 @@ impl Doubao {
                     .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))),
             "Doubao did not return an event stream"
         );
-        Ok(response.into_body())
+        answer(payload.take(MAX_STREAM))
     }
 }
 
-fn response_json(response: ureq::http::Response<ureq::Body>) -> Result<Value> {
+fn response_json(response: Response<Body>) -> Result<Value> {
     ensure!(
-        response.status().is_success(),
+        response.status.is_success(),
         "Doubao returned HTTP {}",
-        response.status()
+        response.status
     );
-    let mut bytes = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(INPUT_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = response.body.collect_limited(INPUT_LIMIT as usize)?;
     ensure!(
         (bytes.len() as u64) <= INPUT_LIMIT,
         "Doubao response exceeds its limit"
@@ -241,7 +351,7 @@ fn execute(out: &mut impl Write) -> Result<()> {
             )
         };
     }
-    let api = Doubao::new(&token);
+    let api = Doubao::new(&token)?;
     match operation.as_str() {
         "login" => {
             if !api.inspect()? {
@@ -284,11 +394,7 @@ fn execute(out: &mut impl Write) -> Result<()> {
             };
             // Once session creation is attempted, a network failure can leave a visible
             // user message. Do not advertise the request as safe to submit again.
-            let text = answer(BufReader::new(
-                api.start(&request, &model, text)?
-                    .into_reader()
-                    .take(MAX_STREAM),
-            ))?;
+            let text = api.start(&request, &model, text)?;
             let id = format!("chatcmpl-{}", Uuid::new_v4());
             let created = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let choice = json!({"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"});
@@ -346,7 +452,7 @@ mod tests {
         let (observed, mut paths) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(serve(listener, Router::new().observe(observed)
             .route("/open-apis/agent/v1/sessions", any(|Incoming { headers, body, uri, .. }| async move {
-                assert_eq!(headers["authorization"], "Bearer fixture-token");
+                assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer fixture-token");
                 if uri.query() == Some("page_size=1") {
                     assert!(body.is_empty());
                     return Json(json!({"code":0,"data":{"items":[]}}));
@@ -359,18 +465,22 @@ mod tests {
                 Json(json!({"code":0,"data":{"id":"session-fixture","messages":[{"id":"input-fixture","role":"user"}]}}))
             }))
             .route("/open-apis/agent/v1/sessions/session-fixture/events/input-fixture", get(|Incoming { headers, .. }| async move {
-                assert_eq!(headers["authorization"], "Bearer fixture-token");
-                assert_eq!(headers["accept"], "text/event-stream");
-                ([("content-type", "text/event-stream")], "event: text\ndata: {\"id\":\"reply\",\"seq\":1,\"text\":\"你好\"}\n\nevent: message.completed\ndata: {}\n\n")
+                assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer fixture-token");
+                assert_eq!(headers.get("accept").unwrap().to_str().unwrap(), "text/event-stream");
+                use futures_util::{stream,StreamExt};
+                let events=stream::iter([Ok::<_,io::Error>("event: text\ndata: {\"id\":\"reply\",\"seq\":1,\"text\":\"你好\"}\n\nevent: message.completed\ndata: {}\n\n")]).chain(stream::pending());
+                ([("content-type", "text/event-stream")], crabforge_io::Body::from_stream(events))
             }))));
-        let reply = tokio::task::spawn_blocking(move || {
-            let mut api = Doubao::new("fixture-token");
-            api.sessions = format!("http://{address}/open-apis/agent/v1/sessions");
-            assert!(api.inspect()?);
-            let body = api.start(&Value::Null, "model-fixture", "你好")?;
-            answer(BufReader::new(body.into_reader().take(MAX_STREAM)))
-        })
-        .await??;
+        let reply = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || {
+                let mut api = Doubao::new("fixture-token")?;
+                api.sessions = format!("http://{address}/open-apis/agent/v1/sessions");
+                assert!(api.inspect()?);
+                api.start(&Value::Null, "model-fixture", "你好")
+            }),
+        )
+        .await???;
         assert_eq!(reply, "你好");
         assert_eq!(paths.try_recv()?, "/open-apis/agent/v1/sessions");
         assert_eq!(paths.try_recv()?, "/open-apis/agent/v1/sessions");

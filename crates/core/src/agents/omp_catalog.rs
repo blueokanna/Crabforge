@@ -1,6 +1,7 @@
-use super::yaml::{self, Mapping, Value, text};
+use super::yaml;
 use crate::gateway::NativeProtocols;
 use anyhow::{Context, Result};
+use nextjson::{Map, Value};
 use std::{
     collections::BTreeMap,
     fs,
@@ -30,18 +31,11 @@ pub fn installed_version(command: &Command) -> Option<semver::Version> {
         })
 }
 
-fn sync_user_agent(provider: &mut Mapping, version: Option<&semver::Version>) -> Result<()> {
-    let headers = provider
-        .entry(text("headers"))
-        .or_insert_with(|| Value::Mapping(Mapping::new()))
-        .as_mapping_mut()
-        .context("invalid omp provider headers")?;
+fn sync_user_agent(provider: &mut Map, version: Option<&semver::Version>) -> Result<()> {
+    let headers = yaml::section(provider, "headers")?;
     let mut customized = false;
     headers.retain(|key, value| {
-        if !key
-            .as_str()
-            .is_some_and(|k| k.eq_ignore_ascii_case("user-agent"))
-        {
+        if !key.eq_ignore_ascii_case("user-agent") {
             return true;
         }
         let ours = value.as_str().is_some_and(|v| {
@@ -54,10 +48,10 @@ fn sync_user_agent(provider: &mut Mapping, version: Option<&semver::Version>) ->
     });
     if !customized && version.is_none_or(|v| *v < semver::Version::new(18, 1, 6)) {
         let ua = version.map_or_else(|| "omp".to_owned(), |v| format!("omp/{v}"));
-        headers.insert(text("User-Agent"), text(ua));
+        headers.insert("User-Agent".into(), ua.into());
     }
     if headers.is_empty() {
-        provider.remove(&text("headers"));
+        provider.remove("headers");
     }
     Ok(())
 }
@@ -134,6 +128,16 @@ pub(super) fn catalog_path(home: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+pub(super) fn catalog(path: Option<&Path>, text: &str) -> Result<Map> {
+    if path.and_then(Path::extension).is_some_and(|s| s == "json") {
+        return nextjson::from_str::<Value>(text)
+            .map_err(anyhow::Error::msg)?
+            .into_object()
+            .context("invalid legacy Oh My Pi catalog");
+    }
+    yaml::configuration(text)
+}
+
 pub(super) fn write_provider(
     home: &Path,
     ids: &[String],
@@ -154,21 +158,13 @@ fn write_provider_with_protocol(
 ) -> Result<()> {
     let path = catalog_path(home);
     let source = path.as_ref().map(fs::read_to_string).transpose()?;
-    let mut doc = yaml::configuration(source.as_deref().unwrap_or_default())?;
-    let providers = doc
-        .entry(text("providers"))
-        .or_insert_with(|| Value::Mapping(Mapping::new()))
-        .as_mapping_mut()
-        .context("invalid omp providers")?;
-    let provider = providers
-        .entry(text("crabforge"))
-        .or_insert_with(|| Value::Mapping(Mapping::new()))
-        .as_mapping_mut()
-        .context("invalid omp crabforge provider")?;
+    let mut doc = catalog(path.as_deref(), source.as_deref().unwrap_or_default())?;
+    let providers = yaml::section(&mut doc, "providers")?;
+    let provider = yaml::section(providers, "crabforge")?;
     let original = provider.clone();
     let mut preference = protocol::Preference::load(home)?;
     let file_api = provider
-        .get(&text("api"))
+        .get("api")
         .map(|v| v.as_str().context("invalid omp provider API"))
         .transpose()?;
     if let Some((choice, previous)) = change {
@@ -203,35 +199,33 @@ fn write_provider_with_protocol(
             model
         })
         .collect();
-    let models = yaml::parse(&nextjson::to_string(&models).map_err(anyhow::Error::msg)?)?;
-    provider.insert(text("api"), text(api));
-    provider.remove(&text("auth"));
-    provider.insert(text("baseUrl"), text(base));
-    provider.insert(text("apiKey"), text("CRABFORGE_GATEWAY_KEY"));
-    provider.insert(text("models"), models);
+    let models = nextjson::to_value(&models).map_err(anyhow::Error::msg)?;
+    provider.insert("api".into(), api.into());
+    provider.remove("auth");
+    provider.insert("baseUrl".into(), base.into());
+    provider.insert("apiKey".into(), "CRABFORGE_GATEWAY_KEY".into());
+    provider.insert("models".into(), models);
     sync_user_agent(provider, version)?;
     if version.is_some_and(|v| *v >= semver::Version::new(16, 0, 6)) {
-        provider
-            .entry(text("compat"))
-            .or_insert_with(|| Value::Mapping(Mapping::new()))
-            .as_mapping_mut()
-            .context("invalid omp provider compat settings")?
-            .entry(text("promptCacheSessionHeader"))
-            .or_insert_with(|| text("x-session-affinity"));
-    } else if let Some(compat) = provider
-        .get_mut(&text("compat"))
-        .and_then(Value::as_mapping_mut)
+        let compat = yaml::section(provider, "compat")?;
+        if !compat.contains_key("promptCacheSessionHeader") {
+            compat.insert(
+                "promptCacheSessionHeader".into(),
+                "x-session-affinity".into(),
+            );
+        }
+    } else if let Some(compat) = provider.get_mut("compat").and_then(Value::as_object_mut)
         && compat
-            .get(&text("promptCacheSessionHeader"))
+            .get("promptCacheSessionHeader")
             .and_then(Value::as_str)
             == Some("x-session-affinity")
     {
-        compat.remove(&text("promptCacheSessionHeader"));
+        compat.remove("promptCacheSessionHeader");
     }
     if change.is_some() {
         preference.persist(home)?;
     }
-    if !yaml::same_mapping(provider, &original) {
+    if *provider != original {
         persist_catalog(home, path.as_deref(), source.as_deref(), &doc)?;
     }
     preference.applied(home)
@@ -242,14 +236,11 @@ pub(super) fn drop_provider(home: &Path) -> Result<()> {
         return Ok(());
     };
     let original = fs::read_to_string(&path)?;
-    let mut expected = yaml::configuration(&original)?;
-    let Some(providers) = expected
-        .get_mut(&text("providers"))
-        .and_then(Value::as_mapping_mut)
-    else {
+    let mut expected = catalog(Some(&path), &original)?;
+    let Some(providers) = expected.get_mut("providers").and_then(Value::as_object_mut) else {
         return Ok(());
     };
-    if providers.remove(&text("crabforge")).is_none() {
+    if providers.remove("crabforge").is_none() {
         return Ok(());
     }
     persist_catalog(home, Some(&path), Some(&original), &expected)
@@ -259,43 +250,15 @@ pub(super) fn persist_catalog(
     home: &Path,
     path: Option<&Path>,
     source: Option<&str>,
-    expected: &Mapping,
+    expected: &Map,
 ) -> Result<()> {
     let legacy = path.and_then(Path::extension).is_some_and(|s| s == "json");
+    let value = Value::Object(expected.clone());
     let rendered = if legacy || source.is_none() {
-        yaml::render(&Value::Mapping(expected.clone()))?
+        yaml::render(&value)?
     } else {
-        let yaml: yaml_edit::YamlFile = source.unwrap_or_default().parse()?;
-        let doc = yaml.ensure_document();
-        if doc.get("providers").is_none() {
-            doc.set("providers", yaml_edit::Mapping::new());
-        }
-        let providers = doc
-            .get_mapping("providers")
-            .context("cannot edit providers")?;
-        if let Some(provider) = expected[&text("providers")].as_mapping_get("crabforge") {
-            let fragment = if providers.is_flow_style() {
-                nextjson::to_string(&super::omp_settings::snapshot::json_node(provider)?)
-                    .map_err(anyhow::Error::msg)?
-            } else {
-                yaml::render(provider)?
-            };
-            let node: yaml_edit::YamlFile = fragment.parse()?;
-            providers.set(
-                "crabforge",
-                node.document()
-                    .and_then(|d| d.as_mapping())
-                    .context("cannot render Oh My Pi provider")?,
-            );
-        } else {
-            providers.remove("crabforge");
-        }
-        yaml.to_string()
+        yaml::edit(source.unwrap_or_default(), &value)?
     };
-    anyhow::ensure!(
-        yaml::same_mapping(&yaml::configuration(&rendered)?, expected),
-        "edited YAML did not preserve the model catalog"
-    );
     let mut tmp = tempfile::NamedTempFile::new_in(home)?;
     tmp.write_all(rendered.as_bytes())?;
     tmp.as_file().sync_all()?;
@@ -354,9 +317,7 @@ mod tests {
             let provider = current()?;
             assert_eq!(provider["api"].as_str(), Some("openai-completions"));
             assert_eq!(
-                provider["models"][0]
-                    .as_mapping_get("api")
-                    .and_then(Value::as_str),
+                provider["models"][0].get("api").and_then(Value::as_str),
                 (choice == "auto").then_some("openai-responses")
             );
         }
@@ -396,17 +357,17 @@ mod tests {
                 assert!(after.contains("# keep"));
             }
             drop_provider(home)?;
-            assert!(yaml::same_mapping(
-                &yaml::configuration(&fs::read_to_string(dest)?)?,
-                &yaml::configuration(text)?
-            ));
+            assert_eq!(
+                yaml::configuration(&fs::read_to_string(dest)?)?,
+                yaml::configuration(text)?
+            );
         }
         Ok(())
     }
 
     #[test]
     fn user_agent_follows_client_upgrades_and_preserves_custom_headers() -> Result<()> {
-        let mut provider: Mapping =
+        let mut provider: Map =
             yaml::configuration("headers:\n  X-Route: test\n  User-Agent: omp\n")?;
         for (version, agent) in [
             (Some("18.1.5"), Some("omp/18.1.5")),
@@ -416,18 +377,18 @@ mod tests {
             let version = version.map(semver::Version::parse).transpose()?;
             sync_user_agent(&mut provider, version.as_ref())?;
             assert_eq!(
-                provider[&text("headers")]
-                    .as_mapping_get("User-Agent")
+                provider["headers"]
+                    .get("User-Agent")
                     .and_then(Value::as_str),
                 agent
             );
-            assert_eq!(provider[&text("headers")]["X-Route"].as_str(), Some("test"));
+            assert_eq!(provider["headers"]["X-Route"].as_str(), Some("test"));
         }
-        provider.insert(text("headers"), yaml::parse("user-agent: my-relay/2")?);
+        provider.insert("headers".into(), yaml::parse("user-agent: my-relay/2")?);
         sync_user_agent(&mut provider, None)?;
-        assert_eq!(provider[&text("headers")].as_mapping().unwrap().len(), 1);
+        assert_eq!(provider["headers"].as_object().unwrap().len(), 1);
         assert_eq!(
-            provider[&text("headers")]["user-agent"].as_str(),
+            provider["headers"]["user-agent"].as_str(),
             Some("my-relay/2")
         );
         Ok(())

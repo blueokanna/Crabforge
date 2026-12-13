@@ -2,14 +2,14 @@
 //! DeepSeek accept the definitions at top level and references in tool results.
 //! DeepSeek also rejects client tool pairs replaying a server-owned ID.
 use super::{Adapter, edit_array};
+use crate::exchange::Response;
 use crate::{
     anthropic_auth,
     config::AuthHeader,
     gateway::{lanes, patience},
 };
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Request, header};
+
 use nextjson::{Decoder, Value};
 use std::{
     collections::HashSet,
@@ -38,18 +38,19 @@ impl Negotiation {
     pub(in crate::gateway) async fn send(
         &self,
         client: &lanes::Client<'_>,
-        mut request: Request<Vec<Bytes>>,
+        mut request: crate::exchange::Outbound,
     ) -> anyhow::Result<Response> {
         if !request
-            .body()
+            .request
+            .body
             .iter()
             .any(|part| relevant(part, false) || memchr::memmem::find(part, b"\\u").is_some())
         {
             return anthropic_auth::send(client, request, &self.auth).await;
         }
         let response = anthropic_auth::send(client, request.clone(), &self.auth).await?;
-        if !matches!(response.status().as_u16(), 400 | 422)
-            || response.headers().contains_key(header::CONTENT_ENCODING)
+        if !matches!(response.status.as_u16(), 400 | 422)
+            || response.headers.contains_key("content-encoding")
         {
             return Ok(response);
         }
@@ -57,7 +58,7 @@ impl Negotiation {
         if !rejected {
             return Ok(response);
         }
-        let body = match request.body().as_slice() {
+        let body = match request.request.body.as_slice() {
             [body] => body.clone(),
             parts => Bytes::from(parts.concat()),
         };
@@ -67,12 +68,13 @@ impl Negotiation {
         drop(body);
         drop(response);
         request
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, edited.len().into());
-        *request.body_mut() = vec![edited];
+            .request
+            .headers
+            .insert("content-length".into(), edited.len().to_string().into());
+        request.request.body = vec![edited];
         client.scope.revalidate().await?;
         let response = anthropic_auth::send(client, request, &self.auth).await?;
-        if response.status().is_success() {
+        if response.status.is_success() {
             self.deferred.store(true, Ordering::Relaxed);
         }
         Ok(response)

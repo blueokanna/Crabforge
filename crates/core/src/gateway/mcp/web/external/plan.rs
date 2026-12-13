@@ -158,7 +158,7 @@ struct Submission<'a> {
 impl Dispatch<'_> {
     async fn submit(
         &self,
-        request: &mut Request<Vec<Bytes>>,
+        request: &mut crate::exchange::Outbound,
         operation: &'static str,
     ) -> Result<Submission<'_>> {
         let gw = self.gw;
@@ -180,7 +180,7 @@ impl Dispatch<'_> {
                     .chain_update(&id)
                     .finalize()
                     .into();
-                if request.method() != http::Method::DELETE
+                if request.request.method != courierust::courierust_http::Method::DELETE
                     && let Some(left) = gw.mcp.searches.plan_limits.remaining(&account)
                 {
                     return Err(lanes::Refusal::Cooling(left).into());
@@ -189,7 +189,7 @@ impl Dispatch<'_> {
                 Ok((permit, Arc::new(keys), id, auth, account))
             })
             .await?;
-        request.headers_mut().insert(header::AUTHORIZATION, auth);
+        request.request.headers.insert("authorization".into(), auth);
         let queued = if self.run.submitted() {
             wait
         } else {
@@ -323,7 +323,7 @@ mod tests {
             .unwrap();
         assert!(web::backend(&gw, &access, "china/m").is_none());
         assert!(web::backend(&gw, &access, "provider:china").is_none());
-        let headers = http::HeaderMap::new();
+        let headers = courierust::courierust_http::HeaderMap::new();
         let mut caller = Caller::new(None, &headers, access);
         caller.tool_policy = Some(Policy {
             configured: model,
@@ -374,7 +374,10 @@ mod tests {
         }
         assert!(!answer.contains("elsewhere") && !answer.contains("unused"));
         let req = rx.try_recv()?;
-        assert_eq!(req.headers["authorization"], format!("Bearer {secret}"));
+        assert_eq!(
+            req.headers.get("authorization").unwrap().to_str()?,
+            format!("Bearer {secret}")
+        );
         let wire: Value = nextjson::from_slice(&req.body).unwrap();
         assert_eq!(wire["limit"], json!(2));
         assert_eq!(wire["timeout_seconds"], json!(30));

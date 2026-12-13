@@ -1,11 +1,11 @@
 use super::{Api, Format};
+use crate::exchange::{Body, Response};
 use crate::translate::sse;
 use async_stream::stream;
-use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
+use courierust::courierust_http::StatusCode;
 use futures_util::StreamExt;
-use http::{StatusCode, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use std::{future::Future, time::Duration};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -26,12 +26,11 @@ pub(super) fn protocol(api: Api<'_>) -> Option<(Api<'static>, Format)> {
 }
 
 fn eligible(response: &Response) -> bool {
-    response.status() == StatusCode::OK
-        && sse::is_event_stream(response.headers())
+    response.status == StatusCode::OK
+        && sse::is_event_stream(&response.headers)
         && response
-            .headers()
-            .get_all(header::CONTENT_ENCODING)
-            .iter()
+            .headers
+            .get_all("content-encoding")
             .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"))
 }
 
@@ -53,7 +52,7 @@ pub(super) async fn send(
             yield Ok(COMMENT);
         };
         if eligible(&response) {
-            let mut chunks = relay_body(response.into_body(), IDLE_INTERVAL, true).into_data_stream();
+            let mut chunks = relay_body(response.into_wire().body, IDLE_INTERVAL, true).into_data_stream();
             while let Some(chunk) = chunks.next().await {
                 let failed = chunk.is_err();
                 yield chunk;
@@ -65,20 +64,21 @@ pub(super) async fn send(
             yield Ok(error_event(response, format, &model).await);
         }
     };
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(body))
-        .expect("valid SSE headers")
+    Response::from_wire(
+        courierust::courierust_http::Response::ok()
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-cache")
+            .with_body(Body::from_stream(body)),
+    )
 }
 
 pub(super) fn relay(response: Response) -> Response {
     if !eligible(&response) {
         return response;
     }
-    let (mut head, body) = response.into_parts();
-    head.headers.remove(header::CONTENT_LENGTH);
-    Response::from_parts(head, relay_body(body, IDLE_INTERVAL, false))
+    let (mut head, body) = response.split();
+    head.headers.remove("content-length");
+    head.with_body(relay_body(body, IDLE_INTERVAL, false))
 }
 
 fn relay_body(body: Body, interval: Duration, comment_sent: bool) -> Body {
@@ -155,8 +155,8 @@ fn relay_body(body: Body, interval: Duration, comment_sent: bool) -> Body {
 }
 
 async fn error_event(response: Response, format: Format, model: &str) -> Bytes {
-    let mut status = response.status();
-    let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
+    let mut status = response.status;
+    let retry_after = response.headers.get("retry-after").cloned();
     let mut message = None;
     let mut code = None;
     if status.is_success() {
@@ -164,10 +164,10 @@ async fn error_event(response: Response, format: Format, model: &str) -> Bytes {
         message = Some("upstream did not return an uncompressed SSE stream".to_owned());
     } else if let Ok(Ok(body)) = timeout(
         Duration::from_secs(2),
-        Limited::new(response.into_body(), 64 * 1024).collect(),
+        response.into_wire().body.read(64 * 1024),
     )
     .await
-        && let Ok(value) = nextjson::from_slice::<Value>(&body.to_bytes())
+        && let Ok(value) = nextjson::from_slice::<Value>(&body)
     {
         message = value
             .pointer("/error/message")
@@ -215,7 +215,7 @@ async fn error_event(response: Response, format: Format, model: &str) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum_core::response::IntoResponse;
+    use crate::exchange::IntoResponse;
     use futures_util::stream;
     use std::convert::Infallible;
     use tokio::sync::mpsc;
@@ -256,7 +256,7 @@ mod tests {
         ] {
             let response = (
                 StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, "7")],
+                [("retry-after", "7")],
                 r#"{"error":{"message":"upstream busy","code":"rate_limit_exceeded"}}"#,
             )
                 .into_response();

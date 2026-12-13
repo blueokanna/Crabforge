@@ -1,8 +1,7 @@
 //! Quota refusals can change where a query is sent. Only classify responses
 //! from a provider, never a local queue, session or gateway budget refusal.
-use crate::gateway::rate_limit::Upstream;
-use axum_core::{body::Body, response::Response};
-use http_body_util::{BodyExt, Limited};
+use crate::exchange::{Body, Response};
+
 use nextjson::Value;
 use std::time::Duration;
 
@@ -53,15 +52,13 @@ pub(super) async fn check_with(
     response: Response,
     classify: impl FnOnce(&Value) -> bool,
 ) -> Result<(), ProviderLimit> {
-    let status = response.status().as_u16();
+    let status = response.status.as_u16();
     let refused = match status {
         402 | 429 => true,
         400 | 403 => {
-            let read = Limited::new(response.into_body(), 8192).collect();
+            let read = response.into_wire().body.read(8192);
             if let Ok(Ok(data)) = tokio::time::timeout(Duration::from_secs(1), read).await {
-                super::search_reply(&data.to_bytes())
-                    .as_ref()
-                    .is_some_and(classify)
+                super::search_reply(&data).as_ref().is_some_and(classify)
             } else {
                 false
             }
@@ -78,10 +75,11 @@ pub(super) async fn check_with(
 // Consume before RequestLog wraps the body. Discarding a vendor error is
 // intentional and must not be recorded as a client disconnect.
 pub(in crate::gateway) async fn search_refusal(response: Response) -> Response {
-    let mut reply = Response::new(Body::empty());
-    *reply.status_mut() = response.status();
+    let mut reply =
+        Response::from_wire(courierust::courierust_http::Response::ok().with_body(Body::empty()));
+    reply.status = response.status;
     if check(response).await.is_err() {
-        reply.extensions_mut().insert(Upstream);
+        reply.meta.upstream_limit = true;
     }
     reply
 }
@@ -104,15 +102,16 @@ mod tests {
                 .chain(stream::pending()),
             )
         };
-        let response = |status: u16, body| Response::builder().status(status).body(body).unwrap();
+        let response = |status: u16, body| {
+            Response::from_wire(
+                courierust::courierust_http::Response::new(status.into()).with_body(body),
+            )
+        };
         let start = Instant::now();
         for status in [402, 429, 500] {
             let reply = search_refusal(response(status, stalled())).await;
-            assert_eq!(reply.status(), status);
-            assert_eq!(
-                reply.extensions().get::<Upstream>().is_some(),
-                status != 500
-            );
+            assert_eq!(reply.status.as_u16(), status);
+            assert_eq!(reply.meta.upstream_limit, status != 500);
         }
         assert_eq!(start.elapsed(), Duration::ZERO);
         for status in [400, 403] {

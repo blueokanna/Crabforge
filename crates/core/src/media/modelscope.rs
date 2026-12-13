@@ -1,11 +1,11 @@
 use super::{Upload, asset_url, dashscope, image_reference, image_type};
+use crate::exchange::{Body, Response};
 use crate::{config, gateway, gateway::lanes::Client};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::{Method, Request, StatusCode, header};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::{Method, StatusCode};
+
 use nextjson::{Map, Value, json};
 use std::{
     collections::BTreeMap,
@@ -48,10 +48,10 @@ type QueueKey = [u8; 32];
 pub(crate) struct Queues(Mutex<BTreeMap<QueueKey, Weak<AsyncMutex<()>>>>);
 
 impl Queues {
-    fn for_request(&self, request: &Request<Vec<Bytes>>) -> Arc<AsyncMutex<()>> {
+    fn for_request(&self, request: &crate::exchange::Outbound) -> Arc<AsyncMutex<()>> {
         use sha2::{Digest, Sha256};
 
-        let credential = request.headers().get(header::AUTHORIZATION);
+        let credential = request.request.headers.get("authorization");
         let key = Sha256::digest(credential.map_or(&[][..], |value| value.as_bytes())).into();
         let mut queues = self.0.lock().unwrap_or_else(|error| error.into_inner());
         queues.retain(|_, queue| queue.strong_count() > 0);
@@ -181,11 +181,14 @@ impl Drawing {
     pub(crate) async fn send(
         &self,
         client: &Client<'_>,
-        mut request: Request<Vec<Bytes>>,
+        mut request: crate::exchange::Outbound,
         queues: &Queues,
     ) -> Result<Response> {
-        let source = Url::parse(&request.uri().to_string())?;
-        request.headers_mut().insert(ASYNC_MODE, "true".parse()?);
+        let source = request.url.clone();
+        request
+            .request
+            .headers
+            .insert(ASYNC_MODE.into(), "true".into());
         let queue = queues.for_request(&request);
         let deadline = tokio::time::Instant::now() + TASK_DEADLINE;
         let mut data = Vec::new();
@@ -250,13 +253,13 @@ impl Drawing {
 
 async fn task(
     client: &Client<'_>,
-    request: &Request<Vec<Bytes>>,
+    request: &crate::exchange::Outbound,
     source: &Url,
 ) -> Result<Result<Vec<Url>, Response>> {
     let mut delays = BUSY_DELAYS.into_iter();
     let start = loop {
         let response = client.send(request.clone()).await?;
-        let (mut parts, body) = response.into_parts();
+        let (mut parts, body) = response.split();
         let bytes = read(body, MAX_REPLY).await?;
         let busy = parts.status == StatusCode::TOO_MANY_REQUESTS
             || (parts.status.is_client_error()
@@ -271,7 +274,7 @@ async fn task(
             parts.status = StatusCode::TOO_MANY_REQUESTS;
         }
         if !parts.status.is_success() {
-            return Ok(Err(Response::from_parts(parts, Body::from(bytes))));
+            return Ok(Err(parts.with_body(Body::from(bytes))));
         }
         break crate::json::unique_object(&bytes).context("Invalid ModelScope task reply")?;
     };
@@ -296,15 +299,14 @@ async fn task(
         .pop()
         .pop()
         .extend(["tasks", id]);
-    let mut poll = Request::builder()
-        .method(Method::GET)
-        .uri(url.as_str())
+    let mut poll = crate::exchange::Submission::new(Method::GET, url.as_str())
         .header(TASK_TYPE, "image_generation")
-        .header(header::CONTENT_LENGTH, 0)
-        .body(Vec::new())?;
-    if let Some(auth) = request.headers().get(header::AUTHORIZATION) {
-        poll.headers_mut()
-            .insert(header::AUTHORIZATION, auth.clone());
+        .header("content-length", 0.to_string())
+        .segments(Vec::new())?;
+    if let Some(auth) = request.request.headers.get("authorization") {
+        poll.request
+            .headers
+            .insert("authorization".into(), auth.clone());
     }
     // The create request has already succeeded. A throttled status read is
     // never a refusal to create, even when another provider is available.
@@ -314,19 +316,19 @@ async fn task(
         tokio::time::sleep(delay.min(TASK_DEADLINE)).await;
         let response = client.send(poll.clone()).await?;
         if matches!(
-            response.status(),
+            response.status,
             StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
         ) {
-            delay = gateway::retry_after(response.headers())
+            delay = gateway::retry_after(&response.headers)
                 .max((delay * 2).min(Duration::from_secs(30)));
             continue;
         }
         ensure!(
-            response.status().is_success(),
+            response.status.is_success(),
             "ModelScope task status unavailable"
         );
         delay = interval;
-        let bytes = read(response.into_body(), MAX_REPLY).await?;
+        let bytes = read(response.into_wire().body, MAX_REPLY).await?;
         let result =
             crate::json::unique_object(&bytes).context("Invalid ModelScope task status")?;
         let status = result
@@ -372,11 +374,7 @@ fn pictures(result: &Value) -> Result<Vec<Url>> {
 }
 
 async fn read(body: Body, limit: usize) -> Result<Bytes> {
-    Ok(Limited::new(body, limit)
-        .collect()
-        .await
-        .map_err(anyhow::Error::from_boxed)?
-        .to_bytes())
+    body.read(limit).await
 }
 
 async fn download(client: &Client<'_>, source: &Url, mut url: Url, limit: usize) -> Result<Bytes> {
@@ -391,16 +389,16 @@ async fn download(client: &Client<'_>, source: &Url, mut url: Url, limit: usize)
     }
     let response = client
         .send(
-            Request::get(url.as_str())
-                .header(header::CONTENT_LENGTH, 0)
-                .body(Vec::new())?,
+            crate::exchange::Submission::get(url.as_str())
+                .header("content-length", 0.to_string())
+                .segments(Vec::new())?,
         )
         .await?;
     ensure!(
-        response.status().is_success(),
+        response.status.is_success(),
         "ModelScope image download failed"
     );
-    let bytes = read(response.into_body(), limit).await?;
+    let bytes = read(response.into_wire().body, limit).await?;
     ensure!(
         image_type(&bytes).is_some(),
         "downloaded ModelScope result is not an image"

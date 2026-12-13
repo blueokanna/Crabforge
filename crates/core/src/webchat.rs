@@ -358,11 +358,14 @@ mod tests {
     fn an_uncertain_browser_submission_prevents_fallback() {
         let error = anyhow::anyhow!(WindowClosed).context(protection::SubmissionUncertain);
         assert!(!can_fallback(&error));
-        assert_eq!(error_status(&error), http::StatusCode::CONFLICT);
+        assert_eq!(
+            error_status(&error),
+            courierust::courierust_http::StatusCode::CONFLICT
+        );
         assert!(can_fallback(&SignInRequired.into()));
         assert_eq!(
             error_status(&protection::PromptTooLarge.into()),
-            http::StatusCode::BAD_REQUEST
+            courierust::courierust_http::StatusCode::BAD_REQUEST
         );
     }
 
@@ -527,7 +530,7 @@ mod tests {
             (&allowed, "invalid".into(), json!([401, null])),
             (&denied, config::token(other.path())?, json!("blocked")),
         ] {
-            let script = "const [url,key,done]=arguments; fetch(url,{headers:{Authorization:'Bearer '+key,'X-Crabforge-Session':'browser-turn'}}).then(r=>done([r.status,r.headers.get('X-Crabforge-Session')])).catch(()=>done('blocked'))";
+            let script = "const [url,key,done]=arguments; fetch(url,{headers:{Authorization:'Bearer '+key,'X-Crabforge-Session':'browser-turn'}}).then(r=>done([r.status,r.request.headers.get('X-Crabforge-Session')])).catch(()=>done('blocked'))";
             let result = browser.command(Method::POST, "/execute/async", Some(json!({"script":script,"args":[format!("http://{}/agent/pi/v1/models",svc.addr),key]}))).await?;
             assert_eq!(result, expected);
         }
@@ -871,6 +874,7 @@ impl Browser {
         })
         .await
         .context("ChromeDriver startup timed out")??;
+        crabforge_io::check_request_privacy()?;
         let client = Client::with_config(ClientConfig {
             max_body: MAX_REPLY,
             max_redirects: 0,
@@ -1692,8 +1696,8 @@ impl WebPrompt {
         self,
         message: Value,
         finish: &str,
-    ) -> Result<axum_core::response::Response> {
-        use axum_core::response::IntoResponse;
+    ) -> Result<crate::exchange::Response> {
+        use crate::exchange::IntoResponse;
         let completion = Completion::new(self.model)?;
         if self.stream {
             let events = completion.events(message, finish)?;
@@ -1711,8 +1715,8 @@ impl WebPrompt {
         browser: sessions::Turn,
         permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
         record: impl Fn(u16) + Send + 'static,
-    ) -> Result<axum_core::response::Response> {
-        use axum_core::response::IntoResponse;
+    ) -> Result<crate::exchange::Response> {
+        use crate::exchange::IntoResponse;
         if self.stream {
             let reply = Completion::new(self.model.clone())?;
             let mut browser = browser;
@@ -1786,7 +1790,7 @@ impl WebPrompt {
             let stream = futures_util::stream::iter([Ok(first)]).chain(stream);
             return Ok((
                 [("content-type", "text/event-stream")],
-                axum_core::body::Body::from_stream(stream.map(|event: Result<String>| event)),
+                crate::exchange::Body::from_stream(stream.map(|event: Result<String>| event)),
             )
                 .into_response());
         }

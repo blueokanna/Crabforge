@@ -121,7 +121,14 @@ async fn protocol_directories_merge_only_complete_lists_and_allow_an_override() 
         .route(
             "/judge/v1/models",
             get(|Incoming { headers, .. }| async move {
-                assert_eq!(headers["x-crabforge-deciders"], "true");
+                assert_eq!(
+                    headers
+                        .get("x-crabforge-deciders")
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "true"
+                );
                 Json(json!({"data":[{"id":"jev","native_endpoints":["/v1/systemone"]}]}))
             }),
         )
@@ -207,7 +214,7 @@ async fn catalog_follows_vendor_cursors_and_rejects_incomplete_pages() -> Result
             "/v1/messages-api/v1/models",
             get(
                 |Incoming {headers, uri, ..}| async move {
-                    assert_eq!(headers["anthropic-version"], "2023-06-01");
+                    assert_eq!(headers.get("anthropic-version").unwrap().to_str().unwrap(), "2023-06-01");
                     Json(match uri.query() {
                         None => json!({"data":[{"id":"first"}],"has_more":true,"last_id":"abc"}),
                         Some("after_id=abc") => json!({"data":[{"id":"second"}],"has_more":false}),

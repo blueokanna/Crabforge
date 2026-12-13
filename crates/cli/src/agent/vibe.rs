@@ -1,32 +1,27 @@
 use anyhow::{Context, Result};
+use nextjson::{Map, Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 pub(super) fn profile(dir: &Path, ids: Vec<String>, root: &str) -> Result<PathBuf> {
     let home = std::path::absolute(dir.join("agents/vibe"))?;
     super::edit_toml(&home, |doc| {
-        let mut provider = Table::new();
-        provider["name"] = value("crabforge");
-        provider["api_base"] = value(format!("{root}/v1"));
-        provider["api_style"] = value("openai");
-        provider["backend"] = value("generic");
-        provider["api_key_env_var"] = value("CRABFORGE_GATEWAY_KEY");
         let providers = tables(doc, "providers")?;
-        providers.retain(|p| p.get("name").and_then(Item::as_str) != Some("crabforge"));
-        providers.push(provider);
+        providers.retain(|p| p.get("name").and_then(Value::as_str) != Some("crabforge"));
+        providers.push(json!({
+            "name": "crabforge", "api_base": format!("{root}/v1"),
+            "api_style": "openai", "backend": "generic", "api_key_env_var": "CRABFORGE_GATEWAY_KEY"
+        }));
         let models = tables(doc, "models")?;
-        models.retain(|m| m.get("provider").and_then(Item::as_str) != Some("crabforge"));
+        models.retain(|m| m.get("provider").and_then(Value::as_str) != Some("crabforge"));
         for id in ids {
-            let mut model = Table::new();
-            model["alias"] = value(format!("crabforge/{id}"));
-            model["name"] = value(id);
-            model["provider"] = value("crabforge");
-            model["thinking_levels"] = value(Array::from_iter(["off"]));
-            models.push(model);
+            models.push(json!({
+                "alias": format!("crabforge/{id}"), "name": id,
+                "provider": "crabforge", "thinking_levels": ["off"]
+            }));
         }
         Ok(())
     })?;
@@ -60,18 +55,12 @@ pub(super) fn session_directory(command: &mut Command, home: &Path) -> Result<fs
     unreachable!()
 }
 
-fn tables<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut ArrayOfTables> {
-    let item = doc
-        .entry(name)
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-    // Vibe also writes inline arrays of tables when saving an edited configuration.
-    if item.is_array() {
-        *item = item
-            .clone()
-            .into_array_of_tables()
-            .map(Item::ArrayOfTables)
-            .map_err(|_| anyhow::anyhow!("invalid Vibe {name} array"))?;
+fn tables<'a>(doc: &'a mut Map, name: &str) -> Result<&'a mut Vec<Value>> {
+    if !doc.contains_key(name) {
+        doc.insert(name.into(), json!([]));
     }
-    item.as_array_of_tables_mut()
+    doc.get_mut(name)
+        .and_then(Value::as_array_mut)
+        .filter(|rows| rows.iter().all(Value::is_object))
         .with_context(|| format!("invalid Vibe {name} array"))
 }

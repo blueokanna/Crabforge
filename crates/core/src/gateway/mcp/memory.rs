@@ -1,6 +1,8 @@
 //! Shared memory is a local privilege. A named key needs a separate grant
 //! even on loopback, and can never supply a path to inspect on this machine.
 use super::{Access, Gateway, MEMORY, builtin, denied, error, request_key, result, settings};
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::{
     agents, config,
     gateway::admin,
@@ -8,8 +10,7 @@ use crate::{
     service::Connection,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
-use http::{HeaderMap, HeaderValue, header::USER_AGENT, request::Parts};
+use courierust::courierust_http::{HeaderMap, HeaderValue};
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -116,7 +117,7 @@ fn caller(
             .and_then(Value::as_str),
         text(headers, "x-crabforge-mcp-client"),
         text(headers, "x-magpie-mcp-client"),
-        text(headers, USER_AGENT.as_str()),
+        text(headers, "user-agent"),
     ]
     .into_iter()
     .flatten()
@@ -221,7 +222,7 @@ pub(super) async fn serve(
     (method, params, id): (&str, &Value, &Value),
     slot: OwnedSemaphorePermit,
 ) -> Response {
-    let network = parts.extensions.get::<Connection>() == Some(&Connection::Network);
+    let network = parts.source.as_ref() == Some(&Connection::Network);
     let enabled = move |root: &Path| settings(root).is_some_and(|s| !network || s.share_lan);
     let name = format!("{brand}-memory");
     match method {

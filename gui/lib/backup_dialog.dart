@@ -14,12 +14,14 @@ enum BackupAction {
   syncGroups,
   syncProfiles,
   syncAgents,
+  syncAgentFiles,
   syncMcp,
   syncProviders,
   syncCommands,
   syncSubagents,
   syncRuleDefinitions,
   syncSkills,
+  syncPlugins,
   syncHooks,
   syncEnvironment,
   syncInstructions,
@@ -74,12 +76,14 @@ class _BackupDialogState extends State<BackupDialog> {
     BackupAction.syncGroups => 'groups',
     BackupAction.syncProfiles => 'profiles',
     BackupAction.syncAgents => 'agents',
+    BackupAction.syncAgentFiles => 'agent-files',
     BackupAction.syncMcp => 'mcp',
     BackupAction.syncProviders => 'providers',
     BackupAction.syncCommands => 'commands',
     BackupAction.syncSubagents => 'subagents',
     BackupAction.syncRuleDefinitions => 'rules',
     BackupAction.syncSkills => 'skills',
+    BackupAction.syncPlugins => 'plugins',
     BackupAction.syncHooks => 'hooks',
     BackupAction.syncEnvironment => 'environment',
     BackupAction.syncInstructions => 'instructions',
@@ -486,6 +490,16 @@ class _BackupDialogState extends State<BackupDialog> {
   }
 
   String changeName(String name) {
+    if (widget.action == BackupAction.syncAgentFiles) {
+      final parts = name.split('.');
+      final owner = switch (parts.first) {
+        'claude' => 'Claude Code',
+        'codex' => 'Codex',
+        'pi' => 'Pi',
+        _ => parts.first,
+      };
+      return [owner, if (parts.length > 1) parts.skip(1).join('.')].join(' · ');
+    }
     if (widget.action == BackupAction.syncAgents) {
       return switch (name) {
         'agy' => 'Antigravity CLI',
@@ -576,12 +590,14 @@ class _BackupDialogState extends State<BackupDialog> {
       BackupAction.memories => strings.memorySync,
       BackupAction.syncProfiles => strings.syncProfiles,
       BackupAction.syncAgents => strings.syncAgents,
+      BackupAction.syncAgentFiles => strings.syncAgentFiles,
       BackupAction.syncMcp => strings.syncMcpDefinitions,
       BackupAction.syncProviders => strings.syncProviders,
       BackupAction.syncCommands => strings.syncCommands,
       BackupAction.syncSubagents => strings.syncSubagents,
       BackupAction.syncRuleDefinitions => strings.syncRuleDefinitions,
       BackupAction.syncSkills => strings.syncSkills,
+      BackupAction.syncPlugins => strings.syncPlugins,
       BackupAction.syncHooks => strings.syncHooks,
       BackupAction.syncEnvironment => strings.syncEnvironment,
       BackupAction.syncInstructions => strings.syncInstructions,
@@ -598,11 +614,13 @@ class _BackupDialogState extends State<BackupDialog> {
       BackupAction.syncSubagents => strings.syncResourcesHelp,
       BackupAction.syncRuleDefinitions => strings.syncRuleDefinitionsHelp,
       BackupAction.syncSkills => strings.syncSkillsHelp,
+      BackupAction.syncPlugins => strings.syncPluginsHelp,
       BackupAction.syncHooks => strings.syncHooksHelp,
       BackupAction.syncEnvironment => strings.syncEnvironmentHelp,
       BackupAction.syncInstructions => strings.syncInstructionsHelp,
       BackupAction.syncUsage => strings.syncUsageHelp,
       BackupAction.syncAgents => strings.syncAgentsHelp,
+      BackupAction.syncAgentFiles => strings.syncAgentFilesHelp,
       BackupAction.syncSettings => strings.syncSettingsHelp,
       _ => null,
     };
@@ -766,9 +784,11 @@ class _BackupDialogState extends State<BackupDialog> {
                 Text(switch (widget.action) {
                   BackupAction.syncMcp => strings.syncMcpDefinitionsSkipped,
                   BackupAction.syncProviders => strings.syncProvidersSkipped,
+                  BackupAction.syncAgentFiles => strings.syncAgentFilesSkipped,
                   BackupAction.syncCommands ||
                   BackupAction.syncRuleDefinitions ||
                   BackupAction.syncSkills ||
+                  BackupAction.syncPlugins ||
                   BackupAction.syncHooks ||
                   BackupAction.syncEnvironment ||
                   BackupAction.syncInstructions ||

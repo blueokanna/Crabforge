@@ -4,6 +4,8 @@ use super::{
     model::{Availability, Policy, Purpose},
     request_key, result,
 };
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::gateway::{
     Route, Target, accounts, admin,
     keys::{budget, traffic},
@@ -11,8 +13,7 @@ use crate::gateway::{
     session::Caller,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
-use http::{StatusCode, request::Parts};
+use courierust::courierust_http::StatusCode;
 use nextjson::{Value, json};
 use std::{
     sync::{Arc, OnceLock},
@@ -453,7 +454,7 @@ impl Admission {
 async fn admit(
     gw: &Gateway,
     caller: &Caller<'_>,
-    headers: &http::HeaderMap,
+    headers: &courierust::courierust_http::HeaderMap,
     tool: &'static str,
     bytes: usize,
     target: Option<Target>,
@@ -523,7 +524,7 @@ async fn admit(
 async fn standalone(
     gw: &Gateway,
     caller: &Caller<'_>,
-    headers: &http::HeaderMap,
+    headers: &courierust::courierust_http::HeaderMap,
     operation: Operation,
     deadline: tokio::time::Instant,
 ) -> Result<selection::Answer> {

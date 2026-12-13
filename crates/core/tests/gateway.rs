@@ -147,7 +147,7 @@ async fn masked_chat_restores_only_current_outputs_and_preserves_metering() -> R
         .body("--test--\r\n")
         .send()
         .await?;
-    assert_eq!(rejected.status(), 415);
+    assert_eq!(rejected.status().as_u16(), 415);
     assert!(receive.try_recv().is_err());
     svc.stop().await;
     assert!(!root.path().join("usage").exists());
@@ -225,7 +225,7 @@ async fn per_key_masking_tracks_live_issuer_and_global_policy() -> Result<()> {
         }
         let readonly = update("access", id, "read-only")?;
         assert_eq!(readonly["issues"], json!(false));
-        assert_eq!(send().await?.status(), 403);
+        assert_eq!(send().await?.status().as_u16(), 403);
         assert!(requests.try_recv().is_err());
         update("access", id, "full")?;
         gateway.stop().await;
@@ -268,7 +268,10 @@ async fn web_http_endpoint_requires_the_gateway_key_and_never_uses_api_fallback(
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
     let listing: Value =
         nextjson::from_slice(&response.bytes().await?).map_err(anyhow::Error::msg)?;
     assert_eq!(listing["data"].as_array().unwrap().len(), 1);
@@ -346,7 +349,10 @@ async fn regional_responses_use_each_configured_api_key_and_base_path() -> Resul
         app = app.route(
             route,
             post(move |Incoming { headers, body, .. }| async move {
-                assert_eq!(headers["authorization"], format!("Bearer fixture-{id}"));
+                assert_eq!(
+                    headers.get("authorization").unwrap().to_str().unwrap(),
+                    format!("Bearer fixture-{id}")
+                );
                 let request: Value = nextjson::from_slice(&body).unwrap();
                 assert_eq!(request["model"].as_str(), Some("fixture-model"));
                 assert_eq!(request["input"].as_str(), Some("你好"));
@@ -550,10 +556,10 @@ async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() 
             },"usage":{"input_tokens":12,"output_tokens":3}}))
         }))
         .route("/v4/ai/evaluation-model", post(|Incoming {body, headers, ..}: Incoming| async move {
-            assert_eq!(headers["ai-model-id"], "typesafe-ai/jev");
-            assert_eq!(headers["ai-gateway-protocol-version"], "0.0.1");
-            assert_eq!(headers["ai-gateway-auth-method"], "api-key");
-            assert_eq!(headers["ai-evaluation-model-specification-version"], "4");
+            assert_eq!(headers.get("ai-model-id").unwrap().to_str().unwrap(), "typesafe-ai/jev");
+            assert_eq!(headers.get("ai-gateway-protocol-version").unwrap().to_str().unwrap(), "0.0.1");
+            assert_eq!(headers.get("ai-gateway-auth-method").unwrap().to_str().unwrap(), "api-key");
+            assert_eq!(headers.get("ai-evaluation-model-specification-version").unwrap().to_str().unwrap(), "4");
             let value: Value = nextjson::from_slice(&body).unwrap();
             assert!(value.get("model").is_none());
             assert_eq!(value.get("state"), Some(&json!("Invoice for 42")));
@@ -673,7 +679,10 @@ async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() 
     let reply = send("systemone", system_one.to_string())
         .await?
         .error_for_status()?;
-    assert_eq!(reply.headers()["x-request-id"], "fixture");
+    assert_eq!(
+        reply.headers().get("x-request-id").unwrap().to_str()?,
+        "fixture"
+    );
     assert!(!reply.headers().contains_key("set-cookie"));
     let reply: Value = nextjson::from_slice(&reply.bytes().await?).map_err(anyhow::Error::msg)?;
     assert_eq!(reply.pointer("/answers/z/noul"), Some(&json!(0.75)));
@@ -720,10 +729,10 @@ async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() 
     assert_eq!(requests.try_recv()?, "/fallback/systemone");
 
     let rejected = send("decisions", json!({"model":"jev/jev","input":[{"type":"function_call","name":"search"}],"questions":[{"type":"predicate"}]}).to_string()).await?;
-    assert_eq!(rejected.status(), 400);
+    assert_eq!(rejected.status().as_u16(), 400);
     assert!(rejected.text().await?.contains("input[0]"));
     let rejected = send("systemone", json!({"model":"openai/luna","state":"test","audio":["data:audio/wav;base64,AAAA"],"questions":{"x":{"type":"noul"}}}).to_string()).await?;
-    assert_eq!(rejected.status(), 400);
+    assert_eq!(rejected.status().as_u16(), 400);
     assert!(rejected.text().await?.contains("audio"));
     assert_eq!(
         send(
@@ -731,13 +740,15 @@ async fn decision_apis_preserve_native_requests_and_translate_group_fallbacks() 
             json!({"model":"vercel/typesafe-ai/jev"}).to_string()
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     assert_eq!(
         send("decisions", json!({"model":"chat/m"}).to_string())
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     assert!(requests.try_recv().is_err());
@@ -1343,7 +1354,10 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
         .body(json!({"model":"group/past","stream":true,"service_tier":"priority","messages":[{"role":"user","content":action}]}).to_string()).send()
     };
     let parse = async |response: crabforge_test_support::Response| -> Result<Value> {
-        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.headers().get("cache-control").unwrap().to_str()?,
+            "no-store"
+        );
         nextjson::from_slice(&response.error_for_status()?.bytes().await?)
             .map_err(anyhow::Error::msg)
     };
@@ -1352,7 +1366,8 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
             .get(format!("{base}/magpie/route?session=s"))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     for bad in [
@@ -1361,7 +1376,7 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
         "session=s&wait=61",
         "after=4",
     ] {
-        assert_eq!(get(bad).await?.status(), 400);
+        assert_eq!(get(bad).await?.status().as_u16(), 400);
     }
     assert!(parse(get("session=s").await?).await?["route"].is_null());
     let mut stream = send("s", "ok").await?.error_for_status()?;
@@ -1381,7 +1396,7 @@ async fn session_route_tracks_fallback_and_stream_outcomes_before_transport_eof(
     assert_eq!(route["model"], json!("p/m"));
     assert_eq!(route["done"], json!(false));
     assert!(parse(get("session=other").await?).await?["route"].is_null());
-    assert_eq!(send("s", "ok").await?.status(), 503);
+    assert_eq!(send("s", "ok").await?.status().as_u16(), 503);
     let follow = format!(
         "{base}/magpie/route?session=s&after={}&wait=5",
         snapshot["seq"]
@@ -1447,7 +1462,7 @@ async fn otlp_groups_attempts_omits_private_data_and_drains_on_stop() -> Result<
         if param=="busy" {return (StatusCode::SERVICE_UNAVAILABLE,"{}".to_owned());}
         (StatusCode::OK,json!({"choices":[{"message":{"content":"private-reply"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}).to_string())
     })).route("/collector/v1/{signal}",post(move |Incoming{param,headers,body,..}| {
-        assert_eq!(headers["content-type"],"application/json");
+        assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(),"application/json");
         assert!(!headers.contains_key("authorization"));
         let retry=param=="traces" && !dropped.swap(true,std::sync::atomic::Ordering::Relaxed);
         tx.send((param,nextjson::from_slice::<Value>(&body).unwrap())).unwrap();
@@ -1619,7 +1634,7 @@ async fn scoped_stream_budget_settles_before_eof_and_filters_group_members_after
     drop(stream);
     svc.stop().await;
     let svc = Service::start(root.path()).await?;
-    assert_eq!(post(&svc, "m").await?.status(), 429);
+    assert_eq!(post(&svc, "m").await?.status().as_u16(), 429);
     assert!(calls.try_recv().is_err());
     let stream = post(&svc, "group/outer").await?.error_for_status()?;
     assert_eq!(calls.recv().await.as_deref(), Some("b"));
@@ -1672,7 +1687,7 @@ async fn plugins_observe_rate_limits_but_cannot_resubmit_cooling_models() -> Res
             .body(json!({"model":model,"messages":[]}).to_string())
             .send()
             .await?;
-        assert_eq!(response.status(), status);
+        assert_eq!(response.status().as_u16(), status);
         response.bytes().await?;
     }
     assert_eq!(rx.try_recv()?, "remote");
@@ -2134,14 +2149,21 @@ async fn fast_offer_retries_only_a_refused_field_and_learns_per_protocol() -> Re
     let error =
         chat(r#"{"model":"relay/local","service_tier":"priority","messages":[],"bad":true}"#)
             .await?;
-    assert_eq!(error.status(), 400);
+    assert_eq!(error.status().as_u16(), 400);
     assert!(error.text().await?.contains("temperature"));
     assert!(rx.try_recv()?.contains("priority"));
     assert!(rx.try_recv().is_err());
     let body = r#"{"service_tier":"priority", "model":"relay/local", "n":1.20e+4,"metadata":{"service_tier":"keep"},"messages":[]}"#;
     for first in [true, false] {
         let response = chat(body).await?.error_for_status()?;
-        assert_eq!(response.headers()["x-magpie-tier-sent"], "none");
+        assert_eq!(
+            response
+                .headers()
+                .get("x-magpie-tier-sent")
+                .unwrap()
+                .to_str()?,
+            "none"
+        );
         response.bytes().await?;
         if first {
             assert!(rx.try_recv()?.contains("priority"));
@@ -2277,11 +2299,15 @@ async fn key_aliases_use_real_permissions_and_tiers_follow_each_submission() -> 
             .bearer_auth(config::token(root)?)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     let res=call("v1/chat/completions",json!({"service_tier":"flex","model":"REVIEW","messages":[],"metadata":{"service_tier":"batch"}})).await?.error_for_status()?;
-    assert_eq!(res.headers()["x-magpie-tier-sent"], "priority");
+    assert_eq!(
+        res.headers().get("x-magpie-tier-sent").unwrap().to_str()?,
+        "priority"
+    );
     assert!(!res.headers().contains_key("x-magpie-tier-unsaid"));
     res.bytes().await?;
     for model in ["q", "m"] {
@@ -2303,7 +2329,10 @@ async fn key_aliases_use_real_permissions_and_tiers_follow_each_submission() -> 
     )
     .await?
     .error_for_status()?;
-    assert_eq!(res.headers()["x-magpie-tier-sent"], "none");
+    assert_eq!(
+        res.headers().get("x-magpie-tier-sent").unwrap().to_str()?,
+        "none"
+    );
     res.bytes().await?;
     let (_, data) = requests.recv().await.unwrap();
     assert_eq!(data, json!({"model":"m","input":"hi"}));
@@ -2334,10 +2363,11 @@ async fn key_aliases_use_real_permissions_and_tiers_follow_each_submission() -> 
     assert_eq!(
         call("v1/chat/completions", json!({"model":"my/model"}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
-    assert_eq!(fetch("v1/models/review").await?.status(), 403);
+    assert_eq!(fetch("v1/models/review").await?.status().as_u16(), 403);
     assert!(!fetch("v1/models").await?.text().await?.contains("Review"));
     set("tier", "follow")?;
     for stream in [false, true] {
@@ -2347,8 +2377,17 @@ async fn key_aliases_use_real_permissions_and_tiers_follow_each_submission() -> 
         )
         .await?
         .error_for_status()?;
-        assert_eq!(res.headers()["x-magpie-tier-sent"], "ultrafast");
-        assert_eq!(res.headers()["x-magpie-tier-unsaid"], "1");
+        assert_eq!(
+            res.headers().get("x-magpie-tier-sent").unwrap().to_str()?,
+            "ultrafast"
+        );
+        assert_eq!(
+            res.headers()
+                .get("x-magpie-tier-unsaid")
+                .unwrap()
+                .to_str()?,
+            "1"
+        );
         res.bytes().await?;
         assert_eq!(
             requests.recv().await.unwrap().1["service_tier"],
@@ -2450,7 +2489,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         "agent/claude/v1/models/bad%2Fpicture",
         "v1beta/models/bad%2Fpicture",
     ] {
-        assert_eq!(get(path, secret).await?.status(), 404, "{path}");
+        assert_eq!(get(path, secret).await?.status().as_u16(), 404, "{path}");
     }
     change("kinds-chat", vec![], vec![])?;
     for path in ["v1/models", "v1beta/models", "api/tags", "v1/codex/models"] {
@@ -2460,7 +2499,13 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
             "{list}"
         );
     }
-    assert_eq!(get("v1/models/bad/picture", secret).await?.status(), 200);
+    assert_eq!(
+        get("v1/models/bad/picture", secret)
+            .await?
+            .status()
+            .as_u16(),
+        200
+    );
     for header in [
         "forwarded",
         "x-forwarded-for",
@@ -2475,7 +2520,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
             .header(header, "127.0.0.1")
             .send()
             .await?;
-        assert_eq!(proxied.status(), 403);
+        assert_eq!(proxied.status().as_u16(), 403);
     }
     let proxied = client
         .post(format!("{base}/v1/chat/completions"))
@@ -2485,7 +2530,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         .body("{}")
         .send()
         .await?;
-    assert_eq!(proxied.status(), 403);
+    assert_eq!(proxied.status().as_u16(), 403);
     change("kinds-all", vec![], vec![])?;
     assert!(
         get("v1/models", secret)
@@ -2508,7 +2553,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
             .body(r#"{"model":"ok/b","messages":[]}"#)
             .send()
             .await?;
-        assert_eq!(rejected.status(), 403);
+        assert_eq!(rejected.status().as_u16(), 403);
         let body: Value = nextjson::from_slice(&rejected.bytes().await?).unwrap();
         assert_eq!(body["error"][field], json!(value));
     }
@@ -2519,7 +2564,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         "v1/crabforge/accounts",
         "v1/magpie/route?session=x",
     ] {
-        assert_eq!(get(path, secret).await?.status(), 403);
+        assert_eq!(get(path, secret).await?.status().as_u16(), 403);
     }
     assert_eq!(
         client
@@ -2528,18 +2573,19 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
             .header("x-api-key", &owner)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     for model in ["ok/b", "b", "group/outer"] {
-        assert_eq!(post(model, secret).await?.status(), 403);
+        assert_eq!(post(model, secret).await?.status().as_u16(), 403);
     }
-    assert_eq!(post("a", secret).await?.status(), 503);
+    assert_eq!(post("a", secret).await?.status().as_u16(), 503);
     assert_eq!(calls.recv().await.unwrap().0, "bad");
     assert!(calls.try_recv().is_err());
     change("models", vec!["group/outer".into()], vec![])?;
-    assert_eq!(post("bad/a", secret).await?.status(), 403);
-    assert_eq!(post("group/inner", secret).await?.status(), 403);
+    assert_eq!(post("bad/a", secret).await?.status().as_u16(), 403);
+    assert_eq!(post("group/inner", secret).await?.status().as_u16(), 403);
     let pin = client_directory(&format!("{base}/v1"), &owner).await?[0]["pin"]
         .as_str()
         .unwrap()
@@ -2579,9 +2625,12 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
     );
     let (provider, headers) = calls.recv().await.unwrap();
     assert_eq!(provider, "ok");
-    assert_eq!(headers["authorization"], "Bearer provider-secret");
+    assert_eq!(
+        headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer provider-secret"
+    );
     let spent = post("group/outer", secret).await?;
-    assert_eq!(spent.status(), 429);
+    assert_eq!(spent.status().as_u16(), 429);
     assert!(spent.headers().contains_key("retry-after"));
     let value: Value =
         nextjson::from_str(&get("v1/crabforge/limit", secret).await?.text().await?).unwrap();
@@ -2608,7 +2657,8 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
             .get(format!("{base}/v1/crabforge/me"))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     // A second key cannot select a different client's totals through a query.
@@ -2622,7 +2672,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         "v1/web/models",
         "v1/magpie/quotas",
     ] {
-        assert_eq!(get(path, other_secret).await?.status(), 403);
+        assert_eq!(get(path, other_secret).await?.status().as_u16(), 403);
     }
     let denied = client
         .post(format!("{base}/v1/messages"))
@@ -2630,7 +2680,7 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         .body("invalid JSON")
         .send()
         .await?;
-    assert_eq!(denied.status(), 403);
+    assert_eq!(denied.status().as_u16(), 403);
     assert!(denied.text().await?.contains("gateway_key_mcp_only"));
     let hidden = get(&format!("v1/crabforge/me?id={id}"), other_secret)
         .await?
@@ -2640,7 +2690,10 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
     assert_eq!(hidden["limits"], json!([]));
     assert_eq!(hidden["usage"]["month"]["attempts"], json!(0));
     let own = get("v1/magpie/me", secret).await?.error_for_status()?;
-    assert_eq!(own.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        own.headers().get("cache-control").unwrap().to_str()?,
+        "private, no-store"
+    );
     let own = own.text().await?;
     for protected in [&pin[..], "ok/b", "bad/a", id, secret, "Other"] {
         assert!(!own.contains(protected), "{own}");
@@ -2652,21 +2705,21 @@ async fn named_keys_filter_catalogs_and_fallback_and_follow_live_revocation() ->
         assert_eq!(own["usage"][period]["attempts"], json!(2));
     }
     std::fs::write(root.path().join(name), "replacement")?;
-    assert_eq!(post("group/outer", secret).await?.status(), 403);
+    assert_eq!(post("group/outer", secret).await?.status().as_u16(), 403);
     assert!(calls.try_recv().is_err());
     let rotated = change("rotate", vec![], vec![])?;
     assert_eq!(rotated["id"], key["id"]);
     assert_eq!(rotated["limits"][0]["usedTokens"], json!(10));
     let new_key = rotated["key"].as_str().unwrap();
-    assert_eq!(get("v1/models", secret).await?.status(), 401);
-    assert_eq!(get("v1/models", new_key).await?.status(), 200);
+    assert_eq!(get("v1/models", secret).await?.status().as_u16(), 401);
+    assert_eq!(get("v1/models", new_key).await?.status().as_u16(), 200);
     change("off", vec![], vec![])?;
-    assert_eq!(get("v1/models", new_key).await?.status(), 401);
+    assert_eq!(get("v1/models", new_key).await?.status().as_u16(), 401);
     change("on", vec![], vec![])?;
-    assert_eq!(get("v1/models", new_key).await?.status(), 200);
+    assert_eq!(get("v1/models", new_key).await?.status().as_u16(), 200);
     change("remove", vec![], vec![])?;
-    assert_eq!(get("v1/models", new_key).await?.status(), 401);
-    assert_eq!(get("v1/models", &owner).await?.status(), 200);
+    assert_eq!(get("v1/models", new_key).await?.status().as_u16(), 401);
+    assert_eq!(get("v1/models", &owner).await?.status().as_u16(), 200);
     svc.stop().await;
     let report = crabforge_core::usage::history::report(root.path(), 1, "gateway-key")?;
     assert_eq!(report.groups[id].attempts, 2);
@@ -2714,7 +2767,8 @@ async fn account_pins_reject_rotated_credentials_and_never_reach_upstreams() -> 
             .header("x-magpie-account", pin)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     assert_eq!(send().send().await?.error_for_status()?.text().await?, "{}");
@@ -2722,7 +2776,10 @@ async fn account_pins_reject_rotated_credentials_and_never_reach_upstreams() -> 
     assert!(
         !headers.contains_key("x-crabforge-account") && !headers.contains_key("x-magpie-account")
     );
-    assert_eq!(headers["authorization"], "Bearer upstream-secret");
+    assert_eq!(
+        headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer upstream-secret"
+    );
     let quotas = || async {
         let bytes = crabforge_test_support::Client::default()
             .get(format!("{base}/magpie/quotas?kept=1"))
@@ -2741,7 +2798,7 @@ async fn account_pins_reject_rotated_credentials_and_never_reach_upstreams() -> 
         client_directory(&base, &key).await?[0]["pin"],
         body[0]["pin"]
     );
-    assert_eq!(send().send().await?.status(), 403);
+    assert_eq!(send().send().await?.status().as_u16(), 403);
     assert!(received.try_recv().is_err());
     service.stop().await;
     assert!(!root.path().join("usage").exists());
@@ -2857,7 +2914,7 @@ async fn live_model_api_overrides_directory_hints_and_isolates_decision_turns() 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let router = Router::new().fallback(post(move |Incoming {uri,body,..}: Incoming| {
         let input: Value = nextjson::from_slice(&body).unwrap();
-        tx.send((uri.path_and_query().unwrap().to_string(), input)).unwrap();
+        tx.send((uri.to_string(), input)).unwrap();
         async move {
             if uri.path() == "/v1beta/models/native:streamGenerateContent" {
                 return ([("content-type", "text/event-stream")],
@@ -3235,7 +3292,7 @@ async fn relay_variants_preserve_grants_and_submit_the_fitted_wire_id() -> Resul
         ),
     ] {
         let reply = call(key, path, body).await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let text = reply.text().await?;
         assert_eq!(status, 200, "{path} {text}");
         let (_, forwarded) = rx.try_recv()?;
@@ -3255,7 +3312,8 @@ async fn relay_variants_preserve_grants_and_submit_the_fitted_wire_id() -> Resul
                 json!({"model":id,"messages":[]})
             )
             .await?
-            .status(),
+            .status()
+            .as_u16(),
             403
         );
     }
@@ -3280,7 +3338,8 @@ async fn relay_variants_preserve_grants_and_submit_the_fitted_wire_id() -> Resul
             json!({"model":"r/alpha-4-low","messages":[]})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
     call(
@@ -3413,7 +3472,7 @@ async fn antigravity_menu_respects_key_aliases_exact_names_and_the_entry_limit()
     let sent = rx.try_recv()?;
     assert_eq!(sent["model"], json!("alpha-4-High"));
     assert_eq!(sent["reasoning_effort"], json!("high"));
-    assert_eq!(chat(key, "r/real:high").await?.status(), 403);
+    assert_eq!(chat(key, "r/real:high").await?.status().as_u16(), 403);
     chat(&owner, "r/real:high")
         .await?
         .error_for_status()?
@@ -3517,7 +3576,7 @@ async fn antigravity_effort_survives_protocol_translation_and_http_fallback() ->
             .body(body.to_string())
             .send()
             .await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let text = reply.text().await?;
         assert_eq!(status, 200, "{path} {text}");
         assert!(text.contains("complete"), "{text}");
@@ -3604,7 +3663,7 @@ async fn relay_variants_stream_translated_turns_and_settle_distinct_model_budget
     let forwarded = rx.try_recv()?;
     assert_eq!(forwarded["model"], json!("vendor/alpha-4-High"));
     assert_eq!(forwarded["reasoning_effort"], json!("high"));
-    assert_eq!(call("responses", family).await?.status(), 429);
+    assert_eq!(call("responses", family).await?.status().as_u16(), 429);
     let direct = json!({"model":"r/alpha-4-High","stream":true,"messages":[{"role":"user","content":"review"}]});
     call("chat/completions", direct.clone())
         .await?
@@ -3612,7 +3671,10 @@ async fn relay_variants_stream_translated_turns_and_settle_distinct_model_budget
         .bytes()
         .await?;
     assert_eq!(rx.try_recv()?["model"], json!("fixed"));
-    assert_eq!(call("chat/completions", direct).await?.status(), 429);
+    assert_eq!(
+        call("chat/completions", direct).await?.status().as_u16(),
+        429
+    );
     assert!(rx.try_recv().is_err());
     svc.stop().await;
     let view = budget::configure(root, id, "list", None, None, false)?;
@@ -3724,7 +3786,7 @@ async fn wire_names_follow_the_outgoing_protocol_without_changing_routes_or_tari
             .send()
             .await?;
         assert!(!reply.headers().contains_key("x-magpie-sent-model"));
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let text = reply.text().await?;
         assert_eq!(status, 200, "{path}: {text}");
         let (actual_path, actual_name) = rx.try_recv()?;
@@ -3810,7 +3872,7 @@ async fn durable_usage_counts_fallback_once_and_preserves_key_attribution() -> R
                 .await?
                 .contains("[DONE]")
         );
-        assert_eq!(req("bad/m").await?.status(), 503);
+        assert_eq!(req("bad/m").await?.status().as_u16(), 503);
         assert!(svc.attempts().1.iter().any(|a| a.swapped
             && a.upstream_model == "m"
             && a.sent_model.as_deref() == Some("vendor/current")
@@ -3982,7 +4044,13 @@ async fn group_affinity_follows_successful_leaf_turns_and_cache_reports() -> Res
         );
     }
     let count = svc.attempts().1.len();
-    assert_eq!(request("strict", "s", "fail", false).await?.status(), 503);
+    assert_eq!(
+        request("strict", "s", "fail", false)
+            .await?
+            .status()
+            .as_u16(),
+        503
+    );
     assert_eq!(svc.attempts().1.len(), count + 1);
     svc.stop().await;
     server.abort();
@@ -4213,7 +4281,7 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
     let client = crabforge_test_support::Client::default();
     let url = format!("http://{}/v1/chat/completions", service.addr);
     let key = config::token(dir.path())?;
-    assert_eq!(client.post(&url).send().await?.status(), 401);
+    assert_eq!(client.post(&url).send().await?.status().as_u16(), 401);
     assert_eq!(
         client
             .post(&url)
@@ -4221,11 +4289,12 @@ async fn route_group_streams_first_chunk_before_upstream_finishes() -> Result<()
             .header("Origin", "null")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     let mut response=client.post(url).bearer_auth(key).header("cookie","private").body(r#"{"model":"group/test","messages":[{"role":"user","content":"group/test"}],"stream":true}"#).send().await?;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status().as_u16(), 200);
     assert_eq!(
         timeout(Duration::from_secs(5), response.chunk())
             .await??
@@ -4362,7 +4431,7 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
             .send()
     };
     let mut response = timeout(Duration::from_secs(5), send("group/timed", true)).await??;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status().as_u16(), 200);
     assert_eq!(
         timeout(Duration::from_secs(3), response.chunk())
             .await??
@@ -4370,7 +4439,7 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
         FAST_PRELUDE
     );
     let json = timeout(Duration::from_secs(5), send("group/json", false)).await??;
-    assert_eq!(json.status(), 200);
+    assert_eq!(json.status().as_u16(), 200);
     assert_eq!(json.text().await?, JSON_REPLY);
     release_fast.send(true)?;
     assert_eq!(
@@ -4380,11 +4449,11 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
 
     // Inspecting the nested fallback must leave its first turn intact.
     let rotated = timeout(Duration::from_secs(5), send("group/rotating", true)).await??;
-    assert_eq!(rotated.status(), 200);
+    assert_eq!(rotated.status().as_u16(), 200);
     assert_eq!(rotated.text().await?, format!("{FAST_PRELUDE}{DONE}"));
 
     let recovered = send("group/cut", true).await?;
-    assert_eq!(recovered.status(), 200);
+    assert_eq!(recovered.status().as_u16(), 200);
     assert_eq!(recovered.text().await?, format!("{FAST_PRELUDE}{DONE}"));
     {
         let history = service.history.lock().unwrap();
@@ -4398,7 +4467,7 @@ async fn group_first_content_deadline_holds_preludes_and_respects_nested_overrid
     let mut waits = Vec::new();
     for group in ["group/wait", "group/last"] {
         let mut response = timeout(Duration::from_secs(5), send(group, true)).await??;
-        assert_eq!(response.status(), 200);
+        assert_eq!(response.status().as_u16(), 200);
         assert_eq!(
             timeout(Duration::from_secs(3), response.chunk())
                 .await??
@@ -4497,13 +4566,16 @@ async fn opted_in_sse_wait_keeps_first_content_fallback_and_late_errors() -> Res
             .send()
     };
     let fast_error = send("busy/m", true).await?;
-    assert_eq!(fast_error.status(), 429);
-    assert_eq!(fast_error.headers().get("retry-after").unwrap(), "7");
+    assert_eq!(fast_error.status().as_u16(), 429);
+    assert_eq!(
+        fast_error.headers().get("retry-after").unwrap().to_str()?,
+        "7"
+    );
     let (fallback, late) = tokio::join!(send("group/pool", true), send("slow/m", true));
     let mut fallback = fallback?;
     let mut late = late?;
     for response in [&mut fallback, &mut late] {
-        assert_eq!(response.status(), 200);
+        assert_eq!(response.status().as_u16(), 200);
         assert_eq!(response.chunk().await?.unwrap(), COMMENT);
     }
     assert_eq!(fallback.text().await?, REPLY);
@@ -4516,8 +4588,11 @@ async fn opted_in_sse_wait_keeps_first_content_fallback_and_late_errors() -> Res
     );
     release.send(true)?;
     let unchanged = unchanged.await?;
-    assert_eq!(unchanged.status(), 429);
-    assert_eq!(unchanged.headers().get("retry-after").unwrap(), "7");
+    assert_eq!(unchanged.status().as_u16(), 429);
+    assert_eq!(
+        unchanged.headers().get("retry-after").unwrap().to_str()?,
+        "7"
+    );
     let body = late.text().await?;
     let error: Value = nextjson::from_str(body.strip_prefix("data: ").unwrap().trim())
         .map_err(anyhow::Error::msg)?;
@@ -4578,13 +4653,21 @@ async fn api_rate_limit_skips_the_same_model_across_requests_and_catalog_refresh
     };
 
     let first = send("paid/a").await?;
-    assert_eq!(first.status(), 429);
-    assert_eq!(first.headers()["retry-after"], "3600");
+    assert_eq!(first.status().as_u16(), 429);
+    assert_eq!(
+        first.headers().get("retry-after").unwrap().to_str()?,
+        "3600"
+    );
     assert_eq!(first.text().await?, "quota window");
     assert_eq!(calls.try_recv()?, "/paid/chat/completions");
     let cached = send("paid/a").await?;
-    assert_eq!(cached.status(), 429);
-    let delay: u64 = cached.headers()["retry-after"].to_str()?.parse()?;
+    assert_eq!(cached.status().as_u16(), 429);
+    let delay: u64 = cached
+        .headers()
+        .get("retry-after")
+        .unwrap()
+        .to_str()?
+        .parse()?;
     assert!((3500..=3600).contains(&delay));
     assert!(calls.try_recv().is_err());
     // The two providers advertising `a` share an automatic group alias.
@@ -4596,8 +4679,8 @@ async fn api_rate_limit_skips_the_same_model_across_requests_and_catalog_refresh
     settings.providers.reverse();
     config::save(dir.path(), &previous, &settings.to_json()?)?;
     service.reload_model_catalog()?;
-    assert_eq!(send("paid/local").await?.status(), 429);
-    assert_eq!(send("paid/a").await?.status(), 429);
+    assert_eq!(send("paid/local").await?.status().as_u16(), 429);
+    assert_eq!(send("paid/a").await?.status().as_u16(), 429);
     assert!(calls.try_recv().is_err());
     assert_eq!(send("group/pool").await?.text().await?, "ready");
     assert_eq!(calls.try_recv()?, "/backup/chat/completions");
@@ -4692,25 +4775,25 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
     };
 
     let off = send("group/off").await?;
-    assert_eq!(off.status(), 503);
+    assert_eq!(off.status().as_u16(), 503);
     assert_eq!(off.text().await?, "busy");
     let exhausted = send("group/quota").await?;
-    assert_eq!(exhausted.status(), 429);
+    assert_eq!(exhausted.status().as_u16(), 429);
     assert_eq!(exhausted.text().await?, "insufficient_quota");
     let undated = send("group/undated").await?;
-    assert_eq!(undated.status(), 429);
+    assert_eq!(undated.status().as_u16(), 429);
     assert_eq!(undated.text().await?, "Rate limited. Please retry later.");
     let future = send("group/future").await?;
-    assert_eq!(future.status(), 503);
+    assert_eq!(future.status().as_u16(), 503);
     assert_eq!(future.text().await?, "future retry");
     let retried = send("group/pool").await?;
-    assert_eq!(retried.status(), 200);
+    assert_eq!(retried.status().as_u16(), 200);
     assert_eq!(retried.text().await?, "ready");
-    assert_eq!(send("group/direct-off").await?.status(), 503);
+    assert_eq!(send("group/direct-off").await?.status().as_u16(), 503);
     let direct = send("fixture/direct").await?;
-    assert_eq!(direct.status(), 200);
+    assert_eq!(direct.status().as_u16(), 200);
     assert_eq!(direct.text().await?, "ready");
-    assert_eq!(send("legacy/legacy").await?.status(), 503);
+    assert_eq!(send("legacy/legacy").await?.status().as_u16(), 503);
     let calls = calls.lock().unwrap().clone();
     assert_eq!(
         calls
@@ -4802,7 +4885,7 @@ async fn group_rules_order_compatible_members_and_respect_pauses_and_manual_pick
         ]}).to_string()).send()
     };
     let response = send("group/outer", json!("Review the result"), false).await?;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status().as_u16(), 200);
     assert_eq!(response.text().await?, "second");
     let response = send("group/outer", json!("Review the result"), true).await?;
     assert_eq!(response.text().await?, "usual");
@@ -4820,7 +4903,10 @@ async fn group_rules_order_compatible_members_and_respect_pauses_and_manual_pick
         "paused"
     );
     assert_eq!(
-        send("group/closed", json!("hello"), false).await?.status(),
+        send("group/closed", json!("hello"), false)
+            .await?
+            .status()
+            .as_u16(),
         503
     );
     assert_eq!(
@@ -5137,7 +5223,10 @@ async fn intent_classifier_is_called_only_on_reached_groups_and_uses_backups() -
             )
             .send()
     };
-    assert_eq!(as_reviewer("fixture/confidence").await?.status(), 403);
+    assert_eq!(
+        as_reviewer("fixture/confidence").await?.status().as_u16(),
+        403
+    );
     assert_eq!(
         as_reviewer("group/threshold").await?.text().await?,
         "review"
@@ -5288,7 +5377,7 @@ async fn gemini_effort_fits_the_native_model_on_each_attempt() -> Result<()> {
                     (StatusCode::SERVICE_UNAVAILABLE, "busy").into_response()
                 } else if path.ends_with(":streamGenerateContent") {
                     (
-                        [(http::header::CONTENT_TYPE, "text/event-stream")],
+                        [("content-type", "text/event-stream")],
                         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ready\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n",
                     )
                         .into_response()
@@ -5336,7 +5425,7 @@ async fn gemini_effort_fits_the_native_model_on_each_attempt() -> Result<()> {
     };
     let options = json!({"generationConfig":{"temperature":0.7,"thinkingConfig":{"thinkingLevel":"LOW","includeThoughts":true}}});
     let reply = send("fixed", "streamGenerateContent", options).await?;
-    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.status().as_u16(), 200);
     assert_eq!(
         reply.text().await?,
         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ready\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n"
@@ -5345,19 +5434,24 @@ async fn gemini_effort_fits_the_native_model_on_each_attempt() -> Result<()> {
     assert_eq!(
         send("automatic", "generateContent", options)
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         200
     );
     let options = json!({"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}});
     assert_eq!(
-        send("fixed", "generateContent", options).await?.status(),
+        send("fixed", "generateContent", options)
+            .await?
+            .status()
+            .as_u16(),
         200
     );
     let options = json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"LOW"}}});
     assert_eq!(
         send("unknown", "generateContent", options.clone())
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         200
     );
     let calls = calls.lock().unwrap().clone();
@@ -5453,7 +5547,8 @@ async fn route_rule_effort_fits_each_model_and_preserves_native_options() -> Res
         "messages":[{"role":"user","content":"Review"}]})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
     assert_eq!(
@@ -5463,7 +5558,8 @@ async fn route_rule_effort_fits_each_model_and_preserves_native_options() -> Res
         "messages":[{"role":"user","content":"Review"}]})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
     assert_eq!(
@@ -5473,12 +5569,13 @@ async fn route_rule_effort_fits_each_model_and_preserves_native_options() -> Res
         "reasoning":{"effort":"low","summary":"auto","context":"all_turns"}})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
     assert_eq!(send("messages", json!({"model":"group/nested","max_tokens":5000,
         "thinking":{"type":"enabled","budget_tokens":1024},"output_config":{"effort":"low","format":{"type":"json_schema"}},
-        "messages":[{"role":"user","content":"Review"}]})).await?.status(), 200);
+        "messages":[{"role":"user","content":"Review"}]})).await?.status().as_u16(), 200);
     assert_eq!(
         send(
             "messages",
@@ -5486,7 +5583,8 @@ async fn route_rule_effort_fits_each_model_and_preserves_native_options() -> Res
         "thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"Review"}]})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
     assert_eq!(
@@ -5496,7 +5594,8 @@ async fn route_rule_effort_fits_each_model_and_preserves_native_options() -> Res
         "reasoning":{"effort":"none"}})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         200
     );
 
@@ -5619,7 +5718,10 @@ async fn automatic_effort_shares_the_intent_verdict_and_flows_into_subgroups() -
         ("outer", "none", false),
         ("nested", "low", false),
     ] {
-        assert_eq!(send(group, effort, continuation).await?.status(), 200);
+        assert_eq!(
+            send(group, effort, continuation).await?.status().as_u16(),
+            200
+        );
     }
     let calls = calls.lock().unwrap().clone();
     assert_eq!(
@@ -5668,13 +5770,13 @@ async fn quic_peer_identity_and_gateway_key_are_both_required() -> Result<()> {
     let (local, task) = peer::tunnel(client_key, &address, ephemeral()).await?;
     let url = format!("http://{local}/v1/models");
     let http = crabforge_test_support::Client::with_timeout(Duration::from_secs(5));
-    assert_eq!(http.get(&url).send().await?.status(), 401);
+    assert_eq!(http.get(&url).send().await?.status().as_u16(), 401);
     let response = http
         .get(&url)
         .bearer_auth(config::token(server_dir.path())?)
         .send()
         .await?;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status().as_u16(), 200);
     assert_eq!(
         nextjson::from_slice::<Value>(&response.bytes().await?).map_err(anyhow::Error::msg)?,
         json!({"object":"list","data":[]})
@@ -5690,7 +5792,7 @@ async fn quic_peer_identity_and_gateway_key_are_both_required() -> Result<()> {
             .bearer_auth(config::token(server_dir.path())?)
             .send()
             .await?;
-        assert_eq!(response.status(), 403);
+        assert_eq!(response.status().as_u16(), 403);
     }
     if let Ok((untrusted, denied)) = peer::tunnel(stranger, &address, ephemeral()).await {
         // The dialer can complete TLS just before the listener rejects its identity.

@@ -1,4 +1,4 @@
-use http::{HeaderMap, HeaderValue, header::USER_AGENT};
+use courierust::courierust_http::{HeaderMap, HeaderValue};
 use std::borrow::Cow;
 
 #[derive(Clone)]
@@ -48,7 +48,7 @@ impl<'a> Caller<'a> {
             access,
             agent: agent
                 .map(Cow::Borrowed)
-                .or_else(|| crate::agents::client_name(headers.get(USER_AGENT)?.to_str().ok()?)),
+                .or_else(|| crate::agents::client_name(headers.get("user-agent")?.to_str().ok()?)),
             session,
             native_session,
             tool_policy: None,
@@ -64,8 +64,8 @@ impl<'a> Caller<'a> {
 
     pub fn set_response_headers(&self, headers: &mut HeaderMap) {
         if let Some(id) = self.session {
-            let value = HeaderValue::from_str(id).expect("validated session header");
-            headers.insert("x-crabforge-session", value);
+            let value = HeaderValue::from_bytes(id.as_bytes()).expect("validated session header");
+            headers.insert("x-crabforge-session".into(), value);
         }
     }
 }

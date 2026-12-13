@@ -168,8 +168,8 @@ impl NativeAgent {
 }
 pub mod omp_settings;
 mod user_agent;
-mod yaml;
-pub use command::{DesktopClient, installed_command};
+pub(crate) mod yaml;
+pub use command::{DesktopClient, gateway_command, installed_command};
 pub(crate) use user_agent::client_name;
 
 /// Model configuration shared by the Pi clients and Oh My Pi.

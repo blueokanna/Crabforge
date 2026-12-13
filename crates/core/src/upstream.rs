@@ -13,6 +13,7 @@ pub(crate) use windows_proxy::apply_antigravity_proxy;
 /// Bounded, non-redirecting requests for upstream directories and token exchanges.
 /// Call from a blocking worker since loading platform trust roots may perform I/O.
 pub(crate) fn client(url: &Url, max_body: usize, timeout: Duration) -> Result<Client> {
+    crabforge_io::check_request_privacy()?;
     let https = url.scheme() == "https";
     let tls = https.then(system_tls).transpose()?;
     Ok(Client::with_config(ClientConfig {

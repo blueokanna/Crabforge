@@ -1,6 +1,6 @@
 use super::*;
+use courierust::courierust_http::StatusCode;
 use crabforge_test_support::server::{Incoming, IntoResponse, Router, any, serve};
-use http::{StatusCode, header};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -107,7 +107,10 @@ async fn mcp_definitions_sync_disabled_without_logins_or_placements() -> Result<
                 if body.is_empty() {
                     return ([("etag", r#""current""#)], bytes.clone()).into_response();
                 }
-                assert_eq!(headers[header::IF_MATCH], r#""current""#);
+                assert_eq!(
+                    headers.get("if-match").unwrap().to_str().unwrap(),
+                    r#""current""#
+                );
                 *bytes = body.to_vec();
                 if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                     edit(
@@ -345,7 +348,10 @@ async fn magpie_settings_preserve_foreign_sections_and_detect_edits_during_uploa
                 if body.is_empty() {
                     return ([("etag", r#""current""#)], bytes.clone()).into_response();
                 }
-                assert_eq!(headers[header::IF_MATCH], r#""current""#);
+                assert_eq!(
+                    headers.get("if-match").unwrap().to_str().unwrap(),
+                    r#""current""#
+                );
                 *bytes = body.to_vec();
                 if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                     let _lock = config::settings_lock(&root).unwrap();
@@ -454,7 +460,7 @@ async fn magpie_settings_preserve_foreign_sections_and_detect_edits_during_uploa
 #[tokio::test]
 async fn a_timestamp_edit_during_upload_prevents_the_entire_local_delete_batch() -> Result<()> {
     use std::time::SystemTime;
-    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    use tzcraft::{Days, Ticks};
     let dir = tempfile::tempdir()?;
     let root = dir.path().to_owned();
     let remote = Arc::new(Mutex::new(Vec::new()));
@@ -495,7 +501,7 @@ async fn a_timestamp_edit_during_upload_prevents_the_entire_local_delete_batch()
         let result =
             memory.synchronize(root, options(&url, preview["revision"].as_str()), Some(3))?;
         let due = result["schedule"]["next"].as_i64().unwrap();
-        let deleted = (OffsetDateTime::now_utc() - time::Duration::days(1)).format(&Rfc3339)?;
+        let deleted = Ticks::now()?.checked_sub_days(Days::new(1))?.to_string();
         let bundle = std::collections::BTreeMap::from([
             ("version".into(), json!(2)),
             (
@@ -552,7 +558,9 @@ async fn scheduled_merge_preserves_sections_retries_only_conflicts_and_honors_ma
             let file = file.clone();
             async move {
                 assert!(
-                    headers[header::AUTHORIZATION]
+                    headers
+                        .get("authorization")
+                        .unwrap()
                         .to_str()
                         .unwrap()
                         .starts_with("Basic ")
@@ -565,9 +573,12 @@ async fn scheduled_merge_preserves_sections_retries_only_conflicts_and_honors_ma
                     return ([("etag", r#""remote""#)], bytes.clone()).into_response();
                 }
                 if bytes.is_empty() {
-                    assert_eq!(headers[header::IF_NONE_MATCH], "*");
+                    assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*");
                 } else {
-                    assert_eq!(headers[header::IF_MATCH], r#""remote""#);
+                    assert_eq!(
+                        headers.get("if-match").unwrap().to_str().unwrap(),
+                        r#""remote""#
+                    );
                 }
                 if writes.fetch_add(1, Ordering::SeqCst) == 1 {
                     return StatusCode::PRECONDITION_FAILED.into_response();

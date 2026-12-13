@@ -85,7 +85,11 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
     };
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     assert_eq!(
-        request("crabforge", &owner, &list).send().await?.status(),
+        request("crabforge", &owner, &list)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
         404
     );
     assert_eq!(set_agents("pi")?["mcp_session_agents"], json!(["pi"]));
@@ -102,7 +106,8 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
         request("magpie", named["key"].as_str().unwrap(), &list)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
@@ -110,7 +115,8 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
             .header("sec-fetch-site", "same-origin")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let get = async |input: &Value| -> Result<Value> {
@@ -127,7 +133,10 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(initialized.headers()["mcp-session-id"].len(), 32);
+    assert_eq!(
+        initialized.headers().get("mcp-session-id").unwrap().len(),
+        32
+    );
     let hello: Value =
         nextjson::from_slice(&initialized.bytes().await?).map_err(anyhow::Error::msg)?;
     let supplied = request("crabforge", &owner, &init)
@@ -135,7 +144,10 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(supplied.headers()["mcp-session-id"], "history");
+    assert_eq!(
+        supplied.headers().get("mcp-session-id").unwrap().to_str()?,
+        "history"
+    );
     assert_eq!(
         hello["result"]["serverInfo"]["name"],
         json!("magpie-sessions")
@@ -309,7 +321,14 @@ async fn sessions_mcp_reads_only_enabled_agents_and_live_branches_over_http_and_
     let skipped = get(&call("search_sessions", json!({"query":"absent"}))).await?;
     assert!(skipped.to_string().contains("Skipped 1"), "{skipped}");
     assert_eq!(set_agents("none")?["mcp_session_agents"], json!([]));
-    assert_eq!(request("magpie", &owner, &hits).send().await?.status(), 404);
+    assert_eq!(
+        request("magpie", &owner, &hits)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        404
+    );
     gateway.kill().await?;
     Ok(())
 }
@@ -630,7 +649,8 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
             .bearer_auth(key)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     let enabled = run(&["mcp-router", "on", "--tools", "all"])?;
@@ -654,7 +674,7 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
         .bearer_auth(key)
         .send()
         .await?;
-    assert_eq!(models.status(), 403);
+    assert_eq!(models.status().as_u16(), 403);
     let list = post("magpie/hub", "tools/list", json!({}))
         .await?
         .error_for_status()?
@@ -676,7 +696,8 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
     assert_eq!(
         post("notes", "tools/call", json!({"name":"memory_save"}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     run(&["gateway-key", "mcp", id, "none"])?;
@@ -691,7 +712,7 @@ async fn shared_gateway_and_stdio_scopes_are_independent() -> Result<()> {
             .bearer_auth(key)
             .send()
             .await?;
-        assert_eq!(reply.status(), 403);
+        assert_eq!(reply.status().as_u16(), 403);
         assert!(reply.text().await?.contains("gateway_key_no_mcp"));
     }
     service.stop().await;

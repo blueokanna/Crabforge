@@ -455,9 +455,9 @@ async fn hosted_search() -> Result<()> {
     };
     let (reply, revoked) = tokio::join!(search(&token), withdraw);
     revoked?;
-    assert_eq!(reply?.status(), 403);
+    assert_eq!(reply?.status().as_u16(), 403);
     assert!(search_providers(&config::load(root)?).is_empty());
-    assert_eq!(direct().await?.status(), 400);
+    assert_eq!(direct().await?.status().as_u16(), 400);
     assert_eq!(count(), 8);
     gateway.stop().await;
     Ok(())
@@ -571,7 +571,7 @@ async fn revoke_during_directory_read(
         manage(root, revoke, id, "off", vec![], vec![])?;
         fs::remove_file(dir.join("delay-inspection"))?;
         let response = read.await??;
-        assert_eq!(response.status(), 403);
+        assert_eq!(response.status().as_u16(), 403);
         assert!(!response.text().await?.contains("weekly"));
         manage(root, "remove", id, "", vec![], vec![])?;
     }
@@ -627,7 +627,10 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
             .send()
             .await?
             .error_for_status()?;
-        assert_eq!(result.headers()["cache-control"], "no-store");
+        assert_eq!(
+            result.headers().get("cache-control").unwrap().to_str()?,
+            "no-store"
+        );
         nextjson::from_slice(&result.bytes().await?).map_err(anyhow::Error::msg)
     };
     let pinned = |model: &str, pin: &str, session: &str| {
@@ -727,33 +730,43 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     assert_eq!(
         pinned("group/usage", "primary/unlisted", "unknown")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
         pinned("group/usage", "primary/empty", "depleted")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         429
     );
     assert_eq!(
         pinned("primary/n", "secondary/fast", "wrong")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     assert_eq!(
-        pinned("group/usage", "empty", "ambiguous").await?.status(),
+        pinned("group/usage", "empty", "ambiguous")
+            .await?
+            .status()
+            .as_u16(),
         400
     );
     assert_eq!(
-        pinned("group/usage", "unlisted", "missing").await?.status(),
+        pinned("group/usage", "unlisted", "missing")
+            .await?
+            .status()
+            .as_u16(),
         400
     );
     assert_eq!(
         pinned("group/pinned", "early", "manual-pick")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     assert!(
@@ -774,7 +787,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     );
     fs::write(profile.join("reject"), "")?;
     let before = gateway.attempts().1.len();
-    assert_eq!(send("group/smart", "smart").await?.status(), 429);
+    assert_eq!(send("group/smart", "smart").await?.status().as_u16(), 429);
     assert_eq!(gateway.attempts().1.len(), before + 1);
     fs::remove_file(profile.join("reject"))?;
     assert!(
@@ -828,7 +841,10 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
         assert!(answer.contains(expected), "{session} received {answer}");
     }
     let file = root.join("subscription-plugins/primary.json");
-    assert_eq!(pinned("primary/n", "early", "one").await?.status(), 503);
+    assert_eq!(
+        pinned("primary/n", "early", "one").await?.status().as_u16(),
+        503
+    );
     let full = root.join("subscription-accounts/primary/full");
     fs::write(full.join("hold"), "")?;
     let first = send("primary/n", "concurrent");
@@ -839,7 +855,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
             }
         })
         .await?;
-        let status = send("primary/n", "concurrent").await?.status();
+        let status = send("primary/n", "concurrent").await?.status().as_u16();
         fs::remove_file(full.join("hold"))?;
         Ok::<_, anyhow::Error>(status)
     };
@@ -850,7 +866,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     assert!(change("full", json!({"max_used_percent":0})).is_err());
     assert_eq!(fs::read(&file)?, before);
     change("full", json!({"max_used_percent":10}))?;
-    assert_eq!(send("primary/n", "one").await?.status(), 429);
+    assert_eq!(send("primary/n", "one").await?.status().as_u16(), 429);
     change("full", json!({"window_caps":{"weekly":15,"5h":5}}))?;
     assert!(
         send("primary/n", "one")
@@ -861,7 +877,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
             .contains("full")
     );
     change("full", json!({"window_caps":{"weekly":null}}))?;
-    assert_eq!(send("primary/n", "one").await?.status(), 429);
+    assert_eq!(send("primary/n", "one").await?.status().as_u16(), 429);
     let saved: Value = nextjson::from_slice(&fs::read(&file)?).unwrap();
     assert_eq!(saved["accounts"][0]["window_caps"], json!({"5h":5}));
     assert!(
@@ -875,10 +891,16 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
         "full",
         json!({"max_used_percent":100,"excluded_models":["n"]}),
     )?;
-    assert_eq!(send("primary/n", "one").await?.status(), 503);
+    assert_eq!(send("primary/n", "one").await?.status().as_u16(), 503);
     let listed = directory("magpie/accounts?provider=primary&models=1").await?;
     assert_eq!(listed[0]["models"], json!(["m"]));
-    assert_eq!(pinned("primary/n", "full", "excluded").await?.status(), 403);
+    assert_eq!(
+        pinned("primary/n", "full", "excluded")
+            .await?
+            .status()
+            .as_u16(),
+        403
+    );
     assert!(
         send("primary/m", "one")
             .await?
@@ -946,7 +968,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     assert_eq!(quotas().await?[0]["pin"], json!("primary/early"));
     // The earlier rejection paused primary/early for model m. Changing a
     // group's membership must neither clear that pause nor use another login.
-    assert_eq!(scoped().await?.status(), 429);
+    assert_eq!(scoped().await?.status().as_u16(), 429);
     policy("group-set", &["secondary/fast"])?;
     assert_eq!(quotas().await?[0]["pin"], json!("secondary/fast"));
     assert!(
@@ -984,7 +1006,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     };
     cap(10.)?;
     let stopped = scoped().await?;
-    assert_eq!(stopped.status(), 429);
+    assert_eq!(stopped.status().as_u16(), 429);
     assert!(stopped.headers().contains_key("retry-after"));
     let status = client
         .get(format!("http://{}/v1/magpie/limit", gateway.addr))
@@ -1004,12 +1026,12 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
             .contains("full")
     );
     subscription_plugins::authorize(root, "primary", "full", true).await?;
-    assert_eq!(scoped().await?.status(), 403);
+    assert_eq!(scoped().await?.status().as_u16(), 403);
     assert!(cap(40.).is_err());
     assert!(served().await?[0].get("lastServedAt").is_none());
     // Neither the next turn nor a retry may migrate this binding to a new login.
     for _ in 0..2 {
-        assert_eq!(send("primary/m", "one").await?.status(), 503);
+        assert_eq!(send("primary/m", "one").await?.status().as_u16(), 503);
     }
     assert!(
         send("primary/m", "new-login")
@@ -1026,14 +1048,20 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
             .await
             .is_err()
     );
-    assert_eq!(send("primary/m", "new-login").await?.status(), 503);
+    assert_eq!(send("primary/m", "new-login").await?.status().as_u16(), 503);
     assert!(served().await?[0].get("lastServedAt").is_none());
     fs::remove_file(full.join("failed-login"))?;
     change(
         "full",
         json!({"enabled":false,"excluded_models":[],"session_policy":"auto"}),
     )?;
-    assert_eq!(pinned("primary/n", "full", "disabled").await?.status(), 403);
+    assert_eq!(
+        pinned("primary/n", "full", "disabled")
+            .await?
+            .status()
+            .as_u16(),
+        403
+    );
     assert!(
         send("primary/n", "short")
             .await?
@@ -1077,7 +1105,7 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     );
     subscription_plugins::authorize(root, "primary", "full", true).await?;
     let count = gateway.attempts().1.len();
-    assert_eq!(send("group/bound", "account").await?.status(), 503);
+    assert_eq!(send("group/bound", "account").await?.status().as_u16(), 503);
     assert_eq!(gateway.attempts().1.len(), count + 1);
 
     let answer = async |model: &str, expected: &str| -> Result<()> {
@@ -1193,7 +1221,8 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     assert_eq!(
         pinned("primary/n", "early", "failed-stream")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         503
     );
     assert!(response.text().await?.contains("full"));
@@ -1211,7 +1240,8 @@ async fn exercise(root: &std::path::Path) -> Result<()> {
     assert_eq!(
         pinned("primary/fast-local", "early", "failed-stream")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         503
     );
     // Synchronize with the first observed chunk. Otherwise an overloaded
@@ -1393,7 +1423,7 @@ async fn exercise_limits(root: &std::path::Path) -> Result<()> {
     assert!(mixed.error_for_status()?.text().await?.contains("sibling"));
     fs::remove_file(full.join("hold-stream"))?;
     active.text().await?;
-    assert_eq!(turn("pool/m", "three", false).await?.status(), 429);
+    assert_eq!(turn("pool/m", "three", false).await?.status().as_u16(), 429);
     assert!(
         turn("pool/n", "one", false)
             .await?
@@ -1421,7 +1451,14 @@ async fn exercise_limits(root: &std::path::Path) -> Result<()> {
         .bearer_auth(&token).header("x-magpie-account","pool/early").header("x-crabforge-session","two")
         .body(r#"{"model":"pool/n","service_tier":"priority","messages":[{"role":"user","content":"pinned fast"}]}"#)
         .send().await?.error_for_status()?;
-    assert_eq!(priority.headers()["x-magpie-tier-sent"], "none");
+    assert_eq!(
+        priority
+            .headers()
+            .get("x-magpie-tier-sent")
+            .unwrap()
+            .to_str()?,
+        "none"
+    );
     assert!(priority.text().await?.contains("early"));
     fs::remove_file(profile.join("ultra-only"))?;
     // An adapter waiting for its first header still occupies the account.
@@ -1507,7 +1544,7 @@ async fn exercise_limits(root: &std::path::Path) -> Result<()> {
     assert!(String::from_utf8_lossy(&active.chunk().await?.unwrap()).contains("full"));
     fs::write(profile.join("reject-briefly"), "")?;
     let rejected = turn("pool/n", "pause", false).await?;
-    assert_eq!(rejected.status(), 429);
+    assert_eq!(rejected.status().as_u16(), 429);
     fs::remove_file(profile.join("reject-briefly"))?;
     let recovered =
         tokio::time::timeout(Duration::from_secs(3), turn("pool/n", "resume", false)).await??;
@@ -1557,8 +1594,15 @@ async fn exercise_limits(root: &std::path::Path) -> Result<()> {
                 "messages":[{"role":"user","content":"lookup test"}],
                 "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}).to_string())
             .send().await?;
-        let status = response.status();
-        assert_eq!(response.headers()["x-magpie-tier-sent"], "none");
+        let status = response.status().as_u16();
+        assert_eq!(
+            response
+                .headers()
+                .get("x-magpie-tier-sent")
+                .unwrap()
+                .to_str()?,
+            "none"
+        );
         let text = response.text().await?;
         assert_eq!(status, if bad { 502 } else { 200 }, "{text}");
         assert_eq!(text.contains("tool_calls"), !bad, "{text}");

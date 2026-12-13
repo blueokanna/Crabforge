@@ -11,7 +11,6 @@ use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
 use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(NsonSerialize, NsonDeserialize)]
 #[njson(deny_unknown_fields)]
@@ -136,9 +135,10 @@ impl Window {
                 if matches.next().is_some() {
                     return None;
                 }
-                let until = OffsetDateTime::parse(q.resets_at.as_deref()?, &Rfc3339)
+                let until = crate::timestamps::parse_rfc3339(q.resets_at.as_deref()?)
                     .ok()?
-                    .unix_timestamp();
+                    .timestamp()
+                    .ok()?;
                 Some(Reading {
                     until,
                     used: q.used_percent,
@@ -199,7 +199,7 @@ impl Readings {
 
 pub(in crate::gateway) async fn readings(gw: &Gateway, access: &Access) -> Readings {
     // Keep network and adapter work outside the cross-process settings lock.
-    let started = OffsetDateTime::now_utc().unix_timestamp_nanos() as i64;
+    let started = crate::timestamps::now_nanos();
     // The issuer, child and model-specific budgets may all depend on the
     // same login. Read its windows together from a single authorized snapshot.
     let mut accounts = BTreeMap::new();

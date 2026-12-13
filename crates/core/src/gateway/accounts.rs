@@ -1,23 +1,23 @@
 //! Local account discovery and explicit selection. Only provider-scoped IDs
 //! cross this boundary. Adapter commands, profile paths and keys stay private.
 use super::{Gateway, Provider, Route, failure, listed_model};
+use crate::exchange::{IntoResponse, Response};
 use crate::{config, usage};
-use axum_core::response::{IntoResponse, Response};
-use http::{HeaderMap, StatusCode, header};
+use courierust::courierust_http::{HeaderMap, StatusCode};
 use nextjson::{Value, json};
 use ring::hmac;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::Ticks;
 use zeroize::Zeroizing;
 
 const HEADERS: [&str; 2] = ["x-crabforge-account", "x-magpie-account"];
 const DIRECTORY_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) fn has_pin(headers: &HeaderMap) -> bool {
-    HEADERS.iter().any(|name| headers.contains_key(*name))
+    HEADERS.iter().any(|name| headers.contains_key(name))
 }
 
 pub(super) fn key_id(gw: &Gateway, key: &str) -> String {
@@ -276,8 +276,8 @@ impl Gateway {
                 rows.0.push(b']');
                 (
                     [
-                        (header::CONTENT_TYPE, "application/json"),
-                        (header::CACHE_CONTROL, "no-store"),
+                        ("content-type", "application/json"),
+                        ("cache-control", "no-store"),
                     ],
                     rows.0,
                 )
@@ -398,7 +398,10 @@ impl Gateway {
                     if quotas {
                         if let Some(status) = status {
                             let windows=status.quotas.iter().filter(|w|w.model.as_deref().is_none_or(allowed)).map(|w| {
-                                let timestamp=|s:u64| OffsetDateTime::from_unix_timestamp(i64::try_from(s).ok()?).ok()?.format(&Rfc3339).ok();
+                                let timestamp = |seconds: u64| {
+                                    let time = Ticks::from_timestamp(i64::try_from(seconds).ok()?, 0).ok()?;
+                                    crate::timestamps::rfc3339(time).ok()
+                                };
                                 let model = w.model.as_deref().map(|id| names.get(id).copied().unwrap_or(id));
                                 json!({"name":w.id,"model":model,"remaining":w.remaining_percent,"used":w.remaining_percent.map(|n|100.0-n),
                                     "resetsAt":w.reset_at.and_then(timestamp),"duration_seconds":w.duration_seconds,

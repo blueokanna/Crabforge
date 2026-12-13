@@ -1,7 +1,7 @@
 //! Static self-service page. Only the authenticated API can see client data.
 use super::{Gateway, failure, json_response, keys::Access};
-use axum_core::response::{IntoResponse, Response};
-use http::{StatusCode, header};
+use crate::exchange::{IntoResponse, Response};
+use courierust::courierust_http::StatusCode;
 use nextjson::json;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -20,12 +20,12 @@ pub(super) fn asset(path: &str) -> Option<Response> {
         _ => return None,
     };
     Some(([
-        (header::CONTENT_TYPE,mime),
-        (header::CACHE_CONTROL,"no-store"),
-        (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
-        (header::REFERRER_POLICY,"no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
-        (header::X_FRAME_OPTIONS,"DENY"),
+        ("content-type",mime),
+        ("cache-control","no-store"),
+        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        ("referrer-policy","no-referrer"),
+        ("x-content-type-options","nosniff"),
+        ("x-frame-options","DENY"),
     ],body).into_response())
 }
 
@@ -79,9 +79,9 @@ pub(super) async fn summary(gw: &Gateway, access: &Access) -> Response {
         &json!({"models":models,"limits":limits,"usage":usage,"readOnly":access.read_only,
             "maxConcurrency":state["maxConcurrency"],"maxSessions":state["maxSessions"],"masking":state["masking"]}),
     );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        http::HeaderValue::from_static("private, no-store"),
+    response.headers.insert(
+        "cache-control".into(),
+        courierust::courierust_http::HeaderValue::from_static("private, no-store"),
     );
     response
 }

@@ -1,8 +1,7 @@
 use crate::{config, gateway::lanes::Client};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
@@ -141,23 +140,24 @@ impl AccountCache {
 async fn find_account(client: &Client<'_>, base: &Url, key: &str) -> Result<String> {
     let mut url = base.clone();
     url.set_query(None);
-    let request = Request::get(url.as_str())
-        .header(header::AUTHORIZATION, format!("Bearer {key}"))
-        .body(Vec::<Bytes>::new())?;
+    let request = crate::exchange::Submission::get(url.as_str())
+        .header("authorization", format!("Bearer {key}"))
+        .segments(Vec::<Bytes>::new())?;
     let response = client
         .send(request)
         .await
         .context("Workers AI account lookup failed")?;
     ensure!(
-        response.status().is_success(),
+        response.status.is_success(),
         "Workers AI account lookup returned HTTP {}; put the account ID in systemone",
-        response.status().as_u16()
+        response.status.as_u16()
     );
-    let bytes = Limited::new(response.into_body(), 1024 * 1024)
-        .collect()
+    let bytes = response
+        .into_wire()
+        .body
+        .read(1024 * 1024)
         .await
-        .map_err(|_| anyhow::anyhow!("could not read Workers AI account lookup within 1 MiB"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("could not read Workers AI account lookup within 1 MiB"))?;
     let value: Value = nextjson::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("invalid Workers AI account list"))?;
     value

@@ -2,7 +2,7 @@
 //! functions on the wire and expose one lifecycle across all model rounds.
 use super::*;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
+
 use std::collections::HashSet;
 
 mod replay;
@@ -12,7 +12,7 @@ use replay::Round;
 /// Tag a metered reply without changing any bytes. The conversation performs
 /// the single conversion to the client's protocol after inspecting tool calls.
 pub(crate) fn native(mut response: Response, format: Format) -> Response {
-    response.extensions_mut().insert(format);
+    response.meta.format = Some(format);
     response
 }
 
@@ -270,10 +270,10 @@ impl Conversation {
     ) -> impl futures_util::Stream<Item = Result<Event>> + 'a {
         async_stream::try_stream! {
             let mut gap = self.said;
-            let wire = response.extensions().get::<Format>().copied().unwrap_or(self.format);
+            let wire = response.meta.format.unwrap_or(self.format);
             let mut round = Round::new(wire);
-            let reply = if sse::is_event_stream(response.headers()) {
-                let frames = sse::data(response.into_body().into_data_stream());
+            let reply = if sse::is_event_stream(&response.headers) {
+                let frames = sse::data(response.into_wire().body.into_data_stream());
                 futures_util::pin_mut!(frames);
                 let mut decoder = Decoder::new(false);
                 let mut parts = Vec::new();
@@ -470,11 +470,12 @@ async fn whole(
     round: &mut Round,
     budget: &mut usize,
 ) -> Result<Reply> {
-    let bytes = Limited::new(response.into_body(), REPLY_LIMIT)
-        .collect()
+    let bytes = response
+        .into_wire()
+        .body
+        .read(REPLY_LIMIT)
         .await
-        .map_err(|_| anyhow::anyhow!("Incomplete or oversized model reply"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("Incomplete or oversized model reply"))?;
     let value = crate::json::unique_object(&bytes).context("Invalid model reply")?;
     ensure!(
         field(&value, "error").is_null(),

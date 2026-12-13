@@ -5,6 +5,8 @@ use super::{
     model::{Availability, Policy, Purpose, invoke},
     request_key, result, settings,
 };
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::{
     gateway::{Api, Destination, Route, Target, admin, session::Caller},
     media,
@@ -12,10 +14,9 @@ use crate::{
     service::Connection,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::{StatusCode, request::Parts};
+use courierust::courierust_http::StatusCode;
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -424,8 +425,8 @@ mod tests {
         let pick = || model(&gw, &access, "auto", &gw.config.group_picks);
         let first = pick().unwrap();
         assert_eq!(first, "group/first");
-        let mut headers = http::HeaderMap::new();
-        headers.insert(http::header::RETRY_AFTER, "5".parse()?);
+        let mut headers = courierust::courierust_http::HeaderMap::new();
+        headers.insert("retry-after".into(), "5".into());
         gw.rate_limits[0].observe("original", &headers);
         assert_eq!(pick(), Some(first));
         let changed = std::collections::BTreeMap::from([("pair".into(), "p/eye".into())]);

@@ -6,16 +6,16 @@ use super::{
     selection::Answer,
     wire::{checked_member, encode_output},
 };
+use crate::exchange::{IntoResponse, Response};
 use crate::gateway::{
     Api, Destination, accounts, classifier, effort, failure, keys, lanes, mcp, rate_limit, routing,
 };
 use crate::redaction::{Replacements, RequestMask};
 use anyhow::{Context, Result, ensure};
-use axum_core::response::{IntoResponse, Response};
 use bytes::Bytes;
+use courierust::courierust_http::StatusCode;
 use futures_util::StreamExt;
-use http::{Request, StatusCode, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::Value;
 use std::{ops::Range, sync::Arc, time::Duration};
 use tokio::{
@@ -34,7 +34,7 @@ fn output(text: &str) -> Response {
                 br#"{"encrypted_output":null,"output":"Web search reply exceeds 2 MiB."}"#,
             )
         });
-    ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+    ([("content-type", "application/json")], bytes).into_response()
 }
 
 struct Search {
@@ -439,15 +439,15 @@ impl<'a> Turn<'a> {
                     pin.is_none_or(|pin| pin.id == id),
                     "Search account unavailable"
                 );
-                let mut req = Request::post(url.as_str())
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::ACCEPT, "application/json")
-                    .header(header::ACCEPT_ENCODING, "identity")
-                    .header(header::USER_AGENT, crate::USER_AGENT)
-                    .header(header::CONTENT_LENGTH, length);
+                let mut req = crate::exchange::Submission::post(url.as_str())
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .header("accept-encoding", "identity")
+                    .header("user-agent", crate::USER_AGENT)
+                    .header("content-length", length.to_string());
                 for name in ["originator", "session_id", "x-codex-parent-thread-id"] {
                     if let Some(header) = self.parts.headers.get(name) {
-                        req = req.header(name, header);
+                        req = req.header(name, header.clone());
                     }
                 }
                 if let Some(key) = keys.first() {
@@ -459,12 +459,7 @@ impl<'a> Turn<'a> {
                         p.endpoints.auth_header,
                     );
                 }
-                let mut request = req.body(body.clone())?;
-                for name in ["authorization", "api-key", "x-api-key"] {
-                    if let Some(header) = request.headers_mut().get_mut(name) {
-                        header.set_sensitive(true);
-                    }
-                }
+                let request = req.segments(body.clone())?;
                 Ok((request, keys, id, permit))
             })
             .await?;
@@ -480,23 +475,24 @@ impl<'a> Turn<'a> {
         let mut status = 502;
         let answer = timeout_at(deadline, async {
             let response = gw.client.send(request).await?;
-            if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            if response.status == StatusCode::TOO_MANY_REQUESTS {
                 gw.lanes.observe_limit(
                     &gw.rate_limits[target.provider],
                     p.original_id(model),
-                    response.headers(),
+                    &response.headers,
                 );
             }
-            if !response.status().is_success() {
-                status = response.status().as_u16();
+            if !response.status.is_success() {
+                status = response.status.as_u16();
                 anyhow::bail!("Search declined");
             }
-            super::validate_headers(response.headers())?;
-            let bytes = Limited::new(response.into_body(), REPLY_LIMIT)
-                .collect()
+            super::validate_headers(&response.headers)?;
+            let bytes = response
+                .into_wire()
+                .body
+                .read(REPLY_LIMIT)
                 .await
-                .map_err(|_| anyhow::anyhow!("Invalid search reply"))?
-                .to_bytes();
+                .map_err(|_| anyhow::anyhow!("Invalid search reply"))?;
             let restore = search.restore.clone();
             let bytes = tokio::task::spawn_blocking(move || -> Result<Bytes> {
                 let _permit = permit;
@@ -520,7 +516,7 @@ impl<'a> Turn<'a> {
             })
             .await??;
             status = 200;
-            Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+            Ok(([("content-type", "application/json")], bytes).into_response())
         })
         .await
         .unwrap_or_else(|_| {

@@ -1,8 +1,9 @@
 use super::{Api, Caller, Gateway, Inbound, Route, forward, json_response};
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use anyhow::Result;
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Method, StatusCode, request::Parts};
+use courierust::courierust_http::{Method, StatusCode};
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
@@ -176,7 +177,7 @@ impl Endpoint {
             web_only: false,
         };
         let response = forward(caller, input, permit).await;
-        if response.status().is_success() {
+        if response.status.is_success() {
             response
         } else {
             reply::convert_error(response).await

@@ -26,7 +26,10 @@ async fn project_gateway_selects_google_anthropic_and_partner_paths() -> Result<
             let body: Value = nextjson::from_slice(&payload).unwrap();
             let gate = gate.clone();
             async move {
-                assert_eq!(headers["x-goog-api-key"], "vertex-test");
+                assert_eq!(
+                    headers.get("x-goog-api-key").unwrap().to_str().unwrap(),
+                    "vertex-test"
+                );
                 assert!(!headers.contains_key("authorization"));
                 let observed = json!({"uri":uri.to_string(),"body":body});
                 if uri.path().ends_with(":streamGenerateContent")
@@ -112,7 +115,10 @@ async fn project_gateway_selects_google_anthropic_and_partner_paths() -> Result<
             .await?
             .error_for_status()?;
         let observed: Value = if path.contains(":stream") {
-            assert_eq!(response.headers()["content-type"], "text/event-stream");
+            assert_eq!(
+                response.headers().get("content-type").unwrap().to_str()?,
+                "text/event-stream"
+            );
             let mut first = Vec::new();
             while !first.ends_with(b"\n\n") {
                 first.extend_from_slice(&response.chunk().await?.context("missing SSE frame")?);

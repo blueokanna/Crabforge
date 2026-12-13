@@ -1,12 +1,12 @@
-use crate::project_mcp::jsonc;
+use crate::{project_mcp::jsonc, toml_config};
 use anyhow::{Context, Result, ensure};
+use nextjson::Map;
 use nextjson::{
     Value,
     formats::{Format, Json5},
     json,
 };
 use std::collections::BTreeMap;
-use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use super::Values;
 
@@ -20,7 +20,7 @@ pub(super) struct Config<'a> {
 
 enum Kind<'a> {
     Claude(&'a str),
-    Codex(DocumentMut),
+    Codex(Map),
     Pi,
 }
 
@@ -45,17 +45,15 @@ impl<'a> Config<'a> {
                 (Kind::Claude(text), values)
             }
             "codex" => {
-                let text = original.unwrap_or_default().trim_start_matches('\u{feff}');
-                let document = text
-                    .parse::<DocumentMut>()
+                let document = toml_config::parse(original.unwrap_or_default())
                     .map_err(|_| anyhow::anyhow!("invalid Codex TOML settings"))?;
-                let table = table(document.as_table(), CODEX)?
+                let table = table(&document, CODEX)?
                     .map(|policy| table(policy, "set"))
                     .transpose()?
                     .flatten();
                 let values = table
                     .into_iter()
-                    .flat_map(TableLike::iter)
+                    .flat_map(Map::iter)
                     .map(|(key, item)| (key.to_owned(), item.as_str().map(str::to_owned)))
                     .collect();
                 (Kind::Codex(document), values)
@@ -104,64 +102,30 @@ impl<'a> Config<'a> {
                 Ok(Some(text))
             }
             Kind::Codex(mut document) => {
-                let policy = ensure_table(document.as_table_mut(), CODEX, false);
-                let inline = policy.is_inline_table();
-                let policy = policy
-                    .as_table_like_mut()
-                    .context("Codex policy must be a table")?;
-                let env = ensure_table(policy, "set", inline)
-                    .as_table_like_mut()
-                    .context("Codex environment must be a table")?;
+                let policy = toml_config::table(&mut document, CODEX)?;
+                let env = toml_config::table(policy, "set")?;
                 for (key, replacement) in changes {
                     if let Some(replacement) = replacement {
-                        // Use an escaped basic string so CRLF in the document cannot
-                        // change a newline inside the environment value.
-                        let literal = super::encode(&replacement)?.replace('\u{7f}', "\\u007F");
-                        let mut replacement =
-                            literal.parse::<toml_edit::Value>().map_err(|_| {
-                                anyhow::anyhow!("could not encode Codex environment value")
-                            })?;
-                        if let Some(previous) = env.get(&key).and_then(Item::as_value) {
-                            *replacement.decor_mut() = previous.decor().clone();
-                        }
-                        env.insert(&key, Item::Value(replacement));
+                        env.insert(key, replacement.into());
                     } else {
                         env.remove(&key);
                     }
                 }
-                let text = self.original.unwrap_or_default();
-                let mut updated = document.to_string();
-                if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
-                    updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
-                }
-                if text.starts_with('\u{feff}') {
-                    updated.insert(0, '\u{feff}');
-                }
-                Ok(Some(updated))
+                toml_config::render(self.original.unwrap_or_default(), &document).map(Some)
             }
             Kind::Pi => pi_extension(owned),
         }
     }
 }
 
-fn table<'a>(parent: &'a dyn TableLike, key: &str) -> Result<Option<&'a dyn TableLike>> {
+fn table<'a>(parent: &'a Map, key: &str) -> Result<Option<&'a Map>> {
     parent
         .get(key)
         .map(|item| {
-            item.as_table_like()
+            item.as_object()
                 .with_context(|| format!("{key} must be a table"))
         })
         .transpose()
-}
-
-fn ensure_table<'a>(parent: &'a mut dyn TableLike, key: &str, inline: bool) -> &'a mut Item {
-    parent.entry(key).or_insert_with(|| {
-        if inline {
-            Item::Value(toml_edit::Value::InlineTable(toml_edit::InlineTable::new()))
-        } else {
-            Item::Table(Table::new())
-        }
-    })
 }
 
 fn pi_extension(values: &Values) -> Result<Option<String>> {

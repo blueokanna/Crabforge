@@ -2,7 +2,7 @@
 //! The process uses a disposable home and receives only the fixture key.
 use super::*;
 use crate::translate::Format;
-use crabforge_test_support::server::{Incoming, Router, post, serve};
+use crabforge_test_support::server::{Incoming, IntoResponse, Router, post, serve};
 
 #[tokio::test]
 #[ignore = "requires the official Codex App Server on PATH or CRABFORGE_CODEX"]
@@ -74,7 +74,12 @@ async fn official_codex_scopes_search_to_the_requested_thread() -> Result<()> {
         assert_eq!(answer, "Done");
         let request = requests.try_recv()?;
         assert_eq!(
-            request.headers[header::AUTHORIZATION],
+            request
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Bearer local-fixture"
         );
         let wire =

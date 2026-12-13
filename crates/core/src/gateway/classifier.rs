@@ -1,7 +1,7 @@
 use super::{Api, Gateway, Inbound, decision, forward, rules::hash_text, session::Caller};
 use crate::config::Classifiers;
-use http::HeaderMap;
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::HeaderMap;
+
 use nextjson::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -361,14 +361,10 @@ impl<'a> Classification<'a> {
             web_only: false,
         };
         let response = Box::pin(forward(&caller, request, self.permit.clone())).await;
-        if !response.status().is_success() {
+        if !response.status.is_success() {
             return None;
         }
-        let body = Limited::new(response.into_body(), MAX_REPLY)
-            .collect()
-            .await
-            .ok()?
-            .to_bytes();
+        let body = response.into_wire().body.read(MAX_REPLY).await.ok()?;
         let json: Value = nextjson::from_slice(&body).ok()?;
         if json.get("error").is_some_and(|error| !error.is_null())
             || json

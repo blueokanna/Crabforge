@@ -1,9 +1,9 @@
 //! A web_fetch call belongs to this turn, its original API key and its lane.
 //! No external reader or direct page download participates in these rounds.
 use super::{
-    AuthHeader, Bytes, OnceLock, Request, Response, StatusCode, Target, Value, anthropic_auth,
-    header, lanes,
+    AuthHeader, Bytes, OnceLock, Response, StatusCode, Target, Value, anthropic_auth, lanes,
 };
+use crate::exchange::Body;
 use crate::{
     config::{self, BillingTime, Provider},
     gateway::{
@@ -20,8 +20,7 @@ use crate::{
     },
 };
 use anyhow::{Context as _, Result, bail, ensure};
-use axum_core::body::Body;
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::json;
 use std::{
     sync::{
@@ -113,7 +112,7 @@ struct Turn {
     budget: Option<Arc<budget::Reservation>>,
     billing: BillingTime,
     wire: String,
-    request: Request<Vec<Bytes>>,
+    request: crate::exchange::Outbound,
     slot: usize,
     usage: RoundUsage,
     rounds: usize,
@@ -128,12 +127,12 @@ impl Context<'_> {
     pub(super) async fn send(
         self,
         client: &lanes::Client<'_>,
-        request: Request<Vec<Bytes>>,
+        request: crate::exchange::Outbound,
         auth: &OnceLock<AuthHeader>,
         slot: usize,
     ) -> Result<Response> {
         let response = anthropic_auth::send(client, request.clone(), auth).await?;
-        if !response.status().is_success() {
+        if !response.status.is_success() {
             return Ok(response);
         }
         let usage = self.attempt.start_rounds();
@@ -151,7 +150,7 @@ impl Context<'_> {
             rounds: 0,
             calls: 0,
         };
-        if sse::is_event_stream(response.headers()) {
+        if sse::is_event_stream(&response.headers) {
             Ok(turn.stream(response))
         } else {
             turn.json(response).await
@@ -194,7 +193,7 @@ impl Turn {
 
     async fn submit(
         &self,
-        mut request: Request<Vec<Bytes>>,
+        mut request: crate::exchange::Outbound,
         page: bool,
     ) -> Result<(
         Response,
@@ -209,14 +208,15 @@ impl Turn {
             lease: &self.lane,
             model,
         };
-        let bytes = request.body().iter().map(Bytes::len).sum::<usize>();
+        let bytes = request.request.body.iter().map(Bytes::len).sum::<usize>();
         ensure!(
             bytes <= BODY_LIMIT,
             "DeepSeek tool history exceeds the request limit"
         );
         request
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, bytes.into());
+            .request
+            .headers
+            .insert("content-length".into(), bytes.to_string().into());
         let (guard, _) = client
             .admit(|| async {
                 let permit = if page {
@@ -268,7 +268,10 @@ impl Turn {
             })
             .await?;
         let guard = if let Some((permit, key, bearer)) = guard {
-            request.headers_mut().insert(header::AUTHORIZATION, bearer);
+            request
+                .request
+                .headers
+                .insert("authorization".into(), bearer);
             let mut usage = self
                 .usage
                 .0
@@ -280,21 +283,21 @@ impl Turn {
         } else {
             match gw.messages[self.target.provider].auth.get() {
                 Some(AuthHeader::ApiKey) => {
-                    request.headers_mut().remove(header::AUTHORIZATION);
+                    request.request.headers.remove("authorization");
                 }
                 Some(AuthHeader::Bearer) => {
-                    request.headers_mut().remove("x-api-key");
+                    request.request.headers.remove("x-api-key");
                 }
                 _ => (),
             }
             None
         };
         let response = gw.client.send(request).await?;
-        if !page && response.status() == StatusCode::TOO_MANY_REQUESTS {
+        if !page && response.status == StatusCode::TOO_MANY_REQUESTS {
             gw.lanes.observe_limit(
                 &gw.rate_limits[self.target.provider],
                 p.original_id(model),
-                response.headers(),
+                &response.headers,
             );
         }
         Ok((response, guard))
@@ -304,20 +307,21 @@ impl Turn {
         let page = mcp::Page::parse(input, self.access.masks(&self.gw))?;
         page.check_addresses().await?;
         let payload = Bytes::from(json!({"url":page.url.as_str()}).to_string());
-        let request = Request::post("https://api.deepseek.com/v1/tools/fetch")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::USER_AGENT, crate::USER_AGENT)
-            .body(vec![payload])?;
+        let request = crate::exchange::Submission::post("https://api.deepseek.com/v1/tools/fetch")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .header("accept-encoding", "identity")
+            .header("user-agent", crate::USER_AGENT)
+            .segments(vec![payload])?;
         let (response, guard) = self.submit(request, true).await?;
-        ensure!(response.status() == StatusCode::OK, "Page unavailable");
-        mcp::validate_headers(response.headers())?;
-        let data = Limited::new(response.into_body(), MAX_REPLY)
-            .collect()
+        ensure!(response.status == StatusCode::OK, "Page unavailable");
+        mcp::validate_headers(&response.headers)?;
+        let data = response
+            .into_wire()
+            .body
+            .read(MAX_REPLY)
             .await
-            .map_err(|_| anyhow::anyhow!("Incomplete page"))?
-            .to_bytes();
+            .map_err(|_| anyhow::anyhow!("Incomplete page"))?;
         tokio::task::spawn_blocking(move || {
             let (_permit, key) = guard.context("Missing page credential")?;
             let v = crate::json::bounded_value(&data).context("Invalid page")?;
@@ -390,14 +394,11 @@ impl Turn {
         let assistant = json!({"role":"assistant","content":blocks});
         let user = json!({"role":"user","content":results});
         let addition = Bytes::from(format!(",{assistant},{user}"));
-        self.request.body_mut().insert(self.slot, addition);
+        self.request.request.body.insert(self.slot, addition);
         self.slot += 1;
         self.rounds += 1;
         let (response, _) = self.submit(self.request.clone(), false).await?;
-        ensure!(
-            response.status().is_success(),
-            "DeepSeek continuation failed"
-        );
+        ensure!(response.status.is_success(), "DeepSeek continuation failed");
         Ok(Some(response))
     }
 
@@ -405,12 +406,13 @@ impl Turn {
         let mut visible = Vec::new();
         let mut remaining = MAX_REPLY;
         loop {
-            mcp::validate_headers(response.headers())?;
-            let data = Limited::new(response.into_body(), remaining)
-                .collect()
+            mcp::validate_headers(&response.headers)?;
+            let data = response
+                .into_wire()
+                .body
+                .read(remaining)
                 .await
-                .map_err(|_| anyhow::anyhow!("Incomplete DeepSeek reply"))?
-                .to_bytes();
+                .map_err(|_| anyhow::anyhow!("Incomplete DeepSeek reply"))?;
             remaining -= data.len();
             let mut reply = crate::json::bounded_value(&data).context("Invalid DeepSeek reply")?;
             self.meter().read(&reply);
@@ -427,9 +429,7 @@ impl Turn {
                 .and_then(Value::as_array)
                 .context("Missing message content")?;
             if self.rounds == 0 && !blocks.iter().any(managed) {
-                return Ok(Response::builder()
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(data))?);
+                return Ok(crate::exchange::reply("application/json", Body::from(data)));
             }
             let next = self.follow(blocks, reason).await?;
             let fields = reply.as_object_mut().context("Invalid message")?;

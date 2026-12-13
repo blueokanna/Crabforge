@@ -3,12 +3,12 @@ Source links identify the Cargo package publication commits.
 
 ========================================================================
 Packages
-nextjson-0.1.5
-nextjson-derive-0.1.5
+nextjson-0.1.6
+nextjson-derive-0.1.6
 yamux-0.14.1
 
 Sources
-https://github.com/blueokanna/NextJson/blob/bab54c7141f6b7069bcffbf71f5460a186f84dba/LICENSE
+https://github.com/blueokanna/NextJson/blob/e30b0f4dcef81a0aecec5fc806bf6988243eed5a/LICENSE
 https://github.com/paritytech/yamux/blob/cc3d0e89f615ef4f329f7a246c95a8ff1e8cc12d/LICENSE-APACHE
 
                                  Apache License

@@ -205,10 +205,10 @@ mod tests {
                 &catalog.protocols,
             )?;
             let file = std::fs::read_to_string(home.join("config.toml"))?;
-            let doc = file.parse::<toml_edit::DocumentMut>()?;
+            let doc = crate::toml_config::parse(&file)?;
             assert_eq!(default, format!("crabforge/{current}"));
             assert_eq!(doc["models"]["default"].as_str(), Some(default.as_str()));
-            let models = doc["model"].as_table().unwrap();
+            let models = doc["model"].as_object().unwrap();
             assert_eq!(models.len(), catalog.ids.len());
             assert_eq!(models[&default]["model"].as_str(), Some(current));
         }

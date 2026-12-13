@@ -124,7 +124,7 @@ fn zhipu(response: &Value) -> Result<Quota> {
 }
 
 fn kimi(response: &Value) -> Result<Vec<Window>> {
-    fn reset_at(row: &Value) -> Option<time::OffsetDateTime> {
+    fn reset_at(row: &Value) -> Option<tzcraft::Zoned> {
         ["resetTime", "resetAt", "reset_at", "reset_time"]
             .into_iter()
             .find_map(|key| reset(row.get(key)))
@@ -288,7 +288,9 @@ fn minimax(response: &Value) -> Result<Vec<Window>> {
             let end = reset(row.get(&format!("{time_prefix}end_time")));
             let span = end
                 .zip(reset(row.get(&format!("{time_prefix}start_time"))))
-                .and_then(|(end, start)| u64::try_from((end - start).whole_seconds()).ok())
+                .and_then(|(end, start)| {
+                    u64::try_from(end.signed_duration_since(start).as_seconds()).ok()
+                })
                 .filter(|span| *span > 0)
                 .unwrap_or(fallback_span);
             let mut window = Window::percent(duration_name(span), percent, span, end);
@@ -348,7 +350,9 @@ fn ollama(response: &Value) -> Vec<Window> {
             let end = reset(included.pointer("/period/until"));
             let span = end
                 .zip(reset(included.pointer("/period/from")))
-                .and_then(|(end, start)| u64::try_from((end - start).whole_seconds()).ok())
+                .and_then(|(end, start)| {
+                    u64::try_from(end.signed_duration_since(start).as_seconds()).ok()
+                })
                 .unwrap_or_default();
             let name = if (27..=32).contains(&(span / (24 * HOUR))) {
                 "Month"
@@ -413,6 +417,24 @@ pub(super) fn mistral(budget: &Value, subscription: &Value, kind: &str) -> Quota
 mod tests {
     use super::*;
     use nextjson::json;
+
+    #[test]
+    fn reset_dates_preserve_offsets_and_reject_out_of_range_epochs() {
+        let date = "1970-01-01T05:45:01.125+05:45";
+        let reset_at = reset(Some(&json!(date))).unwrap();
+        let window = Window::percent("week", 50., WEEK, Some(reset_at));
+        assert_eq!(window.resets_at.as_deref(), Some(date));
+        assert_eq!(
+            reset_at.ticks(),
+            reset(Some(&json!(1.125))).unwrap().ticks()
+        );
+        assert_eq!(
+            reset(Some(&json!(1_700_000_000_125_u64))),
+            reset(Some(&json!(1_700_000_000.125)))
+        );
+        assert!(reset(Some(&json!(253_402_300_800_000_u64))).is_none());
+        assert!(reset(Some(&json!("1e100"))).is_none());
+    }
 
     #[test]
     fn plan_windows_preserve_vendor_meaning_and_absent_counts() -> Result<()> {

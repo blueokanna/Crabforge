@@ -3,8 +3,8 @@
 use super::Config;
 use crate::redaction::credentials::{credential, inline_argument, inline_value};
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use std::collections::BTreeMap;
-use toml_edit::{Array, DocumentMut, InlineTable, value};
 use zeroize::Zeroizing;
 
 fn variable(s: &str) -> bool {
@@ -132,42 +132,42 @@ impl Config {
 
     pub(super) fn codex_fields(
         &self,
-        doc: &mut DocumentMut,
+        doc: &mut Map,
         key: &str,
         fields: &BTreeMap<String, String>,
     ) -> Result<()> {
-        let mut literals = InlineTable::new();
-        let mut headers = InlineTable::new();
-        let mut env = Array::new();
+        let mut literals = Map::new();
+        let mut headers = Map::new();
+        let mut env = Vec::new();
         for (k, v) in fields {
             if !v.contains("${") {
-                literals.insert(k, v.as_str().into());
+                literals.insert(k.clone(), v.as_str().into());
             } else if self.transport == "stdio" {
                 ensure!(
                     reference(v) == Some(k.as_str()),
                     "Codex stdio requires matching environment variable names"
                 );
-                env.push(k.as_str());
+                env.push(Value::from(k.as_str()));
             } else if let Some(name) = reference(v) {
-                headers.insert(k, name.into());
+                headers.insert(k.clone(), name.into());
             } else if k.eq_ignore_ascii_case("authorization")
                 && let Some((scheme, token)) = v.split_once(' ')
                 && scheme.eq_ignore_ascii_case("bearer")
                 && let Some(name) = reference(token)
             {
-                doc["bearer_token_env_var"] = value(name);
+                doc.insert("bearer_token_env_var".into(), name.into());
             } else {
                 anyhow::bail!("Codex requires a single header variable or Bearer token reference");
             }
         }
         if !literals.is_empty() {
-            doc[key] = value(literals);
+            doc.insert(key.into(), Value::Object(literals));
         }
         if !headers.is_empty() {
-            doc["env_http_headers"] = value(headers);
+            doc.insert("env_http_headers".into(), Value::Object(headers));
         }
         if !env.is_empty() {
-            doc["env_vars"] = value(env);
+            doc.insert("env_vars".into(), Value::Array(env));
         }
         Ok(())
     }
@@ -229,7 +229,7 @@ mod tests {
             assert!(expand(Some(&vars), |_, _| panic!("invalid variable was forwarded")).is_err());
         }
         let config:Config=nextjson::from_str(r#"{"transport":"http","url":"https://example.org/mcp","headers":{"Authorization":"Bearer ${AUTH_TOKEN}","X-Api-Key":"${API_KEY}"}}"#).unwrap();
-        let doc = config.native("codex")?.parse::<DocumentMut>()?;
+        let doc = crate::toml_config::parse(&config.native("codex")?)?;
         assert_eq!(doc["bearer_token_env_var"].as_str(), Some("AUTH_TOKEN"));
         assert_eq!(
             doc["env_http_headers"]["X-Api-Key"].as_str(),
@@ -245,7 +245,7 @@ mod tests {
             r#"{"transport":"stdio","command":"worker","env":{"TOKEN":"${TOKEN}","UNIT":"ms"}}"#,
         )
         .unwrap();
-        let doc = config.native("codex")?.parse::<DocumentMut>()?;
+        let doc = crate::toml_config::parse(&config.native("codex")?)?;
         assert_eq!(doc["env_vars"][0].as_str(), Some("TOKEN"));
         assert_eq!(doc["env"]["UNIT"].as_str(), Some("ms"));
         Ok(())

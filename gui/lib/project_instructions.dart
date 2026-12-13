@@ -9,6 +9,8 @@ import 'material_symbols.dart';
 import 'language.dart';
 import 'src/rust/api.dart' as api;
 
+export 'instruction_sets.dart' show supportsUserInstructions;
+
 class ProjectInstructionsEditor extends StatefulWidget {
   const ProjectInstructionsEditor({
     super.key,

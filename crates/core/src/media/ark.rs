@@ -1,14 +1,15 @@
 use super::{Upload, asset_url, image_reference, image_type};
+use crate::exchange::Response as Parts;
+use crate::exchange::{Body, Response};
 use crate::{
     config::{Endpoints, endpoint},
     gateway::lanes::{Client, Refusal},
 };
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::{Request, StatusCode, header, response::Parts};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::StatusCode;
+
 use nextjson::{Map, Value, json};
 use url::Url;
 
@@ -214,22 +215,23 @@ impl Drawing {
     pub(crate) async fn send(
         &self,
         client: &Client<'_>,
-        request: Request<Vec<Bytes>>,
+        request: crate::exchange::Outbound,
     ) -> Result<Response> {
         let reply = self.send_batch(client, &request).await?;
         if let Some(body) = &self.without_tier
             && matches!(
-                reply.status(),
+                reply.status,
                 StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
             )
         {
             let mut plain = request;
             plain
-                .headers_mut()
-                .insert(header::CONTENT_LENGTH, body.len().into());
-            *plain.body_mut() = vec![body.clone()];
+                .request
+                .headers
+                .insert("content-length".into(), body.len().to_string().into());
+            plain.request.body = vec![body.clone()];
             match self.send_batch(client, &plain).await {
-                Ok(retry) if retry.status().is_success() => return Ok(retry),
+                Ok(retry) if retry.status.is_success() => return Ok(retry),
                 Err(e) if e.is::<Refusal>() => return Err(e),
                 _ => (),
             }
@@ -240,7 +242,7 @@ impl Drawing {
     async fn send_batch(
         &self,
         client: &Client<'_>,
-        request: &Request<Vec<Bytes>>,
+        request: &crate::exchange::Outbound,
     ) -> Result<Response> {
         let mut remaining = MAX_REPLY_BYTES;
         let mut first_reply = None;
@@ -269,10 +271,10 @@ impl Drawing {
                     continue;
                 }
             };
-            let (parts, body) = upstream.into_parts();
+            let (parts, body) = upstream.split();
             if !parts.status.is_success() {
                 if self.count == 1 || client.generation() && result.is_empty() {
-                    return Ok(Response::from_parts(parts, body));
+                    return Ok(parts.with_body(body));
                 }
                 if client.generation() {
                     break;
@@ -280,7 +282,7 @@ impl Drawing {
                 if first_failure.is_none() {
                     // Drain the failed exchange before starting the next one.
                     let body = Body::from(read_body(body, 64 * 1024).await.unwrap_or_default());
-                    first_failure = Some(Ok(Response::from_parts(parts, body)));
+                    first_failure = Some(Ok(parts.with_body(body)));
                 }
                 continue;
             }
@@ -357,18 +359,14 @@ impl Drawing {
 }
 
 async fn read_body(body: Body, limit: usize) -> Result<Bytes> {
-    Ok(Limited::new(body, limit)
-        .collect()
-        .await
-        .map_err(anyhow::Error::from_boxed)?
-        .to_bytes())
+    body.read(limit).await
 }
 
 fn response(parts: Parts, value: Value) -> Response {
     let mut response = crate::gateway::json_response(StatusCode::OK, &value);
     for name in ["x-request-id", "request-id"] {
         if let Some(value) = parts.headers.get(name) {
-            response.headers_mut().insert(name, value.clone());
+            response.headers.insert(name.into(), value.clone());
         }
     }
     response

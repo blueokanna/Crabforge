@@ -1,10 +1,10 @@
 //! Retry an explicitly rejected top-level service_tier once on the same HTTP
 //! lane. Learn only from successful retries, independently for each protocol.
 use super::{Api, Edit};
+use crate::exchange::Response;
 use crate::gateway::{lanes, patience, selection};
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Request, header};
+
 use nextjson::Value;
 use std::sync::{
     LazyLock,
@@ -35,7 +35,7 @@ impl Negotiation {
         &self,
         client: &lanes::Client<'_>,
         api: Api<'_>,
-        mut request: Request<Vec<Bytes>>,
+        mut request: crate::exchange::Outbound,
     ) -> anyhow::Result<Response> {
         let Some(flag) = self
             .refused(api)
@@ -44,8 +44,8 @@ impl Negotiation {
             return client.send(request).await;
         };
         let response = client.send(request.clone()).await?;
-        if !matches!(response.status().as_u16(), 400 | 422)
-            || response.headers().contains_key(header::CONTENT_ENCODING)
+        if !matches!(response.status.as_u16(), 400 | 422)
+            || response.headers.contains_key("content-encoding")
         {
             return Ok(response);
         }
@@ -57,7 +57,7 @@ impl Negotiation {
         }
         // A native rename can split the original bytes around the model ID.
         // Only join these slices after the upstream has refused the field.
-        let body = match request.body().as_slice() {
+        let body = match request.request.body.as_slice() {
             [body] => body.clone(),
             parts => Bytes::from(parts.concat()),
         };
@@ -69,9 +69,10 @@ impl Negotiation {
         };
         let (body, _, _) = Edit::Remove.apply(&body, &selected.range, Some(&field), selected.tier);
         request
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, body.len().into());
-        *request.body_mut() = vec![body];
+            .request
+            .headers
+            .insert("content-length".into(), body.len().to_string().into());
+        request.request.body = vec![body];
         drop(response);
         client.scope.revalidate().await?;
         let retry = lanes::Client {
@@ -79,7 +80,7 @@ impl Negotiation {
             ..*client
         };
         let response = retry.send(request).await?;
-        if response.status().is_success() {
+        if response.status.is_success() {
             flag.store(true, Ordering::Relaxed);
         }
         Ok(response)

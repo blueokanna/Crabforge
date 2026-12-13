@@ -3,6 +3,322 @@ use super::*;
 type Sections = BTreeMap<String, Value>;
 
 #[tokio::test]
+async fn magpie_agent_files_keep_credentials_local_and_recheck_every_profile() -> Result<()> {
+    use crate::{agents::NativeAgent, client_setup::preferences};
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().canonicalize()?;
+    let claude = home.join("claude.json");
+    let codex = home.join("config.toml");
+    let pi = home.join("pi.json");
+    let changed = pi.clone();
+    let remote = Backup::start(move || {
+        fs::write(&changed, r#"{"theme":"blue","packages":["npm:local"]}"#).unwrap();
+    })
+    .await?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let root = dir.path();
+        let targets = || Ok(vec![
+            (NativeAgent::Claude, claude.clone()),
+            (NativeAgent::Codex, codex.clone()),
+            (NativeAgent::Pi, pi.clone()),
+        ]);
+        let mut files = json!([
+            {"agent":"claude","keys":[
+                {"path":["theme"],"value":"dark"},
+                {"path":["permissions","allow"],"value":["Bash(ls:*)"],"merge":true},
+                {"path":["permissions","ask"],"value":["Bash(curl --token private)"]},
+                {"path":["notesDir"],"value":"\0home\0/projects/notes"},
+                {"path":["env","KEEP"],"value":"remote-only"},
+                {"path":["hooks"],"value":["keep-remote"]}
+            ]},
+            {"agent":"codex","keys":[
+                {"path":["approval_policy"],"value":"on-request"},
+                {"path":["tui","theme"],"value":"light"},
+                {"path":["sandbox_workspace_write","writable_roots"],"value":["\0home\0/../escape"]}
+            ]},
+            {"agent":"other","keys":[{"path":["theme"],"value":"keep"}]}
+        ]);
+        let replace = |files: &Value| remote.replace(&Sections::from([
+            ("version".into(),json!(2)),( "agentFiles".into(),files.clone()),("agents".into(),json!({"codex.model":"keep-model"})),
+        ]));
+        replace(&files)?;
+        let source = concat!("\u{feff}{\r\n // original\r\n", r#" "env":{"KEEP":"private-fixture"}, "model":"my-model", "permissions":{"allow":["Bash(git:*)"]}, "spinnerTipsEnabled":false}"#);
+        fs::write(&claude,source)?;
+        let toml = "# original\r\nmodel = \"local-model\"\r\n[profiles.home]\r\napi_key = \"private-key\"\r\n";
+        fs::write(&codex,toml)?;
+        fs::write(&pi, "{}")?;
+        let sync = |preview: Option<&Value>, automatic: bool| {
+            let mut tx = Transfer::new(&options(&remote.url,preview.and_then(|p| p["revision"].as_str())))?;
+            if automatic { tx.active = Some(&|| true); }
+            preferences::merge(root,&tx,&home,targets)
+        };
+        let first = sync(None,false)?;
+        assert_eq!(first["upload"],json!(["claude.spinnerTipsEnabled","claude.permissions.allow"]));
+        assert_eq!(first["skipped"],json!(["claude.permissions.ask","codex.sandbox_workspace_write.writable_roots"]));
+        for value in ["private", "remote-only", "my-model", "local-model", "keep-remote", "escape"] {
+            assert!(!first.to_string().contains(value));
+        }
+        assert!(sync(Some(&first),false).unwrap_err().to_string().contains("changed during sync"));
+        assert_eq!(fs::read_to_string(&claude)?,source);
+        assert_eq!(fs::read_to_string(&codex)?,toml);
+        assert!(!root.join("client-settings").exists());
+        let second = sync(None,false)?;
+        assert_eq!(second["upload"],json!(["pi.theme"]));
+        sync(Some(&second),false)?;
+        let current = fs::read_to_string(&claude)?;
+        assert!(current.starts_with("\u{feff}{\r\n // original\r\n"));
+        let doc = crate::project_mcp::jsonc::unique_document(&current)?;
+        assert_eq!(doc["env"]["KEEP"],json!("private-fixture"));
+        assert_eq!(doc["model"],json!("my-model"));
+        assert_eq!(doc["theme"],json!("dark"));
+        assert_eq!(doc["notesDir"].as_str(),home.join("projects/notes").to_str());
+        assert_eq!(doc["permissions"]["allow"],json!(["Bash(git:*)","Bash(ls:*)"]));
+        assert!(doc["permissions"].get("ask").is_none());
+        let cfg = fs::read_to_string(&codex)?;
+        assert!(cfg.contains("# original\r\n") && cfg.contains("private-key"));
+        let parsed = crate::toml_config::parse(&cfg)?;
+        assert_eq!(parsed["tui"]["theme"],json!("light"));
+        assert_eq!(parsed["approval_policy"],json!("on-request"));
+        assert!(!parsed.contains_key("sandbox_workspace_write"));
+        let envelope = remote.read()?;
+        assert_eq!(envelope["agents"]["codex.model"],json!("keep-model"));
+        assert_eq!(envelope["agentFiles"][2],files[2]);
+        files = envelope["agentFiles"].clone();
+        for value in ["private-fixture", "my-model", "local-model", "private-key", "npm:local"] {
+            assert!(!files.to_string().contains(value));
+        }
+        let repeat = sync(None,false)?;
+        assert_eq!(repeat["upload"],json!([]));
+        assert_eq!(repeat["download"],json!([]));
+        let rows = files.as_array_mut().unwrap();
+        let entries = rows[0].get_mut("keys").unwrap().as_array_mut().unwrap();
+        *entries[0].get_mut("value").unwrap()=json!("light");
+        *entries[1].get_mut("value").unwrap()=json!(["Bash(new:*)"]);
+        entries.push(json!({"path":["showTurnDuration"],"value":true}));
+        replace(&files)?;
+        let scheduled = sync(None,true)?;
+        assert_eq!(scheduled["download"],json!(["claude.theme"]));
+        let updated = fs::read_to_string(&claude)?;
+        assert!(updated.contains("light") && !updated.contains("new:*") && !updated.contains("showTurnDuration"));
+        fs::write(&claude,updated.replace("light","auto"))?;
+        let rows = files.as_array_mut().unwrap();
+        let entries = rows[0].get_mut("keys").unwrap().as_array_mut().unwrap();
+        *entries[0].get_mut("value").unwrap()=json!("dark");
+        replace(&files)?;
+        assert!(sync(None,false).unwrap_err().to_string().contains("conflicting client setting"));
+        assert_eq!(remote.writes.load(Ordering::SeqCst),2);
+        Ok(())
+    }).await?
+}
+
+#[tokio::test]
+async fn magpie_plugins_exchange_snapshots_and_protect_project_assignments() -> Result<()> {
+    use crate::plugin_bundles::{self, Edit};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir()?;
+    let ledger = dir
+        .path()
+        .join("plugin-bundles/pi-projects")
+        .join(format!("{}.json", "a".repeat(64)));
+    let during = ledger.clone();
+    let remote = Backup::start(move || {
+        fs::create_dir_all(during.parent().unwrap()).unwrap();
+        fs::write(
+            &during,
+            r#"{"entries":{"orphan":"pinned"},"pending":{"after":"changed","entries":{"local":"pinned"}}}"#,
+        )
+        .unwrap();
+    })
+    .await?;
+    let second = Backup::start(|| {}).await?;
+    let exercise = move || -> Result<()> {
+        let root = dir.path();
+        let list_plugins = || -> Result<Value> {
+            nextjson::from_str(&plugin_bundles::edit(root, Edit::Read)?).map_err(anyhow::Error::msg)
+        };
+        for name in ["local", "sensitive", "unsupported-"] {
+            let path = root.join("private-sources").join(name);
+            fs::create_dir_all(path.join(".claude-plugin"))?;
+            fs::write(
+                path.join(".claude-plugin/plugin.json"),
+                json!({"name":name}).to_string(),
+            )?;
+            fs::write(path.join("data"), [255, 0, 7])?;
+            if name == "sensitive" {
+                fs::write(path.join(".env.local"), "private fixture")?;
+            }
+            let source = path.to_str().unwrap();
+            let preview: Value =
+                nextjson::from_str(&plugin_bundles::edit(root, Edit::Preview { source })?).unwrap();
+            plugin_bundles::edit(
+                root,
+                Edit::Save {
+                    source,
+                    content: preview["content"].as_str().unwrap(),
+                    revision: None,
+                },
+            )?;
+        }
+        fs::remove_dir_all(root.join("private-sources"))?;
+        let plugin = |name: &str, version: &str| {
+            json!({"name":name, "agents":[], "off":true,
+            "files":{".claude-plugin/plugin.json":STANDARD.encode(json!({"name":name,"version":version}).to_string()),
+                "tools/run.sh":"ZWNobwo="},"exec":["tools/run.sh"]})
+        };
+        let shared = plugin("shared", "1.0");
+        let orphan = plugin("Orphan", "1.0");
+        let partial = json!({"name":"partial", "taken":["skill review"],"files":shared["files"]});
+        let linked = json!({"name":"fetch", "source":"https://example.invalid/repo", "files":null});
+        let invalid = json!({"name":"unsafe", "files":{".claude-plugin/plugin.json":STANDARD.encode(r#"{"name":"unsafe"}"#),"../outside":"YQ=="}});
+        let duplicate = json!({"name":"duplicate", "files":{".claude-plugin/plugin.json":STANDARD.encode(r#"{"name":"other","name":"duplicate"}"#)}});
+        let original = Sections::from([
+            ("version".into(), json!(2)),
+            (
+                "library".into(),
+                json!({
+                    "plugins":[shared,partial,linked,invalid,duplicate,orphan],"skills":[{"name":"keep","files":{"a":"YQ=="}}]
+                }),
+            ),
+        ]);
+        remote.replace(&original)?;
+        let section = Section::parse("plugins")?;
+        let preview = || section.synchronize(root, options(&remote.url, None), None);
+        let apply = |p: &Value| {
+            section.synchronize(root, options(&remote.url, p["revision"].as_str()), Some(0))
+        };
+        let index = root.join("plugin-bundles/index.json");
+        let before = fs::read(&index)?;
+        let plan = preview()?;
+        assert_eq!(plan["upload"], json!(["local"]));
+        assert_eq!(plan["download"], json!(["Orphan", "shared"]));
+        assert_eq!(
+            plan["skipped"],
+            json!([
+                "duplicate",
+                "fetch",
+                "partial",
+                "sensitive",
+                "unsafe",
+                "unsupported-"
+            ])
+        );
+        assert!(!plan.to_string().contains("tools/run.sh"));
+        assert!(!plan.to_string().contains("private-sources"));
+        assert_eq!(fs::read(&index)?, before);
+        assert!(
+            apply(&plan)
+                .unwrap_err()
+                .to_string()
+                .contains("assignments changed")
+        );
+        assert_eq!(fs::read(&index)?, before);
+        assert_eq!(
+            section.manage(root, "status", None)?["configured"],
+            json!(false)
+        );
+        let mut merged = remote.read()?;
+        assert_eq!(merged["library"]["skills"], original["library"]["skills"]);
+        let (upload, retained) = merged["library"]["plugins"]
+            .as_array()
+            .unwrap()
+            .split_last()
+            .unwrap();
+        assert_eq!(retained, original["library"]["plugins"].as_array().unwrap());
+        assert_eq!(upload["agents"], json!([]));
+        assert_eq!(upload["off"], json!(true));
+        assert!(upload.get("source").is_none());
+        assert_eq!(upload["files"]["data"], json!("/wAH"));
+        let retry = preview()?;
+        assert_eq!(retry["download"], json!(["shared"]));
+        assert!(
+            retry["skipped"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Orphan"))
+        );
+        assert_eq!(apply(&retry)?["upload"], json!([]));
+        let list = list_plugins()?;
+        let row = &list[2];
+        assert_eq!(row["bundle"]["source"], json!(""));
+        assert_eq!(
+            fs::read(Path::new(row["folder"].as_str().unwrap()).join("tools/run.sh"))?,
+            b"echo\n"
+        );
+        assert!(!root.join("outside").exists());
+        assert!(!root.join("plugin-bundles/claude-projects").exists());
+        let archive = root.join("shared.tar");
+        plugin_bundles::edit(
+            root,
+            Edit::Export {
+                name: "shared",
+                revision: row["revision"].as_str().unwrap(),
+                output: &archive,
+            },
+        )?;
+        let mut tar = tar::Archive::new(File::open(archive)?);
+        let script = tar.entries()?.find_map(|entry| {
+            let entry = entry.ok()?;
+            entry
+                .path()
+                .ok()?
+                .ends_with("tools/run.sh")
+                .then_some(entry.header().mode().ok()?)
+        });
+        assert_eq!(script, Some(0o755));
+        second.replace(&Sections::from([
+            ("version".into(), json!(2)),
+            ("library".into(), json!({"plugins":[]})),
+        ]))?;
+        let other = section.synchronize(root, options(&second.url, None), None)?;
+        section.synchronize(root, options(&second.url, other["revision"].as_str()), None)?;
+        assert_eq!(
+            second.read()?["library"]["plugins"][1]["exec"],
+            json!(["tools/run.sh"])
+        );
+        let rows = merged
+            .get_mut("library")
+            .unwrap()
+            .get_mut("plugins")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        rows[0] = plugin("shared", "2.0");
+        *rows.last_mut().unwrap() = plugin("local", "2.0");
+        remote.replace(&merged)?;
+        let rerun = section.manage(root, "now", None)?;
+        assert_eq!(rerun["report"]["download"], json!(["shared"]));
+        assert_eq!(list_plugins()?[0], list[0]);
+        assert_eq!(list_plugins()?[2]["bundle"]["version"], json!("2.0"));
+        fs::remove_file(&ledger)?;
+        let fresh = preview()?;
+        assert_eq!(fresh["download"], json!(["Orphan", "local"]));
+        apply(&fresh)?;
+        assert_eq!(
+            list_plugins()?[0]["bundle"]["source"],
+            list[0]["bundle"]["source"]
+        );
+        merged
+            .get_mut("library")
+            .unwrap()
+            .get_mut("plugins")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(plugin("SHARED", "3.0"));
+        remote.replace(&merged)?;
+        assert!(
+            preview()
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous plugin name")
+        );
+        assert_eq!(remote.writes.load(Ordering::SeqCst), 1);
+        Ok(())
+    };
+    tokio::task::spawn_blocking(exercise).await?
+}
+
+#[tokio::test]
 async fn magpie_instruction_sets_keep_private_text_assignments_and_publication_local() -> Result<()>
 {
     let remote = Backup::start(|| {}).await?;
@@ -23,6 +339,7 @@ async fn magpie_instruction_sets_keep_private_text_assignments_and_publication_l
                 id: id.into(),
                 name: id.into(),
                 text: text.into(),
+                file: None,
                 on: true,
                 agents: vec!["agy".into()],
             }))
@@ -815,7 +1132,7 @@ impl Backup {
                     if body.is_empty() {
                         return ([("etag", tag)], bytes.clone()).into_response();
                     }
-                    assert_eq!(headers[header::IF_MATCH], tag);
+                    assert_eq!(headers.get("if-match").unwrap().to_str().unwrap(), tag);
                     *bytes = body.to_vec();
                     if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                         callback();

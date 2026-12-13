@@ -267,6 +267,8 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 **Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity CLI, Antigravity desktop, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
 
+Quick client setup also detects Pi, Oh My Pi, OmO, mu, Prime Agent, Crush, DevEco Code, Goose, Kimi Code, MiMo Code, nanobot and Mistral Vibe. Select a model, copy the launch command and run it in your project. Desktop discovery and the CLI use the same executable lookup. The copied command contains the model ID and leaves the gateway key out of shell history.
+
 Run `crabforge-cli agent agy` to use your Google account in the [official CLI](docs/antigravity.md). For a gateway session, run `crabforge-cli agent agy <model-id>`. To reuse a selection, run `crabforge-cli client-setup agy --model <model-id>` and then `crabforge-cli agent agy --saved`. Setup accepts `--effort high` when the model offers that level. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) separately with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
 
 `crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential through the child process environment. After setup, replace `<model-id>` with `--saved` to use the configured model, reasoning level and menu. For custom files, add `--profile <name>` for Codex or `--profile <path>` for Claude Code.
@@ -283,7 +285,7 @@ crabforge-cli agent opencode group/review
 
 ### Manage client resources
 
-The client library manages user and project instructions, skills, hooks, MCP servers, subagents and plugin bundles. Open **Client connections → User instructions** for Claude Code, Codex or Antigravity. Run `crabforge-cli user-instructions agy` to inspect the file shared by Antigravity and its CLI. [Edit and restore user instructions](docs/gateway-behavior.md#user-instructions)
+The client library manages user and project instructions, skills, hooks, MCP servers, subagents and plugin bundles. Open **Client connections → User instructions** for Claude Code, Codex, Antigravity, DeepSeek Harness, Grok Build, Oh My Pi, OpenCode, Pi, Qoder or Qwen Code. Run `crabforge-cli user-instructions agy` to inspect the file shared by Antigravity and its CLI. [Edit and restore user instructions](docs/gateway-behavior.md#user-instructions)
 
 To preview a backup section, run `crabforge-cli memory import-backup backup.bin`, `crabforge-cli commands import-backup backup.bin` or `crabforge-cli subagents import-backup backup.bin`. Append `--apply` to save the selected section. Commands and subagents support repeated `--name` selectors. Use `commands sync` or `subagents sync` to publish their assignments.
 
@@ -301,11 +303,13 @@ crabforge-cli memory sync azure://teamstore/vault/desktop --sas-env AZURE_CONTAI
 crabforge-cli gateway-key groups sync github://owner/private-repo/desktop --branch main --token-env GITHUB_TOKEN
 crabforge-cli profile sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli agents sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli agents sync-settings https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli project-mcp library sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli commands sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli subagents sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli rules sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli skills sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli plugin-bundles sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli hooks sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli environment sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli instruction-sets sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
@@ -318,17 +322,23 @@ crabforge-cli settings sync https://dav.example.org/backups/ --user team --passw
 
 **Quick client setup → Sync current models** updates the defaults of connected clients when you apply the preview. A model and its supported reasoning level travel together. The preview flags disconnected clients, private account routes and selections missing from the receiving client's menu. Restart affected clients to use the new defaults.
 
+**Quick client setup → Sync client preferences** merges selected fields in existing Claude Code, Codex and Pi settings. Review permission lists, paths and sandbox options in the preview. Scheduled sync skips changes to these fields. To undo the last local update to an unchanged client file, run `crabforge-cli agents undo-settings claude`, substituting `codex` or `pi` as needed. [Supported preferences and recovery](docs/gateway-behavior.md#client-preferences)
+
 **Project MCP → MCP library → Sync server definitions** downloads servers in a disabled state. Review the command or endpoint before enabling a server and assigning it to a project. OAuth sign-ins and project assignments stay local. Use environment references such as `${TOKEN}` for credentials. The [sync rules](docs/gateway-behavior.md#encrypted-sync) describe which entries are skipped.
 
 **Client connections → Slash commands, Subagents or Rules** syncs user definitions by name. Downloads start unassigned. Review prompts, model choices, tool references and file patterns before assigning a definition. A rule with no file patterns applies to every conversation. Client assignments, project paths and source receipts stay local.
 
 **Client connections → Skills → Sync skills** exchanges skill groups and complete folders, including scripts and binary attachments. Use **New group** to organize skills without changing client assignments. Open the skill editor or run `crabforge-cli skills list` to find the local snapshot. Review the files before assigning clients. Source paths and assignments stay local. [Skill sync limits](docs/gateway-behavior.md#encrypted-sync)
 
+**Client connections → Shared plugin library → Sync plugin bundles** merges complete folders from the encrypted backup. Open a bundle to inspect its snapshot before assigning it to a project. Repository URLs, installation state and project assignments stay local. [Plugin sync limits](docs/gateway-behavior.md#encrypted-sync)
+
 **Client connections → Hooks → Sync hook definitions** shares saved commands, events, matchers and timeouts. Downloads start unassigned. Review each command in the hook editor before assigning a client or project. Existing assignments stay local. `crabforge-cli hooks sync` retries local publication.
 
 **Client connections → Environment variables → Sync variable names** shares names from the user library. Values and assignments stay on each device. Enter a local value before assigning a downloaded variable to Claude Code, Codex or Pi.
 
 **User instructions → Instruction sets** lets you combine reusable Markdown in a chosen order and add client-specific text. **Sync instruction sets** shares names and Markdown by ID. Downloads start disabled. Review the combined text in **Preview** and select **Publish instructions** to update the current client. Antigravity and `agy` share one target.
+
+Choose **Link a Markdown file** to keep editing an existing file. Linked sets stay on this device. Enable automatic updates in the publication preview to have the running gateway check for changes once a minute. [Link, publish and stop updates](docs/gateway-behavior.md#user-instructions)
 
 **Gateway → Sync gateway settings** merges routing timeouts, image recognition and generation models, video models and search preferences by field. The destination device checks incoming model choices against its catalog. Credentials, network access, MCP permissions and privacy controls stay local.
 
@@ -344,7 +354,7 @@ crabforge-cli sync-schedule memory 30
 crabforge-cli sync-schedule memory off
 ```
 
-Replace `memory` with `providers`, `groups`, `profiles`, `agents`, `mcp`, `commands`, `subagents`, `rules`, `skills`, `hooks`, `environment`, `instructions` or `settings` to manage another section. Usage sharing has its own `usage` schedule. `manual` pauses automatic updates. `off` removes the saved destination and its local credentials. [Credential storage and retry behavior](docs/gateway-behavior.md#scheduled-sync)
+Replace `memory` with `providers`, `groups`, `profiles`, `agents`, `agent-files`, `mcp`, `commands`, `subagents`, `rules`, `skills`, `plugins`, `hooks`, `environment`, `instructions` or `settings` to manage another section. Usage sharing has its own `usage` schedule. `manual` pauses automatic updates. `off` removes the saved destination and its local credentials. [Credential storage and retry behavior](docs/gateway-behavior.md#scheduled-sync)
 
 ## Privacy and storage
 
@@ -369,6 +379,16 @@ The primary model receives conversation history and tool results. Optional `/web
 
 ## Build and test
 
+Crabforge uses NextJSON for its data model and for JSON, YAML and TOML configuration. Courierust handles HTTP in the gateway, adapters and loopback tests. Tzcraft handles protocol timestamps and signing dates. Routing and budget windows use Jiff’s time zone database to follow local daylight saving rules.
+
+Crabforge keeps each client’s native configuration format. Before saving an edited YAML or TOML profile, it parses the result with NextJSON and checks every field against the intended values. An edit that cannot be verified leaves the file unchanged.
+
+Leave `COURIERUST_DUMP_REQUEST` unset. Courierust’s HTTP/1 trace can write authorization headers to disk. The gateway and Doubao adapter reject outbound requests when this option is set.
+
+Peer identity records use RustBinary. The published libp2p stack requires `multiaddr`, which depends on Serde. Certificate libraries pull in `time`. No workspace package depends directly on any of these three crates.
+
+CI checks the manifests and the enabled dependency graph across all targets. [Cargo.lock](./Cargo.lock) also records dependencies of optional features. These include `http` and `http-body` for libp2p’s UPnP support and `toml_edit` for rquickjs macros. Crabforge enables neither feature. Run `cargo tree --locked --workspace --all-features --target all` to inspect the graph, or append `-i serde` to trace Serde to its callers.
+
 CI uses Rust `1.99.1`, Flutter `3.47.9` and Zig `0.17.1` for the Antigravity adapter. Windows builds require Visual Studio with **Desktop development with C++** and a Windows SDK. Run from the repository root.
 
 ```powershell
@@ -382,6 +402,20 @@ flutter analyze --no-pub
 flutter test --no-pub
 flutter build windows --release --no-pub
 ```
+
+### Android
+
+Install JDK 17, Android SDK platform 36, Build Tools `36.0.0`, NDK `28.2.13676358` and LLVM with the host `libclang` shared library (`libclang-dev` on Ubuntu). If LLVM is outside the default search path, set `LIBCLANG_PATH` to the directory containing `libclang.dll`, `libclang.so` or `libclang.dylib`. Gradle uses the NDK headers for each Android ABI to generate the QuickJS bindings.
+
+Run these commands from `gui` with the Flutter dependencies installed.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+flutter build apk --release --target-platform=android-arm64,android-x64
+```
+
+The release APK is unsigned unless a signing keystore is configured.
 
 [Windows CI](.github/workflows/windows-build.yml) · [Linux, macOS and Android builds](.github/workflows/platform-build.yml) · [Release packaging](.github/workflows/windows-release.yml)
 

@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use time::OffsetDateTime;
 
 const STATE: &str = "memory-publication.json";
 const DAY: i64 = 24 * 60 * 60;
@@ -68,7 +67,7 @@ pub fn configure(dir: &Path, agent: &str, enabled: bool, revision: &str) -> Resu
         dir,
         agent,
         enabled.then_some((target, revision)),
-        OffsetDateTime::now_utc().unix_timestamp(),
+        crate::timestamps::now_seconds(),
     )
 }
 
@@ -118,7 +117,7 @@ pub(super) fn publish(
         agent_target,
         &digest,
         Update::Reviewed(previous, preview),
-        OffsetDateTime::now_utc().unix_timestamp(),
+        crate::timestamps::now_seconds(),
     )
 }
 
@@ -260,12 +259,7 @@ pub(crate) async fn maintain(dir: &Path) {
     loop {
         hourly.tick().await;
         if let Err(error) = memory::on_disk_while(dir, |dir, active| {
-            publish_due(
-                dir,
-                OffsetDateTime::now_utc().unix_timestamp(),
-                agent_target,
-                active,
-            )
+            publish_due(dir, crate::timestamps::now_seconds(), agent_target, active)
         })
         .await
         {

@@ -1,15 +1,16 @@
 use super::{MAX_FILE, filename, lock_store, markdown_text, parse, tags};
+use crate::agents::yaml;
 use crate::config::{open_import_backup, read_limited};
+use crate::timestamps;
 use anyhow::{Context, Result, ensure};
-use nextjson::{NsonDeserialize, NsonSerialize, Value};
+use nextjson::{Map, NsonDeserialize, NsonSerialize, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use yaml_edit::{Mapping, Sequence, YamlFile};
+use tzcraft::Ticks;
 
 #[derive(NsonDeserialize)]
 struct Bundle {
@@ -156,8 +157,8 @@ pub fn import_backup(
     Ok(report)
 }
 
-pub(super) fn timestamp(value: &str) -> Result<OffsetDateTime> {
-    OffsetDateTime::parse(value, &Rfc3339).context("invalid backup memory timestamp")
+pub(super) fn timestamp(value: &str) -> Result<Ticks> {
+    timestamps::parse_rfc3339(value).context("invalid backup memory timestamp")
 }
 
 fn write_new(folder: &Path, create: Vec<(PathBuf, Vec<u8>)>) -> Result<()> {
@@ -178,8 +179,7 @@ impl Memory {
     pub(super) fn markdown(&self) -> Result<Vec<u8>> {
         timestamp(&self.created)?;
         timestamp(&self.updated)?;
-        let file: YamlFile = "".parse()?;
-        let doc = file.ensure_document();
+        let mut doc = Map::new();
         for (key, value) in [
             ("kind", Some(self.kind.as_str())),
             ("scope", Some(self.scope.as_str())),
@@ -193,33 +193,28 @@ impl Memory {
             ("skill", self.skill.as_deref()),
         ] {
             if let Some(value) = value {
-                ensure!(doc.set(key, value), "cannot write memory field {key}");
+                doc.insert(key.into(), value.into());
             }
         }
         if let Some(pinned) = self.pinned {
-            ensure!(doc.set("pinned", pinned), "cannot write memory pinned flag");
+            doc.insert("pinned".into(), pinned.into());
         }
         if let Some(values) = &self.tags {
-            let list = Sequence::new();
-            for value in tags(values) {
-                list.push(value.as_str());
-            }
-            ensure!(doc.set("tags", list), "cannot write memory tags");
+            doc.insert(
+                "tags".into(),
+                Value::Array(tags(values).into_iter().map(Value::from).collect()),
+            );
         }
         if let Some(ids) = &self.merged_from {
-            let list = Sequence::new();
-            for id in ids {
-                list.push(id.as_str());
-            }
-            ensure!(
-                doc.set("mergedFrom", list),
-                "cannot write merged memory IDs"
+            doc.insert(
+                "mergedFrom".into(),
+                Value::Array(ids.iter().map(Value::from).collect()),
             );
         }
         if let Some(sources) = &self.sources {
-            let list = Sequence::new();
+            let mut list = Vec::new();
             for source in sources {
-                let item = Mapping::new();
+                let mut item = Map::new();
                 for (key, value) in [
                     ("agent", &source.agent),
                     ("session", &source.session),
@@ -229,18 +224,15 @@ impl Memory {
                     ("at", &source.at),
                 ] {
                     if !value.is_empty() {
-                        item.set(key, value.as_str());
+                        item.insert(key.into(), value.into());
                     }
                 }
-                list.push(item);
+                list.push(Value::Object(item));
             }
-            ensure!(doc.set("sources", list), "cannot write memory sources");
+            doc.insert("sources".into(), Value::Array(list));
         }
-        let yaml = file.to_string();
-        let front = yaml
-            .strip_prefix("---\n")
-            .unwrap_or(&yaml)
-            .trim_end_matches('\n');
+        let yaml = yaml::render(&Value::Object(doc))?;
+        let front = yaml.trim_end_matches('\n');
         let body = markdown_text(&self.text);
         parse(&self.id, front, &body, &self.updated, String::new())?;
         let contents = format!("---\n{front}\n---\n\n{body}\n");

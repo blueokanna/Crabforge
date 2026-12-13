@@ -215,7 +215,10 @@ mod tests {
             .confirm_login(root.path(), site.url())
             .await
             .unwrap_err();
-        assert_eq!(error_status(&error), http::StatusCode::FORBIDDEN);
+        assert_eq!(
+            error_status(&error),
+            courierust::courierust_http::StatusCode::FORBIDDEN
+        );
         assert!(protection::check(root.path(), site).is_err());
         assert!(!Browsers::default().login_state(root.path(), site).await?);
 

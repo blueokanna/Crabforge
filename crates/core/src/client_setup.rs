@@ -1,3 +1,4 @@
+use crate::toml_config;
 use crate::{
     config,
     gateway::{NativeProtocols, native_protocols},
@@ -17,7 +18,6 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, value};
 
 pub mod agy;
 mod antigravity;
@@ -27,6 +27,7 @@ mod dsh;
 mod grok;
 mod limits;
 pub(crate) mod picker;
+pub mod preferences;
 pub use picker::saved_launch;
 mod qwen;
 use limits::ManagedLimits;
@@ -982,19 +983,6 @@ pub const CLAUDE_TRANSLATION_ENV: [(&str, &str); 2] = [
 
 const CODEX_MANAGED: &str = "# Crabforge gateway profile\n";
 
-fn set_toml(table: &mut toml_edit::Table, key: &str, mut next: toml_edit::Item) {
-    if let Some(existing) = table.get_mut(key) {
-        if let (Some(old), Some(new)) = (existing.as_value(), next.as_value_mut()) {
-            *new.decor_mut() = old.decor().clone();
-        }
-        // Replacing the key would drop its leading comments, including the
-        // ownership marker attached to the first key of a Codex profile.
-        *existing = next;
-    } else {
-        table.insert(key, next);
-    }
-}
-
 fn edit_codex(
     file: &Path,
     before: Option<&str>,
@@ -1024,11 +1012,10 @@ fn edit_codex(
         before.is_none_or(|text| text.starts_with(CODEX_MANAGED)),
         "this Codex profile already exists and is managed outside Crabforge"
     );
-    let mut doc: DocumentMut = before
+    let original = before
         .and_then(|text| text.strip_prefix(CODEX_MANAGED))
-        .map(str::parse)
-        .transpose()?
         .unwrap_or_default();
+    let mut doc = toml_config::parse(original)?;
     let selected = model
         .or_else(|| {
             doc.get("model")
@@ -1045,15 +1032,14 @@ fn edit_codex(
         .collect::<Vec<_>>();
     codex::select(&mut doc, &selected, &levels)?;
     if before.is_none() {
-        doc["model_provider"] = value("crabforge");
-        doc["model_reasoning_summary"] = value("none");
-        doc["web_search"] = value("disabled");
-        doc["features"]["tool_search"] = value(false);
-        doc["features"]["multi_agent"] = value(false);
-        let provider = &mut doc["model_providers"]["crabforge"];
-        provider["name"] = value("Crabforge");
-        provider["wire_api"] = value("responses");
-        provider["env_key"] = value(GATEWAY_KEY_ENV);
+        doc.insert("model_provider".into(), "crabforge".into());
+        doc.insert("model_reasoning_summary".into(), "none".into());
+        doc.insert("web_search".into(), "disabled".into());
+        doc.insert(
+            "features".into(),
+            json!({"tool_search":false,"multi_agent":false}),
+        );
+        doc.insert("model_providers".into(), json!({"crabforge":{"name":"Crabforge","wire_api":"responses","env_key":GATEWAY_KEY_ENV}}));
     } else {
         let url = codex::gateway_endpoint(&doc)?;
         ensure!(
@@ -1061,7 +1047,11 @@ fn edit_codex(
             "this Codex profile uses custom provider settings"
         );
     }
-    doc["model_providers"]["crabforge"]["base_url"] = value(format!("{root}/v1"));
+    toml_config::table(
+        toml_config::table(&mut doc, "model_providers")?,
+        "crabforge",
+    )?
+    .insert("base_url".into(), format!("{root}/v1").into());
     if let Some(mode) = web_run {
         mode.apply(&mut doc)?;
     }
@@ -1087,12 +1077,15 @@ fn edit_codex(
         existing.as_ref().is_none_or(|old| *old == catalog),
         "the Codex catalog file was modified"
     );
-    doc["model_catalog_json"] = value(
-        native_settings::conventional_path(&catalog_path)
-            .to_str()
-            .context("Codex catalog path must be UTF-8")?,
+    doc.insert(
+        "model_catalog_json".into(),
+        Value::from(
+            native_settings::conventional_path(&catalog_path)
+                .to_str()
+                .context("Codex catalog path must be UTF-8")?,
+        ),
     );
-    let profile = format!("{CODEX_MANAGED}{doc}");
+    let profile = format!("{CODEX_MANAGED}{}", toml_config::render(original, &doc)?);
     Ok((
         profile,
         Edit {
@@ -1173,9 +1166,9 @@ mod tests {
             "model_efforts":{"p/big":["high","low"]},"agent_compact":policy,"agent_compact_pct":pct
         }).to_string())
         };
-        let refresh = || -> Result<DocumentMut> {
+        let refresh = || -> Result<Map> {
             install(root, Client::Grok, Some("p/big"), Some(&file))?;
-            Ok(std::fs::read_to_string(&file)?.parse()?)
+            toml_config::parse(&std::fs::read_to_string(&file)?)
         };
         let big = "crabforge/p/big";
         let small = "crabforge/p/small";
@@ -1190,30 +1183,26 @@ mod tests {
         assert_eq!(row["reasoning_efforts"][0].as_str(), Some("low"));
         assert!(row.get(key).is_none());
         save(json!({"grok":"on"}), json!({}))?;
-        assert_eq!(refresh()?["model"][big][key].as_integer(), Some(27));
+        assert_eq!(refresh()?["model"][big][key].as_i64(), Some(27));
         save(json!({"grok":300000}), json!({"grok":65}))?;
         let second = refresh()?;
-        assert_eq!(second["model"][big][key].as_integer(), Some(19));
-        assert_eq!(second["model"][small][key].as_integer(), Some(65));
-        let custom = second
-            .to_string()
+        assert_eq!(second["model"][big][key].as_i64(), Some(19));
+        assert_eq!(second["model"][small][key].as_i64(), Some(65));
+        let custom = std::fs::read_to_string(&file)?
             .replace("= 19\n", "= 51 # custom\n")
             .replace("= 1000000\n", "= 800000\n");
         std::fs::write(&file, format!("{custom}\n[session]\n{key} = 72\n"))?;
         save(json!({}), json!({"grok":75}))?;
         let third = refresh()?;
-        assert_eq!(third["model"][big][key].as_integer(), Some(51));
-        assert_eq!(
-            third["model"][big]["context_window"].as_integer(),
-            Some(800000)
-        );
+        assert_eq!(third["model"][big][key].as_i64(), Some(51));
+        assert_eq!(third["model"][big]["context_window"].as_i64(), Some(800000));
         assert!(third["model"][small].get(key).is_none());
         assert_eq!(
             third["model"]["personal"]["model"].as_str(),
             Some("private")
         );
-        assert!(third.to_string().contains("# custom"));
-        let conflict = third.to_string().replace("env_key =", "api_key =");
+        assert!(std::fs::read_to_string(&file)?.contains("# custom"));
+        let conflict = std::fs::read_to_string(&file)?.replace("env_key =", "api_key =");
         std::fs::write(&file, &conflict)?;
         assert!(refresh().is_err());
         assert_eq!(std::fs::read_to_string(&file)?, conflict);
@@ -1246,21 +1235,29 @@ mod tests {
                 Ok(updated)
             };
             if client == "grok" {
-                let mut doc: DocumentMut = edit("", 3, 0)?.parse()?;
-                doc["model"]["crabforge/p/b"]["context_window"] = toml_edit::value(765432);
-                doc["model"]["crabforge/p/b"]["api_backend"] = toml_edit::value("messages");
-                let refreshed = edit(&doc.to_string(), 3, 0)?;
-                let result: DocumentMut = edit(&refreshed, 1, 0)?.parse()?;
+                let original = edit("", 3, 0)?;
+                let mut doc = toml_config::parse(&original)?;
+                let model = doc
+                    .get_mut("model")
+                    .unwrap()
+                    .get_mut("crabforge/p/b")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap();
+                model.insert("context_window".into(), 765432.into());
+                model.insert("api_backend".into(), "messages".into());
+                let refreshed = edit(&toml_config::render(&original, &doc)?, 3, 0)?;
+                let result = toml_config::parse(&edit(&refreshed, 1, 0)?)?;
                 let entries = &result["model"];
                 assert_eq!(
-                    entries["crabforge/p/b"]["context_window"].as_integer(),
+                    entries["crabforge/p/b"]["context_window"].as_i64(),
                     Some(765432)
                 );
                 assert_eq!(
                     entries["crabforge/p/b"]["api_backend"].as_str(),
                     Some("messages")
                 );
-                assert!(entries.get("crabforge/p/c").is_none(), "{result}");
+                assert!(entries.get("crabforge/p/c").is_none(), "{result:?}");
             } else {
                 let initial = edit("{}", 3, 0)?.replace("\"name\":\"p/b\"", "\"name\":\"custom\"");
                 let upgraded = edit(&initial, 3, 1)?;

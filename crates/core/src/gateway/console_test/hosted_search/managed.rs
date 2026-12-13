@@ -553,7 +553,6 @@ async fn hosted_search_respects_scoped_budgets_after_a_group_fallback() -> Resul
 #[tokio::test]
 async fn hosted_search_sanitizes_rejections_and_honors_the_original_models_cooldown() -> Result<()>
 {
-    use http_body_util::BodyExt;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut cfg = config::Config::parse(&settings().to_string())?;
@@ -586,16 +585,20 @@ async fn hosted_search_sanitizes_rejections_and_honors_the_original_models_coold
         Ok::<_, anyhow::Error>(listener)
     });
     for _ in 0..2 {
-        let req = Request::post("/v1/responses")
-            .extension(crate::service::Connection::Local)
-            .header(header::HOST, "127.0.0.1")
-            .header(header::AUTHORIZATION, "Bearer owner")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(async { Ok(Bytes::from(question(false).to_string())) })?;
-        let reply = tokio::time::timeout(Duration::from_secs(6), dispatch(&gw, req)).await?;
-        assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(rate_limit::retry_after(reply.headers()) > Duration::from_secs(100));
-        let bytes = reply.into_body().collect().await?.to_bytes();
+        let req = crate::exchange::Parts::internal(
+            courierust::courierust_http::Method::POST,
+            "/v1/responses",
+            crate::service::Connection::Local,
+        )?
+        .header("host", "127.0.0.1")?
+        .header("authorization", "Bearer owner")?
+        .header("content-type", "application/json")?;
+        let payload = async { Ok(Bytes::from(question(false).to_string())) };
+        let reply =
+            tokio::time::timeout(Duration::from_secs(6), dispatch(&gw, (req, payload))).await?;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(rate_limit::retry_after(&reply.headers) > Duration::from_secs(100));
+        let bytes = reply.into_wire().body.read(usize::MAX).await?;
         let text = std::str::from_utf8(&bytes)?;
         assert!(
             !text.contains("private")

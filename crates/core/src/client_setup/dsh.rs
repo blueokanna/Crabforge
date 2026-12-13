@@ -1,10 +1,11 @@
 use super::{Catalog, GATEWAY_KEY_ENV, ManagedLimits, exists};
+use crate::agents::yaml;
 use anyhow::{Context, Result, bail, ensure};
+use nextjson::{Map, Value, json};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
-use yaml_edit::{Mapping, Sequence, YamlFile};
 
 const ID: &str = "llm-pi-ai-crabforge";
 const PLUGIN: &str = "@deepseek-ai/dsh-llm-pi-ai/provider";
@@ -42,11 +43,11 @@ pub(super) fn default_path(base: &Path) -> Result<PathBuf> {
     }
 }
 
-fn field(mapping: &Mapping, name: &str) -> Option<String> {
-    mapping
-        .get(name)?
-        .as_scalar()
-        .map(|value| value.as_string())
+fn field(mapping: &Map, name: &str) -> Option<String> {
+    let v = mapping.get(name)?;
+    v.as_str()
+        .map(str::to_owned)
+        .or_else(|| v.as_u64().map(|n| n.to_string()))
 }
 
 struct Models<'a> {
@@ -56,7 +57,7 @@ struct Models<'a> {
 }
 
 impl Models<'_> {
-    fn update(&mut self, entry: &Mapping, id: &str) -> bool {
+    fn update(&mut self, entry: &mut Map, id: &str) -> bool {
         let info = self.catalog.get(id).copied().unwrap_or_default();
         let mut changed = false;
         for (name, value) in [
@@ -69,7 +70,7 @@ impl Models<'_> {
             }
             if self.limits.update(format!("{name}/{id}"), n, value) {
                 if let Some(value) = value {
-                    entry.set(name, i64::from(value));
+                    entry.insert(name.into(), i64::from(value).into());
                 } else {
                     entry.remove(name);
                 }
@@ -79,10 +80,10 @@ impl Models<'_> {
         changed
     }
 
-    fn new_entry(&mut self, id: &str) -> Mapping {
-        let entry = Mapping::new();
-        entry.set("id", id);
-        self.update(&entry, id);
+    fn new_entry(&mut self, id: &str) -> Map {
+        let mut entry = Map::new();
+        entry.insert("id".into(), id.into());
+        self.update(&mut entry, id);
         entry
     }
 }
@@ -100,27 +101,17 @@ pub(super) fn edit(
         catalog,
         limits,
     };
-    let content = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let document: YamlFile = content
-        .parse()
-        .context("invalid DeepSeek Harness profile patch")?;
-    ensure!(
-        document.documents().count() == 1,
-        "expected one DeepSeek Harness profile patch document"
-    );
-    let doc = document
-        .document()
-        .context("missing DeepSeek Harness configuration document")?;
+    let mut doc = yaml::parse(source).context("invalid DeepSeek Harness profile")?;
     let base = format!("{root}/v1");
     let changed = match file.file_name().and_then(|name| name.to_str()) {
         Some(PATCH) => edit_patch(
-            &doc.as_sequence()
+            doc.as_array_mut()
                 .context("expected a DeepSeek Harness profile patch list")?,
             &base,
             models,
         )?,
         Some(SETTINGS) => edit_settings(
-            &doc.as_mapping()
+            doc.as_object_mut()
                 .context("expected a DeepSeek Harness settings map")?,
             &base,
             models,
@@ -130,20 +121,13 @@ pub(super) fn edit(
     if !changed {
         return Ok(source.to_owned());
     }
-    let mut updated = document.to_string();
-    if content.contains("\r\n") && !content.replace("\r\n", "").contains('\n') {
-        updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
-    }
-    if source.starts_with('\u{feff}') {
-        updated.insert(0, '\u{feff}');
-    }
-    Ok(updated)
+    yaml::edit(source, &doc)
 }
 
-fn edit_patch(sequence: &Sequence, base: &str, models: &mut Models<'_>) -> Result<bool> {
+fn edit_patch(sequence: &mut Vec<Value>, base: &str, models: &mut Models<'_>) -> Result<bool> {
     let mut owned = None;
-    for entry in sequence.values() {
-        let Some(row) = entry.as_mapping() else {
+    for (i, entry) in sequence.iter().enumerate() {
+        let Some(row) = entry.as_object() else {
             continue;
         };
         ensure!(
@@ -151,9 +135,9 @@ fn edit_patch(sequence: &Sequence, base: &str, models: &mut Models<'_>) -> Resul
             "the DeepSeek Harness profile overrides the Crabforge plugin"
         );
         let shared_provider = row.get("config").and_then(|node| {
-            node.as_mapping()?
+            node.as_object()?
                 .get("providers")?
-                .as_mapping()?
+                .as_object()?
                 .get("crabforge")
         });
         ensure!(
@@ -164,14 +148,14 @@ fn edit_patch(sequence: &Sequence, base: &str, models: &mut Models<'_>) -> Resul
             continue;
         };
         let list = insert
-            .as_sequence()
+            .as_array()
             .context("expected a DeepSeek Harness plugin insertion list")?;
-        for entry in list.values() {
-            let Some(plugin) = entry.as_mapping() else {
+        for (j, entry) in list.iter().enumerate() {
+            let Some(plugin) = entry.as_object() else {
                 continue;
             };
             let config = plugin.get("config");
-            let config = config.as_ref().and_then(|node| node.as_mapping());
+            let config = config.as_ref().and_then(|node| node.as_object());
             if field(plugin, "id").as_deref() != Some(ID) {
                 ensure!(
                     config
@@ -193,74 +177,60 @@ fn edit_patch(sequence: &Sequence, base: &str, models: &mut Models<'_>) -> Resul
                     && config.get("apiKey").is_none(),
                 "the DeepSeek Harness Crabforge provider uses custom settings or credentials"
             );
-            owned = Some(config.clone());
+            owned = Some((i, j));
         }
     }
 
-    if let Some(config) = owned {
-        return update_provider(&config, base, models, GATEWAY_KEY_ENV);
+    if let Some((i, j)) = owned {
+        return update_provider(
+            sequence[i]
+                .get_mut("insert")
+                .and_then(Value::as_array_mut)
+                .and_then(|list| list.get_mut(j))
+                .and_then(|v| v.get_mut("config"))
+                .and_then(Value::as_object_mut)
+                .context("missing plugin configuration")?,
+            base,
+            models,
+            GATEWAY_KEY_ENV,
+        );
     }
-    let config = provider(base, models, GATEWAY_KEY_ENV);
-    config.set("provider", "crabforge");
-    let plugin = Mapping::new();
-    plugin.set("id", ID);
-    plugin.set("name", PLUGIN);
-    plugin.set("config", config);
-    let inserts = Sequence::new();
-    inserts.push(plugin);
-    let row = Mapping::new();
-    row.set("insert", inserts);
-    sequence.push(row);
+    let mut config = provider(base, models, GATEWAY_KEY_ENV);
+    config
+        .as_object_mut()
+        .context("invalid provider")?
+        .insert("provider".into(), "crabforge".into());
+    sequence.push(json!({"insert":[{"id":ID,"name":PLUGIN,"config":config}]}));
     Ok(true)
 }
 
-fn edit_settings(settings: &Mapping, base: &str, models: &mut Models<'_>) -> Result<bool> {
-    let llm = section(settings, "llm-pi-ai")?;
-    let providers = section(&llm, "providers")?;
-    if let Some(existing) = providers.get("crabforge") {
+fn edit_settings(settings: &mut Map, base: &str, models: &mut Models<'_>) -> Result<bool> {
+    let providers = yaml::section(yaml::section(settings, "llm-pi-ai")?, "providers")?;
+    if let Some(existing) = providers.get_mut("crabforge") {
         return update_provider(
             existing
-                .as_mapping()
+                .as_object_mut()
                 .context("invalid DeepSeek Harness Crabforge provider")?,
             base,
             models,
             DESKTOP_KEY,
         );
     }
-    providers.set("crabforge", provider(base, models, DESKTOP_KEY));
+    providers.insert("crabforge".into(), provider(base, models, DESKTOP_KEY));
     Ok(true)
 }
 
-fn section(mapping: &Mapping, key: &str) -> Result<Mapping> {
-    if let Some(node) = mapping.get(key) {
-        return node
-            .as_mapping()
-            .cloned()
-            .with_context(|| format!("expected a DeepSeek Harness {key} map"));
-    }
-    mapping.set(key, Mapping::new());
-    mapping
-        .get(key)
-        .and_then(|node| node.as_mapping().cloned())
-        .with_context(|| format!("could not create the DeepSeek Harness {key} map"))
-}
-
-fn provider(base: &str, models: &mut Models<'_>, key: &str) -> Mapping {
-    let config = Mapping::new();
-    config.set("displayName", "Crabforge");
-    config.set("apiKeyEnv", key);
-    config.set("api", "openai-completions");
-    config.set("baseURL", base);
-    let entries = Sequence::new();
-    for id in models.ids {
-        entries.push(models.new_entry(id));
-    }
-    config.set("models", entries);
-    config
+fn provider(base: &str, models: &mut Models<'_>, key: &str) -> Value {
+    let entries = models
+        .ids
+        .iter()
+        .map(|id| Value::Object(models.new_entry(id)))
+        .collect::<Vec<_>>();
+    json!({"displayName":"Crabforge","apiKeyEnv":key,"api":"openai-completions","baseURL":base,"models":entries})
 }
 
 fn update_provider(
-    config: &Mapping,
+    config: &mut Map,
     base: &str,
     models: &mut Models<'_>,
     key: &str,
@@ -280,40 +250,42 @@ fn update_provider(
     let old_models = config.get("models");
     let old_models = old_models
         .as_ref()
-        .and_then(|node| node.as_sequence())
+        .and_then(|node| node.as_array())
         .context("expected a DeepSeek Harness model list")?;
     let mut previous = std::collections::BTreeMap::new();
     let mut ids = Vec::new();
-    for entry in old_models.values() {
+    for entry in old_models {
         let id = entry
-            .as_mapping()
+            .as_object()
             .and_then(|model| field(model, "id"))
             .context("invalid DeepSeek Harness model entry")?;
         ids.push(id.clone());
         ensure!(
-            previous.insert(id, entry).is_none(),
+            previous.insert(id, entry.clone()).is_none(),
             "duplicate DeepSeek Harness model ID"
         );
     }
     let mut changed = old_base.as_deref() != Some(base);
     for id in models.ids {
-        if let Some(entry) = previous.get(id).and_then(|e| e.as_mapping()) {
+        if let Some(entry) = previous.get_mut(id).and_then(Value::as_object_mut) {
             changed |= models.update(entry, id);
         }
     }
     if old_base.as_deref() != Some(base) {
-        config.set("baseURL", base);
+        config.insert("baseURL".into(), base.into());
     }
-    if ids == models.ids {
-        return Ok(changed);
+    if !changed && ids == models.ids {
+        return Ok(false);
     }
-    let entries = Sequence::new();
-    for id in models.ids {
-        match previous.remove(id) {
-            Some(entry) => entries.push(entry),
-            None => entries.push(models.new_entry(id)),
-        }
-    }
-    config.set("models", entries);
+    let entries = models
+        .ids
+        .iter()
+        .map(|id| {
+            previous
+                .remove(id)
+                .unwrap_or_else(|| Value::Object(models.new_entry(id)))
+        })
+        .collect();
+    config.insert("models".into(), Value::Array(entries));
     Ok(true)
 }

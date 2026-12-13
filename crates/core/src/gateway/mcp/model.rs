@@ -7,8 +7,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use http::HeaderMap;
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::HeaderMap;
+
 use nextjson::Value;
 use std::sync::Arc;
 
@@ -308,29 +308,23 @@ pub(super) async fn invoke(
         web_only: false,
     };
     let response = restore.restore(Box::pin(forward(caller, input, permit)).await);
-    let status = response.status();
-    let limited = response
-        .extensions()
-        .get::<crate::gateway::rate_limit::Upstream>()
-        .is_some();
-    let collected = Limited::new(response.into_body(), 2 * 1024 * 1024)
-        .collect()
-        .await;
+    let status = response.status;
+    let limited = response.meta.upstream_limit;
+    let collected = response.into_wire().body.read(2 * 1024 * 1024).await;
     if let Some(target) = served {
         ensure!(
             gw.lanes.tool_current(&gw.config, target),
             crate::gateway::lanes::Refusal::Revoked
         );
     }
-    let body = collected
-        .map_err(|_| anyhow::anyhow!("Incomplete model reply or reply exceeds 2 MiB"))?
-        .to_bytes();
+    let body =
+        collected.map_err(|_| anyhow::anyhow!("Incomplete model reply or reply exceeds 2 MiB"))?;
     if search {
         ensure!(!limited, web::ProviderLimit(status.as_u16()));
-        if served.is_none() && status == http::StatusCode::FORBIDDEN {
+        if served.is_none() && status == courierust::courierust_http::StatusCode::FORBIDDEN {
             return Err(crate::gateway::lanes::Refusal::Revoked.into());
         }
-        if status == http::StatusCode::TOO_MANY_REQUESTS {
+        if status == courierust::courierust_http::StatusCode::TOO_MANY_REQUESTS {
             return Err(web::LocalLimit.into());
         }
     }

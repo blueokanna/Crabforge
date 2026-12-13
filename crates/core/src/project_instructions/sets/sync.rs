@@ -226,6 +226,10 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
     let mut schema = Sets::default();
     for (i, set) in store.sets.iter().enumerate() {
         schema.local_order.insert(set.id.clone(), i);
+        if set.file.is_some() {
+            local.skipped.insert(set.id.clone());
+            continue;
+        }
         if set.on || !set.agents.is_empty() {
             local.protected.insert(set.id.clone());
         }
@@ -253,6 +257,7 @@ pub(crate) fn merge(root: &Path, transfer: &Transfer<'_>) -> Result<Value> {
             let set = Set {
                 name: value["name"].as_str().unwrap().to_owned(),
                 text: value["text"].as_str().unwrap().to_owned(),
+                file: None,
                 on: false,
                 agents: Vec::new(),
                 id,

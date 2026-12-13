@@ -1,6 +1,7 @@
 use super::{Edit as NativeEdit, View as NativeView, edit_native, json_document, name, target};
 use crate::{config::read_limited, project_instructions::replace};
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use nextjson::{NsonDeserialize, NsonSerialize, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,7 +10,6 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-use toml_edit::{Array, DocumentMut, InlineTable, value};
 use url::Url;
 
 mod backup;
@@ -153,21 +153,16 @@ impl Config {
             "{agent} project MCP requires stdio or streamable HTTP"
         );
         if matches!(agent, "codex" | "grok") {
-            let mut document = DocumentMut::new();
+            let mut document = Map::new();
             if !self.disabled_tools.is_empty() {
-                document["disabled_tools"] = value(
-                    self.disabled_tools
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Array>(),
-                );
+                document.insert("disabled_tools".into(), json!(self.disabled_tools));
             }
             let (key, fields) = if stdio {
-                document["command"] = value(command);
-                document["args"] = value(args.iter().map(String::as_str).collect::<Array>());
+                document.insert("command".into(), command.into());
+                document.insert("args".into(), json!(args));
                 ("env", &self.env)
             } else {
-                document["url"] = value(url);
+                document.insert("url".into(), url.into());
                 (
                     if agent == "codex" {
                         "http_headers"
@@ -180,15 +175,15 @@ impl Config {
             if let Some(fields) = fields {
                 if agent == "codex" {
                     self.codex_fields(&mut document, key, fields)?;
-                    return Ok(document.to_string());
+                    return crate::toml_config::fields(&document);
                 }
-                let mut table = InlineTable::new();
+                let mut table = Map::new();
                 for (key, val) in fields {
-                    table.insert(key, val.as_str().into());
+                    table.insert(key.clone(), val.as_str().into());
                 }
-                document[key] = value(table);
+                document.insert(key.into(), Value::Object(table));
             }
-            return Ok(document.to_string());
+            return crate::toml_config::fields(&document);
         }
         let typed = matches!(agent, "claude" | "codebuddy" | "droid" | "zcode");
         let entry = if stdio && agent == "opencode" {
@@ -304,16 +299,16 @@ impl Assignment {
         let bearer = format!("Bearer ${{{GATEWAY_KEY_ENV}}}");
         match self.agent.as_str() {
             "codex" | "grok" => {
-                let mut doc = DocumentMut::new();
-                doc["url"] = value(url);
+                let mut doc = Map::new();
+                doc.insert("url".into(), url.into());
                 if self.agent == "codex" {
-                    doc["bearer_token_env_var"] = value(GATEWAY_KEY_ENV);
+                    doc.insert("bearer_token_env_var".into(), GATEWAY_KEY_ENV.into());
                 } else {
-                    let mut headers = InlineTable::new();
-                    headers.insert("Authorization", bearer.into());
-                    doc["headers"] = value(headers);
+                    let mut headers = Map::new();
+                    headers.insert("Authorization".into(), bearer.into());
+                    doc.insert("headers".into(), Value::Object(headers));
                 }
-                Ok(doc.to_string())
+                crate::toml_config::fields(&doc)
             }
             "claude" => {
                 encode(&json!({"type":"http","url":url,"headers":{"Authorization":bearer}}))
@@ -1284,8 +1279,8 @@ mod tests {
         assign("beta", &second, "codex")?;
         let hub = |file: &Path| -> Result<String> {
             let text = fs::read_to_string(file)?;
-            let doc: DocumentMut = text.parse()?;
-            assert_eq!(doc["mcp_servers"].as_table().unwrap().len(), 1);
+            let doc = crate::toml_config::parse(&text)?;
+            assert_eq!(doc["mcp_servers"].as_object().unwrap().len(), 1);
             assert!(!text.contains("diagnostics"));
             let entry = &doc["mcp_servers"]["crabforge"];
             assert_eq!(

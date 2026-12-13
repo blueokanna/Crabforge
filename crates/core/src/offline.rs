@@ -235,6 +235,7 @@ mod desktop {
                 .context("start llama-server (install it on PATH or set CRABFORGE_LLAMA_SERVER)")?;
             let base = Url::parse(&format!("http://{addr}/v1/"))?;
             let models = base.join("models")?.to_string();
+            crabforge_io::check_request_privacy()?;
             let client = Client::with_config(ClientConfig {
                 max_body: 64 * 1024,
                 max_redirects: 0,

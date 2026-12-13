@@ -398,7 +398,8 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
                 .bearer_auth(team)
                 .send()
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             404
         );
     }
@@ -465,7 +466,7 @@ async fn check_routes(root: &Path, provider: &str) -> Result<()> {
             json!({"text":cfg.share_group("both")?}),
         ),
     ] {
-        assert_eq!(change(route, body).await?.status(), 400, "{route}");
+        assert_eq!(change(route, body).await?.status().as_u16(), 400, "{route}");
         assert_eq!(config::snapshot(root)?, saved, "{route}");
     }
     let order = change("routing-groups/arrange", json!({"ids":["second-shared"]}))

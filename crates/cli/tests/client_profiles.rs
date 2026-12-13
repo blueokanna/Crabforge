@@ -3,6 +3,306 @@ use nextjson::{Value, json};
 use std::{fs, process::Command};
 
 #[test]
+fn linked_instructions_refresh_only_the_reviewed_target_and_preserve_manual_edits() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"));
+        cmd.current_dir(root)
+            .arg("--data-dir")
+            .arg(root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"));
+        cmd
+    };
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = cli().arg("instruction-sets").args(args).output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        nextjson::from_slice(&output.stdout).map_err(anyhow::Error::msg)
+    };
+    let start = |done: &dyn Fn() -> bool| -> Result<()> {
+        struct Gateway(std::process::Child);
+        impl Drop for Gateway {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut gateway = Gateway(cli().arg("serve").spawn()?);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() && Instant::now() < deadline {
+            ensure!(
+                gateway.0.try_wait()?.is_none(),
+                "gateway exited before linked publication"
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        ensure!(done(), "gateway did not complete linked publication");
+        Ok(())
+    };
+    fs::write(root.join("settings.json"), r#"{"listen":"127.0.0.1:0"}"#)?;
+    let source = root.join("团队文档.md");
+    let file = root.join(".gemini/config/GEMINI.md");
+    fs::create_dir_all(file.parent().unwrap())?;
+    let original = "\u{feff}# Native\r\n";
+    fs::write(&file, original)?;
+    fs::write(&source, "First version.")?;
+    let save = |id: &str, path: &std::path::Path| -> Result<Value> {
+        let view = run(&["list"])?;
+        run(&[
+            "save",
+            id,
+            "--name",
+            "Team",
+            "--link",
+            path.to_str().unwrap(),
+            "--agent",
+            "agy",
+            "--enable",
+            "--revision",
+            view["revision"].as_str().unwrap(),
+        ])
+    };
+    let saved = save("team", &source)?;
+    assert!(!saved.to_string().contains("First version"));
+    assert!(save("second", &source).is_err());
+    assert!(save("recursive", &file).is_err());
+    assert!(save("internal", &root.join("project-instructions/sets.json")).is_err());
+    assert!(save("relative", std::path::Path::new("团队文档.md")).is_err());
+    let second = root.join("second.md");
+    fs::hard_link(&source, &second)?;
+    assert!(save("alias", &second).is_err());
+    assert!(run(&["publish", "agy"]).is_err());
+    fs::remove_file(&second)?;
+    let padded = format!("{}.", " ".repeat(132 * 1024));
+    fs::write(&source, &padded)?;
+    fs::write(&second, &padded)?;
+    let view = save("padded", &second)?;
+    assert!(run(&["publish", "agy"]).is_err());
+    run(&[
+        "remove",
+        "padded",
+        "--revision",
+        view["revision"].as_str().unwrap(),
+    ])?;
+    fs::write(&source, "First version.")?;
+    let publish = |review: &Value| {
+        run(&[
+            "publish",
+            "antigravity",
+            "--apply",
+            "--follow",
+            "--revision",
+            review["revision"].as_str().unwrap(),
+        ])
+    };
+    let review = run(&["publish", "agy"])?;
+    fs::write(&source, "Second version.")?;
+    assert!(publish(&review).is_err());
+    assert_eq!(fs::read_to_string(&file)?, original);
+    publish(&run(&["publish", "agy"])?)?;
+    let state = root.join("project-instructions/linked-agy.json");
+    assert!(state.is_file());
+    assert_eq!(run(&["list"])?["following"], json!(["agy"]));
+    let before = fs::read_to_string(&file)?;
+    fs::write(
+        &file,
+        format!("{before}Notes outside the managed block.\r\n"),
+    )?;
+    fs::write(&source, "Third version.")?;
+    start(&|| {
+        fs::read_to_string(&file).is_ok_and(|text| text.contains("Third version."))
+            && fs::read_to_string(&state).is_ok_and(|s| s.contains("\"pending\":null"))
+    })?;
+    let third = fs::read_to_string(&file)?;
+    assert!(third.starts_with(original));
+    assert!(third.ends_with("Notes outside the managed block.\r\n"));
+    assert_eq!(fs::read_to_string(&source)?, "Third version.");
+    let manual = third.replace("Third version.", "Edited by hand.");
+    fs::write(&file, &manual)?;
+    fs::write(&source, "Fourth version.")?;
+    start(&|| !state.exists())?;
+    assert_eq!(fs::read_to_string(&file)?, manual);
+    fs::remove_file(&source)?;
+    assert!(run(&["publish", "agy"]).is_err());
+    assert!(
+        run(&["publish", "codex"])?["text"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    let view = run(&["list"])?;
+    run(&[
+        "remove",
+        "team",
+        "--revision",
+        view["revision"].as_str().unwrap(),
+    ])?;
+    assert_eq!(fs::read_to_string(&file)?, manual);
+    Ok(())
+}
+
+#[test]
+fn user_instructions_bind_previews_to_native_precedence_and_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_crabforge-cli"))
+            .current_dir(root)
+            .arg("--data-dir")
+            .arg(root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("PI_CODING_AGENT_DIR", root.join("pi"))
+            .env("QWEN_HOME", root.join("qwen"))
+            .env("QODER_CONFIG_DIR", root.join("qoder"))
+            .args(args)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        nextjson::from_slice(&output.stdout).map_err(anyhow::Error::msg)
+    };
+    let pi = root.join("pi");
+    let qwen = root.join("qwen");
+    let qoder = root.join("qoder");
+    for profile in [&pi, &qwen, &qoder] {
+        fs::create_dir(profile)?;
+    }
+    let lower = pi.join("CLAUDE.MD");
+    fs::write(&lower, "Original\r\n")?;
+    fs::write(
+        qwen.join("settings.json"),
+        r#"{ // local profile
+        "context": {"fileName": [" ", " guides/评审.md ", "ignored.md"]},
+    }"#,
+    )?;
+    fs::write(
+        qoder.join("settings.json"),
+        r#"{"context":{"fileName":"CLIENT.md"}}"#,
+    )?;
+    fs::write(root.join("rules.md"), "Run checks.")?;
+    let initial = run(&["instruction-sets", "list"])?;
+    let saved = run(&[
+        "instruction-sets",
+        "save",
+        "review",
+        "--name",
+        "Review",
+        "--from",
+        "rules.md",
+        "--agent",
+        "pi",
+        "--agent",
+        "qwen",
+        "--agent",
+        "qoder",
+        "--enable",
+        "--revision",
+        initial["revision"].as_str().unwrap(),
+    ])?;
+    let preview = |agent: &str| run(&["instruction-sets", "publish", agent]);
+    let apply = |agent: &str, view: &Value| {
+        run(&[
+            "instruction-sets",
+            "publish",
+            agent,
+            "--apply",
+            "--revision",
+            view["revision"].as_str().unwrap(),
+        ])
+    };
+    let pi_preview = preview("pi")?;
+    let higher = pi.join("AGENTS.override.md");
+    fs::write(&higher, "Preferred\n")?;
+    assert!(apply("pi", &pi_preview).is_err());
+    apply("pi", &preview("pi")?)?;
+    assert_eq!(fs::read_to_string(&lower)?, "Original\r\n");
+    assert!(fs::read_to_string(higher)?.contains("Run checks."));
+    assert!(
+        run(&[
+            "instruction-sets",
+            "save",
+            "loop",
+            "--name",
+            "Loop",
+            "--link",
+            lower.to_str().unwrap(),
+            "--revision",
+            saved["revision"].as_str().unwrap(),
+        ])
+        .is_err()
+    );
+    apply("qoder", &preview("qoder")?)?;
+    assert!(fs::read_to_string(qoder.join("CLIENT.md"))?.contains("Run checks."));
+    let qwen_preview = preview("qwen")?;
+    apply("qwen", &qwen_preview)?;
+    let guide = qwen.join("guides/评审.md");
+    assert!(fs::read_to_string(&guide)?.contains("Run checks."));
+    assert!(!qwen.join("ignored.md").exists());
+    let before = preview("qwen")?;
+    for name in [
+        "../rules.md",
+        "settings.json",
+        "C:/outside.md",
+        "../qoder/CLIENT.md",
+        "CON.md",
+    ] {
+        fs::write(
+            qwen.join("settings.json"),
+            format!(r#"{{"context":{{"fileName":"{name}"}}}}"#),
+        )?;
+        assert!(run(&["user-instructions", "qwen"]).is_err(), "{name}");
+    }
+    fs::write(qwen.join("settings.json"), "{}")?;
+    assert!(apply("qwen", &before).is_err());
+    assert!(!qwen.join("QWEN.md").exists());
+    assert_eq!(fs::read_to_string(root.join("rules.md"))?, "Run checks.");
+    assert_eq!(preview("opencode")?["text"], json!(""));
+    run(&["user-instructions", "opencode", "--from", "rules.md"])?;
+    assert!(root.join("xdg/opencode/AGENTS.md").is_file());
+    assert!(!root.join(".claude/CLAUDE.md").exists());
+    // A broken, unrelated profile cannot block a reviewed link. If it
+    // becomes a native target later, publication must recheck the source.
+    fs::write(root.join(".gemini"), "not a directory")?;
+    let source = qwen.join("other.md");
+    fs::write(&source, "Keep links local.")?;
+    run(&[
+        "instruction-sets",
+        "save",
+        "linked",
+        "--name",
+        "Linked",
+        "--link",
+        source.to_str().unwrap(),
+        "--enable",
+        "--agent",
+        "pi",
+        "--revision",
+        saved["revision"].as_str().unwrap(),
+    ])?;
+    let reviewed = preview("pi")?;
+    fs::write(
+        qwen.join("settings.json"),
+        r#"{"context":{"fileName":"other.md"}}"#,
+    )?;
+    assert!(apply("pi", &reviewed).is_err());
+    assert!(preview("pi").is_err());
+    Ok(())
+}
+
+#[test]
 fn user_instructions_keep_shared_revisions_and_publication_in_one_profile() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -15,6 +315,16 @@ fn user_instructions_keep_shared_revisions_and_publication_in_one_profile() -> R
             .env("USERPROFILE", root)
             .env("CODEX_HOME", root.join("codex"))
             .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .env("PI_CODING_AGENT_DIR", root.join("pi"))
+            .env("PI_CONFIG_DIR", ".omp-personal")
+            .env("GROK_HOME", root.join("grok"))
+            .env("DSH_HOME", root.join("deepseek"))
+            .env("QWEN_HOME", root.join("qwen"))
+            .env("QODER_CONFIG_DIR", root.join("qoder"))
+            .env("QODERCN_CONFIG_DIR", root.join("qoder-cn"))
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("OPENCODE_CONFIG_DIR", root.join("oc"))
+            .env("OPENCODE_CONFIG", root.join("elsewhere/config.json"))
             .args(args)
             .output()?;
         ensure!(
@@ -29,6 +339,14 @@ fn user_instructions_keep_shared_revisions_and_publication_in_one_profile() -> R
         ("claude", "claude/CLAUDE.md"),
         ("codex", "codex/AGENTS.md"),
         ("agy", ".gemini/config/GEMINI.md"),
+        ("pi", "pi/AGENTS.md"),
+        ("omp", ".omp-personal/agent/AGENTS.md"),
+        ("grok", "grok/AGENTS.md"),
+        ("dsh", "deepseek/AGENTS.md"),
+        ("opencode", "oc/AGENTS.md"),
+        ("qwen", "qwen/QWEN.md"),
+        ("qoder", "qoder/AGENTS.md"),
+        ("qoder-cn", "qoder-cn/AGENTS.md"),
     ] {
         let path = root.join(file);
         let view = run(&["user-instructions", agent])?;
@@ -334,7 +652,7 @@ fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Res
     let code = fs::read_to_string(&codex)?;
     assert!(code.starts_with("# Crabforge gateway profile\n"));
     assert!(code.contains("model = \"p/n\""));
-    let profile = code.parse::<toml_edit::DocumentMut>()?;
+    let profile = crabforge_core::toml_config::parse(&code)?;
     let catalog = profile["model_catalog_json"].as_str().unwrap();
     let directory = fs::read(catalog)?;
     fs::write(catalog, b"{\"models\":[{\"slug\":\"p/m\"}]}")?;
@@ -349,10 +667,15 @@ fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Res
         "model_catalog_url = 'https://example.org/private-fixture'",
     ] {
         let mut custom = profile.clone();
-        let conflict = conflict.parse::<toml_edit::DocumentMut>()?;
+        let conflict = crabforge_core::toml_config::parse(conflict)?;
         let (field, item) = conflict.iter().next().unwrap();
-        custom["model_providers"]["crabforge"][field] = item.clone();
-        let custom = custom.to_string();
+        custom
+            .get_mut("model_providers")
+            .and_then(|providers| providers.get_mut("crabforge"))
+            .and_then(Value::as_object_mut)
+            .unwrap()
+            .insert(field.into(), item.clone());
+        let custom = crabforge_core::toml_config::render(&code, &custom)?;
         assert_ne!(custom, code);
         fs::write(&codex, &custom)?;
         assert!(pick("codex", "p/m")?.is_null());
@@ -625,7 +948,7 @@ fn antigravity_setup_stages_both_app_versions_and_respects_unmanaged_gateways() 
 
 #[test]
 fn codex_web_run_preserves_profile_edits_and_rejects_conflicting_headers() -> Result<()> {
-    use toml_edit::DocumentMut;
+    use crabforge_core::toml_config;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::write(root.join("settings.json"), json!({"providers":[{"id":"p","models":["m","n"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}).to_string())?;
@@ -649,7 +972,7 @@ fn codex_web_run_preserves_profile_edits_and_rejects_conflicting_headers() -> Re
     assert!(default.contains("web_search = \"disabled\""));
     assert!(!default.contains("actor-authorization"));
     let live = setup(&["--web-run", "live"])?;
-    let mut custom = live.parse::<DocumentMut>()?;
+    let mut custom = toml_config::parse(&live)?;
     assert_eq!(custom["web_search"].as_str(), Some("live"));
     assert_eq!(
         custom["features"]["standalone_web_search"].as_bool(),
@@ -659,12 +982,18 @@ fn codex_web_run_preserves_profile_edits_and_rejects_conflicting_headers() -> Re
         custom["features"]["image_generation"].as_bool(),
         Some(false)
     );
-    let headers = &mut custom["model_providers"]["crabforge"]["http_headers"];
+    let headers = custom
+        .get_mut("model_providers")
+        .and_then(|providers| providers.get_mut("crabforge"))
+        .and_then(|profile| profile.get_mut("http_headers"))
+        .and_then(Value::as_object_mut)
+        .unwrap();
     assert_eq!(
         headers["x-openai-actor-authorization"].as_str(),
         Some("crabforge-web-run")
     );
-    headers["x-local"] = toml_edit::value("custom");
+    headers.insert("x-local".into(), "custom".into());
+    let custom = toml_config::render(&live, &custom)?;
     fs::write(&path, format!("{custom}\n# user comment\n"))?;
     let refreshed = setup(&["--model", "p/n"])?;
     assert!(refreshed.contains("web_search = \"live\"") && refreshed.contains("crabforge-web-run"));

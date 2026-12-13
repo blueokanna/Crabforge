@@ -129,6 +129,7 @@ impl Service {
                 crate::backup_sync::maintain(&root),
                 schedule::hourly(&root),
                 crate::project_instructions::publication::maintain(&root),
+                crate::project_instructions::sets::linked::maintain(&root),
                 tidy::maintain(&root),
             );
         });

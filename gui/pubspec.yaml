@@ -29,3 +29,5 @@ dev_dependencies:
 
 flutter:
   generate: true
+  # Built-in Material controls can still request framework glyphs.
+  uses-material-design: true

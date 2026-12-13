@@ -797,6 +797,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get syncSkills => 'Sincronizar habilidades';
 
   @override
+  String get syncPlugins => 'Sincronizar paquetes de plugins';
+
+  @override
+  String get syncPluginsHelp =>
+      'Combina carpetas completas de plugins en la copia cifrada. Revisa los archivos descargados antes de asignarlos a un proyecto. Los orígenes, las instalaciones y las asignaciones se conservan en este dispositivo.';
+
+  @override
   String get syncSkillsHelp =>
       'Sincroniza grupos, SKILL.md y archivos auxiliares, incluidos los scripts. Las rutas de origen y las asignaciones de clientes se guardan en este dispositivo. Revisa los archivos descargados antes de asignar una habilidad.';
 
@@ -875,6 +882,21 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get instructionSets => 'Conjuntos de instrucciones';
+
+  @override
+  String get linkInstructions => 'Vincular un archivo Markdown';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'Al publicar se lee el contenido actual del archivo. Los conjuntos vinculados se quedan en este dispositivo. Edita el archivo original para cambiar el texto.';
+
+  @override
+  String get followInstructions =>
+      'Actualizar este cliente cuando cambien los archivos vinculados';
+
+  @override
+  String get stopFollowingInstructions =>
+      'Detener las actualizaciones automáticas de archivos';
 
   @override
   String get instructionSetIdHelp =>
@@ -1705,6 +1727,16 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'Se omitieron los clientes con selecciones privadas o no disponibles';
+
+  @override
+  String get syncAgentFiles => 'Sincronizar preferencias de clientes';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Combina las preferencias compatibles en la configuración existente de Claude Code, Codex y Pi. Revisa los cambios de permisos y aislamiento antes de aplicarlos. La sincronización programada los omite. Las cuentas y los modelos se quedan en el dispositivo.';
+
+  @override
+  String get syncAgentFilesSkipped => 'Archivos y preferencias omitidos';
 
   @override
   String get agyGatewayHelp =>

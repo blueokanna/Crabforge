@@ -220,6 +220,20 @@ fn github_login(value: &Value) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
+fn reset_timestamp(date: &str) -> Option<i64> {
+    let bytes = date.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || !matches!(
+            bytes,
+            [.., b'Z' | b'z'] | [.., b'+' | b'-', _, _, b':', _, _]
+        )
+    {
+        return None;
+    }
+    let at = tzcraft::Ticks::from_rfc3339(date).ok()?.timestamp().ok()?;
+    (at >= 0).then_some(at)
+}
+
 async fn inspect(client: &mut Runtime) -> Result<Value> {
     let (catalog, quotas) = client.catalog_and_quota().await?;
     let models = catalog
@@ -242,16 +256,7 @@ async fn inspect(client: &mut Runtime) -> Result<Value> {
             let Some(quota) = snapshots.get(id) else {
                 continue;
             };
-            let reset_at = text_field(quota, "resetDate")
-                .and_then(|date| {
-                    time::OffsetDateTime::parse(
-                        date,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .ok()
-                })
-                .map(time::OffsetDateTime::unix_timestamp)
-                .filter(|at| *at >= 0);
+            let reset_at = text_field(quota, "resetDate").and_then(reset_timestamp);
             let allows_overage = quota
                 .get("usageAllowedWithExhaustedQuota")
                 .and_then(Value::as_bool)
@@ -531,4 +536,19 @@ fn is_root_event(event: &Value) -> bool {
     event
         .get("agentId")
         .is_none_or(|id| id.is_null() || id.as_str() == Some(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_reset_uses_whole_utc_seconds_and_rejects_invalid_dates() {
+        assert_eq!(reset_timestamp("1970-01-01T05:30:01.999+05:30"), Some(1));
+        assert_eq!(reset_timestamp("1969-12-31T23:30:00-00:30"), Some(0));
+        assert_eq!(reset_timestamp("1969-12-31T23:59:59.999999999Z"), None);
+        assert_eq!(reset_timestamp("2026-02-29T12:00:00Z"), None);
+        assert_eq!(reset_timestamp("2026-01-01T00:00:00+05"), None);
+        assert_eq!(reset_timestamp("+12026-01-01T00:00:00Z"), None);
+    }
 }

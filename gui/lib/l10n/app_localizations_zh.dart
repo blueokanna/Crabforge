@@ -756,6 +756,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get syncSkills => '同步技能';
 
   @override
+  String get syncPlugins => '同步插件包';
+
+  @override
+  String get syncPluginsHelp =>
+      '合并加密备份中的完整插件目录。请先核对下载的文件，再将插件分配给项目。来源、安装状态和项目分配记录仅保存在本机。';
+
+  @override
   String get syncSkillsHelp =>
       '同步分组、SKILL.md 及配套文件，包括脚本。来源路径和客户端分配仅保存在本机。请核对下载的文件后再分配技能。';
 
@@ -833,6 +840,19 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get instructionSets => '指令集';
+
+  @override
+  String get linkInstructions => '关联 Markdown 文件';
+
+  @override
+  String get linkedInstructionsHelp =>
+      '发布时读取文件的最新内容。关联的指令集仅保留在本机。请直接编辑源文件来修改正文。';
+
+  @override
+  String get followInstructions => '关联文件变化时自动更新此客户端';
+
+  @override
+  String get stopFollowingInstructions => '停止自动更新关联文件';
 
   @override
   String get instructionSetIdHelp =>
@@ -1621,6 +1641,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get syncAgentsSkipped => '已跳过未连接、模型不可用或涉及个人账号的客户端';
+
+  @override
+  String get syncAgentFiles => '同步客户端偏好';
+
+  @override
+  String get syncAgentFilesHelp =>
+      '合并 Claude Code、Codex 和 Pi 现有配置中支持的偏好设置。请在应用前核对权限和沙箱变更。定时同步会跳过这些变更。账号和模型保留在本机。';
+
+  @override
+  String get syncAgentFilesSkipped => '已跳过的文件和偏好设置';
 
   @override
   String get agyGatewayHelp =>

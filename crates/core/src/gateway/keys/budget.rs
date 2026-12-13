@@ -876,8 +876,8 @@ impl Refusal {
         &self,
         api: crate::gateway::Api<'_>,
         name: &str,
-    ) -> axum_core::response::Response {
-        use http::{StatusCode, header};
+    ) -> crate::exchange::Response {
+        use courierust::courierust_http::StatusCode;
         let scope = if self.models.is_empty() {
             String::new()
         } else {
@@ -919,12 +919,12 @@ impl Refusal {
         if let Some(until) = self.until {
             let seconds = until.saturating_sub(Timestamp::now().as_second()).max(1) as u64;
             response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, seconds.into());
+                .headers
+                .insert("retry-after".into(), seconds.to_string().into());
         } else if self.period == "account" {
             response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, 300u64.into());
+                .headers
+                .insert("retry-after".into(), 300u64.to_string().into());
         }
         response
     }

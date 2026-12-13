@@ -1,12 +1,13 @@
 use super::{Api, Gateway, failure, json_response, lanes, upstream_response};
 use crate::config::{Provider, authenticate};
+use crate::exchange::Parts;
+use crate::exchange::{Body, Response};
 use crate::media::video::{Kind, route};
 use anyhow::{Context, Result, ensure};
-use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use http::{HeaderMap, Request, StatusCode, header, request::Parts};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::{HeaderMap, StatusCode};
+
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use ring::hmac;
 use std::{sync::Arc, time::Duration};
@@ -86,13 +87,7 @@ fn upstream_id(id: &str) -> bool {
 }
 
 async fn metadata_bytes(body: Body) -> Result<Bytes> {
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(30),
-        Limited::new(body, MAX_METADATA).collect(),
-    )
-    .await?
-    .map_err(anyhow::Error::from_boxed)?
-    .to_bytes();
+    let bytes = tokio::time::timeout(Duration::from_secs(30), body.read(MAX_METADATA)).await??;
     Ok(bytes)
 }
 
@@ -104,15 +99,15 @@ fn metadata(bytes: &[u8]) -> Result<nextjson::Map> {
 }
 
 pub(super) async fn business_status(kind: Kind, response: Response) -> Result<Response> {
-    if !matches!(kind, Kind::MiniMax | Kind::DashScope) || !response.status().is_success() {
+    if !matches!(kind, Kind::MiniMax | Kind::DashScope) || !response.status.is_success() {
         return Ok(response);
     }
-    let (mut parts, body) = response.into_parts();
+    let (mut parts, body) = response.split();
     let bytes = metadata_bytes(body).await?;
     if let Some(status) = kind.business_status(&metadata(&bytes)?) {
         parts.status = status;
     }
-    Ok(Response::from_parts(parts, Body::from(bytes)))
+    Ok(parts.with_body(Body::from(bytes)))
 }
 
 pub(super) async fn created(
@@ -124,9 +119,9 @@ pub(super) async fn created(
     group: Option<&str>,
     mcp: bool,
 ) -> Response {
-    let status = response.status();
+    let status = response.status;
     let result = async {
-        let object = metadata(&metadata_bytes(response.into_body()).await?)?;
+        let object = metadata(&metadata_bytes(response.into_wire().body).await?)?;
         let upstream = kind
             .created_id(&object)
             .filter(|id| upstream_id(id))
@@ -135,7 +130,7 @@ pub(super) async fn created(
         let started = object
             .get("created_at")
             .and_then(Value::as_i64)
-            .unwrap_or_else(|| time::OffsetDateTime::now_utc().unix_timestamp());
+            .unwrap_or_else(crate::timestamps::now_seconds);
         let payload = URL_SAFE_NO_PAD.encode(
             nextjson::to_vec(&Job {
                 mcp,
@@ -175,13 +170,13 @@ pub(super) async fn retrieve(
     access: &super::keys::Access,
 ) -> Response {
     let mut response = get(gateway, path, parts, request_body, access, None).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
+    response.headers.insert(
+        "cache-control".into(),
+        courierust::courierust_http::HeaderValue::from_static("no-store"),
     );
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        http::HeaderValue::from_static("nosniff"),
+    response.headers.insert(
+        "x-content-type-options".into(),
+        courierust::courierust_http::HeaderValue::from_static("nosniff"),
     );
     response
 }
@@ -194,7 +189,7 @@ pub(super) async fn poll(
     access: &super::keys::Access,
     policy: &super::mcp::Policy<'_>,
 ) -> Response {
-    let (parts, ()) = Request::new(()).into_parts();
+    let parts = Parts::new(courierust::courierust_http::Method::GET, "/".into());
     get(
         gateway,
         id,
@@ -351,7 +346,7 @@ async fn get(
     if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
         return failure(StatusCode::NOT_FOUND, "unknown video ID");
     }
-    let mut request = Request::get(url.as_str());
+    let mut request = crate::exchange::Submission::get(url.as_str());
     if content && kind == Kind::OpenAi {
         request = content_headers(request, &parts.headers);
     }
@@ -362,7 +357,7 @@ async fn get(
             authenticate(request, &url, "openai", key, provider.endpoints.auth_header)
         };
     }
-    let response = match request.body(Vec::new()) {
+    let response = match request.segments(Vec::new()) {
         Ok(request) => client.send(request).await,
         Err(error) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
     };
@@ -378,20 +373,20 @@ async fn get(
     if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
         return failure(StatusCode::NOT_FOUND, "unknown video ID");
     }
-    if response.status().is_redirection() {
+    if response.status.is_redirection() {
         return failure(StatusCode::BAD_GATEWAY, "upstream video redirected");
     }
-    if !response.status().is_success() {
+    if !response.status.is_success() {
         if mcp_download {
-            return failure(response.status(), "video unavailable");
+            return failure(response.status, "video unavailable");
         }
         return upstream_response(response, (permit, lease));
     }
     if content && kind == Kind::OpenAi {
         return video_response(response, permit, lease);
     }
-    let status = response.status();
-    let Ok(object) = metadata_bytes(response.into_body())
+    let status = response.status;
+    let Ok(object) = metadata_bytes(response.into_wire().body)
         .await
         .and_then(|bytes| metadata(&bytes))
     else {
@@ -419,9 +414,12 @@ async fn get(
                 "upstream returned no allowed video URL",
             );
         };
-        let request = content_headers(Request::get(asset.as_str()), &parts.headers)
-            .body(Vec::new())
-            .expect("validated video asset URL and HTTP headers");
+        let request = content_headers(
+            crate::exchange::Submission::get(asset.as_str()),
+            &parts.headers,
+        )
+        .segments(Vec::new())
+        .expect("validated video asset URL and HTTP headers");
         if mcp_download && !super::mcp::video_allowed(gateway, parts, access, id).await {
             return failure(StatusCode::NOT_FOUND, "unknown video ID");
         }
@@ -432,7 +430,7 @@ async fn get(
         return match result {
             Ok(response)
                 if matches!(
-                    response.status(),
+                    response.status,
                     StatusCode::OK
                         | StatusCode::PARTIAL_CONTENT
                         | StatusCode::RANGE_NOT_SATISFIABLE
@@ -455,12 +453,12 @@ async fn get(
 }
 
 fn content_headers(
-    mut request: http::request::Builder,
+    mut request: crate::exchange::Submission,
     headers: &HeaderMap,
-) -> http::request::Builder {
-    for name in [header::RANGE, header::ACCEPT] {
-        if let Some(value) = headers.get(&name) {
-            request = request.header(name, value);
+) -> crate::exchange::Submission {
+    for name in ["range", "accept"] {
+        if let Some(value) = headers.get(name) {
+            request = request.header(name, value.clone());
         }
     }
     request
@@ -472,19 +470,16 @@ fn video_response(
     lease: Arc<lanes::Lease>,
 ) -> Response {
     if response
-        .headers()
-        .get(header::CONTENT_LENGTH)
+        .headers
+        .get("content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|length| length.parse::<usize>().ok())
         .is_some_and(|length| length > MAX_VIDEO)
     {
         return failure(StatusCode::BAD_GATEWAY, "upstream video exceeds 512 MiB");
     }
-    let (parts, body) = response.into_parts();
-    upstream_response(
-        Response::from_parts(parts, Body::new(Limited::new(body, MAX_VIDEO))),
-        (permit, lease),
-    )
+    let (parts, body) = response.split();
+    upstream_response(parts.with_body(body.limited(MAX_VIDEO)), (permit, lease))
 }
 
 fn parse(id: &str) -> Option<(&str, Vec<u8>, Job)> {

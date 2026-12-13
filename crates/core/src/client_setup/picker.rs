@@ -313,10 +313,10 @@ fn codex_selection(
     live: &Catalog,
     request: Option<(&str, Option<&str>)>,
 ) -> Result<Selection> {
-    let mut doc: DocumentMut = source
+    let original = source
         .strip_prefix(CODEX_MANAGED)
-        .context("unmanaged Codex profile")?
-        .parse()?;
+        .context("unmanaged Codex profile")?;
+    let mut doc = toml_config::parse(original)?;
     connected(codex::gateway_endpoint(&doc)? == url)?;
     let path = Path::new(
         doc.get("model_catalog_json")
@@ -386,15 +386,15 @@ fn codex_selection(
             if wanted.is_empty() {
                 doc.remove(field);
             } else if Some(wanted) != selected {
-                set_toml(doc.as_table_mut(), field, value(wanted));
+                doc.insert(field.into(), wanted.into());
             }
             if id != current {
-                set_toml(doc.as_table_mut(), "model", value(id));
+                doc.insert("model".into(), id.into());
             }
         } else if id != current {
             codex::select(&mut doc, id, &menu)?;
         }
-        let updated = format!("{CODEX_MANAGED}{doc}");
+        let updated = format!("{CODEX_MANAGED}{}", toml_config::render(original, &doc)?);
         if updated != source {
             edits.push(Edit {
                 file,
@@ -418,7 +418,7 @@ fn grok_selection(
     request: Option<(&str, Option<&str>)>,
 ) -> Result<Selection> {
     const FIELD: &str = "default_reasoning_effort";
-    let mut doc: DocumentMut = source.parse()?;
+    let mut doc = toml_config::parse(&source)?;
     let current = doc
         .get("models")
         .and_then(|v| v.get("default"))
@@ -429,8 +429,8 @@ fn grok_selection(
     let levels = |id: &str| -> Result<Vec<&'static str>> {
         let table = doc
             .get("model")
-            .and_then(|v| v.get(format!("crabforge/{id}")))
-            .and_then(|v| v.as_table())
+            .and_then(|v| v.get(&format!("crabforge/{id}")))
+            .and_then(|v| v.as_object())
             .context("missing model")?;
         connected(
             grok::owned(table, id) && table.get("base_url").and_then(|v| v.as_str()) == Some(url),
@@ -477,17 +477,17 @@ fn grok_selection(
         .map(str::to_owned);
         let defaults = doc
             .get_mut("models")
-            .and_then(|v| v.as_table_mut())
+            .and_then(|v| v.as_object_mut())
             .context("invalid defaults")?;
         if id != current {
-            set_toml(defaults, "default", value(format!("crabforge/{id}")));
+            defaults.insert("default".into(), format!("crabforge/{id}").into());
         }
         if let Some(level) = target {
-            set_toml(defaults, FIELD, value(level));
+            defaults.insert(FIELD.into(), level.into());
         } else {
             defaults.remove(FIELD);
         }
-        let updated = doc.to_string();
+        let updated = toml_config::render(&source, &doc)?;
         if updated != source {
             edits.push(Edit {
                 file,

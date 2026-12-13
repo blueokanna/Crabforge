@@ -1,12 +1,11 @@
+use crate::exchange::{Body, Response};
 use crate::{
     catalog::RelayEndpoint,
     config::{self, Provider},
 };
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
-use http::header;
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Map, Value, json};
 use std::collections::BTreeSet;
 use url::Url;
@@ -648,12 +647,11 @@ pub(super) fn calibrated_confidence(answer: &Value) -> Option<f64> {
 
 impl Reply {
     pub(super) async fn convert(self, upstream: Response, asked: &str) -> Result<Response> {
-        let (parts, body) = upstream.into_parts();
-        let body = Limited::new(body, MAX_REPLY)
-            .collect()
+        let (parts, body) = upstream.split();
+        let body = body
+            .read(MAX_REPLY)
             .await
-            .map_err(|_| anyhow::anyhow!("could not read decision response within 4 MiB"))?
-            .to_bytes();
+            .map_err(|_| anyhow::anyhow!("could not read decision response within 4 MiB"))?;
         let value: Value = nextjson::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("invalid upstream decision JSON"))?;
         let mut status = parts.status;
@@ -684,15 +682,16 @@ impl Reply {
                 }
             }
         };
-        let mut response = Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, "application/json");
+        let mut response = courierust::courierust_http::Response::new(status)
+            .header("content-type", "application/json");
         for name in ["retry-after", "x-request-id", "request-id"] {
             if let Some(value) = parts.headers.get(name) {
-                response = response.header(name, value);
+                response = response.header(name, value.clone());
             }
         }
-        Ok(response.body(Body::from(converted.to_string()))?)
+        Ok(Response::from_wire(
+            response.with_body(Body::from(converted.to_string())),
+        ))
     }
 }
 
@@ -888,7 +887,7 @@ fn reply_model<'a>(value: &'a Value, asked: &'a str) -> &'a str {
 mod tests {
     use super::*;
     use crate::gateway::{Api, Destination};
-    use http::StatusCode;
+    use courierust::courierust_http::StatusCode;
 
     #[tokio::test]
     async fn google_decisions_adapt_both_protocols_before_forwarding() -> Result<()> {
@@ -936,13 +935,15 @@ mod tests {
             body.pointer("/questions/class/criteria/other"),
             Some(&json!(""))
         );
-        let upstream = Response::new(Body::from(
-            json!({"answers":{"ok":{"type":"noul","noul":0.8}},
+        let upstream = Response::from_wire(
+            courierust::courierust_http::Response::ok().with_body(Body::from(
+                json!({"answers":{"ok":{"type":"noul","noul":0.8}},
             "usage":{"total_input_tokens":120,"total_output_tokens":0}})
-            .to_string(),
-        ));
+                .to_string(),
+            )),
+        );
         let reply = reply.convert(upstream, "group/judges").await?;
-        let data = reply.into_body().collect().await.unwrap().to_bytes();
+        let data = reply.into_wire().body.read(usize::MAX).await.unwrap();
         let data: Value = nextjson::from_slice(&data).map_err(anyhow::Error::msg)?;
         assert_eq!(data.pointer("/usage/input_tokens"), Some(&json!(120)));
         assert_eq!(data.pointer("/answers/ok/noul"), Some(&json!(0.8)));
@@ -951,24 +952,26 @@ mod tests {
             "questions":[{"name":"valid","type":"predicate"}]})
         .to_string();
         let (_, reply) = request(DECISIONS, GEMINI_MODEL, bytes.as_bytes(), &url, true)?;
-        let upstream = Response::new(Body::from(
-            json!({"answers":{"valid":{"type":"noul","noul":0.8}},
+        let upstream = Response::from_wire(
+            courierust::courierust_http::Response::ok().with_body(Body::from(
+                json!({"answers":{"valid":{"type":"noul","noul":0.8}},
             "usage":{"total_input_tokens":10,"total_output_tokens":0}})
-            .to_string(),
-        ));
+                .to_string(),
+            )),
+        );
         let reply = reply.convert(upstream, "google/gemini-decision-1").await?;
-        let data = reply.into_body().collect().await.unwrap().to_bytes();
+        let data = reply.into_wire().body.read(usize::MAX).await.unwrap();
         let data: Value = nextjson::from_slice(&data).map_err(anyhow::Error::msg)?;
         assert_eq!(data.pointer("/answers/0/probability"), Some(&json!(0.8)));
         assert_eq!(data.pointer("/usage/total_tokens"), Some(&json!(10)));
 
         let (_, reply) = request(DECISIONS, GEMINI_MODEL, bytes.as_bytes(), &url, true)?;
-        let upstream = Response::new(Body::from(
+        let upstream = Response::from_wire(courierust::courierust_http::Response::ok().with_body(Body::from(
             r#"{"answers":{},"prompt_feedback":{"block_reason":"SAFETY","block_reason_message":"Filtered"}}"#,
-        ));
+        )));
         let reply = reply.convert(upstream, "google/gemini-decision-1").await?;
-        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-        let data = reply.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let data = reply.into_wire().body.read(usize::MAX).await.unwrap();
         let data: Value = nextjson::from_slice(&data).map_err(anyhow::Error::msg)?;
         assert_eq!(data.pointer("/error/code"), Some(&json!("SAFETY")));
         Ok(())

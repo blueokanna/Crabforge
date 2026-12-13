@@ -1,10 +1,25 @@
 use anyhow::{Result, ensure};
-use bytes::Bytes;
-use http::{HeaderMap, Method, Request, StatusCode, request::Builder, response::Parts};
-use std::{fmt::Display, io::Read, time::Duration};
-use tokio::task::spawn_blocking;
-use ureq::{Agent, RequestExt};
+use bytes::{Bytes, BytesMut};
+use courierust::{
+    courierust_h1::{self as h1, BodyLen},
+    courierust_http::{
+        HeaderMap, HeaderName, HeaderValue, Method, Response as WireResponse, StatusCode, Version,
+        uri::Url,
+    },
+};
+use crabforge_io::Body;
+use futures_util::TryStreamExt;
+use std::{
+    fmt::Display,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    net::TcpStream,
+    time::timeout,
+};
 
+mod read;
 pub mod server;
 
 /// Async-facing loopback client for exercising a gateway or installed reference binary.
@@ -38,7 +53,9 @@ impl Client {
 
     fn request(self, method: Method, url: &str) -> TestRequest {
         TestRequest {
-            builder: Request::builder().method(method).uri(url),
+            method,
+            url: Url::parse(url),
+            headers: Ok(HeaderMap::new()),
             body: Vec::new(),
             timeout: self.timeout,
         }
@@ -46,14 +63,22 @@ impl Client {
 }
 
 pub struct TestRequest {
-    builder: Builder,
+    method: Method,
+    url: courierust::Result<Url>,
+    headers: courierust::Result<HeaderMap>,
     body: Vec<u8>,
     timeout: Duration,
 }
 
 impl TestRequest {
     pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Self {
-        self.builder = self.builder.header(name, value.as_ref());
+        self.headers = self.headers.and_then(|mut headers| {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes())?,
+                HeaderValue::from_bytes(value.as_ref().as_bytes())?,
+            );
+            Ok(headers)
+        });
         self
     }
 
@@ -71,39 +96,90 @@ impl TestRequest {
     }
 
     pub async fn send(self) -> Result<Response> {
-        let agent = Agent::config_builder()
-            .proxy(None)
-            .timeout_global(Some(self.timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        let request = self.builder.body(self.body)?;
-        spawn_blocking(move || {
-            let reply = request.with_agent(&agent).run()?;
-            let (parts, body) = reply.into_parts();
-            Ok(Response {
-                parts,
-                reader: Some(body.into_reader()),
-                agent,
-            })
-        })
-        .await?
+        // The gateway's simulated clock can advance between two real network reads.
+        let deadline = Instant::now() + self.timeout;
+        timeout(self.timeout, self.exchange(deadline)).await?
+    }
+
+    async fn exchange(self, deadline: Instant) -> Result<Response> {
+        let url = self.url?;
+        ensure!(
+            url.scheme == "http" && url.userinfo.is_none(),
+            "expected a plain HTTP URL"
+        );
+        let mut headers = self.headers?;
+        if !headers.contains_key("host") {
+            headers.insert(
+                "host".into(),
+                HeaderValue::from_bytes(url.authority().as_bytes())?,
+            );
+        }
+        if !headers.contains_key("content-length")
+            && !headers.contains_key("transfer-encoding")
+            && (self.method == Method::POST || !self.body.is_empty())
+        {
+            headers.insert(
+                "content-length".into(),
+                HeaderValue::from_bytes(h1::IToA::new(self.body.len()).as_slice())?,
+            );
+        }
+        headers.insert("connection".into(), HeaderValue::from_static("close"));
+        let framing = h1::body_length(&headers, Some(&self.method), None)?;
+        let mut head = Vec::new();
+        h1::write_request_head(
+            &mut head,
+            &self.method,
+            &url.path_and_query,
+            Version::HTTP_11,
+            &headers,
+        )?;
+        let mut socket = TcpStream::connect((url.host.as_str(), url.port)).await?;
+        socket.write_all(&head).await?;
+        if framing == BodyLen::Chunked {
+            head.clear();
+            if !self.body.is_empty() {
+                h1::encode_chunk(&self.body, &mut head);
+            }
+            head.extend_from_slice(h1::CHUNKED_END);
+            socket.write_all(&head).await?;
+        } else {
+            socket.write_all(&self.body).await?;
+        }
+        let mut reader = BufReader::with_capacity(16 * 1024, socket);
+        loop {
+            let (status, version) = h1::parse_status_line(&read::line(&mut reader).await?)?;
+            let headers = read::headers(&mut reader).await?;
+            if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
+                continue;
+            }
+            let framing = h1::body_length(&headers, Some(&self.method), Some(status))?;
+            let body = if status.is_informational()
+                || status == StatusCode::NO_CONTENT
+                || status == StatusCode::NOT_MODIFIED
+            {
+                Body::empty()
+            } else {
+                Body::from_stream(read::chunks(reader, framing))
+            };
+            let mut reply = WireResponse::new(status).with_body(body);
+            reply.version = version;
+            reply.headers = headers;
+            return Ok(Response { reply, deadline });
+        }
     }
 }
 
 pub struct Response {
-    parts: Parts,
-    reader: Option<ureq::BodyReader<'static>>,
-    agent: Agent,
+    reply: WireResponse<Body>,
+    deadline: Instant,
 }
 
 impl Response {
     pub fn status(&self) -> StatusCode {
-        self.parts.status
+        self.reply.status
     }
     pub fn headers(&self) -> &HeaderMap {
-        &self.parts.headers
+        &self.reply.headers
     }
 
     pub fn error_for_status(self) -> Result<Self> {
@@ -116,35 +192,25 @@ impl Response {
     }
 
     pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
-        let mut reader = self.reader.take().expect("response reader");
-        let (reader, data) = spawn_blocking(move || -> Result<_> {
-            let mut buffer = vec![0; 16 * 1024];
-            let count = reader.read(&mut buffer)?;
-            buffer.truncate(count);
-            Ok((reader, buffer))
-        })
-        .await??;
-        self.reader = Some(reader);
-        Ok((!data.is_empty()).then(|| data.into()))
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        match timeout(remaining, self.reply.body.try_next()).await {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                self.reply.body = Body::empty();
+                Err(err.into())
+            }
+        }
     }
 
     pub async fn bytes(mut self) -> Result<Bytes> {
-        let mut reader = self.reader.take().expect("response reader");
-        spawn_blocking(move || {
-            let mut data = Vec::new();
-            reader.read_to_end(&mut data)?;
-            Ok(data.into())
-        })
-        .await?
+        let mut data = BytesMut::new();
+        while let Some(chunk) = self.chunk().await? {
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data.freeze())
     }
 
     pub async fn text(self) -> Result<String> {
         Ok(String::from_utf8(self.bytes().await?.to_vec())?)
-    }
-}
-
-impl Drop for Response {
-    fn drop(&mut self) {
-        self.agent.clone().shutdown();
     }
 }

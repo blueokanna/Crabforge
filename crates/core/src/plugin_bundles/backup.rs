@@ -88,19 +88,22 @@ pub fn import_backup(
             .to_str()
             .context("backup path must be UTF-8")?
             .to_owned();
-        let bundle = inspect(&tree, source)
+        let mut bundle = inspect(&tree, source)
             .with_context(|| format!("inspect backup plugin {:?}", entry.name))?;
         ensure!(
             bundle.name == entry.name,
             "backup plugin name differs from its manifest"
         );
+        if !cfg!(unix) {
+            bundle.exec = executable;
+        }
         let report = PlannedBundle {
             name: bundle.name.clone(),
             content: bundle.content.clone(),
             files: bundle.files,
             source_agents: entry.agents.unwrap_or_default(),
             source_enabled: !entry.off.unwrap_or_default(),
-            executable_metadata_skipped: !cfg!(unix) && !executable.is_empty(),
+            executable_metadata_skipped: !bundle.exec.is_empty(),
             action: "create",
         };
         let Entry::Vacant(slot) = imported.entry(bundle.name.to_ascii_lowercase()) else {
@@ -117,12 +120,14 @@ pub fn import_backup(
         .then(|| lock_library(&library))
         .transpose()?;
     let index = library.join("index.json");
-    let mut bundles = read_index(&index)?;
+    let mut catalog = read_index(&index)?;
     let mut planned = Vec::new();
     let mut staged = Vec::new();
     for (name, (bundle, tree, mut report)) in imported {
-        match bundles.entry(name) {
-            Entry::Occupied(slot) if slot.get().content == bundle.content => {
+        match catalog.bundles.entry(name) {
+            Entry::Occupied(slot)
+                if slot.get().content == bundle.content && slot.get().exec == bundle.exec =>
+            {
                 report.action = "identical"
             }
             Entry::Occupied(_) if apply => {
@@ -137,7 +142,7 @@ pub fn import_backup(
         planned.push(report);
     }
     if !staged.is_empty() {
-        let contents = encode_index(&bundles)?;
+        let contents = encode_index(&catalog)?;
         if apply {
             let objects = library.join("objects");
             for (hash, tree) in staged {

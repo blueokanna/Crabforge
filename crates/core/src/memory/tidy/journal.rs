@@ -1,11 +1,13 @@
 use super::{MAX_STATE, Plan, Reference, Stale, Suggestions, fixed};
+use crate::agents::yaml;
+use crate::timestamps;
 use crate::{
     config,
     memory::{Entry, KINDS, MAX_FILE, filename, normalized_source, parse, split},
 };
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use nextjson::{NsonDeserialize, NsonSerialize};
-use saphyr::{LoadableYamlNode, YamlOwned};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -14,8 +16,7 @@ use std::{
     path::Path,
     time::SystemTime,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use yaml_edit::{Mapping, Sequence, YamlFile};
+use tzcraft::Ticks;
 
 const REVIEW_AGE: i64 = 30 * 24 * 60 * 60;
 
@@ -31,8 +32,10 @@ impl Plan {
         for (index, entry) in entries.iter().enumerate() {
             if !entry.fixed
                 && entry.status == "candidate"
-                && OffsetDateTime::parse(&entry.updated, &Rfc3339)
-                    .is_ok_and(|time| time.unix_timestamp() < now.saturating_sub(REVIEW_AGE))
+                && timestamps::parse_rfc3339(&entry.updated).is_ok_and(|time| {
+                    time.timestamp()
+                        .is_ok_and(|seconds| seconds < now.saturating_sub(REVIEW_AGE))
+                })
             {
                 // Explicit merges and stale reasons take precedence.
                 suggestions.stale.push(Stale {
@@ -108,14 +111,9 @@ impl Change {
         let Some(stamp) = &self.before_modified else {
             return Ok(None);
         };
-        let delta = OffsetDateTime::parse(stamp, &Rfc3339)? - OffsetDateTime::UNIX_EPOCH;
-        let time = if delta.is_negative() {
-            SystemTime::UNIX_EPOCH.checked_sub(delta.unsigned_abs())
-        } else {
-            SystemTime::UNIX_EPOCH.checked_add(delta.unsigned_abs())
-        };
         Ok(Some(
-            time.context("invalid memory file time in tidy journal")?,
+            timestamps::to_system_time(timestamps::parse_rfc3339(stamp)?)
+                .context("invalid memory file time in tidy journal")?,
         ))
     }
 
@@ -204,7 +202,7 @@ impl Journal {
         now: i64,
         active: &dyn Fn() -> bool,
     ) -> Result<Self> {
-        let updated = OffsetDateTime::from_unix_timestamp(now)?.format(&Rfc3339)?;
+        let updated = timestamps::rfc3339(Ticks::from_unix_seconds(now, 0)?)?;
         let mut groups = Vec::new();
         let mut encoded = 0;
         let mut add = |group: Vec<Change>| -> Result<()> {
@@ -383,16 +381,16 @@ impl Note {
     fn change(&self, status: &str, link: Option<(&str, &str)>, updated: &str) -> Result<Change> {
         let normalized = normalized_source(&self.raw);
         let (front, body) = split(&normalized)?;
-        let yaml: YamlFile = front.parse()?;
-        let doc = yaml.ensure_document();
-        set(&doc, "status", status)?;
-        set(&doc, "updated", updated)?;
+        let mut doc = yaml::configuration(front)?;
+        doc.insert("status".into(), (status).into());
+        doc.insert("updated".into(), (updated).into());
         if let Some((target, reason)) = link {
             if !target.is_empty() {
-                set(&doc, "supersededBy", target)?;
+                doc.insert("supersededBy".into(), (target).into());
             }
-            set(&doc, "tidyReason", reason)?;
+            doc.insert("tidyReason".into(), (reason).into());
         }
+        let yaml = yaml::edit(front, &Value::Object(doc))?;
         let mut after = markdown(&self.entry.id, &yaml, body, updated)?;
         if self.raw.contains("\r\n") {
             after = after.replace('\n', "\r\n");
@@ -430,17 +428,8 @@ fn read(folder: &Path, id: &str) -> Result<Option<(String, SystemTime)>> {
     )))
 }
 
-fn set(doc: &yaml_edit::Document, key: &str, value: &str) -> Result<()> {
-    ensure!(doc.set(key, value), "cannot write memory field {key}");
-    Ok(())
-}
-
-fn markdown(id: &str, yaml: &YamlFile, body: &str, updated: &str) -> Result<String> {
-    let yaml = yaml.to_string();
-    let front = yaml
-        .strip_prefix("---\n")
-        .unwrap_or(&yaml)
-        .trim_end_matches('\n');
+fn markdown(id: &str, yaml: &str, body: &str, updated: &str) -> Result<String> {
+    let front = yaml.trim_end_matches('\n');
     parse(id, front, body, updated, String::new())?;
     let text = format!("---\n{front}\n---\n\n{}\n", body.trim());
     ensure!(text.len() <= MAX_FILE, "memory file exceeds its size limit");
@@ -452,8 +441,7 @@ fn merged_note(members: &[&Note], body: &str, kind: &str, updated: &str) -> Resu
     let mut random = [0; 6];
     getrandom::fill(&mut random).map_err(anyhow::Error::msg)?;
     let id = format!("m_{}", hex::encode(random));
-    let yaml: YamlFile = "".parse()?;
-    let doc = yaml.ensure_document();
+    let mut doc = Map::new();
     let status = if members.iter().any(|note| note.entry.status == "active") {
         "active"
     } else {
@@ -466,41 +454,39 @@ fn merged_note(members: &[&Note], body: &str, kind: &str, updated: &str) -> Resu
         ("origin", "inferred"),
         ("updated", updated),
     ] {
-        set(&doc, key, value)?;
+        doc.insert(key.into(), (value).into());
     }
     let tags: BTreeSet<_> = members.iter().flat_map(|note| &note.entry.tags).collect();
-    let tags_yaml = Sequence::new();
-    for tag in tags.into_iter().take(64) {
-        tags_yaml.push(tag.as_str());
-    }
-    ensure!(doc.set("tags", tags_yaml), "cannot write memory tags");
-    let mut created = OffsetDateTime::parse(updated, &Rfc3339)?;
+    doc.insert(
+        "tags".into(),
+        Value::Array(tags.into_iter().take(64).map(Value::from).collect()),
+    );
+    let mut created = timestamps::parse_rfc3339(updated)?;
     let fields = ["agent", "session", "dir", "file", "quote", "at"];
     let mut sources = BTreeSet::new();
-    let ids = Sequence::new();
+    let mut ids = Vec::new();
     for note in members {
-        ids.push(note.entry.id.as_str());
+        ids.push(Value::from(&note.entry.id));
         let raw = normalized_source(&note.raw);
         let (front, _) = split(&raw)?;
-        let yaml = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
-        let root = yaml.first();
+        let root = yaml::configuration(front)?;
         let old = root
-            .and_then(|root| root.as_mapping_get("created"))
-            .and_then(YamlOwned::as_str)
+            .get("created")
+            .and_then(Value::as_str)
             .unwrap_or(&note.entry.updated);
-        if let Ok(old) = OffsetDateTime::parse(old, &Rfc3339) {
+        if let Ok(old) = timestamps::parse_rfc3339(old) {
             created = created.min(old);
         }
         for source in root
-            .and_then(|root| root.as_mapping_get("sources"))
-            .and_then(YamlOwned::as_vec)
+            .get("sources")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
             let values = fields.map(|key| {
                 source
-                    .as_mapping_get(key)
-                    .and_then(YamlOwned::as_str)
+                    .get(key)
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned()
             });
@@ -509,29 +495,26 @@ fn merged_note(members: &[&Note], body: &str, kind: &str, updated: &str) -> Resu
             }
         }
     }
-    let sources_yaml = Sequence::new();
+    let mut entries = Vec::new();
     for source in sources.into_iter().take(64) {
-        let item = Mapping::new();
+        let mut item = Map::new();
         for (key, value) in fields
             .into_iter()
             .zip(source)
             .filter(|(_, value)| !value.is_empty())
         {
-            item.set(key, value.as_str());
+            item.insert(key.into(), value.into());
         }
-        sources_yaml.push(item);
+        entries.push(Value::Object(item));
     }
-    ensure!(
-        doc.set("sources", sources_yaml),
-        "cannot write memory sources"
-    );
-    ensure!(doc.set("mergedFrom", ids), "cannot write merged memory IDs");
-    set(&doc, "created", &created.format(&Rfc3339)?)?;
+    doc.insert("sources".into(), Value::Array(entries));
+    doc.insert("mergedFrom".into(), Value::Array(ids));
+    doc.insert("created".into(), (&timestamps::rfc3339(created)?).into());
     if let Some(note) = members.iter().find(|note| !note.entry.why.is_empty()) {
-        set(&doc, "why", &note.entry.why)?;
+        doc.insert("why".into(), (&note.entry.why).into());
     }
     Ok(Change {
-        after: markdown(&id, &yaml, body, updated)?,
+        after: markdown(&id, &yaml::render(&Value::Object(doc))?, body, updated)?,
         id,
         before: None,
         before_modified: None,

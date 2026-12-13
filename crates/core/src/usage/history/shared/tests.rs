@@ -3,8 +3,8 @@ use crate::{
     backup_sync::{Options, Section},
     usage::{self, Tokens, history},
 };
+use courierust::courierust_http::StatusCode;
 use crabforge_test_support::server::{Incoming, IntoResponse, Router, any, serve};
-use http::StatusCode;
 use std::sync::{Arc, Mutex};
 
 const PASS: &str = "fixture daily passphrase";
@@ -23,11 +23,11 @@ struct Storage {
 }
 
 impl Storage {
-    fn handle(&mut self, request: Incoming, s3: bool) -> axum_core::response::Response {
+    fn handle(&mut self, request: Incoming, s3: bool) -> crabforge_test_support::server::Response {
         let Incoming {
             uri, headers, body, ..
         } = request;
-        let auth = headers["authorization"].to_str().unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
         let prefix = if s3 {
             "/base/vault/a%20b/magpie/usage/"
         } else {
@@ -60,7 +60,7 @@ impl Storage {
             assert!(auth.starts_with("Basic "));
             if headers.contains_key("depth") {
                 assert_eq!(uri.path(), prefix);
-                assert_eq!(headers["depth"], "1");
+                assert_eq!(headers.get("depth").unwrap().to_str().unwrap(), "1");
                 if !self.collection {
                     return StatusCode::NOT_FOUND.into_response();
                 }
@@ -70,7 +70,7 @@ impl Storage {
                 for (name, bytes) in &self.files {
                     rows.push_str(&format!("<d:response><d:href>{prefix}{name}</d:href><d:propstat><d:prop><d:getetag>{}</d:getetag></d:prop></d:propstat></d:response>",tag(bytes).replace('"',"&quot;")));
                 }
-                return (StatusCode::MULTI_STATUS, format!("{rows}</d:multistatus>"))
+                return (StatusCode::from_u16(207), format!("{rows}</d:multistatus>"))
                     .into_response();
             }
             if uri.path() == "/dav/magpie/" {
@@ -103,9 +103,12 @@ impl Storage {
             };
         }
         if let Some(previous) = self.files.get(name) {
-            assert_eq!(headers["if-match"], tag(previous))
+            assert_eq!(
+                headers.get("if-match").unwrap().to_str().unwrap(),
+                tag(previous)
+            )
         } else {
-            assert_eq!(headers["if-none-match"], "*")
+            assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*")
         }
         if std::mem::take(&mut self.conflict) {
             return StatusCode::PRECONDITION_FAILED.into_response();

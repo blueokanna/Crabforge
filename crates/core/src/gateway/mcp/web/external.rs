@@ -18,9 +18,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
+use courierust::courierust_http::HeaderValue;
 use futures_util::{StreamExt, stream};
-use http::{HeaderValue, Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -236,10 +236,15 @@ impl Service {
         self.keys().is_some() && (self != Self::Searxng || searxng_url().is_some())
     }
 
-    fn request(self, q: &Query, key: &str, searxng: Option<Url>) -> Result<Request<Vec<Bytes>>> {
+    fn request(
+        self,
+        q: &Query,
+        key: &str,
+        searxng: Option<Url>,
+    ) -> Result<crate::exchange::Outbound> {
         let text = q.scoped();
         let clip = |n| text.chars().take(n).collect::<String>();
-        let get = |url: Url| Request::get(url.as_str()).body(vec![]);
+        let get = |url: Url| crate::exchange::Submission::get(url.as_str()).segments(vec![]);
         let today = || {
             jiff::tz::TimeZone::UTC
                 .to_datetime(jiff::Timestamp::now())
@@ -329,8 +334,10 @@ impl Service {
             }
             Self::Jina => {
                 let mut r = post("https://s.jina.ai/", json!({"q":text,"num":q.count}))?;
-                r.headers_mut()
-                    .insert("x-respond-with", HeaderValue::from_static("no-content"));
+                r.request.headers.insert(
+                    "x-respond-with".into(),
+                    HeaderValue::from_static("no-content"),
+                );
                 r
             }
             Self::ContextDev => post(
@@ -350,44 +357,48 @@ impl Service {
         };
         headers(&mut request);
         if !key.is_empty() {
-            let (name, mut value) = match self {
-                Self::Brave => ("x-subscription-token", HeaderValue::from_str(key)?),
+            let (name, value) = match self {
+                Self::Brave => (
+                    "x-subscription-token",
+                    HeaderValue::from_bytes(key.as_bytes())?,
+                ),
                 Self::Exa | Self::You | Self::TinyFish => {
-                    ("x-api-key", HeaderValue::from_str(key)?)
+                    ("x-api-key", HeaderValue::from_bytes(key.as_bytes())?)
                 }
                 _ => ("authorization", bearer(key)?),
             };
-            value.set_sensitive(true);
-            request.headers_mut().insert(name, value);
+
+            request.request.headers.insert(name.into(), value);
         }
         Ok(request)
     }
 }
 
-fn post(url: &str, value: Value) -> Result<Request<Vec<Bytes>>> {
+fn post(url: &str, value: Value) -> Result<crate::exchange::Outbound> {
     let bytes = nextjson::to_vec(&value).map_err(|_| anyhow::anyhow!("Cannot encode query"))?;
-    Ok(Request::post(url)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::CONTENT_LENGTH, bytes.len())
-        .body(vec![Bytes::from(bytes)])?)
+    crate::exchange::Submission::post(url)
+        .header("content-type", "application/json")
+        .header("content-length", bytes.len().to_string())
+        .segments(vec![Bytes::from(bytes)])
 }
 
 pub(in crate::gateway) fn bearer(key: &str) -> Result<HeaderValue> {
-    let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {key}")))?;
-    value.set_sensitive(true);
+    let value = HeaderValue::from_bytes(Zeroizing::new(format!("Bearer {key}")).as_bytes())?;
+
     Ok(value)
 }
 
-fn headers(request: &mut Request<Vec<Bytes>>) {
-    request.headers_mut().insert(
-        header::USER_AGENT,
+fn headers(request: &mut crate::exchange::Outbound) {
+    request.request.headers.insert(
+        "user-agent".into(),
         HeaderValue::from_static(crate::USER_AGENT),
     );
-    request
-        .headers_mut()
-        .insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-    request.headers_mut().insert(
-        header::ACCEPT_ENCODING,
+    request.request.headers.insert(
+        "accept".into(),
+        HeaderValue::from_static("application/json"),
+    );
+    request.request.headers.insert(
+        "accept-encoding".into(),
         HeaderValue::from_static("identity"),
     );
 }
@@ -417,16 +428,17 @@ enum Outcome {
     Failed(u16),
 }
 
-pub(in crate::gateway) fn validate_headers(headers: &http::HeaderMap) -> Result<()> {
+pub(in crate::gateway) fn validate_headers(
+    headers: &courierust::courierust_http::HeaderMap,
+) -> Result<()> {
     ensure!(
         headers
-            .get_all(header::CONTENT_ENCODING)
-            .iter()
+            .get_all("content-encoding")
             .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity")),
         "Unsupported search reply encoding"
     );
     ensure!(
-        headers.get_all(header::CONTENT_LENGTH).iter().all(|v| v
+        headers.get_all("content-length").all(|v| v
             .to_str()
             .ok()
             .and_then(|n| n.parse::<usize>().ok())
@@ -449,7 +461,7 @@ fn validate_pages(pages: &[Source], keys: &[String]) -> Result<()> {
 
 async fn exchange(
     client: &ForwardClient,
-    request: Request<Vec<Bytes>>,
+    request: crate::exchange::Outbound,
     format: Format,
     query: Arc<Query>,
     keys: Arc<Keys>,
@@ -460,8 +472,8 @@ async fn exchange(
         .send(request)
         .await
         .context("Search API unavailable")?;
-    let status = response.status().as_u16();
-    let retry = crate::gateway::rate_limit::retry_after(response.headers());
+    let status = response.status.as_u16();
+    let retry = crate::gateway::rate_limit::retry_after(&response.headers);
     if status == 429 {
         // Publish before releasing the permit to the next queued request.
         limits.pause(account, retry);
@@ -483,15 +495,16 @@ async fn exchange(
     if matches!(status, 401 | 402 | 403 | 429 | 432 | 433) {
         return Ok(refused(status));
     }
-    if !response.status().is_success() {
+    if !response.status.is_success() {
         return Ok(Outcome::Failed(status));
     }
-    validate_headers(response.headers())?;
-    let bytes = Limited::new(response.into_body(), MAX_REPLY)
-        .collect()
+    validate_headers(&response.headers)?;
+    let bytes = response
+        .into_wire()
+        .body
+        .read(MAX_REPLY)
         .await
-        .map_err(|_| anyhow::anyhow!("Search reply incomplete or exceeds 2 MiB"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("Search reply incomplete or exceeds 2 MiB"))?;
     tokio::task::spawn_blocking(move || -> Result<Outcome> {
         let _permit = permit;
         let value = search_reply(&bytes).context("Invalid search API reply")?;

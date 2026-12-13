@@ -2,49 +2,18 @@ use super::*;
 use anyhow::Context;
 use crabforge_test_support::{
     Client,
-    server::{Incoming, Router, get, post, serve_io},
+    server::{Incoming, IntoResponse, Response, Router, get, post, serve_io},
 };
 use tokio::net::TcpListener;
 use tokio_rustls::{TlsAcceptor, rustls};
 mod alpha;
 mod deepseek;
 mod hosted_search;
-use ureq::{
-    Agent,
-    config::Config as HttpConfig,
-    tls::{Certificate, RootCerts, TlsConfig},
-    unversioned::{
-        resolver::{ResolvedSocketAddrs, Resolver},
-        transport::NextTimeout,
-    },
-};
-
-#[derive(Debug)]
-struct FixtureAddress(Arc<[&'static str]>, std::net::SocketAddr);
-
-impl Resolver for FixtureAddress {
-    fn resolve(
-        &self,
-        uri: &http::Uri,
-        _: &HttpConfig,
-        _: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let mut addresses = self.empty();
-        addresses.push(match uri.host() {
-            Some("127.0.0.1") => {
-                ([127, 0, 0, 1], uri.port_u16().expect("fixture proxy port")).into()
-            }
-            Some(host) if self.0.contains(&host) => self.1,
-            host => panic!("unexpected fixture host {host:?}"),
-        });
-        Ok(addresses)
-    }
-}
 
 fn tls_fixture(
     host: &'static str,
     address: std::net::SocketAddr,
-    bypass: Option<no_proxy::NoProxy>,
+    bypass: Option<Vec<String>>,
 ) -> Result<(ForwardClient, TlsAcceptor)> {
     tls_hosts(&[host], address, bypass)
 }
@@ -52,27 +21,17 @@ fn tls_fixture(
 fn tls_hosts(
     hosts: &[&'static str],
     address: std::net::SocketAddr,
-    bypass: Option<no_proxy::NoProxy>,
+    bypass: Option<Vec<String>>,
 ) -> Result<(ForwardClient, TlsAcceptor)> {
     let key = rcgen::KeyPair::generate()?;
     let names: Vec<_> = hosts.iter().map(|host| (*host).to_owned()).collect();
     let certificate = rcgen::CertificateParams::new(names)?.self_signed(&key)?;
     let cert = certificate.der();
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::Specific(Arc::new(vec![
-            Certificate::from_der(cert).to_owned(),
-        ])))
-        .build();
-    let config = Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .tls_config(tls)
-        .timeout_global(Some(Duration::from_secs(5)))
-        .build();
-    let hosts: Arc<[_]> = hosts.into();
-    let client = ForwardClient::with_resolver(bypass, config, move || {
-        FixtureAddress(hosts.clone(), address)
+    let hosts = hosts.to_vec();
+    let client = ForwardClient::with_resolver(bypass, Some(cert), move |host, port| match host {
+        "127.0.0.1" => ([127, 0, 0, 1], port).into(),
+        host if hosts.contains(&host) => address,
+        host => panic!("unexpected fixture host {host:?}"),
     });
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
@@ -102,12 +61,15 @@ async fn settings_mcp_updates_the_running_router_and_rechecks_waiting_edits() ->
         let app = &gateway;
         async move {
             let payload = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_setting","arguments":{"key":key,"value":seconds}}});
-            let request = Request::post("/mcp/crabforge/settings")
-                .extension(source)
-                .header(header::HOST, "localhost")
-                .header(header::AUTHORIZATION, "Bearer owner")
-                .body(async move { Ok(Bytes::from(payload.to_string())) })?;
-            Ok::<_, anyhow::Error>(dispatch(app, request).await.status())
+            let request = crate::exchange::Parts::internal(
+                courierust::courierust_http::Method::POST,
+                "/mcp/crabforge/settings",
+                source,
+            )?
+            .header("host", "localhost")?
+            .header("authorization", "Bearer owner")?;
+            let payload = async move { Ok(Bytes::from(payload.to_string())) };
+            Ok::<_, anyhow::Error>(dispatch(app, (request, payload)).await.status)
         }
     };
     for source in [Connection::Peer, Connection::Network] {
@@ -140,10 +102,17 @@ async fn settings_mcp_updates_the_running_router_and_rechecks_waiting_edits() ->
     // Block after dispatch. A model edit takes the native lock before the
     // settings lock, so its presence proves this request passed admission.
     let held = config::settings_lock(root)?;
-    let request = Request::post("/mcp/magpie/settings").extension(Connection::Local)
-        .header(header::HOST,"localhost").header(header::AUTHORIZATION,"Bearer owner")
-        .body(async {Ok(Bytes::from_static(br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_agent_model","arguments":{"agent":"codex","value":"p/m"}}}"#))})?;
-    let pending = dispatch(&gateway, request);
+    let request = crate::exchange::Parts::internal(
+        courierust::courierust_http::Method::POST,
+        "/mcp/magpie/settings",
+        Connection::Local,
+    )?
+    .header("host", "localhost")?
+    .header("authorization", "Bearer owner")?;
+    let payload = async {
+        Ok(Bytes::from_static(br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_agent_model","arguments":{"agent":"codex","value":"p/m"}}}"#))
+    };
+    let pending = dispatch(&gateway, (request, payload));
     tokio::pin!(pending);
     tokio::select! {
         _ = &mut pending => panic!("settings lock was not acquired"),
@@ -155,7 +124,7 @@ async fn settings_mcp_updates_the_running_router_and_rechecks_waiting_edits() ->
     saved.mcp_router = false;
     config::write_settings(root, &saved)?;
     drop(held);
-    assert_eq!(pending.await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(pending.await.status, StatusCode::FORBIDDEN);
     assert_eq!(
         call(Connection::Local, "groupPatience", 40).await?,
         StatusCode::NOT_FOUND
@@ -168,7 +137,6 @@ async fn settings_mcp_updates_the_running_router_and_rechecks_waiting_edits() ->
 async fn peer_gateway_key_filters_personal_catalogs_and_dispatches_only_shared_members()
 -> Result<()> {
     use crate::{catalog, config};
-    use http_body_util::BodyExt;
 
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -204,24 +172,27 @@ async fn peer_gateway_key_filters_personal_catalogs_and_dispatches_only_shared_m
         async move {
             let (request, body) = match model {
                 Some(model) => (
-                    Request::post(path),
+                    crate::exchange::Parts::internal(Method::POST, path, source)?,
                     Bytes::from(
                         json!({"model":model,"messages":[{"role":"user","content":"hello"}]})
                             .to_string(),
                     ),
                 ),
-                None => (Request::get(path), Bytes::new()),
+                None => (
+                    crate::exchange::Parts::internal(Method::GET, path, source)?,
+                    Bytes::new(),
+                ),
             };
             let req = request
-                .extension(source)
-                .header(header::HOST, "localhost")
-                .header(header::AUTHORIZATION, "Bearer owner")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("x-crabforge-session", "same-session")
-                .body(async { Ok(body) })?;
-            let res = tokio::time::timeout(Duration::from_secs(6), dispatch(gw, req)).await?;
-            let status = res.status().as_u16();
-            let bytes = res.into_body().collect().await?.to_bytes();
+                .header("host", "localhost")?
+                .header("authorization", "Bearer owner")?
+                .header("content-type", "application/json")?
+                .header("x-crabforge-session", "same-session")?;
+            let payload = async { Ok(body) };
+            let res =
+                tokio::time::timeout(Duration::from_secs(6), dispatch(gw, (req, payload))).await?;
+            let status = res.status.as_u16();
+            let bytes = res.into_wire().body.read(usize::MAX).await?;
             Ok::<_, anyhow::Error>((status, String::from_utf8(bytes.to_vec())?))
         }
     };
@@ -314,9 +285,15 @@ async fn console_go_forwards_untranslatable_input_in_its_original_protocol() -> 
         let upstream = Router::new().route(
             "/inference/go/openai/v1/chat/completions",
             post(|Incoming { headers, body, .. }| async move {
-                assert_eq!(headers["x-opencode-session"], "test-turn");
-                assert_eq!(headers[header::USER_AGENT], crate::USER_AGENT);
-                assert!(!headers.contains_key(header::AUTHORIZATION));
+                assert_eq!(
+                    headers.get("x-opencode-session").unwrap().to_str().unwrap(),
+                    "test-turn"
+                );
+                assert_eq!(
+                    headers.get("user-agent").unwrap().to_str().unwrap(),
+                    crate::USER_AGENT
+                );
+                assert!(!headers.contains_key("authorization"));
                 assert_eq!(body, BODY.replace("go/minimax-m2.7", "minimax-m2.7"));
                 ([("connection", "close")], REPLY)
             }),
@@ -370,8 +347,8 @@ async fn minimax_gateway_retries_a_vendor_rate_limit_on_the_next_group_member() 
                     assert_eq!(request["prompt"], json!("A field of blue flowers"));
                     assert_eq!(request["aspect_ratio"], json!("16:9"));
                     assert_eq!(request["response_format"], json!("url"));
-                    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-                    assert!(!headers.contains_key(header::AUTHORIZATION));
+                    assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
+                    assert!(!headers.contains_key("authorization"));
                     let reply = if model == "image-01-live" {
                         json!({"base_resp":{"status_code":1002}})
                     } else {
@@ -441,8 +418,8 @@ async fn deepseek_native_fetch_matches_tools_and_retries_only_named_refusals() -
         for step in 0..6 {
             let (tcp, _) = listener.accept().await?;
             let router=Router::new().route("/anthropic/v1/messages",post(move |Incoming{body,headers,..}|async move {
-                assert_eq!(headers["x-api-key"],"synthetic-provider-key");
-                assert_eq!(headers[header::CONTENT_LENGTH],body.len().to_string());
+                assert_eq!(headers.get("x-api-key").unwrap().to_str().unwrap(),"synthetic-provider-key");
+                assert_eq!(headers.get("content-length").unwrap().to_str().unwrap(),body.len().to_string());
                 let v:nextjson::Value=nextjson::from_slice(&body).unwrap();
                 let close=[("connection","close")];
                 let name=if step==5 {"deepseek-v4.1-flash-2026"} else {"deepseek-flash"};
@@ -522,7 +499,7 @@ async fn deepseek_native_fetch_matches_tools_and_retries_only_named_refusals() -
         "{answer}"
     );
     let invalid = call("messages").body(BODY).send().await?;
-    assert_eq!(invalid.status(), 400);
+    assert_eq!(invalid.status().as_u16(), 400);
     assert!(invalid.text().await?.contains("invalid schema"));
     for model in ["daily", "daily", "deepseek-v4.1-flash-2026"] {
         call("messages")
@@ -699,7 +676,7 @@ async fn search_with_relay(
         .body(scoped.to_string())
         .send()
         .await?;
-    assert_eq!(refused.status(), 400);
+    assert_eq!(refused.status().as_u16(), 400);
     if path == "/chat/completions" {
         let body = json!({"model":"a/daily","input":"translated","tools":[{"type":"web_search"},{"type":"function","name":"lookup"}]});
         let reply = call("/v1/responses")
@@ -741,7 +718,7 @@ async fn ark_gateway_rewrites_multipart_edits_and_keeps_successful_draws() -> Re
                 "/api/v3/images/generations",
                 post(move |Incoming { headers, body, .. }| async move {
                     let request: nextjson::Value = nextjson::from_slice(&body).unwrap();
-                    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+                    assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
                     assert!(request.get("resolution").is_none());
                     if i >= 3 {
                         assert_eq!(request["model"], json!(SEEDREAM));
@@ -801,15 +778,20 @@ async fn ark_gateway_rewrites_multipart_edits_and_keeps_successful_draws() -> Re
     let reply = Client::with_timeout(Duration::from_secs(8))
         .post(format!("http://{addr}/v1/images/edits"))
         .bearer_auth("gateway-key")
-        .header(
-            header::CONTENT_TYPE.as_str(),
-            "multipart/form-data; boundary=fixture",
-        )
+        .header("content-type", "multipart/form-data; boundary=fixture")
         .body(body)
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(reply.headers()["x-request-id"], "ark-fixture");
+    assert_eq!(
+        reply
+            .headers()
+            .get("x-request-id")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "ark-fixture"
+    );
     let value: nextjson::Value =
         nextjson::from_slice(&reply.bytes().await?).map_err(anyhow::Error::msg)?;
     let tiered = Client::with_timeout(Duration::from_secs(8))
@@ -820,7 +802,15 @@ async fn ark_gateway_rewrites_multipart_edits_and_keeps_successful_draws() -> Re
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(tiered.headers()["x-request-id"], "ark-tier-fixture");
+    assert_eq!(
+        tiered
+            .headers()
+            .get("x-request-id")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "ark-tier-fixture"
+    );
     let tiered: nextjson::Value =
         nextjson::from_slice(&tiered.bytes().await?).map_err(anyhow::Error::msg)?;
     assert_eq!(
@@ -884,7 +874,7 @@ async fn ark_video_maps_seedance_tasks_and_streams_the_signed_result() -> Result
                 .route("/film.mp4", get(move |Incoming { uri, headers, .. }| async move {
                     assert_eq!(step, 4);
                     assert_eq!(uri.query(), Some("signature=fixture"));
-                    assert_eq!(headers["range"], "bytes=2-4");
+                    assert_eq!(headers.get("range").unwrap().to_str().unwrap(), "bytes=2-4");
                     assert!(!headers.contains_key("authorization"));
                     (StatusCode::PARTIAL_CONTENT, [("connection","close"), ("content-type","video/mp4"), ("content-range","bytes 2-4/5")], Bytes::from_static(b"\0\x01\xff"))
                 }));
@@ -944,7 +934,15 @@ async fn ark_video_maps_seedance_tasks_and_streams_the_signed_result() -> Result
         .send()
         .await?;
     assert_eq!(result.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(result.headers()["content-range"], "bytes 2-4/5");
+    assert_eq!(
+        result
+            .headers()
+            .get("content-range")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "bytes 2-4/5"
+    );
     assert_eq!(result.bytes().await?, Bytes::from_static(b"\0\x01\xff"));
     gateway.abort();
     tokio::time::timeout(Duration::from_secs(8), server).await???;
@@ -1016,7 +1014,7 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
                             }
                         }
                         _ => {
-                            assert_eq!(headers["x-dashscope-async"], "enable");
+                            assert_eq!(headers.get("x-dashscope-async").unwrap().to_str().unwrap(), "enable");
                             assert_eq!(fields.pointer("/input/media/0/type"), Some(&json!("first_frame")));
                             assert_eq!(fields.pointer("/parameters/resolution"), Some(&json!("1080P")));
                             json!({"output":{"task_id":"fixture-1","task_status":"PENDING"}})
@@ -1040,7 +1038,7 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
                 }))
                 .route("/film.mp4", get(|Incoming { headers, uri, .. }| async move {
                     assert_eq!(uri.query(), Some("signature=fixture"));
-                    assert_eq!(headers["range"], "bytes=1-2");
+                    assert_eq!(headers.get("range").unwrap().to_str().unwrap(), "bytes=1-2");
                     assert!(!headers.contains_key("authorization"));
                     assert!(!headers.contains_key("x-api-key"));
                     (StatusCode::PARTIAL_CONTENT, [("connection","close"), ("content-range","bytes 1-2/3"), ("content-type","video/mp4")], Bytes::from_static(b"\x01\xff"))
@@ -1160,7 +1158,15 @@ async fn vendor_video_tasks_use_native_paths_and_stream_content() -> Result<()> 
             .send()
             .await?;
         assert_eq!(video.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(video.headers()["content-range"], "bytes 1-2/3");
+        assert_eq!(
+            video
+                .headers()
+                .get("content-range")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "bytes 1-2/3"
+        );
         assert_eq!(video.bytes().await?, Bytes::from_static(b"\x01\xff"));
         gateway.abort();
         tokio::time::timeout(Duration::from_secs(8), server).await???;
@@ -1182,7 +1188,10 @@ async fn gateway_redacts_json_before_forwarding_and_fallback() -> Result<()> {
             let router = Router::new().route(
                 "/v1/chat/completions",
                 post(move |Incoming { body, headers, .. }| async move {
-                    assert_eq!(headers["authorization"], "Bearer fixture-provider-key");
+                    assert_eq!(
+                        headers.get("authorization").unwrap().to_str().unwrap(),
+                        "Bearer fixture-provider-key"
+                    );
                     let request: nextjson::Value = nextjson::from_slice(&body).unwrap();
                     assert_eq!(request["model"], json!(model));
                     assert_eq!(
@@ -1263,7 +1272,7 @@ async fn deepseek_usage_returns_the_actual_currency_balance_and_api_status() -> 
     let task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await?;
         let router = Router::new().route("/user/balance", get(|Incoming { headers, body, .. }| async move {
-            assert_eq!(headers["authorization"], "Bearer fixture-only");
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer fixture-only");
             assert!(body.is_empty());
             ([("connection", "close")], r#"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"12.34","granted_balance":"2.34","topped_up_balance":"10.00"},{"currency":"USD","total_balance":"-0.25"}]}"#)
         }));
@@ -1296,9 +1305,9 @@ async fn subscription_usage_keeps_the_plan_key_on_the_vendor_and_rejects_redirec
             let (tcp, _) = listener.accept().await?;
             let socket = tls.accept(tcp).await?;
             let app = Router::new().route("/zen/go/v1/usage", get(move |Incoming { headers, body, .. }| async move {
-                assert_eq!(headers["authorization"], "Bearer fixture-only");
-                assert_eq!(headers["accept-language"], "en-US,en");
-                assert!(!headers["x-opencode-session"].is_empty());
+                assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer fixture-only");
+                assert_eq!(headers.get("accept-language").unwrap().to_str().unwrap(), "en-US,en");
+                assert!(!headers.get("x-opencode-session").unwrap().to_str().unwrap().is_empty());
                 assert!(body.is_empty());
                 let (status, reply) = if step == 0 {
                     (StatusCode::OK, json!({"usage":{"rolling":{"percent":42,"resetsAt":"2026-11-29T12:00:00Z"}}}))
@@ -1362,9 +1371,9 @@ async fn modelscope_gateway_polls_images_and_keeps_partial_results() -> Result<(
             let asset = asset.clone();
             let routes = Router::new()
                 .route("/v1/images/generations", post(move |Incoming { headers, body, .. }| async move {
-                    assert_eq!(headers["x-modelscope-async-mode"], "true");
-                    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-                    assert_eq!(headers[header::AUTHORIZATION], concat!("Bearer ", "modelscope-fixture-key"));
+                    assert_eq!(headers.get("x-modelscope-async-mode").unwrap().to_str().unwrap(), "true");
+                    assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
+                    assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), concat!("Bearer ", "modelscope-fixture-key"));
                     let request: nextjson::Value = nextjson::from_slice(&body).unwrap();
                     assert_eq!(request, json!({"model":"Qwen/Image-Edit","prompt":"Draw a crab","size":"1024x1024","image_url":["data:image/png;base64,iVBORw0KGgpmaXh0dXJl","https://example.com/second.png"]}));
                     let (status, reply) = match index {
@@ -1378,9 +1387,9 @@ async fn modelscope_gateway_polls_images_and_keeps_partial_results() -> Result<(
                 .route("/v1/tasks/drawing-1", get(move |Incoming { headers, body, .. }| {
                     let asset = asset.clone();
                     async move {
-                        assert_eq!(headers["x-modelscope-task-type"], "image_generation");
+                        assert_eq!(headers.get("x-modelscope-task-type").unwrap().to_str().unwrap(), "image_generation");
                         assert!(!headers.contains_key("x-modelscope-async-mode"));
-                        assert_eq!(headers[header::AUTHORIZATION], concat!("Bearer ", "modelscope-fixture-key"));
+                        assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), concat!("Bearer ", "modelscope-fixture-key"));
                         assert!(body.is_empty());
                         let reply = match index {
                             2 => return (StatusCode::TOO_MANY_REQUESTS, [("connection", "close")], "retry the status read".to_owned()),
@@ -1392,7 +1401,7 @@ async fn modelscope_gateway_polls_images_and_keeps_partial_results() -> Result<(
                 }))
                 .route("/result.png", get(move |Incoming { headers, .. }| async move {
                     assert_eq!(index, 4);
-                    assert!(!headers.contains_key(header::AUTHORIZATION));
+                    assert!(!headers.contains_key("authorization"));
                     ([("connection", "close")], Bytes::from_static(PNG))
                 }));
             serve_io(socket, Arc::new(routes)).await;

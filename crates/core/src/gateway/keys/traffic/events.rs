@@ -1,13 +1,11 @@
 //! A display receives only catalog names and request progress. Keep the
 //! cursor, active requests and replay ring under the same short-lived lock.
 use super::{Access, BodyError, Gateway, State, Traffic};
+use crate::exchange::Parts;
+use crate::exchange::{Body, IntoResponse, Response};
 use crate::gateway::{failure, json_response, keys};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
 use bytes::Bytes;
-use http::{StatusCode, header, request::Parts};
+use courierust::courierust_http::StatusCode;
 use nextjson::{NsonSerialize, json};
 use std::{borrow::Cow, collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
@@ -184,9 +182,9 @@ impl State {
 }
 
 fn no_store(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
+    response.headers.insert(
+        "cache-control".into(),
+        courierust::courierust_http::HeaderValue::from_static("no-store"),
     );
     response
 }
@@ -357,7 +355,7 @@ impl Traffic {
         no_store(
             (
                 [
-                    (header::CONTENT_TYPE.as_str(), "text/event-stream"),
+                    ("content-type", "text/event-stream"),
                     ("x-accel-buffering", "no"),
                 ],
                 Body::from_stream(stream),
@@ -390,15 +388,16 @@ mod tests {
             .unwrap();
         let owner = Arc::new(Access::default());
         let connect = || {
-            assert_eq!(feed.routes().status(), StatusCode::OK);
-            http::Request::get(format!(
-                "/v1/crabforge/route-events?after={}",
-                feed.lock().events.cursor()
-            ))
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0
+            assert_eq!(feed.routes().status, StatusCode::OK);
+            Parts::new(
+                courierust::courierust_http::Method::GET,
+                format!(
+                    "/v1/crabforge/route-events?after={}",
+                    feed.lock().events.cursor()
+                )
+                .parse()
+                .unwrap(),
+            )
         };
         let push = || {
             feed.lock().events.push(
@@ -411,7 +410,8 @@ mod tests {
         let original = connect();
         let mut slow = feed
             .subscribe(&gw, &owner, &original)
-            .into_body()
+            .into_wire()
+            .body
             .into_data_stream();
         assert!(slow.next().await.unwrap()?.starts_with(b": connected"));
         for _ in 0..=KEEP {
@@ -420,17 +420,19 @@ mod tests {
         assert!(slow.next().await.unwrap()?.starts_with(b"event: reset\n"));
         assert!(slow.next().await.is_none());
         assert_eq!(
-            feed.subscribe(&gw, &owner, &original).status(),
+            feed.subscribe(&gw, &owner, &original).status,
             StatusCode::CONFLICT
         );
         let parts = connect();
         let mut named = feed
             .subscribe(&gw, &access, &parts)
-            .into_body()
+            .into_wire()
+            .body
             .into_data_stream();
         let mut active = feed
             .subscribe(&gw, &owner, &parts)
-            .into_body()
+            .into_wire()
+            .body
             .into_data_stream();
         assert!(named.next().await.unwrap()?.starts_with(b":"));
         assert!(active.next().await.unwrap()?.starts_with(b":"));

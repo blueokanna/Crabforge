@@ -11,6 +11,8 @@ use std::{
 pub(super) enum Command {
     /// List plugin snapshots and their revisions in the shared library.
     List,
+    /// Merge embedded plugin snapshots without installing or assigning them.
+    SyncDefinitions(Box<super::backup_sync::Sync>),
     /// Inspect a plugin folder, exported TAR archive or Git source and report its content hash.
     Preview { source: String },
     /// List plugin sources declared by a Claude-compatible marketplace.
@@ -124,6 +126,9 @@ pub(super) fn run(dir: &Path, command: Command) -> Result<()> {
     let mut assignments = String::new();
     let edit = match &command {
         Command::List => Edit::Read,
+        Command::SyncDefinitions(sync) => {
+            return sync.execute(dir, crabforge_core::backup_sync::Section::Plugins);
+        }
         Command::Preview { source } => Edit::Preview { source },
         Command::Marketplace { source } => Edit::Marketplace { source },
         Command::Save {

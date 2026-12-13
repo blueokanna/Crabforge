@@ -1,9 +1,9 @@
 use super::search::deepseek::RoundUsage;
 use super::{Caller, Gateway, routing::Candidate};
+use crate::exchange::{Body, Response};
 use crate::usage::{BodyError, history::Event};
-use axum_core::{body::Body, response::Response};
-use http::{StatusCode, header};
-use http_body::Body as HttpBody;
+use courierust::courierust_http::StatusCode;
+
 use nextjson::NsonSerialize;
 use nextjson::json;
 mod web;
@@ -109,7 +109,11 @@ pub(super) struct RequestLog {
 }
 
 impl RequestLog {
-    pub(super) fn new(gw: &Gateway, headers: &http::HeaderMap, api: super::Api<'_>) -> Self {
+    pub(super) fn new(
+        gw: &Gateway,
+        headers: &courierust::courierust_http::HeaderMap,
+        api: super::Api<'_>,
+    ) -> Self {
         Self {
             operation: api.operation(),
             trace: gw
@@ -132,26 +136,32 @@ impl RequestLog {
         if let Some(completion) = &self.completion
             && let Some(tier) = completion.tier_sent.get()
         {
-            let headers = response.headers_mut();
-            headers.insert("x-magpie-tier-sent", http::HeaderValue::from_static(tier));
+            let headers = &mut response.headers;
+            headers.insert(
+                "x-magpie-tier-sent".into(),
+                courierust::courierust_http::HeaderValue::from_static(tier),
+            );
             headers.remove("x-magpie-tier-unsaid");
             if completion.tier_unsaid.get().is_some() {
-                headers.insert("x-magpie-tier-unsaid", http::HeaderValue::from_static("1"));
+                headers.insert(
+                    "x-magpie-tier-unsaid".into(),
+                    courierust::courierust_http::HeaderValue::from_static("1"),
+                );
             }
         }
         let lane = self.completion.as_ref().and_then(|c| c.lane.get()).cloned();
         if self.ticket.is_none() && lane.is_none() {
             return response;
         }
-        let status = response.status().as_u16();
-        if response.body().is_end_stream() {
+        let status = response.status.as_u16();
+        if response.body.is_empty() {
             if let Some(ticket) = self.ticket {
                 ticket.status(status);
             }
             return response;
         }
-        response.map(|body| {
-            Body::new(TrackedBody {
+        response.map_body(|body| {
+            body.observe(|body| TrackedBody {
                 body,
                 // The observer settles budgets and affinity at the protocol
                 // terminator even if the HTTP connection remains open.
@@ -186,16 +196,14 @@ impl Drop for TrackedBody {
     }
 }
 
-impl HttpBody for TrackedBody {
-    type Data = bytes::Bytes;
-    type Error = <Body as HttpBody>::Error;
-
-    fn poll_frame(
+impl futures_util::Stream for TrackedBody {
+    type Item = anyhow::Result<bytes::Bytes>;
+    fn poll_next(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+    ) -> std::task::Poll<Option<Self::Item>> {
         use std::task::Poll;
-        let frame = std::pin::Pin::new(&mut self.body).poll_frame(cx);
+        let frame = std::pin::Pin::new(&mut self.body).poll_next(cx);
         match &frame {
             Poll::Ready(Some(Err(_))) => {
                 if let Some(c) = &self.completion {
@@ -206,7 +214,7 @@ impl HttpBody for TrackedBody {
                     ticket.status(502);
                 }
             }
-            Poll::Ready(value) if !self.ended && (value.is_none() || self.body.is_end_stream()) => {
+            Poll::Ready(value) if !self.ended && (value.is_none() || self.body.is_empty()) => {
                 self.ended = true;
                 if let Some(ticket) = &self.ticket {
                     ticket.status(self.status);
@@ -215,13 +223,6 @@ impl HttpBody for TrackedBody {
             _ => (),
         }
         frame
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-    fn size_hint(&self) -> http_body::SizeHint {
-        self.body.size_hint()
     }
 }
 
@@ -671,9 +672,9 @@ impl Gateway {
             })
         });
         let mut response = super::json_response(StatusCode::OK, &json!({"seq":seq,"route":route}));
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+        response.headers.insert(
+            "cache-control".into(),
+            courierust::courierust_http::HeaderValue::from_static("no-store"),
         );
         response
     }
@@ -840,7 +841,12 @@ impl PendingAttempt {
         }
         meter
     }
-    pub(super) fn received(&self, remote: bool, url: &url::Url, headers: &http::HeaderMap) {
+    pub(super) fn received(
+        &self,
+        remote: bool,
+        url: &url::Url,
+        headers: &courierust::courierust_http::HeaderMap,
+    ) {
         if remote
             && let Some(value) = headers
                 .get("x-magpie-tier-sent")
@@ -856,7 +862,7 @@ impl PendingAttempt {
             || remote
                 && headers
                     .get("x-magpie-tier-unsaid")
-                    .is_some_and(|v| v == "1")
+                    .is_some_and(|v| v.as_bytes() == b"1")
         {
             let _ = self.completion.tier_unsaid.set(());
         }
@@ -866,10 +872,10 @@ impl PendingAttempt {
         &self,
         gw: &Gateway,
         target: super::Target,
-        mut response: axum_core::response::Response,
+        mut response: crate::exchange::Response,
         measurement: Option<crate::quota::Measurement>,
         endpoint: Option<&url::Url>,
-    ) -> axum_core::response::Response {
+    ) -> crate::exchange::Response {
         let provider = &gw.config.providers[target.provider];
         let synthetic = endpoint.is_none() && provider.subscription_plugin.is_none();
         let model = &provider.models[target.model];
@@ -882,43 +888,40 @@ impl PendingAttempt {
         prices.ambiguous_tier = self.completion.tier_unsaid.get().is_some();
         prices.sent_model = self.wire.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut account_speed = None;
-        let account = response
-            .extensions_mut()
-            .remove::<crate::subscription_plugins::ServedBy>()
-            .map(|served| {
-                account_speed = served.speed;
-                let c = &self.completion;
-                self.hold(Some(served.lane));
-                if let Some(binding) = served.binding {
-                    let _ = c.plugin.set(binding);
-                }
-                if let Some(turn) = c.drain.get() {
-                    let _ = turn.account.set(Arc::downgrade(&served.recent));
-                }
-                let _ = c.identity.set(c.served.identity(
-                    &provider.id,
-                    &served.account,
-                    &served.revision,
-                ));
-                if let Some(binding) = c.binding.as_ref() {
-                    let _ = binding.account.set(Arc::downgrade(&served.recent));
-                }
-                if let Some((_, attempt)) = c
-                    .active
-                    .0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(&c.id)
-                {
-                    attempt.account = Some(served.account);
-                }
-                served.recent
-            });
+        let account = response.meta.served.take().map(|served| {
+            account_speed = served.speed;
+            let c = &self.completion;
+            self.hold(Some(served.lane));
+            if let Some(binding) = served.binding {
+                let _ = c.plugin.set(binding);
+            }
+            if let Some(turn) = c.drain.get() {
+                let _ = turn.account.set(Arc::downgrade(&served.recent));
+            }
+            let _ = c.identity.set(c.served.identity(
+                &provider.id,
+                &served.account,
+                &served.revision,
+            ));
+            if let Some(binding) = c.binding.as_ref() {
+                let _ = binding.account.set(Arc::downgrade(&served.recent));
+            }
+            if let Some((_, attempt)) = c
+                .active
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&c.id)
+            {
+                attempt.account = Some(served.account);
+            }
+            served.recent
+        });
         let traffic = gw.quotas[target.provider].traffic(provider.original_id(model));
         traffic.add(1);
         let speed = (self.completion.measure_speed
             && provider.subscription_plugin.is_none()
-            && crate::translate::sse::is_event_stream(response.headers()))
+            && crate::translate::sse::is_event_stream(&response.headers))
         .then(|| gw.quotas[target.provider].speed(provider.original_id(model)))
         .or(account_speed);
         let c = self.completion.clone();
@@ -928,7 +931,7 @@ impl PendingAttempt {
             .map(|_| format!("{}/{model}", provider.id));
         let ticket = c.ticket.clone();
         let attempt_id = c.id;
-        if response.status().is_success() && response.status() != StatusCode::NO_CONTENT {
+        if response.status.is_success() && response.status != StatusCode::NO_CONTENT {
             let _ = c.observed.set(());
         }
         crate::usage::tokens::observe(

@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod portable;
+
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_ENTRIES: usize = 1024;
 pub(super) const MAX_DEPTH: usize = 16;
@@ -324,6 +326,25 @@ impl Tree {
             }
         }
         hex::encode(hash.finalize())
+    }
+
+    // A Windows snapshot cannot store Unix execute bits. Only apply the
+    // reviewed catalog metadata to the in-memory copy used to write a tar.
+    pub(crate) fn restore_executables(&mut self, paths: &BTreeSet<String>) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut restored = 0;
+        for (path, entry) in &mut self.0 {
+            if let Entry::File { executable, .. } = entry
+                && paths.contains(&path.to_string_lossy().replace('\\', "/"))
+            {
+                *executable = true;
+                restored += 1;
+            }
+        }
+        ensure!(restored == paths.len(), "invalid saved executable paths");
+        Ok(())
     }
 
     pub(crate) fn write(&self, root: &Path) -> Result<()> {

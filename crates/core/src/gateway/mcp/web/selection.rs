@@ -140,7 +140,7 @@ impl<'a> Turn<'a> {
         };
         Policy {
             configured,
-            network: self.parts.extensions.get::<Connection>() == Some(&Connection::Network),
+            network: self.parts.source.as_ref() == Some(&Connection::Network),
             native: self.origin.is_some(),
             scope: None,
             purpose,

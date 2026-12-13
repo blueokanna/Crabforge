@@ -1,11 +1,10 @@
 use super::{MAX_ASSET_BYTES, asset_url, download};
+use crate::exchange::{Body, Response};
 use crate::{gateway::lanes::Client, media::Upload};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::header;
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use std::collections::BTreeMap;
 use url::Url;
@@ -243,18 +242,14 @@ impl Reply {
         source: &Url,
         client: &Client<'_>,
     ) -> Result<Response> {
-        let (parts, body) = upstream.into_parts();
+        let (parts, body) = upstream.split();
         let limit = match self {
             Self::Speech(_) => MAX_ASSET_BYTES.div_ceil(3) * 4 + 1024 * 1024,
             Self::Transcript { .. } => 1024 * 1024,
         };
-        let bytes = Limited::new(body, limit)
-            .collect()
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("could not read DashScope audio result within its size limit")
-            })?
-            .to_bytes();
+        let bytes = body.read(limit).await.map_err(|_| {
+            anyhow::anyhow!("could not read DashScope audio result within its size limit")
+        })?;
         let reply: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
         let (mime, body) = match self {
             Self::Speech(format) => {
@@ -284,15 +279,14 @@ impl Reply {
             }
             Self::Transcript { format, language } => transcript(&reply, format, &language)?,
         };
-        let mut response = Response::builder()
-            .status(parts.status)
-            .header(header::CONTENT_TYPE, mime);
+        let mut response =
+            courierust::courierust_http::Response::new(parts.status).header("content-type", mime);
         for name in ["x-request-id", "request-id"] {
             if let Some(value) = parts.headers.get(name) {
-                response = response.header(name, value);
+                response = response.header(name, value.clone());
             }
         }
-        Ok(response.body(body)?)
+        Ok(Response::from_wire(response.with_body(body)))
     }
 }
 

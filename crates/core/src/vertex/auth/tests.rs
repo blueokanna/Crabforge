@@ -12,7 +12,10 @@ use std::{
 use tokio::net::TcpListener;
 
 fn oauth_form(headers: &HeaderMap, bytes: &[u8]) -> HashMap<String, String> {
-    assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/x-www-form-urlencoded"
+    );
     url::form_urlencoded::parse(bytes).into_owned().collect()
 }
 
@@ -34,15 +37,16 @@ async fn adc_exchanges_once_for_concurrent_requests_and_reloads_changed_credenti
     })).route("/iam/{name}",post(|Incoming {uri, headers, body: payload, ..}| async move { let body: Value = nextjson::from_slice(&payload).unwrap();
         assert_eq!(body["scope"], json!([SCOPE]));
         let token = if uri.path().contains("first@") {
-            assert_eq!(headers["authorization"], "Bearer source-b");
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer source-b");
             assert_eq!(body["delegates"], json!(["projects/-/serviceAccounts/delegate@example.com"]));
             "first"
         } else {
             assert_eq!(uri.path(), "/iam/final@example.com:generateAccessToken");
-            assert_eq!(headers["authorization"], "Bearer first");
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer first");
             "final"
         };
-        Json(json!({"accessToken":token,"expireTime":(OffsetDateTime::now_utc()+time::Duration::hours(1)).format(&Rfc3339).unwrap()}))
+        let expiry = tzcraft::Ticks::now().unwrap().checked_add(tzcraft::Duration::hours(1)).unwrap();
+        Json(json!({"accessToken":token,"expireTime":expiry.to_string()}))
     }));
     let server =
         tokio::spawn(async move { crabforge_test_support::server::serve(listener, app).await });

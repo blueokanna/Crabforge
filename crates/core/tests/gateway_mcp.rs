@@ -154,7 +154,7 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
             .route("/fixture/search",get(move |Incoming{headers,uri,..}|{
                 let pairs=url::Url::parse(&format!("http://localhost{uri}"))
                     .unwrap().query_pairs().into_owned().collect::<std::collections::BTreeMap<_,_>>();
-                let auth=headers["authorization"].to_str().unwrap().to_owned();
+                let auth=headers.get("authorization").unwrap().to_str().unwrap().to_owned();
                 tx.send((auth.clone(),pairs.clone())).unwrap();
                 let started = started.clone();
                 let resume = resume.clone();
@@ -310,7 +310,12 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
     let cancel =
         json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}});
     assert_eq!(
-        request().body(cancel.to_string()).send().await?.status(),
+        request()
+            .body(cancel.to_string())
+            .send()
+            .await?
+            .status()
+            .as_u16(),
         202
     );
     let cancelled = data(timeout(Duration::from_secs(3), pending).await???).await?;
@@ -329,10 +334,16 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
         .await?
         .error_for_status()?;
     assert_eq!(
-        timeout(Duration::from_secs(3), pending).await???.status(),
+        timeout(Duration::from_secs(3), pending)
+            .await???
+            .status()
+            .as_u16(),
         403
     );
-    assert_eq!(send("original-session", "paused").await?.status(), 404);
+    assert_eq!(
+        send("original-session", "paused").await?.status().as_u16(),
+        404
+    );
     assert!(
         !data(discover().await?).await?["servers"]
             .to_string()
@@ -352,7 +363,10 @@ async fn web_mcp_external_search_isolates_credentials_sessions_and_usage() -> Re
         .await?
         .error_for_status()?;
     assert_eq!(
-        timeout(Duration::from_secs(3), pending).await???.status(),
+        timeout(Duration::from_secs(3), pending)
+            .await???
+            .status()
+            .as_u16(),
         403
     );
     let attempts = svc.attempts().1;
@@ -470,7 +484,10 @@ async fn web_search_orders_api_plans_and_providers_for_mcp_and_codex() -> Result
             .route(
                 "/search",
                 get(move |req: Incoming| {
-                    assert_eq!(req.headers["authorization"], "Bearer synthetic-search");
+                    assert_eq!(
+                        req.headers.get("authorization").unwrap().to_str().unwrap(),
+                        "Bearer synthetic-search"
+                    );
                     let url = url::Url::parse(&format!("http://localhost{}", req.uri)).unwrap();
                     let q = url
                         .query_pairs()
@@ -685,7 +702,7 @@ async fn web_search_orders_api_plans_and_providers_for_mcp_and_codex() -> Result
                     .contains("example.org/api")
             );
         } else {
-            assert_eq!(response.status(), 403);
+            assert_eq!(response.status().as_u16(), 403);
         }
     }
     cfg.search_first = config::SearchFirst::Api;
@@ -918,7 +935,8 @@ async fn web_mcp_requires_a_native_search_route_and_scopes_grants_usage_and_sour
             .header("origin", "https://example.org")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     assert_eq!(
@@ -926,20 +944,27 @@ async fn web_mcp_requires_a_native_search_route_and_scopes_grants_usage_and_sour
             .header("sec-fetch-mode", "cors")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let hello = rpc(key, "initialize", json!({})).send().await?;
-    assert_eq!(hello.headers()["mcp-session-id"].len(), 32);
+    assert_eq!(hello.headers().get("mcp-session-id").unwrap().len(), 32);
     let tools = data(rpc(key, "tools/list", json!({})).send().await?).await?;
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(
         tools["result"]["tools"][0]["inputSchema"]["properties"]["count"]["default"],
         json!(9)
     );
-    assert_eq!(fetch(key).await?.status(), 403);
+    assert_eq!(fetch(key).await?.status().as_u16(), 403);
     let read_key = reader["key"].as_str().unwrap();
-    assert_eq!(ask(read_key, json!({"query":"no"})).await?.status(), 403);
+    assert_eq!(
+        ask(read_key, json!({"query":"no"}))
+            .await?
+            .status()
+            .as_u16(),
+        403
+    );
     assert!(
         data(fetch(read_key).await?)
             .await?
@@ -989,9 +1014,13 @@ async fn web_mcp_requires_a_native_search_route_and_scopes_grants_usage_and_sour
     timeout(Duration::from_secs(5), rx.recv()).await?.unwrap();
     change("off")?;
     release.notify_one();
-    assert_eq!(hold.await??.status(), 403);
+    assert_eq!(hold.await??.status().as_u16(), 403);
     assert_eq!(
-        rpc(&owner, "tools/list", json!({})).send().await?.status(),
+        rpc(&owner, "tools/list", json!({}))
+            .send()
+            .await?
+            .status()
+            .as_u16(),
         404
     );
     svc.stop().await;
@@ -1085,7 +1114,8 @@ async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Resul
     assert_eq!(
         ask(no_tool["key"].as_str().unwrap(), json!({}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
@@ -1093,7 +1123,8 @@ async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Resul
             .header("sec-fetch-mode", "cors")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let hello = rpc(
@@ -1104,7 +1135,7 @@ async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Resul
     )
     .send()
     .await?;
-    let session = hello.headers()["mcp-session-id"].to_str()?;
+    let session = hello.headers().get("mcp-session-id").unwrap().to_str()?;
     assert_eq!(session.len(), 32);
     assert!(session.bytes().all(|b| b.is_ascii_hexdigit()));
     let hello = data(hello).await?;
@@ -1112,7 +1143,14 @@ async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Resul
         .header("mcp-session-id", "client-one")
         .send()
         .await?;
-    assert_eq!(hello_again.headers()["mcp-session-id"], "client-one");
+    assert_eq!(
+        hello_again
+            .headers()
+            .get("mcp-session-id")
+            .unwrap()
+            .to_str()?,
+        "client-one"
+    );
     let bad = rpc(key, "crabforge", "initialize", json!({}))
         .header("mcp-session-id", "invalid id")
         .send()
@@ -1230,7 +1268,10 @@ async fn vision_mcp_routes_real_images_and_settles_the_callers_budget() -> Resul
     let oversized = data(ask(&owner, json!({"image":uri.as_str()})).await?).await?;
     assert!(oversized.to_string().contains("20 MiB"));
     change("off")?;
-    assert_eq!(ask(&owner, json!({"image":image})).await?.status(), 404);
+    assert_eq!(
+        ask(&owner, json!({"image":image})).await?.status().as_u16(),
+        404
+    );
     assert!(rx.try_recv().is_err());
     svc.stop().await;
     server.abort();
@@ -1318,17 +1359,27 @@ async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelle
     let large = tokio::spawn(call(&owner, 2, "mail viewer@example.org", &image));
     wait(1).await?;
     svc.reload_model_catalog()?;
-    assert_eq!(call(key, 3, "full", small).await?.status(), 429);
+    assert_eq!(call(key, 3, "full", small).await?.status().as_u16(), 429);
     let cancel =
         json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}});
-    assert_eq!(post_rpc(key, "viewer", cancel.clone()).await?.status(), 202);
+    assert_eq!(
+        post_rpc(key, "viewer", cancel.clone())
+            .await?
+            .status()
+            .as_u16(),
+        202
+    );
     assert_eq!(
         post_rpc(&owner, "unrelated", cancel.clone())
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         202
     );
-    assert_eq!(post_rpc(&owner, "viewer", cancel).await?.status(), 202);
+    assert_eq!(
+        post_rpc(&owner, "viewer", cancel).await?.status().as_u16(),
+        202
+    );
     let cancelled = data(timeout(Duration::from_secs(4), large).await???).await?;
     assert_eq!(cancelled["error"]["code"], json!(-32800));
     wait(0).await?;
@@ -1364,7 +1415,10 @@ async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelle
         vec![],
     )?;
     assert_eq!(
-        timeout(Duration::from_secs(6), queued).await???.status(),
+        timeout(Duration::from_secs(6), queued)
+            .await???
+            .status()
+            .as_u16(),
         403
     );
     let queued = tokio::spawn(call(&owner, 5, "disabled", small));
@@ -1374,9 +1428,18 @@ async fn vision_mcp_revalidates_queued_and_submitted_calls_and_releases_cancelle
     changed.vision = "off".into();
     config::save(root, &previous, &changed.to_json()?)?;
     release.notify_one();
-    assert_eq!(timeout(Duration::from_secs(5), hold).await???.status(), 403);
     assert_eq!(
-        timeout(Duration::from_secs(5), queued).await???.status(),
+        timeout(Duration::from_secs(5), hold)
+            .await???
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(5), queued)
+            .await???
+            .status()
+            .as_u16(),
         403
     );
     assert!(rx.try_recv().is_err());
@@ -1606,7 +1669,7 @@ async fn settings_mcp_cancelled_writes_cannot_resume_after_unlock() -> Result<()
                 result=&mut saving => break result,
                 _=tokio::time::sleep(Duration::from_millis(30)) => {
                     let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}});
-                    assert_eq!(send(cancel).await?.status(),202);
+                    assert_eq!(send(cancel).await?.status().as_u16(),202);
                 }
             }
         }
@@ -1732,7 +1795,8 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
         rpc(key, "magpie", "tools/list", json!({}))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
@@ -1752,7 +1816,8 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
             .header("sec-fetch-site", "same-origin")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let hello = rpc(
@@ -1764,7 +1829,12 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
     .send()
     .await?
     .error_for_status()?;
-    let session = hello.headers()["mcp-session-id"].to_str()?.to_owned();
+    let session = hello
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()?
+        .to_owned();
     assert_eq!(
         data(hello).await?["result"]["serverInfo"]["name"],
         list["servers"][0]["name"]
@@ -1815,7 +1885,8 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
     assert_eq!(
         call(other_key, "memory_save", json!({"text":"Forbidden"}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let hidden = data(call(other_key, "memory_search", search.clone()).await?).await?;
@@ -1863,7 +1934,8 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
     assert_eq!(
         call(child["key"].as_str().unwrap(), "memory_context", json!({}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     library::edit(
@@ -1883,7 +1955,8 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
             json!({})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         403
     );
     assert_eq!(
@@ -1891,7 +1964,13 @@ async fn builtin_memory_is_scoped_to_the_key_project_and_initialized_client() ->
         json!([])
     );
     edit("memory-off", id)?;
-    assert_eq!(call(key, "memory_context", json!({})).await?.status(), 403);
+    assert_eq!(
+        call(key, "memory_context", json!({}))
+            .await?
+            .status()
+            .as_u16(),
+        403
+    );
     service.stop().await;
     Ok(())
 }
@@ -1924,7 +2003,7 @@ async fn memory_grant_revocation_prevents_a_waiting_write() -> Result<()> {
     .await?;
     keys::manage(root, "memory-off", id, "", vec![], vec![])?;
     drop(lock);
-    assert_eq!(saving.await??.status(), 403);
+    assert_eq!(saving.await??.status().as_u16(), 403);
     assert_eq!(std::fs::read_dir(root.join("memory"))?.count(), 0);
     service.stop().await;
     Ok(())
@@ -1965,7 +2044,7 @@ async fn cancelled_memory_writes_release_capacity_before_the_store_unlocks() -> 
             }
         })
         .await?;
-        assert_eq!(send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})).await?.status(),202);
+        assert_eq!(send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}})).await?.status().as_u16(),202);
         let cancelled = data(timeout(Duration::from_secs(2), saving).await???).await?;
         assert_eq!(cancelled["error"]["code"], json!(-32800));
         std::fs::remove_dir(root.join("memory"))?;
@@ -2016,7 +2095,7 @@ async fn slow_mcp_uploads_exhaust_only_their_own_gateway() -> Result<()> {
             .send()
     };
     first.reload_model_catalog()?;
-    assert_eq!(directory(&first, &key).await?.status(), 429);
+    assert_eq!(directory(&first, &key).await?.status().as_u16(), 429);
     directory(&second, &config::token(homes[1].path())?)
         .await?
         .error_for_status()?;
@@ -2050,15 +2129,15 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
             let starts = starts.clone();
             let observed = observed.clone();
             async move {
-                assert_eq!(headers["authorization"], "Bearer server-private");
+                assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(), "Bearer server-private");
                 let request: Value = nextjson::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
                 let session = if method == "initialize" {
                     assert!(!headers.contains_key("mcp-session-id"));
                     starts.fetch_add(1, Ordering::SeqCst) + 1
                 } else {
-                    assert_eq!(headers["mcp-protocol-version"], "2025-06-18");
-                    headers["mcp-session-id"].to_str().unwrap().parse().unwrap()
+                    assert_eq!(headers.get("mcp-protocol-version").unwrap().to_str().unwrap(), "2025-06-18");
+                    headers.get("mcp-session-id").unwrap().to_str().unwrap().parse().unwrap()
                 };
                 let result = match method {
                     "initialize" => {
@@ -2150,7 +2229,10 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
             .await?;
         assert_eq!(directory, r#"["files"]"#);
         assert_eq!(
-            send("run/hidden", "tools/list", json!({})).await?.status(),
+            send("run/hidden", "tools/list", json!({}))
+                .await?
+                .status()
+                .as_u16(),
             403
         );
         let limits = client
@@ -2182,7 +2264,8 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
                     json!({"name":format!("{prefix}private")})
                 )
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
                 403
             );
             let call = send(path, "tools/call", json!({"name":format!("{prefix}read")}))
@@ -2199,7 +2282,8 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
             assert_eq!(
                 send("files", "tools/call", json!({"name":"read"}))
                     .await?
-                    .status(),
+                    .status()
+                    .as_u16(),
                 403
             );
             assert_eq!(calls.load(Ordering::SeqCst), 3 * i);
@@ -2244,7 +2328,10 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
             )
             .send()
     };
-    assert_eq!(send("hidden", "tools/list", "").await?.status(), 404);
+    assert_eq!(
+        send("hidden", "tools/list", "").await?.status().as_u16(),
+        404
+    );
     for (path, prefix) in [
         ("files", ""),
         ("run/files", ""),
@@ -2258,7 +2345,8 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
         assert_eq!(
             send(path, "tools/call", &format!("{prefix}private"))
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             403
         );
     }
@@ -2271,17 +2359,21 @@ async fn http_mcp_scopes_cover_hub_direct_pagination_and_session_reuse() -> Resu
             &json!({"listen":"127.0.0.1:0","mcp_router":on}).to_string(),
         )?;
         assert_eq!(
-            send("files", "tools/list", "").await?.status(),
+            send("files", "tools/list", "").await?.status().as_u16(),
             if on { 200 } else { 404 }
         );
     }
     assert_eq!(initializations.load(Ordering::SeqCst), 4);
     edit_server("files", json!({"hub":"direct"}))?;
-    assert_eq!(send("files", "tools/call", "read").await?.status(), 404);
+    assert_eq!(
+        send("files", "tools/call", "read").await?.status().as_u16(),
+        404
+    );
     assert_eq!(
         send("crabforge/hub", "tools/call", "files__read")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(calls.load(Ordering::SeqCst), 6);
@@ -2306,7 +2398,7 @@ async fn hub_discovers_in_parallel_and_discards_unfinished_servers_before_resolv
             let ready = ready.clone();
             let calls = observed.clone();
             async move {
-                let broken = headers["x-server"] == "broken";
+                let broken = headers.get("x-server").unwrap().to_str().unwrap() == "broken";
                 let rpc: Value = nextjson::from_slice(&body).unwrap();
                 let result = match rpc["method"].as_str().unwrap() {
                     "initialize" => json!({"protocolVersion":"2025-06-18", "serverInfo":{
@@ -2750,7 +2842,7 @@ async fn legacy_sse_uses_announced_endpoint_and_only_assigned_hubs() -> Result<(
             )
             .send()
     };
-    assert_eq!(send("codex", "tools/call").await?.status(), 403);
+    assert_eq!(send("codex", "tools/call").await?.status().as_u16(), 403);
     let mut changes = client
         .get(format!("http://{}/mcp/magpie/hub/claude", service.addr))
         .bearer_auth(&key)
@@ -2789,14 +2881,17 @@ async fn legacy_sse_uses_announced_endpoint_and_only_assigned_hubs() -> Result<(
             .send()
     };
     let hello = interactive(json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"capabilities":{"elicitation":{}}}})).await?;
-    assert_eq!(hello.headers()["mcp-session-id"], "claude-test");
+    assert_eq!(
+        hello.headers().get("mcp-session-id").unwrap().to_str()?,
+        "claude-test"
+    );
     let mut stream = interactive(json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"legacy__search","arguments":{"confirm":true}}})).await?;
     let question = elicitation::frame(&mut stream).await?;
     assert_eq!(question["params"]["message"], json!("legacy: Publish?"));
     let ack =
         interactive(json!({"jsonrpc":"2.0","id":question["id"],"result":{"action":"cancel"}}))
             .await?;
-    assert_eq!(ack.status(), 202);
+    assert_eq!(ack.status().as_u16(), 202);
     let result = elicitation::frame(&mut stream).await?;
     assert_eq!(result["id"], json!(11));
     assert_eq!(result["result"]["content"][0]["text"], json!("cancelled"));
@@ -2922,9 +3017,9 @@ async fn idle_upstream_changes_are_scoped_to_the_subscribing_key_and_closed_on_r
         let requests=requests.clone();
         async move {
             if body.is_empty() {
-                assert_eq!(headers["accept"],"text/event-stream");
-                assert_eq!(headers["mcp-session-id"],"server-session");
-                assert_eq!(headers["mcp-protocol-version"],"2025-06-18");
+                assert_eq!(headers.get("accept").unwrap().to_str().unwrap(),"text/event-stream");
+                assert_eq!(headers.get("mcp-session-id").unwrap().to_str().unwrap(),"server-session");
+                assert_eq!(headers.get("mcp-protocol-version").unwrap().to_str().unwrap(),"2025-06-18");
                 let stream=async_stream::stream! {
                     yield Ok::<_,std::io::Error>(": ready\n\n");
                     while rx.lock().await.recv().await == Some(true) {
@@ -3051,7 +3146,10 @@ async fn expiry_restarts_discovery_but_never_replays_an_invocation() -> Result<(
                     }
                     "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
                     "tools/list" => {
-                        assert_eq!(headers["mcp-session-id"], "session");
+                        assert_eq!(
+                            headers.get("mcp-session-id").unwrap().to_str().unwrap(),
+                            "session"
+                        );
                         if counts[1].fetch_add(1, Ordering::SeqCst) == 1 {
                             return StatusCode::NOT_FOUND.into_response();
                         }
@@ -3237,7 +3335,7 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
                         entered.notify_one();
                         tokio::time::sleep(Duration::from_secs(30)).await;
                     }
-                    let session=headers["mcp-session-id"].to_str().unwrap();
+                    let session=headers.get("mcp-session-id").unwrap().to_str().unwrap();
                     json!({"content":[{"type":"text","text":format!("transport-{session}")}]})
                 }
                 _=> panic!("unexpected method"),
@@ -3337,7 +3435,10 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
     let mut events_a = watch(&a).await?.error_for_status()?;
     let mut events_b = watch(&b).await?.error_for_status()?;
     for stream in [&mut events_a, &mut events_b] {
-        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        assert_eq!(
+            stream.headers().get("content-type").unwrap().to_str()?,
+            "text/event-stream"
+        );
         assert!(stream.chunk().await?.unwrap().starts_with(b":"));
     }
     let list = send(&a, "tools/list", "", false).await?.text().await?;
@@ -3346,7 +3447,10 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
     assert!(!list.contains("extra__read") && list.contains("shared__read"));
     assert_eq!(starts.load(Ordering::SeqCst), 3);
     assert_eq!(
-        send(&b, "tools/call", "extra__read", false).await?.status(),
+        send(&b, "tools/call", "extra__read", false)
+            .await?
+            .status()
+            .as_u16(),
         403
     );
     let pending = tokio::spawn(send(&a, "tools/call", "shared__read", true));
@@ -3354,7 +3458,8 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
     assert_eq!(
         send(&b, "notifications/cancelled", "", false)
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         202
     );
     let call = send(&b, "tools/call", "shared__read", false)
@@ -3366,7 +3471,8 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
     assert_eq!(
         send(&a, "notifications/cancelled", "", false)
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         202
     );
     assert!(pending.await??.text().await?.contains("-32800"));
@@ -3383,7 +3489,10 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
         notification
     );
     assert_eq!(
-        send(&a, "tools/call", "extra__read", false).await?.status(),
+        send(&a, "tools/call", "extra__read", false)
+            .await?
+            .status()
+            .as_u16(),
         403
     );
     assert!(
@@ -3402,7 +3511,10 @@ async fn generated_hubs_isolate_projects_and_follow_assignment_and_key_changes()
         vec![],
     )?;
     assert_eq!(
-        send(&b, "tools/call", "extra__read", false).await?.status(),
+        send(&b, "tools/call", "extra__read", false)
+            .await?
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(starts.load(Ordering::SeqCst), 4);
@@ -3444,7 +3556,7 @@ async fn cancellation_is_scoped_and_discards_the_interrupted_exchange() -> Resul
                 }
                 "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
                 "tools/call" => {
-                    if headers["mcp-session-id"] == "1" {
+                    if headers.get("mcp-session-id").unwrap().to_str().unwrap() == "1" {
                         entered.notify_one();
                         release.notified().await;
                         json!({"content":[{"type":"text","text":"late"}]})
@@ -3497,16 +3609,17 @@ async fn cancellation_is_scoped_and_discards_the_interrupted_exchange() -> Resul
     assert_eq!(
         cancel(other["key"].as_str().unwrap(), "client-a")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         202
     );
-    assert_eq!(cancel(&key, "client-b").await?.status(), 202);
+    assert_eq!(cancel(&key, "client-b").await?.status().as_u16(), 202);
     assert!(
         timeout(Duration::from_millis(50), &mut pending)
             .await
             .is_err()
     );
-    assert_eq!(cancel(&key, "client-a").await?.status(), 202);
+    assert_eq!(cancel(&key, "client-a").await?.status().as_u16(), 202);
     let cancelled = timeout(Duration::from_secs(5), pending)
         .await???
         .text()

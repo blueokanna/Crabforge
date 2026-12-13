@@ -1,10 +1,9 @@
 use anyhow::Result;
-use http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+use courierust::courierust_http::{HeaderMap, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use ring::hmac;
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
-use time::{OffsetDateTime, macros::format_description};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -32,9 +31,8 @@ impl Credentials {
         payload_hash: &str,
         now: SystemTime,
     ) -> Result<HeaderMap> {
-        let timestamp = OffsetDateTime::from(now).format(format_description!(
-            "[year][month][day]T[hour][minute][second]Z"
-        ))?;
+        let timestamp = crate::timestamps::from_system_time(now).format("%Y%m%dT%H%M%SZ")?;
+        anyhow::ensure!(timestamp.len() == 16, "invalid AWS signing date");
         let date = &timestamp[..8];
         let scope = format!("{date}/{region}/{service}/aws4_request");
         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
@@ -42,17 +40,23 @@ impl Credentials {
         let mut names = String::from("host");
         let mut headers = HeaderMap::new();
         if service == "s3" {
-            headers.insert("x-amz-content-sha256", HeaderValue::from_str(payload_hash)?);
+            headers.insert(
+                "x-amz-content-sha256".into(),
+                HeaderValue::from_bytes(payload_hash.as_bytes())?,
+            );
             fields.push_str(&format!("x-amz-content-sha256:{payload_hash}\n"));
             names.push_str(";x-amz-content-sha256");
         }
-        headers.insert("x-amz-date", HeaderValue::from_str(&timestamp)?);
+        headers.insert(
+            "x-amz-date".into(),
+            HeaderValue::from_bytes(timestamp.as_bytes())?,
+        );
         fields.push_str(&format!("x-amz-date:{timestamp}\n"));
         names.push_str(";x-amz-date");
         if let Some(token) = &self.token {
-            let mut value = HeaderValue::from_str(token)?;
-            value.set_sensitive(true);
-            headers.insert("x-amz-security-token", value);
+            let value = HeaderValue::from_bytes(token.as_bytes())?;
+
+            headers.insert("x-amz-security-token".into(), value);
             fields.push_str("x-amz-security-token:");
             fields.push_str(&token.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
             fields.push('\n');
@@ -73,12 +77,15 @@ impl Credentials {
             );
         }
         let mac = hex::encode(hmac::sign(&key, to_sign.as_bytes()).as_ref());
-        let mut auth = HeaderValue::from_str(&format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={mac}",
-            self.access
-        ))?;
-        auth.set_sensitive(true);
-        headers.insert(AUTHORIZATION, auth);
+        let auth = HeaderValue::from_bytes(
+            format!(
+                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={mac}",
+                self.access
+            )
+            .as_bytes(),
+        )?;
+
+        headers.insert("authorization".into(), auth);
         Ok(headers)
     }
 }

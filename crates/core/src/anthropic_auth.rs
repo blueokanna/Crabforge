@@ -1,9 +1,9 @@
+use crate::exchange::{Body, Response};
 use crate::gateway::lanes::Client;
 use anyhow::Result;
-use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
+use courierust::courierust_http::StatusCode;
 use futures_util::{StreamExt, stream};
-use http::{Request, StatusCode, header::AUTHORIZATION};
 use std::sync::OnceLock;
 
 string_enum! {
@@ -55,7 +55,7 @@ pub(crate) fn conflict(body: &[u8]) -> bool {
 
 /// Inspect a bounded prefix while retaining the original response for unrelated 401s.
 async fn inspect(response: Response) -> Result<(bool, Response)> {
-    let (parts, body) = response.into_parts();
+    let (parts, body) = response.split();
     let mut data = body.into_data_stream();
     let mut prefix = Vec::new();
     let mut tail = Bytes::new();
@@ -70,27 +70,27 @@ async fn inspect(response: Response) -> Result<(bool, Response)> {
     }
     let refused = conflict(&prefix);
     let body = Body::from_stream(stream::iter([Ok(Bytes::from(prefix)), Ok(tail)]).chain(data));
-    Ok((refused, Response::from_parts(parts, body)))
+    Ok((refused, parts.with_body(body)))
 }
 
 /// Only a third-party Messages request initially carrying both provider credentials
 /// may negotiate. Other protocols retain their original transport and signing path.
 pub(crate) async fn send(
     client: &Client<'_>,
-    mut request: Request<Vec<Bytes>>,
+    mut request: crate::exchange::Outbound,
     learned: &OnceLock<AuthHeader>,
 ) -> Result<Response> {
-    if !request.headers().contains_key(AUTHORIZATION)
-        || !request.headers().contains_key("x-api-key")
+    if !request.request.headers.contains_key("authorization")
+        || !request.request.headers.contains_key("x-api-key")
     {
         return client.send(request).await;
     }
-    let single = |r: &mut Request<Vec<Bytes>>, mode: AuthHeader| match mode {
+    let single = |r: &mut crate::exchange::Outbound, mode: AuthHeader| match mode {
         AuthHeader::ApiKey => {
-            r.headers_mut().remove(AUTHORIZATION);
+            r.request.headers.remove("authorization");
         }
         AuthHeader::Bearer => {
-            r.headers_mut().remove("x-api-key");
+            r.request.headers.remove("x-api-key");
         }
         AuthHeader::Both => {}
     };
@@ -99,7 +99,7 @@ pub(crate) async fn send(
         return client.send(request).await;
     }
     let response = client.send(request.clone()).await?;
-    if response.status() != StatusCode::UNAUTHORIZED {
+    if response.status != StatusCode::UNAUTHORIZED {
         return Ok(response);
     }
     let (refused, mut response) = inspect(response).await?;
@@ -109,10 +109,10 @@ pub(crate) async fn send(
             single(&mut attempt, mode);
             response = client.send(attempt).await?;
             if !matches!(
-                response.status(),
+                response.status,
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
             ) {
-                if response.status().is_success() {
+                if response.status.is_success() {
                     let _ = learned.set(mode);
                 }
                 break;

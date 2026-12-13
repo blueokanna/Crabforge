@@ -1,15 +1,11 @@
 use super::{error, json_response};
+use crate::exchange::{Body, IntoResponse, Response};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
+use courierust::courierust_http::StatusCode;
 use futures_util::{Stream, StreamExt, stream};
-use http::{StatusCode, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Map, Value, json};
 use std::{collections::BTreeMap, convert::Infallible, time::Instant};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone)]
 pub(crate) struct Output {
@@ -142,9 +138,7 @@ fn line(value: Value) -> String {
 
 impl Output {
     fn part(&self, text: &str, thought: &str, calls: Vec<Value>, done: bool) -> Map {
-        let now = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .expect("valid current date");
+        let now = crate::timestamps::from_system_time(std::time::SystemTime::now()).to_string();
         let mut out = Map::new();
         out.insert("model".into(), self.model.as_str().into());
         out.insert("created_at".into(), now.into());
@@ -223,10 +217,10 @@ impl Output {
     }
 
     pub async fn convert(self, response: Response) -> Result<Response> {
-        let (parts, body) = response.into_parts();
+        let (parts, body) = response.split();
         let sse = parts
             .headers
-            .get(header::CONTENT_TYPE)
+            .get("content-type")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(';').next())
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"));
@@ -245,15 +239,11 @@ impl Output {
 }
 
 async fn reply_bytes(body: Body) -> Result<bytes::Bytes> {
-    Ok(Limited::new(body, 2 * 1024 * 1024)
-        .collect()
-        .await
-        .map_err(anyhow::Error::from_boxed)?
-        .to_bytes())
+    body.read(2 * 1024 * 1024).await
 }
 
 pub(super) async fn convert_error(response: Response) -> Response {
-    let (parts, body) = response.into_parts();
+    let (parts, body) = response.split();
     let bytes = reply_bytes(body).await.unwrap_or_default();
     let v = nextjson::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
     let message = v
@@ -265,7 +255,7 @@ pub(super) async fn convert_error(response: Response) -> Response {
     let mut response = error(parts.status, message);
     for h in ["retry-after", "x-request-id", "request-id"] {
         if let Some(value) = parts.headers.get(h) {
-            response.headers_mut().insert(h, value.clone());
+            response.headers.insert(h.into(), value.clone());
         }
     }
     response

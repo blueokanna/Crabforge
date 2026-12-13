@@ -1,10 +1,11 @@
-use super::yaml::{self, Mapping, Scalar, Value};
+use super::yaml;
 use super::{configuration, persist, scope, source, thinking::single_model};
 use crate::{
     agents::{omp_catalog, omp_profiles},
     config::Config,
 };
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +13,6 @@ use std::{
     io::{ErrorKind, Write},
     path::Path,
 };
-use yaml_edit::YamlFile;
 
 pub const ROLES: &[&str] = &[
     "default", "task", "smol", "slow", "plan", "vision", "advisor", "commit", "tiny", "memory",
@@ -34,17 +34,12 @@ pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
     let (_, text) = source(home)?;
     let root = configuration(&text)?;
     let roles = root
-        .get(&yaml::text("modelRoles"))
-        .map(|v| v.as_mapping().context("modelRoles must be a mapping"))
+        .get("modelRoles")
+        .map(|v| v.as_object().context("modelRoles must be a mapping"))
         .transpose()?;
     let assignments: BTreeMap<String, Option<nextjson::Value>> = ROLES
         .iter()
-        .map(|&name| {
-            Ok((
-                name.into(),
-                assignment(roles.and_then(|r| r.get(&yaml::text(name))))?,
-            ))
-        })
+        .map(|&name| Ok((name.into(), assignment(roles.and_then(|r| r.get(name))))))
         .collect::<Result<_>>()?;
     let mut models: BTreeSet<_> = gateway_catalog(cfg)?
         .ids
@@ -53,24 +48,16 @@ pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
         .collect();
     if let Some(path) = omp_catalog::catalog_path(home) {
         let catalog = yaml::parse(&fs::read_to_string(path)?)?;
-        if let Some(providers) = catalog
-            .as_mapping_get("providers")
-            .and_then(Value::as_mapping)
-        {
-            for (name, provider) in providers {
-                let Some(name) = name.as_str().filter(|n| *n != "crabforge") else {
+        if let Some(providers) = catalog.get("providers").and_then(Value::as_object) {
+            for (name, provider) in providers.iter() {
+                if name == "crabforge" {
                     continue;
                 };
-                if let Some(entries) = provider
-                    .as_mapping_get("models")
-                    .and_then(Value::as_sequence)
-                {
+                if let Some(entries) = provider.get("models").and_then(Value::as_array) {
                     models.extend(
                         entries
                             .iter()
-                            .filter_map(|m| {
-                                m.as_mapping_get("id")?.as_str().filter(|id| !id.is_empty())
-                            })
+                            .filter_map(|m| m.get("id")?.as_str().filter(|id| !id.is_empty()))
                             .map(|id| format!("{name}/{id}")),
                     );
                 }
@@ -107,22 +94,15 @@ pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
             ROLES
                 .iter()
                 .copied()
-                .filter(|name| {
-                    roles
-                        .and_then(|r| r.get(&yaml::text(*name)))
-                        .is_some_and(Value::is_null)
-                })
+                .filter(|name| roles.and_then(|r| r.get(name)).is_some_and(Value::is_null))
                 .map(str::to_owned)
                 .collect(),
         ),
     })
 }
 
-fn assignment(node: Option<&Value>) -> Result<Option<nextjson::Value>> {
-    Ok(node
-        .map(super::snapshot::json_node)
-        .transpose()?
-        .filter(|v| !v.is_null()))
+fn assignment(node: Option<&Value>) -> Option<Value> {
+    node.filter(|v| !v.is_null()).cloned()
 }
 
 fn remove_file(path: &Path) -> Result<()> {
@@ -145,45 +125,58 @@ fn on_gateway(value: &Value) -> bool {
 
 fn references_gateway(value: &Value) -> bool {
     match value {
-        Value::Value(Scalar::String(s)) => s.split(',').any(|s| s.trim().starts_with("crabforge/")),
-        Value::Sequence(s) => s.iter().any(references_gateway),
-        Value::Mapping(m) => m
-            .iter()
-            .any(|(k, v)| references_gateway(k) || references_gateway(v)),
+        Value::String(s) => s.split(',').any(|s| s.trim().starts_with("crabforge/")),
+        Value::Array(s) => s.iter().any(references_gateway),
+        Value::Object(m) => m.iter().any(|(k, v)| {
+            k.split(',').any(|s| s.trim().starts_with("crabforge/")) || references_gateway(v)
+        }),
         _ => false,
     }
 }
 
-fn needs_provider(root: &Mapping) -> bool {
+fn needs_provider(root: &Map) -> bool {
     let referenced = [
-        root.get(&yaml::text("modelRoles")),
-        root.get(&yaml::text("retry"))
-            .and_then(|v| v.as_mapping_get("fallbackChains")),
-        root.get(&yaml::text("task"))
-            .and_then(|v| v.as_mapping_get("agentModelOverrides")),
+        root.get("modelRoles"),
+        root.get("retry").and_then(|v| v.get("fallbackChains")),
+        root.get("task").and_then(|v| v.get("agentModelOverrides")),
     ];
     referenced.into_iter().flatten().any(references_gateway)
         || root
-            .get(&yaml::text("enabledModels"))
-            .and_then(Value::as_sequence)
-            .is_some_and(|list| list.iter().any(|v| v.is_mapping() && references_gateway(v)))
+            .get("enabledModels")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|v| v.is_object() && references_gateway(v)))
 }
 
-// Save the original YAML node, including the notation used for a fallback list.
-fn remember(
-    home: &Path,
-    path: &Path,
-    roles: Option<yaml_edit::Mapping>,
-    name: &str,
-    current: Option<&Value>,
-) -> Result<()> {
-    let saved = yaml_edit::Mapping::new();
-    if let Some(node) = roles.and_then(|r| r.get(name)) {
-        saved.set("previous", node);
+// Keep just the role section. A restore may reuse its spelling only when
+// replaying the current selection produces the exact bytes still on disk.
+fn role_section(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let start = if text.starts_with("modelRoles:") {
+        0
+    } else {
+        text.find("\nmodelRoles:")? + 1
+    };
+    let mut lines = text[start..].split_inclusive('\n');
+    let first = lines.next()?;
+    let len = first.len()
+        + lines
+            .take_while(|line| line.starts_with(' '))
+            .map(str::len)
+            .sum::<usize>();
+    Some(&text[start..start + len])
+}
+
+fn remember(home: &Path, path: &Path, current: Option<&Value>, source: &str) -> Result<()> {
+    let mut saved = Map::new();
+    if let Some(value) = current {
+        saved.insert("previous".into(), value.clone());
+        if let Some(section) = role_section(source) {
+            saved.insert("layout".into(), section.into());
+        }
     }
-    let text = saved.to_string();
+    let text = yaml::render(&Value::Object(saved))?;
     ensure!(
-        configuration(&text)?.get(&yaml::text("previous")) == current,
+        configuration(&text)?.get("previous") == current,
         "could not preserve the previous role assignment"
     );
     let mut tmp = tempfile::NamedTempFile::new_in(home)?;
@@ -193,19 +186,15 @@ fn remember(
     Ok(())
 }
 
-fn recalled(path: &Path) -> Result<Option<(Value, yaml_edit::YamlNode)>> {
+fn recalled(path: &Path) -> Result<Option<(Value, Option<String>)>> {
     match fs::read_to_string(path) {
         Ok(text) => {
-            let value = configuration(&text)?.remove(&yaml::text("previous"));
-            let node = text
-                .parse::<YamlFile>()?
-                .document()
-                .and_then(|d| d.get("previous"));
-            ensure!(
-                node.is_some() == value.is_some(),
-                "cannot read saved role assignment"
-            );
-            Ok(value.zip(node))
+            let mut saved = configuration(&text)?;
+            let layout = saved
+                .get("layout")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Ok(saved.remove("previous").map(|v| (v, layout)))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -229,14 +218,14 @@ pub fn save_role(
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
     let current = expected
-        .get(&yaml::text("modelRoles"))
-        .map(|v| v.as_mapping().context("modelRoles must be a mapping"))
+        .get("modelRoles")
+        .map(|v| v.as_object().context("modelRoles must be a mapping"))
         .transpose()?
-        .and_then(|v| v.get(&yaml::text(name)))
+        .and_then(|v| v.get(name))
         .cloned();
     if let Some(old) = previous {
         let explicit_null = current.as_ref().is_some_and(Value::is_null);
-        let current = assignment(current.as_ref())?;
+        let current = assignment(current.as_ref());
         ensure!(
             old.explicit_nulls
                 .as_ref()
@@ -248,8 +237,6 @@ pub fn save_role(
             "{name} role changed on disk; reopen the profile"
         );
     }
-    let yaml: YamlFile = text.parse()?;
-    let doc = yaml.ensure_document();
     let backup = home.join(format!("crabforge-role-{name}.yml"));
     let was_gateway = current.as_ref().is_some_and(on_gateway);
     let restore = if pick.is_none() && was_gateway {
@@ -272,7 +259,7 @@ pub fn save_role(
         }
     });
     let value = match (&picked, &restore) {
-        (Some(s), _) => Some(yaml::text(s)),
+        (Some(s), _) => Some(Value::from(s)),
         (_, Some((value, _))) => Some(value.clone()),
         _ => None,
     };
@@ -287,98 +274,62 @@ pub fn save_role(
     }
     let takeover = value.as_ref().is_some_and(on_gateway) && !was_gateway;
     if takeover {
-        remember(
-            home,
-            &backup,
-            doc.get_mapping("modelRoles"),
-            name,
-            current.as_ref(),
-        )?;
+        remember(home, &backup, current.as_ref(), &text)?;
     }
     if let Some(v) = &value {
-        let section = expected
-            .entry(yaml::text("modelRoles"))
-            .or_insert_with(|| Value::Mapping(Mapping::new()))
-            .as_mapping_mut()
-            .context("invalid modelRoles")?;
-        section.insert(yaml::text(name), v.clone());
-        if doc.get_mapping("modelRoles").is_none() {
-            doc.set("modelRoles", yaml_edit::Mapping::new());
-        }
-        let roles = doc
-            .get_mapping("modelRoles")
-            .context("cannot edit modelRoles")?;
-        if let Some(model) = picked.as_deref() {
-            roles.set(name, model);
-        } else if let Some((_, node)) = restore {
-            roles.set(name, node);
-        }
+        yaml::section(&mut expected, "modelRoles")?.insert(name.into(), v.clone());
     } else if let Some(roles) = expected
-        .get_mut(&yaml::text("modelRoles"))
-        .and_then(Value::as_mapping_mut)
+        .get_mut("modelRoles")
+        .and_then(Value::as_object_mut)
     {
-        roles.remove(&yaml::text(name));
+        roles.remove(name);
         if roles.is_empty() {
-            expected.remove(&yaml::text("modelRoles"));
-            doc.remove("modelRoles");
-        } else {
-            doc.get_mapping("modelRoles")
-                .context("cannot edit modelRoles")?
-                .remove(name);
+            expected.remove("modelRoles");
         }
     }
     if name == "default"
         && let Some(role) = picked.as_deref().and_then(single_model)
     {
-        scope::include_default(&mut expected, &doc, &role.model)?;
+        scope::include_default(&mut expected, &role.model)?;
     }
     let marker = home.join("crabforge-advisor-enabled");
     let mut enabled_by_pick = false;
     if name == "advisor" {
-        let enabled = expected
-            .get(&yaml::text("advisor"))
-            .and_then(|v| v.as_mapping_get("enabled"));
+        let enabled = expected.get("advisor").and_then(|v| v.get("enabled"));
         if picked.is_some() && enabled.is_none() {
-            expected
-                .entry(yaml::text("advisor"))
-                .or_insert_with(|| Value::Mapping(Mapping::new()))
-                .as_mapping_mut()
-                .context("invalid advisor settings")?
-                .insert(yaml::text("enabled"), yaml::boolean(true));
-            if doc.get_mapping("advisor").is_none() {
-                doc.set("advisor", yaml_edit::Mapping::new());
-            }
-            doc.get_mapping("advisor")
-                .context("cannot edit advisor")?
-                .set("enabled", true);
+            yaml::section(&mut expected, "advisor")?.insert("enabled".into(), true.into());
             enabled_by_pick = true;
         } else if picked.is_none()
             && marker.exists()
             && enabled.and_then(Value::as_bool) == Some(true)
         {
             let advisor = expected
-                .get_mut(&yaml::text("advisor"))
-                .and_then(Value::as_mapping_mut)
+                .get_mut("advisor")
+                .and_then(Value::as_object_mut)
                 .context("invalid advisor settings")?;
-            advisor.remove(&yaml::text("enabled"));
+            advisor.remove("enabled");
             if advisor.is_empty() {
-                expected.remove(&yaml::text("advisor"));
-                doc.remove("advisor");
-            } else {
-                doc.get_mapping("advisor")
-                    .context("cannot edit advisor")?
-                    .remove("enabled");
+                expected.remove("advisor");
             }
         }
     }
     let used = needs_provider(&expected);
     if !used {
-        scope::without_gateway(&mut expected, &doc)?;
+        scope::without_gateway(&mut expected)?;
     }
-    ensure!(
-        yaml::same_mapping(&configuration(&yaml.to_string())?, &expected),
-        "edited YAML did not preserve the role settings"
-    );
+    let expected = Value::Object(expected);
+    let mut rendered = yaml::edit(&text, &expected)?;
+    if let Some((_, Some(layout))) = restore
+        && let Some(live) = role_section(&text)
+        && let Some(updated) = role_section(&rendered)
+        && let Ok(selected) = yaml::parse(live)
+        && yaml::edit(&layout, &selected).is_ok_and(|replayed| replayed == live)
+    {
+        let candidate = rendered.replacen(updated, &layout, 1);
+        if yaml::parse(&candidate).is_ok_and(|v| crate::json::equivalent(&v, &expected)) {
+            rendered = candidate;
+        }
+    }
     if used {
         ensure!(
             cfg.listen.port() != 0,
@@ -395,7 +346,7 @@ pub fn save_role(
             version.as_ref(),
         )?;
     }
-    persist(home, &path, &text, &yaml, &expected)?;
+    persist(home, &path, &text, &rendered)?;
     if enabled_by_pick {
         fs::write(&marker, b"1")?;
     }
@@ -480,8 +431,8 @@ mod tests {
         save_role(home, &cfg, "task", Some("crabforge/local/a"), Some(&null))?;
         save_role(home, &cfg, "task", None, None)?;
         assert_eq!(
-            configuration(&fs::read_to_string(&path)?)?[&yaml::text("modelRoles")]["task"],
-            Value::Value(Scalar::Null)
+            configuration(&fs::read_to_string(&path)?)?["modelRoles"]["task"],
+            Value::Null
         );
         fs::write(&path, "modelRoles: {task: {models: [a,b], priority: 1}}\n")?;
         let prior = snapshot()?;
@@ -537,10 +488,7 @@ mod tests {
         )?;
         save_role(home, &cfg, "default", Some("crabforge/local/a"), None)?;
         let root = configuration(&fs::read_to_string(&path)?)?;
-        assert_eq!(
-            root[&yaml::text("enabledModels")][2].as_str(),
-            Some("crabforge/**")
-        );
+        assert_eq!(root["enabledModels"][2].as_str(), Some("crabforge/**"));
         save_role(home, &cfg, "advisor", Some("crabforge/local/a"), None)?;
         assert_eq!(super::super::read_advisor(home)?.review, "turn");
         save_role(home, &cfg, "advisor", None, None)?;
@@ -558,14 +506,8 @@ mod tests {
         assert_eq!(super::super::read_advisor(home)?.review, "agent-end");
         save_role(home, &cfg, "default", None, None)?;
         let root = configuration(&fs::read_to_string(&path)?)?;
-        assert!(root.get(&yaml::text("modelRoles")).is_none());
-        assert_eq!(
-            root[&yaml::text("enabledModels")]
-                .as_sequence()
-                .unwrap()
-                .len(),
-            2
-        );
+        assert!(root.get("modelRoles").is_none());
+        assert_eq!(root["enabledModels"].as_array().unwrap().len(), 2);
         assert!(!fs::read_to_string(home.join("models.yml"))?.contains("crabforge"));
         for enabled in [true, false] {
             fs::write(
@@ -575,12 +517,9 @@ mod tests {
             save_role(home, &cfg, "advisor", Some("crabforge/local/a"), None)?;
             save_role(home, &cfg, "advisor", None, None)?;
             let settings = configuration(&fs::read_to_string(&path)?)?;
+            assert_eq!(settings["advisor"]["enabled"].as_bool(), Some(enabled));
             assert_eq!(
-                settings[&yaml::text("advisor")]["enabled"].as_bool(),
-                Some(enabled)
-            );
-            assert_eq!(
-                settings[&yaml::text("advisor")]["reviewMode"].as_str(),
+                settings["advisor"]["reviewMode"].as_str(),
                 Some("agent-end")
             );
         }

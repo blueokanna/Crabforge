@@ -61,7 +61,7 @@ enum Command {
     },
     /// Inspect, run, pause or remove a saved encrypted sync destination.
     SyncSchedule {
-        #[arg(value_parser=["memory","groups","profiles","settings","agents","mcp","providers","commands","subagents","rules","skills","hooks","environment","env","instructions","usage"])]
+        #[arg(value_parser=["memory","groups","profiles","settings","agents","agent-files","mcp","providers","commands","subagents","rules","skills","plugins","hooks","environment","env","instructions","usage"])]
         section: String,
         #[arg(default_value="status",value_parser=["status","now","manual","3","15","30","60","off"])]
         action: String,
@@ -101,18 +101,19 @@ enum Command {
         #[command(flatten)]
         edit: instructions::Edit,
     },
-    /// Read, edit or restore user instructions for Claude Code, Codex or Antigravity.
+    /// Read, edit or restore a client's user instructions.
+    #[command(mut_arg("agent", |arg| arg.value_parser(instructions::recipients())))]
     UserInstructions(instructions::Edit),
     /// Manage reusable Markdown sets and publish reviewed client instructions.
     InstructionSets {
         #[command(subcommand)]
         command: instructions::Command,
     },
-    /// Preview or import backup instructions into a Claude Code, Codex or Antigravity user profile.
+    /// Preview or import backup instructions into a client's user profile.
     ImportBackupInstructions {
         file: PathBuf,
         /// Target client and source of the agent-specific additions.
-        #[arg(long)]
+        #[arg(long, value_parser = instructions::recipients())]
         agent: String,
         /// Select one set by ID. Defaults to all sets enabled for this agent in backup order.
         #[arg(long)]
@@ -451,6 +452,13 @@ enum SessionAgent {
 enum AgentsCommand {
     /// Preview or merge current model selections for connected gateway clients.
     Sync(Box<backup_sync::Sync>),
+    /// Preview or merge supported preferences in existing Claude Code, Codex and Pi settings.
+    SyncSettings(Box<backup_sync::Sync>),
+    /// Restore the settings file from before the last sync if it is still unchanged.
+    UndoSettings {
+        #[arg(value_parser=["claude","codex","pi"])]
+        agent: String,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -2187,6 +2195,12 @@ async fn dispatch(args: Args) -> Result<()> {
         Command::Agents {
             command: Some(AgentsCommand::Sync(sync)),
         } => sync.execute(&dir, crabforge_core::backup_sync::Section::Agents)?,
+        Command::Agents {
+            command: Some(AgentsCommand::SyncSettings(sync)),
+        } => sync.execute(&dir, crabforge_core::backup_sync::Section::AgentFiles)?,
+        Command::Agents {
+            command: Some(AgentsCommand::UndoSettings { agent }),
+        } => crabforge_core::client_setup::preferences::undo(&dir, &agent)?,
         Command::Agents { command: None } => {
             let base = config::load(&dir)?.listen;
             for (id, name) in crabforge_core::agents::CLIENTS {

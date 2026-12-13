@@ -1,11 +1,10 @@
 use super::{Record, now};
+use crate::exchange::Response;
 use crate::upstream::ForwardClient;
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use bytes::Bytes;
-use http::{Request, StatusCode, header};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::StatusCode;
+
 use nextjson::{Value, json};
 use std::{fmt, time::Duration};
 use url::{Url, form_urlencoded};
@@ -53,10 +52,10 @@ pub(super) fn endpoint(text: &str) -> Result<Url> {
     Ok(url)
 }
 
-async fn send(req: Request<Vec<Bytes>>) -> Result<Response> {
+async fn send(req: crate::exchange::Outbound) -> Result<Response> {
     let client = ForwardClient::public_web();
     #[cfg(test)]
-    let client = if req.uri().host() == Some("127.0.0.1") {
+    let client = if req.url.host_str() == Some("127.0.0.1") {
         ForwardClient::directory(Duration::from_secs(5))
     } else {
         client
@@ -64,45 +63,46 @@ async fn send(req: Request<Vec<Bytes>>) -> Result<Response> {
     let response = tokio::time::timeout(Duration::from_secs(25), client.send(req))
         .await?
         .map_err(|_| anyhow::anyhow!("could not reach MCP authorization service"))?;
-    if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS {
+    if response.status.is_server_error() || response.status == StatusCode::TOO_MANY_REQUESTS {
         return Err(Retry(
-            crate::gateway::retry_after(response.headers())
+            crate::gateway::retry_after(&response.headers)
                 .as_secs()
                 .min(86400) as i64,
         )
         .into());
     }
     ensure!(
-        !response.status().is_redirection(),
+        !response.status.is_redirection(),
         "MCP authorization redirect refused"
     );
     Ok(response)
 }
 
 async fn object(response: Response) -> Result<Value> {
-    let bytes = Limited::new(response.into_body(), 256 * 1024)
-        .collect()
+    let bytes = response
+        .into_wire()
+        .body
+        .read(256 * 1024)
         .await
-        .map_err(|_| anyhow::anyhow!("could not read OAuth response"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("could not read OAuth response"))?;
     crate::json::unique_object(&bytes).context("invalid OAuth response")
 }
 
 async fn metadata(candidates: Vec<Url>) -> Result<Option<Value>> {
     for url in candidates {
         let res = send(
-            Request::get(url.as_str())
-                .header(header::ACCEPT, "application/json")
-                .body(vec![])?,
+            crate::exchange::Submission::get(url.as_str())
+                .header("accept", "application/json")
+                .segments(vec![])?,
         )
         .await?;
-        if matches!(res.status().as_u16(), 404 | 405) {
+        if matches!(res.status.as_u16(), 404 | 405) {
             continue;
         }
         ensure!(
-            res.status().is_success(),
+            res.status.is_success(),
             "OAuth metadata request failed ({})",
-            res.status()
+            res.status
         );
         return object(res).await.map(Some);
     }
@@ -134,10 +134,10 @@ fn list<'a>(obj: &'a Value, key: &str) -> Result<Vec<&'a str>> {
 }
 
 // Each quoted parameter is a single field, including commas within a realm.
-fn challenge(headers: &http::HeaderMap) -> Result<(Option<Url>, String)> {
+fn challenge(headers: &courierust::courierust_http::HeaderMap) -> Result<(Option<Url>, String)> {
     let mut metadata = None;
     let mut scope = None;
-    for header in headers.get_all(header::WWW_AUTHENTICATE) {
+    for header in headers.get_all("www-authenticate") {
         let mut bearer = false;
         let mut quoted = false;
         let mut escaped = false;
@@ -206,20 +206,20 @@ pub(super) async fn discover(raw: &str) -> Result<Discovery> {
     let mut server = endpoint(raw)?;
     let probe=json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"crabforge","version":env!("CARGO_PKG_VERSION")}}}).to_string();
     let response = send(
-        Request::post(server.as_str())
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
+        crate::exchange::Submission::post(server.as_str())
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
             .header("mcp-protocol-version", "2025-06-18")
-            .header(header::CONTENT_LENGTH, probe.len())
-            .body(vec![probe.into()])?,
+            .header("content-length", probe.len().to_string())
+            .segments(vec![probe.into()])?,
     )
     .await?;
-    let status = response.status();
+    let status = response.status;
     ensure!(
         status.is_success() || matches!(status.as_u16(), 401 | 403 | 405),
         "MCP server refused authorization discovery ({status})"
     );
-    let (hint, mut scope) = challenge(response.headers())?;
+    let (hint, mut scope) = challenge(&response.headers)?;
     drop(response);
     server.set_query(None);
     let mut candidates = Vec::new();
@@ -369,17 +369,17 @@ impl Discovery {
             }
             let body = data.to_string();
             let response = send(
-                Request::post(endpoint.as_str())
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::ACCEPT, "application/json")
-                    .header(header::CONTENT_LENGTH, body.len())
-                    .body(vec![body.into()])?,
+                crate::exchange::Submission::post(endpoint.as_str())
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .header("content-length", body.len().to_string())
+                    .segments(vec![body.into()])?,
             )
             .await?;
             ensure!(
-                response.status().is_success(),
+                response.status.is_success(),
                 "OAuth client registration refused ({})",
-                response.status()
+                response.status
             );
             let value = object(response).await?;
             ensure!(
@@ -413,9 +413,9 @@ impl Discovery {
 }
 
 pub(super) async fn exchange(record: &mut Record, code: Option<(&str, &str, &str)>) -> Result<()> {
-    let mut request = Request::post(endpoint(&record.token_url)?.as_str())
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header(header::ACCEPT, "application/json");
+    let mut request = crate::exchange::Submission::post(endpoint(&record.token_url)?.as_str())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json");
     let body = {
         let mut form = form_urlencoded::Serializer::new(String::new());
         if let Some((code, redirect, verifier)) = code {
@@ -436,7 +436,7 @@ pub(super) async fn exchange(record: &mut Record, code: Option<(&str, &str, &str
                 encoded(&record.client_id),
                 encoded(&record.secret)
             ));
-            request = request.header(header::AUTHORIZATION, format!("Basic {auth}"));
+            request = request.header("authorization", format!("Basic {auth}"));
         } else {
             form.append_pair("client_id", &record.client_id);
             if record.method == "client_secret_post" {
@@ -448,11 +448,11 @@ pub(super) async fn exchange(record: &mut Record, code: Option<(&str, &str, &str
     let started = now();
     let response = send(
         request
-            .header(header::CONTENT_LENGTH, body.len())
-            .body(vec![body.into()])?,
+            .header("content-length", body.len().to_string())
+            .segments(vec![body.into()])?,
     )
     .await?;
-    let status = response.status();
+    let status = response.status;
     if status == StatusCode::UNAUTHORIZED {
         return Err(InvalidGrant.into());
     }

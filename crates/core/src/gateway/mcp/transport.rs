@@ -1,11 +1,11 @@
 use super::{Config, Dispatch, MAX_FRAME, elicitation};
+use crate::exchange::Response;
 use crate::{process_group::ProcessGroup, translate::sse, upstream::ForwardClient};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::response::Response;
 use bytes::Bytes;
+use courierust::courierust_http::{HeaderMap, HeaderName, HeaderValue, Method};
 use futures_util::{StreamExt, stream::BoxStream};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
@@ -74,7 +74,7 @@ impl Connections {
 
     async fn send(
         &self,
-        mut request: Request<Vec<Bytes>>,
+        mut request: crate::exchange::Outbound,
         reply: bool,
         grant: Option<&super::library::oauth::Grant>,
     ) -> Result<Response> {
@@ -82,7 +82,7 @@ impl Connections {
         // grant while a tool is queued behind long-lived streams or calls.
         let workers = if reply {
             &self.replies
-        } else if request.method() == Method::GET {
+        } else if request.request.method == Method::GET {
             &self.streams
         } else {
             &self.calls
@@ -98,8 +98,9 @@ impl Connections {
         let bearer = grant.bearer().await?;
         ensure!(
             request
-                .headers_mut()
-                .insert(header::AUTHORIZATION, bearer.clone())
+                .request
+                .headers
+                .insert("authorization".into(), bearer.clone())
                 .is_none(),
             "conflicting MCP authorization"
         );
@@ -111,7 +112,7 @@ impl Connections {
                 authorization.validate_submission(&pending)
             })
             .await?;
-        if response.status() == http::StatusCode::UNAUTHORIZED {
+        if response.status == courierust::courierust_http::StatusCode::UNAUTHORIZED {
             grant.refused(&bearer).await?;
         }
         Ok(response)
@@ -119,7 +120,7 @@ impl Connections {
 }
 
 pub(super) fn events(response: Response) -> Events {
-    let mut stream = response.into_body().into_data_stream();
+    let mut stream = response.into_wire().body.into_data_stream();
     Box::pin(async_stream::try_stream! {
         let mut parser=sse::Parser::default();
         while let Some(chunk)=stream.next().await {
@@ -141,8 +142,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Value> {
 }
 
 pub(super) fn session_id(headers: &HeaderMap) -> Result<Option<HeaderValue>> {
-    let mut values = headers.get_all("mcp-session-id").iter();
-    let Some(mut session) = values.next().cloned() else {
+    let mut values = headers.get_all("mcp-session-id");
+    let Some(session) = values.next().cloned() else {
         return Ok(None);
     };
     ensure!(
@@ -151,7 +152,7 @@ pub(super) fn session_id(headers: &HeaderMap) -> Result<Option<HeaderValue>> {
             && session.as_bytes().iter().all(u8::is_ascii_graphic),
         "invalid MCP session"
     );
-    session.set_sensitive(true);
+
     Ok(Some(session))
 }
 
@@ -189,21 +190,19 @@ async fn receive(stream: &mut Events, id: u64, changes: &Changes) -> Result<Valu
 
 impl Remote {
     async fn send(&mut self, method: Method, body: Vec<Bytes>, reply: bool) -> Result<Response> {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(self.url.as_str())
-            .body(body)?;
-        request.headers_mut().clone_from(&self.headers);
+        let mut request =
+            crate::exchange::Submission::new(method, self.url.as_str()).segments(body)?;
+        request.request.headers.clone_from(&self.headers);
         let response = self
             .client
             .send(request, reply, self.grant.as_ref())
             .await?;
-        if response.status() == http::StatusCode::NOT_FOUND
+        if response.status == courierust::courierust_http::StatusCode::NOT_FOUND
             && self.headers.contains_key("mcp-session-id")
         {
             return Err(Expired.into());
         }
-        ensure!(response.status().is_success(), "MCP request refused");
+        ensure!(response.status.is_success(), "MCP request refused");
         Ok(response)
     }
 
@@ -228,8 +227,8 @@ impl Remote {
                 ),
                 "reserved MCP header"
             );
-            let mut header = HeaderValue::from_str(value)?;
-            header.set_sensitive(true);
+            let header = HeaderValue::from_bytes(value.as_bytes())?;
+
             ensure!(
                 headers.insert(key, header).is_none(),
                 "duplicate MCP header"
@@ -247,12 +246,12 @@ impl Remote {
         };
         if cfg.transport == "sse" {
             remote.headers.insert(
-                header::ACCEPT,
+                "accept".into(),
                 HeaderValue::from_static("text/event-stream"),
             );
             let reply = remote.send(Method::GET, vec![], false).await?;
             ensure!(
-                sse::is_event_stream(reply.headers()),
+                sse::is_event_stream(&reply.headers),
                 "expected SSE endpoint"
             );
             let mut stream = events(reply);
@@ -269,11 +268,11 @@ impl Remote {
             remote.events = Some(Inbox::sse(stream, remote.changes.clone()));
         }
         remote.headers.insert(
-            header::ACCEPT,
+            "accept".into(),
             HeaderValue::from_static("application/json, text/event-stream"),
         );
         remote.headers.insert(
-            header::CONTENT_TYPE,
+            "content-type".into(),
             HeaderValue::from_static("application/json"),
         );
         Ok(remote)
@@ -290,9 +289,9 @@ impl Remote {
             return Ok(None);
         }
         if id == Some(1)
-            && let Some(session) = session_id(response.headers())?
+            && let Some(session) = session_id(&response.headers)?
         {
-            self.headers.insert("mcp-session-id", session);
+            self.headers.insert("mcp-session-id".into(), session);
         }
         Ok(Some(response))
     }
@@ -308,9 +307,9 @@ impl Remote {
         let url = self.url.clone();
         let changes = self.changes.clone();
         let mut headers = self.headers.clone();
-        headers.remove(header::CONTENT_TYPE);
+        headers.remove("content-type");
         headers.insert(
-            header::ACCEPT,
+            "accept".into(),
             HeaderValue::from_static("text/event-stream"),
         );
         self.watcher = Some(Reader(tokio::spawn(async move {
@@ -318,18 +317,20 @@ impl Remote {
             let mut retry = false;
             loop {
                 let mut retry_after = Duration::ZERO;
-                let Ok(mut request) = Request::get(url.as_str()).body(vec![]) else {
+                let Ok(mut request) =
+                    crate::exchange::Submission::get(url.as_str()).segments(vec![])
+                else {
                     break;
                 };
-                request.headers_mut().clone_from(&headers);
+                request.request.headers.clone_from(&headers);
                 if let Ok(Ok(response)) = tokio::time::timeout(
                     Duration::from_secs(20),
                     client.send(request, false, grant.as_ref()),
                 )
                 .await
                 {
-                    let status = response.status();
-                    if status == http::StatusCode::NOT_FOUND
+                    let status = response.status;
+                    if status == courierust::courierust_http::StatusCode::NOT_FOUND
                         && headers.contains_key("mcp-session-id")
                     {
                         changes.invalidate();
@@ -341,10 +342,10 @@ impl Remote {
                         break;
                     }
                     if matches!(status.as_u16(), 429 | 503) {
-                        retry_after = crate::gateway::rate_limit::retry_after(response.headers());
+                        retry_after = crate::gateway::rate_limit::retry_after(&response.headers);
                     }
                     if status.is_success() {
-                        if !sse::is_event_stream(response.headers()) {
+                        if !sse::is_event_stream(&response.headers) {
                             break;
                         }
                         // Without replay IDs the server cannot tell us about
@@ -439,9 +440,10 @@ impl Transport {
 
     pub(super) async fn initialized(&mut self, version: &str, watch: bool) -> Result<()> {
         if let Self::Http(remote) = self {
-            remote
-                .headers
-                .insert("mcp-protocol-version", HeaderValue::from_str(version)?);
+            remote.headers.insert(
+                "mcp-protocol-version".into(),
+                HeaderValue::from_bytes(version.as_bytes())?,
+            );
         }
         self.send(
             None,
@@ -468,13 +470,14 @@ impl Transport {
             )
             .await?;
         let mut stream = match response {
-            Some(response) if sse::is_event_stream(response.headers()) => Some(events(response)),
+            Some(response) if sse::is_event_stream(&response.headers) => Some(events(response)),
             Some(response) => {
-                let bytes = Limited::new(response.into_body(), MAX_FRAME)
-                    .collect()
+                let bytes = response
+                    .into_wire()
+                    .body
+                    .read(MAX_FRAME)
                     .await
-                    .map_err(|_| anyhow::anyhow!("invalid MCP body"))?
-                    .to_bytes();
+                    .map_err(|_| anyhow::anyhow!("invalid MCP body"))?;
                 return rpc_result(decode(&bytes)?, id);
             }
             None => None,

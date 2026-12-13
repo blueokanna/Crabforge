@@ -269,6 +269,8 @@ crabforge-cli quota-history --shared
 
 「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity CLI、Antigravity 桌面端、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
 
+快速连接还会检测 Pi、Oh My Pi、OmO、mu、Prime Agent、Crush、DevEco Code、Goose、Kimi Code、MiMo Code、nanobot 和 Mistral Vibe。选择模型后，复制启动命令，在项目目录中运行即可。桌面端和 CLI 使用相同的规则查找客户端。命令中包含模型 ID，网关密钥不会写入终端历史。
+
 运行 `crabforge-cli agent agy` 使用 [Antigravity CLI](docs/antigravity.md#简体中文) 的 Google 账号。运行 `crabforge-cli agent agy <模型 ID>` 可为本次会话指定网关模型。要复用选择，先执行 `crabforge-cli client-setup agy --model <模型 ID>`，之后用 `crabforge-cli agent agy --saved` 启动。模型支持高推理强度时，保存命令可加 `--effort high`。用 `crabforge-cli client-setup antigravity --model group/review:high` 单独配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
 
 `crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 通过子进程环境变量传递网关凭据。完成配置后，可将 `<模型 ID>` 换成 `--saved`，使用已保存的模型、推理强度和菜单。自定义配置可追加 `--profile`，Codex 后接方案名，Claude Code 后接配置文件路径。
@@ -285,7 +287,7 @@ crabforge-cli agent opencode group/review
 
 ### 管理客户端资源
 
-客户端资源库统一管理用户指令、项目指令、技能、钩子、MCP 服务、子智能体及插件包。在「客户端连接」中选择 Claude Code、Codex 或 Antigravity，打开「用户指令」即可编辑。运行 `crabforge-cli user-instructions agy` 可查看 Antigravity 与其 CLI 共用的文件。[编辑和恢复用户指令](CRABFORGE.md#用户指令)
+客户端资源库统一管理用户指令、项目指令、技能、钩子、MCP 服务、子智能体及插件包。在「客户端连接」中选择 Claude Code、Codex、Antigravity、DeepSeek Harness、Grok Build、Oh My Pi、OpenCode、Pi、Qoder 或 Qwen Code，打开「用户指令」即可编辑。运行 `crabforge-cli user-instructions agy` 可查看 Antigravity 与其 CLI 共用的文件。[编辑和恢复用户指令](CRABFORGE.md#用户指令)
 
 执行 `crabforge-cli memory import-backup backup.bin`、`crabforge-cli commands import-backup backup.bin` 或 `crabforge-cli subagents import-backup backup.bin` 可分别预览备份中的记忆、命令或子智能体。加上 `--apply` 保存所选内容。命令和子智能体支持重复指定 `--name`，通过 `commands sync` 或 `subagents sync` 发布到已分配的客户端。
 
@@ -303,11 +305,13 @@ crabforge-cli memory sync azure://teamstore/vault/desktop --sas-env AZURE_CONTAI
 crabforge-cli gateway-key groups sync github://owner/private-repo/desktop --branch main --token-env GITHUB_TOKEN
 crabforge-cli profile sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli agents sync https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli agents sync-settings https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli project-mcp library sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli commands sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli subagents sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli rules sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli skills sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
+crabforge-cli plugin-bundles sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli hooks sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli environment sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
 crabforge-cli instruction-sets sync-definitions https://dav.example.org/backups/ --user team --password-env DAV_PASSWORD
@@ -320,17 +324,23 @@ crabforge-cli settings sync https://dav.example.org/backups/ --user team --passw
 
 在**快速连接客户端 → 同步当前模型**中应用预览后，已连接客户端的默认模型和支持的推理强度会一同更新。预览会列出因未连接、涉及个人账号或本机菜单缺少对应选项而跳过的客户端。重启受影响的客户端即可使用新默认值。
 
+在**快速连接客户端 → 同步客户端偏好**中，按字段合并 Claude Code、Codex 和 Pi 现有配置。请在预览中核对权限列表、路径和沙箱选项。定时同步会跳过这些变更。文件自上次同步后未改动时，可运行 `crabforge-cli agents undo-settings claude` 撤销本机更新，也可将 `claude` 换为 `codex` 或 `pi`。[同步范围与恢复方法](CRABFORGE.md#同步客户端偏好)
+
 在**项目 MCP → MCP 资源库 → 同步服务器定义**中下载的服务器默认停用。核对命令或服务地址后，可在本机启用并分配给项目。OAuth 登录信息和项目分配保留在本机。凭据请使用 `${TOKEN}` 等环境变量引用。详见[同步规则](CRABFORGE.md#同步-mcp-服务器定义)。
 
 在**客户端连接**中打开**斜杠命令**、**子代理**或**规则**，可按名称同步用户资源库。下载后默认不分配。请先核对提示词、模型、工具引用和文件匹配模式。没有匹配模式的规则适用于所有对话。客户端分配、项目路径和来源记录保留在本机。详见[同步用户资源库](CRABFORGE.md#同步用户资源库)。
 
 在**客户端连接 → 技能 → 同步技能**中同步分组和完整的技能目录，包括脚本和二进制附件。点击**新建组**整理技能，客户端分配保持不变。在技能编辑器中或运行 `crabforge-cli skills list` 可查看本机快照路径。请核对文件后再分配给客户端。来源路径和分配记录留在本机。[技能同步限制](docs/gateway-behavior.md#encrypted-sync)
 
+在**客户端连接 → 共享插件库 → 同步插件包**中合并加密备份内的完整插件目录。打开插件包即可查看快照路径，核对文件后再分配给项目。仓库地址、安装状态和项目分配记录保留在本机。[插件同步限制](CRABFORGE.md#同步插件包)
+
 在**客户端连接 → 钩子 → 同步钩子定义**中同步命令、触发事件、匹配条件和超时时间。下载后默认不分配。请在编辑器中核对命令，再分配给客户端或项目。已有分配保留在本机。`crabforge-cli hooks sync` 用于重试本机分配。
 
 在**客户端连接 → 环境变量 → 同步变量名**中共享用户资源库里的变量名。变量值和分配记录保留在各自的设备上。下载后先在本机填写变量值，再分配给 Claude Code、Codex 或 Pi。
 
 在**用户指令 → 指令集**中可按顺序组合多份 Markdown 并追加客户端专属内容。**同步指令集**按 ID 合并名称和正文，下载的指令集默认关闭。通过**预览**核对合成结果后，选择**发布指令**即可更新当前客户端。Antigravity 和 `agy` 共用一份文件。
+
+选择**关联 Markdown 文件**后，可直接编辑原文件。关联的指令集仅保留在本机。在发布预览中开启自动更新后，网关会在运行期间每分钟检查一次文件变化。[关联文件、发布与停止更新](CRABFORGE.md#用户指令)
 
 在**网关 → 同步网关设置**中按字段合并路由超时、图像识别与生成模型、视频模型和搜索偏好。接收设备会根据本机目录校验传入的模型选择。凭据、网络访问权限、MCP 授权和隐私开关保留在本机。
 
@@ -346,7 +356,7 @@ crabforge-cli sync-schedule memory 30
 crabforge-cli sync-schedule memory off
 ```
 
-将 `memory` 换成 `providers`、`groups`、`profiles`、`agents`、`mcp`、`commands`、`subagents`、`rules`、`skills`、`hooks`、`environment`、`instructions` 或 `settings` 可管理其他同步计划。用量共享使用独立的 `usage` 计划。`manual` 暂停自动同步，`off` 移除已保存的位置和本机对应凭据。[凭据存储与重试机制](docs/gateway-behavior.md#scheduled-sync)
+将 `memory` 换成 `providers`、`groups`、`profiles`、`agents`、`agent-files`、`mcp`、`commands`、`subagents`、`rules`、`skills`、`plugins`、`hooks`、`environment`、`instructions` 或 `settings` 可管理其他同步计划。用量共享使用独立的 `usage` 计划。`manual` 暂停自动同步，`off` 移除已保存的位置和本机对应凭据。[凭据存储与重试机制](docs/gateway-behavior.md#scheduled-sync)
 
 ## 隐私与存储
 
@@ -371,6 +381,16 @@ crabforge-cli local-agent offline/qwen3-4b --workspace .
 
 ## 构建与测试
 
+Crabforge 使用 NextJSON 表示业务数据，读写 JSON、YAML 和 TOML 配置。网关、适配器与回环测试统一通过 Courierust 处理 HTTP。协议时间戳和请求签名使用 Tzcraft。路由时段与预算周期通过 Jiff 的时区数据库处理本地夏令时切换。
+
+Crabforge 沿用各客户端的原生配置格式。修改 YAML 或 TOML 配置后，写入前会用 NextJSON 重新解析结果，逐项核对预期值。无法确认修改结果时，原文件保持不变。
+
+请勿设置 `COURIERUST_DUMP_REQUEST`。Courierust 的 HTTP/1 调试跟踪可能将鉴权请求头写入磁盘。检测到该环境变量时，网关和豆包适配器会拒绝发送上游请求。
+
+节点身份记录使用 RustBinary。官方 libp2p 依赖地址编解码库 `multiaddr`，后者必须使用 Serde。部分证书库仍依赖 `time`。工作区各包均不直接引入这三个库。
+
+CI 会检查各包的依赖声明和所有目标平台实际启用的依赖树。[Cargo.lock](./Cargo.lock) 还会记录可选功能的依赖，包括 libp2p 的 UPnP 功能所需的 `http`、`http-body`，以及 rquickjs 宏所需的 `toml_edit`。Crabforge 未启用这两项功能。运行 `cargo tree --locked --workspace --all-features --target all` 可查看实际依赖树，追加 `-i serde` 可追溯 Serde 的来源。
+
 CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和用于 Antigravity 适配器的 Zig `0.17.1`。Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
 
 ```powershell
@@ -384,6 +404,20 @@ flutter analyze --no-pub
 flutter test --no-pub
 flutter build windows --release --no-pub
 ```
+
+### Android
+
+安装 JDK 17、Android SDK 平台 36、Build Tools `36.0.0`、NDK `28.2.13676358`，以及包含构建主机所用 `libclang` 动态库的 LLVM。Ubuntu 可安装 `libclang-dev`。如果 LLVM 位于默认搜索路径之外，请将 `LIBCLANG_PATH` 指向 `libclang.dll`、`libclang.so` 或 `libclang.dylib` 所在的目录。Gradle 构建时会使用各个 Android 架构对应的 NDK 头文件生成 QuickJS 绑定。
+
+安装 Flutter 依赖后，在 `gui` 目录执行以下命令。
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+flutter build apk --release --target-platform=android-arm64,android-x64
+```
+
+未配置签名密钥库时，构建产物为未签名的发布版 APK。
 
 [Windows 构建](.github/workflows/windows-build.yml) · [Linux、macOS 和 Android 构建](.github/workflows/platform-build.yml) · [发行打包](.github/workflows/windows-release.yml)
 

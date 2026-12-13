@@ -84,8 +84,9 @@ fn api_payloads_match_provider_limits_and_envelopes() -> Result<()> {
         (Jina, "/", "q", 510),
     ] {
         let req = vendor.request(&q, "local-test", None)?;
-        assert_eq!(req.uri().path(), path);
-        let value: Value = nextjson::from_slice(&req.body()[0]).map_err(anyhow::Error::msg)?;
+        assert_eq!(req.url.path(), path);
+        let value: Value =
+            nextjson::from_slice(&req.request.body[0]).map_err(anyhow::Error::msg)?;
         assert_eq!(field(&value, key).chars().count(), limit);
         if vendor == Ollama {
             assert_eq!(value["max_results"], json!(10));
@@ -94,16 +95,27 @@ fn api_payloads_match_provider_limits_and_envelopes() -> Result<()> {
             assert_eq!(value["Cnt"], json!(20));
         }
         if vendor == Jina {
-            assert_eq!(req.headers()["x-respond-with"], "no-content");
+            assert_eq!(
+                req.request
+                    .headers
+                    .get("x-respond-with")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "no-content"
+            );
         }
     }
-    assert_eq!(You.request(&q, "", None)?.uri().host(), Some("api.you.com"));
     assert_eq!(
-        You.request(&q, "key", None)?.uri().host(),
+        You.request(&q, "", None)?.url.host_str(),
+        Some("api.you.com")
+    );
+    assert_eq!(
+        You.request(&q, "key", None)?.url.host_str(),
         Some("ydc-index.io")
     );
     assert_eq!(
-        TinyFish.request(&q, "key", None)?.uri().host(),
+        TinyFish.request(&q, "key", None)?.url.host_str(),
         Some("api.search.tinyfish.ai")
     );
     assert_eq!(
@@ -186,10 +198,10 @@ fn image_filters_use_the_image_host_and_skip_missing_originals() -> Result<()> {
     ] {
         let request = service.request(&q, "", endpoint("http://localhost"))?;
         match service {
-            Brave => assert!(request.uri().path().ends_with("/images/search")),
-            Searxng => assert!(request.uri().query().unwrap().contains("categories=images")),
+            Brave => assert!(request.url.path().ends_with("/images/search")),
+            Searxng => assert!(request.url.query().unwrap().contains("categories=images")),
             _ => {
-                let body = crate::json::bounded_value(&request.body()[0]).unwrap();
+                let body = crate::json::bounded_value(&request.request.body[0]).unwrap();
                 if service == Tavily {
                     assert_eq!(body["include_images"], json!(true));
                 } else {
@@ -347,7 +359,7 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
                 tx.send(request).unwrap();
                 async move {
                     (
-                        http::StatusCode::from_u16(status).unwrap(),
+                        courierust::courierust_http::StatusCode::from_u16(status),
                         [("location", "/brave"), ("retry-after", "7")],
                         body,
                     )
@@ -371,13 +383,14 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
         (Exa, "exa", "x-api-key"),
     ] {
         let mut req = vendor.request(&q, secret, None)?;
-        assert!(req.headers()[header].is_sensitive());
+        assert!(req.request.headers.contains_key(header));
         assert!(!format!("{req:?}").contains(secret));
-        let query = req.uri().query().unwrap_or_default();
+        let query = req.url.query().unwrap_or_default();
         if vendor == Brave {
             assert!(query.contains("count=2") && query.contains("freshness="));
         }
-        *req.uri_mut() = format!("http://{addr}/{path}?{query}").parse()?;
+        req.url = format!("http://{addr}/{path}?{query}").parse()?;
+        req.request.uri = req.url[url::Position::BeforePath..].parse()?;
         let Outcome::Pages(200, pages) = exchange(
             &client,
             req,
@@ -392,7 +405,13 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
             anyhow::bail!("rejected")
         };
         let wire = rx.try_recv()?;
-        assert!(wire.headers[header].to_str()?.ends_with(secret));
+        assert!(
+            wire.headers
+                .get(header)
+                .unwrap()
+                .to_str()?
+                .ends_with(secret)
+        );
         if vendor != Brave {
             let body: Value = nextjson::from_slice(&wire.body).map_err(anyhow::Error::msg)?;
             assert_eq!(
@@ -420,7 +439,8 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
         "failure",
     ] {
         let mut req = Exa.request(&q, secret, None)?;
-        *req.uri_mut() = format!("http://{addr}/{path}").parse()?;
+        req.url = format!("http://{addr}/{path}").parse()?;
+        req.request.uri = req.url.path().parse()?;
         let out = exchange(
             &client,
             req,
@@ -452,7 +472,8 @@ async fn search_exchanges_scope_credentials_and_reject_bad_replies() -> Result<(
         ("credit", Some(200)),
         ("permission", None),
     ] {
-        let request = Request::post(format!("http://{addr}/{path}")).body(Vec::new())?;
+        let request = crate::exchange::Submission::post(format!("http://{addr}/{path}"))
+            .segments(Vec::new())?;
         let result = exchange(
             &client,
             request,

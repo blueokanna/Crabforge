@@ -1,0 +1,12 @@
+[package]
+name = "crabforge-io"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+bytes = "1"
+courierust.workspace = true
+futures-util = "0.3"
+nextjson.workspace = true

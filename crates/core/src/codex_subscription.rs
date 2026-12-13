@@ -1,5 +1,6 @@
 //! Managed ChatGPT authorization and thread execution over Codex App Server stdio.
 
+use crate::exchange::{Body, IntoResponse, Response};
 use crate::{
     agents::DesktopClient,
     catalog::ModelCatalog,
@@ -9,12 +10,8 @@ use crate::{
     webchat::{Completion, Prefix, WebPrompt},
 };
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
+use courierust::courierust_http::StatusCode;
 use futures_util::StreamExt;
-use http::{StatusCode, header};
 use nextjson::{NsonSerialize, Value, json};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -913,8 +910,8 @@ impl Threads {
         };
         Ok((
             [
-                (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache"),
+                ("content-type", "text/event-stream; charset=utf-8"),
+                ("cache-control", "no-cache"),
             ],
             Body::from_stream(stream),
         )

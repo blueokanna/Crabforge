@@ -4,7 +4,7 @@ use super::{Config, Server, Store, encode, lock_library};
 use crate::{config, local_secret};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use http::HeaderValue;
+use courierust::courierust_http::HeaderValue;
 use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{
     fs::{self, File},
@@ -25,7 +25,7 @@ mod protocol;
 mod tests;
 
 fn now() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp()
+    crate::timestamps::now_seconds()
 }
 
 pub(super) fn random() -> Result<String> {
@@ -260,8 +260,8 @@ impl Grant {
             !record.access.is_empty() && record.expires > now(),
             "MCP sign-in requires renewal"
         );
-        let mut value = HeaderValue::from_str(&format!("Bearer {}", record.access))?;
-        value.set_sensitive(true);
+        let value = HeaderValue::from_bytes(format!("Bearer {}", record.access).as_bytes())?;
+
         Ok(value)
     }
 

@@ -786,6 +786,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncSkills => 'Sync skills';
 
   @override
+  String get syncPlugins => 'Sync plugin bundles';
+
+  @override
+  String get syncPluginsHelp =>
+      'Merge complete plugin folders in the encrypted backup. Review downloaded files before assigning them to a project. Sources, installations and project assignments stay on this device.';
+
+  @override
   String get syncSkillsHelp =>
       'Sync groups, SKILL.md and supporting files, including scripts. Source paths and client assignments stay on this device. Review downloaded files before assigning a skill.';
 
@@ -864,6 +871,20 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get instructionSets => 'Instruction sets';
+
+  @override
+  String get linkInstructions => 'Link a Markdown file';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'Use the current file contents at publication. Linked sets stay on this device. Edit the original file to change the text.';
+
+  @override
+  String get followInstructions =>
+      'Update this client when linked files change';
+
+  @override
+  String get stopFollowingInstructions => 'Stop automatic file updates';
 
   @override
   String get instructionSetIdHelp =>
@@ -1678,6 +1699,16 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'Clients with unavailable or private selections were skipped';
+
+  @override
+  String get syncAgentFiles => 'Sync client preferences';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Merge supported preferences in existing Claude Code, Codex and Pi settings. Review permissions and sandbox changes before applying. Scheduled sync skips these changes. Accounts and models stay local.';
+
+  @override
+  String get syncAgentFilesSkipped => 'Skipped files and preferences';
 
   @override
   String get agyGatewayHelp =>

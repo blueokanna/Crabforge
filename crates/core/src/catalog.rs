@@ -1,8 +1,8 @@
 use crate::config::{AccountSubscription, AuthHeader, Endpoints, api_base, api_key_headers};
 use crate::upstream::ForwardClient;
 use anyhow::{Context, Result, bail, ensure};
-use http::{HeaderMap, HeaderName, HeaderValue, Request};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::{HeaderMap, HeaderName, HeaderValue};
+
 use nextjson::NsonDeserialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -737,22 +737,31 @@ impl CatalogAuth<'_> {
     ) -> Result<(u16, bytes::Bytes)> {
         let mut headers = HeaderMap::new();
         if crate::opencode::Console::request(url).is_some() || crate::config::kimi_code(url) {
-            headers.insert("user-agent", HeaderValue::from_static(crate::USER_AGENT));
+            headers.insert(
+                "user-agent".into(),
+                HeaderValue::from_static(crate::USER_AGENT),
+            );
         }
         if api == "anthropic" {
-            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+            headers.insert(
+                "anthropic-version".into(),
+                HeaderValue::from_static("2023-06-01"),
+            );
         }
         if matches!(api, "decisions" | "systemone") {
-            headers.insert("x-crabforge-deciders", HeaderValue::from_static("true"));
+            headers.insert(
+                "x-crabforge-deciders".into(),
+                HeaderValue::from_static("true"),
+            );
         }
         if api == "remote" {
-            headers.insert("x-magpie-drawers", HeaderValue::from_static("1"));
-            headers.insert("x-magpie-deciders", HeaderValue::from_static("1"));
-            headers.insert("x-magpie-videomakers", HeaderValue::from_static("1"));
+            headers.insert("x-magpie-drawers".into(), HeaderValue::from_static("1"));
+            headers.insert("x-magpie-deciders".into(), HeaderValue::from_static("1"));
+            headers.insert("x-magpie-videomakers".into(), HeaderValue::from_static("1"));
         }
         if let Some(token) = self.bearer {
             headers.insert(
-                "authorization",
+                "authorization".into(),
                 HeaderValue::from_bytes(format!("Bearer {token}").as_bytes())?,
             );
         } else if let Some(key) = self.key {
@@ -767,10 +776,10 @@ impl CatalogAuth<'_> {
                 } else {
                     HeaderValue::from_bytes(key.as_bytes())?
                 };
-                headers.insert(name, value);
+                headers.insert(name.into(), value);
             }
         } else if crate::bedrock::scope(url).is_some() {
-            for (name, value) in &crate::bedrock::catalog_headers(url)? {
+            for (name, value) in crate::bedrock::catalog_headers(url)?.into_vec() {
                 headers.insert(
                     HeaderName::from_bytes(name.as_str().as_bytes())?,
                     HeaderValue::from_bytes(value.as_bytes())?,
@@ -806,38 +815,35 @@ impl CatalogAuth<'_> {
 
 async fn get(client: &ForwardClient, url: &Url, headers: HeaderMap) -> Result<(u16, bytes::Bytes)> {
     for attempt in 0..2 {
-        let mut request = Request::get(url.as_str()).body(Vec::new())?;
-        *request.headers_mut() = headers.clone();
+        let mut request = crate::exchange::Submission::get(url.as_str()).segments(Vec::new())?;
+        request.request.headers = headers.clone();
         let result = async {
             let response = client.send(request).await?;
-            let status = response.status().as_u16();
-            let body = Limited::new(response.into_body(), MAX_CATALOG)
-                .collect()
-                .await
-                .map_err(anyhow::Error::from_boxed)?
-                .to_bytes();
+            let status = response.status.as_u16();
+            let body = response.into_wire().body.read(MAX_CATALOG).await?;
             Ok::<_, anyhow::Error>((status, body))
         }
         .await;
         match result {
             Err(error)
                 if attempt == 0
-                    && matches!(
-                        error.downcast_ref::<ureq::Error>(),
-                        Some(
-                            ureq::Error::Timeout(_)
-                                | ureq::Error::ConnectionFailed
-                                | ureq::Error::Io(_)
+                    && error.downcast_ref::<courierust::Error>().is_some_and(|e| {
+                        use courierust::ErrorKind;
+                        matches!(
+                            e.kind,
+                            ErrorKind::Timeout
+                                | ErrorKind::Io
+                                | ErrorKind::UnexpectedEof
+                                | ErrorKind::Canceled
                         )
-                    ) =>
+                    }) =>
             {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
             Err(error)
-                if matches!(
-                    error.downcast_ref::<ureq::Error>(),
-                    Some(ureq::Error::Timeout(_))
-                ) =>
+                if error
+                    .downcast_ref::<courierust::Error>()
+                    .is_some_and(|e| e.kind == courierust::ErrorKind::Timeout) =>
             {
                 bail!(
                     "connection or response timed out; check the API address and network or HTTPS_PROXY settings"

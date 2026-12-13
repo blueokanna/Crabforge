@@ -1,10 +1,9 @@
 use super::{Access, Gateway, Output, Policy, result};
+use crate::exchange::{Body, Response};
 use anyhow::{Context, Result, ensure};
-use axum_core::{body::Body, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use std::{
     fs::File,
@@ -50,11 +49,11 @@ impl Image {
         access: Arc<Access>,
         network: bool,
     ) -> Response {
-        let response = http::Response::builder()
-            .header(header::CONTENT_TYPE, self.mime)
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::CONTENT_LENGTH, self.len)
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+        let response = courierust::courierust_http::Response::ok()
+            .header("content-type", self.mime)
+            .header("cache-control", "no-store")
+            .header("content-length", self.len.to_string())
+            .header("x-content-type-options", "nosniff");
         // Independent cursors allow parallel readers without copying the
         // entire image into each response or holding a lock across I/O waits.
         let mut checked = tokio::time::Instant::now();
@@ -84,7 +83,7 @@ impl Image {
                 offset += len;
             }
         });
-        response.body(body).expect("validated image metadata")
+        Response::from_wire(response.with_body(body))
     }
 }
 
@@ -96,19 +95,20 @@ async fn download(gw: &Gateway, raw: &str) -> Result<Bytes> {
         .mcp
         .public_web
         .get_or_init(crate::upstream::ForwardClient::public_web);
-    let request = Request::get(url.as_str())
-        .header(header::ACCEPT, "image/*")
-        .body(vec![])?;
+    let request = crate::exchange::Submission::get(url.as_str())
+        .header("accept", "image/*")
+        .segments(vec![])?;
     let response = client.send(request).await?;
     ensure!(
-        response.status() == http::StatusCode::OK,
+        response.status == courierust::courierust_http::StatusCode::OK,
         "Image not available"
     );
-    Ok(Limited::new(response.into_body(), FILE)
-        .collect()
+    response
+        .into_wire()
+        .body
+        .read(FILE)
         .await
-        .map_err(|_| anyhow::anyhow!("Image too large"))?
-        .to_bytes())
+        .map_err(|_| anyhow::anyhow!("Image too large"))
 }
 
 pub(super) async fn images(

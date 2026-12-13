@@ -1,6 +1,7 @@
 //! Live hosted search for client conversations. All inner requests bypass
 //! HTTP ingress, including searches that use the same upstream as the model.
 use super::*;
+use crate::exchange::{Body, IntoResponse};
 use crate::{
     gateway::{
         Api, Inbound, Origin, antigravity_catalog, forward, json_response, keepalive, keys, mcp,
@@ -10,7 +11,6 @@ use crate::{
         hosted::{Conversation, Event},
     },
 };
-use axum_core::{body::Body, response::IntoResponse};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use tokio::time::{Instant, timeout_at};
@@ -137,7 +137,7 @@ pub(in crate::gateway) async fn hosted_search(
             && parts
                 .headers
                 .get("x-crabforge-keepalive")
-                .is_some_and(|v| v == "true")
+                .is_some_and(|v| v.as_bytes() == b"true")
         {
             keepalive::send(send, format, model).await
         } else {
@@ -229,15 +229,15 @@ impl Run {
                     };
                     Box::pin(forward(&model_caller, input, self.permit.clone())).await
                 };
-                if !response.status().is_success() {
+                if !response.status.is_success() {
                     // An upstream rejection can echo the private tool schema,
                     // previous search results or a signed thinking block.
                     let reply = if served.is_some() {
-                        let mut error = failure(response.status(), "Model rejected the search conversation");
-                        let retry = crate::gateway::rate_limit::retry_after(response.headers());
+                        let mut error = failure(response.status, "Model rejected the search conversation");
+                        let retry = crate::gateway::rate_limit::retry_after(&response.headers);
                         if !retry.is_zero() {
                             let seconds = retry.as_secs().saturating_add(u64::from(retry.subsec_nanos() != 0));
-                            error.headers_mut().insert(http::header::RETRY_AFTER, seconds.into());
+                            error.headers.insert("retry-after".into(), seconds.to_string().into());
                         }
                         error
                     } else { response };

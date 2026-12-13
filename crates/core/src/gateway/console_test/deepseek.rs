@@ -1,7 +1,7 @@
 use super::*;
 use crate::usage::history;
 use crabforge_test_support::server::Json;
-use http_body_util::BodyExt;
+
 use nextjson::Value;
 
 const RESOURCE: &str = "https://1.1.1.1/fixture";
@@ -11,13 +11,16 @@ fn fixture(step: usize, req: Incoming) -> Response {
     let v: Value = nextjson::from_slice(&req.body).unwrap();
     let close = [("connection", "close")];
     assert_eq!(
-        req.headers[header::CONTENT_LENGTH],
+        req.headers.get("content-length").unwrap().to_str().unwrap(),
         req.body.len().to_string()
     );
     if step % 3 == 1 {
         assert_eq!(req.uri.path(), "/v1/tools/fetch");
         assert_eq!(v, json!({"url":RESOURCE}));
-        assert_eq!(req.headers[header::AUTHORIZATION], format!("Bearer {KEY}"));
+        assert_eq!(
+            req.headers.get("authorization").unwrap().to_str().unwrap(),
+            format!("Bearer {KEY}")
+        );
         assert!(!req.headers.contains_key("x-api-key"));
         let content = if step == 7 {
             "synthetic%252Ddeepseek%252Dkey"
@@ -27,8 +30,8 @@ fn fixture(step: usize, req: Incoming) -> Response {
         return (close, Json(json!({"title":"Guide","content":content}))).into_response();
     }
     assert_eq!(req.uri.path(), "/anthropic/v1/messages");
-    assert_eq!(req.headers["x-api-key"], KEY);
-    assert!(!req.headers.contains_key(header::AUTHORIZATION));
+    assert_eq!(req.headers.get("x-api-key").unwrap().to_str().unwrap(), KEY);
+    assert!(!req.headers.contains_key("authorization"));
     assert_eq!(v["model"], json!("deepseek-flash"));
     let tools = v["tools"].as_array().unwrap();
     assert_eq!(tools.last().unwrap()["name"], json!("web_fetch"));
@@ -158,7 +161,7 @@ async fn deepseek_fetch_rounds_keep_the_lane_and_price_each_prompt() -> Result<(
         }else{call("messages").body(BODY)}.send().await?;
         let status = response.status();
         let answer = response.text().await?;
-        assert_eq!(status, 200, "{answer}");
+        assert_eq!(status.as_u16(), 200, "{answer}");
         assert!(
             !answer.contains("internal")
                 && !answer.contains("web_fetch")
@@ -188,7 +191,10 @@ async fn deepseek_fetch_rounds_keep_the_lane_and_price_each_prompt() -> Result<(
         );
         assert!((t.estimated_usd.unwrap() - 116e-6).abs() < 1e-12);
     }
-    assert_eq!(call("messages").body(BODY).send().await?.status(), 429);
+    assert_eq!(
+        call("messages").body(BODY).send().await?.status().as_u16(),
+        429
+    );
     gateway.abort();
     tokio::time::timeout(Duration::from_secs(8), server).await???;
     journal.flush().await;
@@ -212,17 +218,23 @@ async fn deepseek_fetch_rounds_keep_the_lane_and_price_each_prompt() -> Result<(
     Ok(())
 }
 
-async fn messages(gw: &Arc<Gateway>, key: &str) -> Response {
+async fn messages(gw: &Arc<Gateway>, key: &str) -> crate::exchange::Response {
     send_messages(gw, key, Bytes::from_static(BODY.as_bytes())).await
 }
 
-async fn send_messages(gw: &Arc<Gateway>, key: &str, body: Bytes) -> Response {
-    let req = Request::post("/v1/messages")
-        .header("x-api-key", key)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(async { Ok(body) })
-        .unwrap();
-    dispatch(gw, req).await
+async fn send_messages(gw: &Arc<Gateway>, key: &str, body: Bytes) -> crate::exchange::Response {
+    let req = crate::exchange::Parts::internal(
+        courierust::courierust_http::Method::POST,
+        "/v1/messages",
+        crate::service::Connection::Local,
+    )
+    .unwrap()
+    .header("x-api-key", key)
+    .unwrap()
+    .header("content-type", "application/json")
+    .unwrap();
+    let payload = async { Ok(body) };
+    dispatch(gw, (req, payload)).await
 }
 
 #[tokio::test]
@@ -276,9 +288,9 @@ async fn client_fetch_declarations_keep_ownership_after_tool_promotion() -> Resu
             send_messages(&gw, "owner", raw.to_string().into()),
         )
         .await?;
-        assert_eq!(response.status(), 200);
+        assert_eq!(response.status.as_u16(), 200);
         let answer: Value =
-            nextjson::from_slice(&response.into_body().collect().await?.to_bytes()).unwrap();
+            nextjson::from_slice(&response.into_wire().body.read(usize::MAX).await?).unwrap();
         assert_eq!(answer["content"][0]["name"], json!(name));
         assert_eq!(answer["stop_reason"], json!("tool_use"));
     }
@@ -309,7 +321,7 @@ async fn relay_normalizes_deferred_tools_only_after_a_specific_refusal() -> Resu
         for step in 0..6 {
             let (tcp, _) = listener.accept().await?;
             let routes=Router::new().route("/v1/messages",post(move |req:Incoming|async move {
-                assert_eq!(req.headers[header::CONTENT_LENGTH],req.body.len().to_string());
+                assert_eq!(req.headers.get("content-length").unwrap().to_str().unwrap(),req.body.len().to_string());
                 if matches!(step,0|1|3) {
                     assert_eq!(req.body,RAW.replace("work/daily","vendor"));
                 } else {
@@ -344,9 +356,9 @@ async fn relay_normalizes_deferred_tools_only_after_a_specific_refusal() -> Resu
             send_messages(&gw, "owner", Bytes::from_static(RAW.as_bytes())),
         )
         .await?;
-        assert_eq!(res.status(), status);
+        assert_eq!(res.status.as_u16(), status);
         assert!(
-            std::str::from_utf8(&res.into_body().collect().await?.to_bytes())?.contains(marker)
+            std::str::from_utf8(&res.into_wire().body.read(usize::MAX).await?)?.contains(marker)
         );
     }
     tokio::time::timeout(Duration::from_secs(4), server).await???;
@@ -402,16 +414,18 @@ async fn deepseek_partial_streams_settle_before_publishing_failure_or_cancellati
     let query = Bytes::from(BODY.replacen('{', r#"{"stream":true,"#, 1));
     for mode in 0..3 {
         let response = send_messages(&gw, key["key"].as_str().unwrap(), query.clone()).await;
-        assert_eq!(response.status(), 200);
-        let mut body = response.into_body();
+        assert_eq!(response.status.as_u16(), 200);
+        let mut body = response.into_wire().body;
         let mut visible = String::new();
         loop {
-            let frame = body.frame().await.context("premature clean EOF")?;
+            let frame = futures_util::StreamExt::next(&mut body)
+                .await
+                .context("premature clean EOF")?;
             let Ok(frame) = frame else {
                 assert_ne!(mode, 0);
                 break;
             };
-            visible.push_str(std::str::from_utf8(frame.data_ref().unwrap())?);
+            visible.push_str(std::str::from_utf8(&frame)?);
             if mode == 0 && visible.contains("visible") {
                 break;
             }
@@ -510,8 +524,8 @@ async fn deepseek_fetch_stops_at_issuer_budget_and_preserves_large_first_reply_u
     });
     let gw = router_with_client(cfg, "owner".to_owned(), History::default(), root, client)?;
     let response = messages(&gw, child["key"].as_str().unwrap()).await;
-    assert_eq!(response.status(), 429);
-    let data = response.into_body().collect().await?.to_bytes();
+    assert_eq!(response.status.as_u16(), 429);
+    let data = response.into_wire().body.read(usize::MAX).await?;
     assert!(std::str::from_utf8(&data)?.contains("gateway_key_limit"));
     let listener = server.await??;
     assert!(
@@ -587,7 +601,7 @@ async fn continuation_queue_time_reaches_history_and_export_once() -> Result<()>
         tokio::time::timeout(Duration::from_secs(5), async {
             while !gw.lanes.view(&Default::default()).requests.values().any(|(phase,_)| *phase=="rpm") {
                 tokio::select! {
-                    response=&mut request=>panic!("unexpected answer before RPM wait {}",response.status()),
+                    response=&mut request=>panic!("unexpected answer before RPM wait {}",response.status.as_u16()),
                     _=tokio::time::sleep(Duration::from_millis(1))=>(),
                 }
             }
@@ -604,8 +618,8 @@ async fn continuation_queue_time_reaches_history_and_export_once() -> Result<()>
                 Ok(Some(cfg))
             })?;
             let response = tokio::time::timeout(Duration::from_secs(5), request).await?;
-            assert_eq!(response.status(), 200);
-            response.into_body().collect().await?;
+            assert_eq!(response.status.as_u16(), 200);
+            response.into_wire().body.read(usize::MAX).await?;
         }
         tokio::time::timeout(Duration::from_secs(5), server).await???;
         let queued = {
@@ -676,7 +690,7 @@ async fn deepseek_fetch_cancellation_and_withdrawal_stop_before_continuation() -
         });
         let mut request = Box::pin(messages(&gw, "owner"));
         tokio::select! {
-            response=&mut request=>panic!("premature answer {}",response.status()),
+            response=&mut request=>panic!("premature answer {}",response.status.as_u16()),
             result=tokio::time::timeout(Duration::from_secs(4),arrived.notified())=>result?,
         }
         if cancel {
@@ -703,8 +717,8 @@ async fn deepseek_fetch_cancellation_and_withdrawal_stop_before_continuation() -
             }
             resume.notify_one();
             let response = request.await;
-            assert_eq!(response.status(), 503);
-            response.into_body().collect().await?;
+            assert_eq!(response.status.as_u16(), 503);
+            response.into_wire().body.read(usize::MAX).await?;
         }
         let listener = tokio::time::timeout(Duration::from_secs(4), server).await???;
         assert!(
@@ -781,7 +795,10 @@ async fn deepseek_fetch_refusals_do_not_switch_readers_or_exceed_the_turn_limit(
                     let pages = Router::new().route(
                         "/v1/tools/fetch",
                         post(|req: Incoming| async move {
-                            assert_eq!(req.headers[header::AUTHORIZATION], format!("Bearer {KEY}"));
+                            assert_eq!(
+                                req.headers.get("authorization").unwrap().to_str().unwrap(),
+                                format!("Bearer {KEY}")
+                            );
                             (StatusCode::FORBIDDEN, [("connection", "close")], KEY)
                         }),
                     );
@@ -792,13 +809,13 @@ async fn deepseek_fetch_refusals_do_not_switch_readers_or_exceed_the_turn_limit(
         Ok::<_, anyhow::Error>(())
     });
     let answer = tokio::time::timeout(Duration::from_secs(8), messages(&gw, "owner")).await?;
-    assert_eq!(answer.status(), 200);
-    let body = answer.into_body().collect().await?.to_bytes();
+    assert_eq!(answer.status.as_u16(), 200);
+    let body = answer.into_wire().body.read(usize::MAX).await?;
     let v: Value = nextjson::from_slice(&body).unwrap();
     assert_eq!(v["content"], json!([{"type":"text","text":"finished"}]));
     assert_eq!(v["usage"]["output_tokens"], json!(32));
     tokio::time::timeout(Duration::from_secs(3), server).await???;
-    assert_eq!(messages(&gw, "owner").await.status(), 429);
+    assert_eq!(messages(&gw, "owner").await.status.as_u16(), 429);
     let log = gw.history.lock().unwrap();
     let attempt = log.front().unwrap();
     assert_eq!(

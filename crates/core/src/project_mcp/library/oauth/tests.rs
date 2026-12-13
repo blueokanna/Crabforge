@@ -94,7 +94,7 @@ async fn browser_code_is_bound_to_the_issuer_resource_and_local_owner() -> Resul
                     "/files"=>{
                         let rpc=crate::json::unique_object(&body).unwrap();
                         let attempt=calls.load(Ordering::SeqCst);
-                        assert_eq!(headers["authorization"],if attempt==0 {"Bearer fixture-token-1"} else {"Bearer fixture-token-2"});
+                        assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(),if attempt==0 {"Bearer fixture-token-1"} else {"Bearer fixture-token-2"});
                         let result=match rpc["method"].as_str().unwrap() {
                             "initialize"=>json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
                             "notifications/initialized"=>return StatusCode::ACCEPTED.into_response(),
@@ -143,7 +143,7 @@ async fn browser_code_is_bound_to_the_issuer_resource_and_local_owner() -> Resul
                     .send()
                     .await
                     .unwrap();
-                assert_eq!(response.status(), 400);
+                assert_eq!(response.status().as_u16(), 400);
             }
             let response = client
                 .get(format!(
@@ -152,8 +152,16 @@ async fn browser_code_is_bound_to_the_issuer_resource_and_local_owner() -> Resul
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), 200);
-            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(response.status().as_u16(), 200);
+            assert_eq!(
+                response
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "no-store"
+            );
         });
         Ok(())
     });
@@ -182,7 +190,8 @@ async fn browser_code_is_bound_to_the_issuer_resource_and_local_owner() -> Resul
         request(named["key"].as_str().unwrap(), "tools/list")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     assert_eq!(
@@ -190,7 +199,8 @@ async fn browser_code_is_bound_to_the_issuer_resource_and_local_owner() -> Resul
             .header("sec-fetch-site", "same-origin")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     assert!(
@@ -276,17 +286,17 @@ async fn refresh_is_serialized_backed_off_and_cannot_restore_a_removed_login() -
     let grant = handle(root)?;
     let (a, b) = tokio::join!(grant.bearer(), grant.bearer());
     let queued = a?;
-    assert_eq!(queued, "Bearer active");
+    assert_eq!(queued.to_str()?, "Bearer active");
     grant.validate_submission(&queued)?;
-    assert_eq!(b?, "Bearer active");
+    assert_eq!(b?.to_str()?, "Bearer active");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let mut stored = grant.load()?;
     assert!((86395..=86400).contains(&(stored.retry - now())));
     stored.retry = 0;
     grant.save(&stored)?;
     let (a, b) = tokio::join!(grant.bearer(), grant.bearer());
-    assert_eq!(a?, "Bearer rotated");
-    assert_eq!(b?, "Bearer rotated");
+    assert_eq!(a?.to_str()?, "Bearer rotated");
+    assert_eq!(b?.to_str()?, "Bearer rotated");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(grant.validate_submission(&queued).is_err());
     grant
@@ -317,11 +327,11 @@ async fn refresh_is_serialized_backed_off_and_cannot_restore_a_removed_login() -
     release.notify_one();
     assert!(pending.await?.is_err());
     assert_eq!(grant.load()?.refresh, "rotated-secret");
-    assert_eq!(selected.bearer().await?, "Bearer second-account");
+    assert_eq!(selected.bearer().await?.to_str()?, "Bearer second-account");
     select_account(root, "files", &current(root)?, &grant.id)?;
     let retained = handle(root)?;
     let bearer = retained.bearer().await?;
-    assert_eq!(bearer, "Bearer after-switch");
+    assert_eq!(bearer.to_str()?, "Bearer after-switch");
     assert!(grant.validate_submission(&bearer).is_err());
     retained.validate_submission(&bearer)?;
     let mut expired = retained.load()?;
@@ -403,7 +413,7 @@ async fn account_switch_rekeys_sessions_and_forgetting_an_entry_erases_all_token
     select_account(root, "files", &current(root)?, &work.id)?;
     assert!(work.bearer().await.is_err() && home.bearer().await.is_err());
     let selected = handle(root)?;
-    assert_eq!(selected.bearer().await?, "Bearer fixture-token-a");
+    assert_eq!(selected.bearer().await?.to_str()?, "Bearer fixture-token-a");
     selected
         .refused(&HeaderValue::from_static("Bearer fixture-token-a"))
         .await?;
@@ -411,7 +421,10 @@ async fn account_switch_rekeys_sessions_and_forgetting_an_entry_erases_all_token
     assert!(accounts(root, "files")?.contains("expired"));
     remove_account(root, "files", &current(root)?, &work.id)?;
     assert!(!record_path(root, &work.id)?.exists());
-    assert_eq!(handle(root)?.bearer().await?, "Bearer fixture-token-b");
+    assert_eq!(
+        handle(root)?.bearer().await?.to_str()?,
+        "Bearer fixture-token-b"
+    );
     commit(
         root,
         "files",

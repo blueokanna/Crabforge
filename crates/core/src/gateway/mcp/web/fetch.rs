@@ -6,8 +6,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8};
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::Value;
 use std::fmt::Write;
 use tokio::sync::OwnedSemaphorePermit;
@@ -150,26 +149,26 @@ impl Page {
         let mut url = self.url.clone();
         for _ in 0..10 {
             ensure!(current().await, "Web search unavailable");
-            let request = Request::get(url.as_str())
+            let request = crate::exchange::Submission::get(url.as_str())
                 .header(
-                    header::ACCEPT,
+                    "accept",
                     "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
                 )
                 .header(
-                    header::USER_AGENT,
+                    "user-agent",
                     "Mozilla/5.0 (compatible; Crabforge web-fetch)",
                 )
-                .header(header::ACCEPT_ENCODING, "identity")
-                .body(vec![])?;
+                .header("accept-encoding", "identity")
+                .segments(vec![])?;
             let response = client
                 .send(request)
                 .await
                 .context("Cannot read public page")?;
-            let status = response.status();
-            let headers = response.headers();
+            let status = response.status;
+            let headers = &response.headers;
             let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-                let location = get(header::LOCATION)
+                let location = get("location")
                     .filter(|s| s.len() <= MAX_URL)
                     .context("Invalid page redirect")?;
                 url = public(
@@ -185,24 +184,22 @@ impl Page {
             );
             ensure!(
                 headers
-                    .get_all(header::CONTENT_ENCODING)
-                    .iter()
+                    .get_all("content-encoding")
                     .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity")),
                 "Unsupported page encoding"
             );
             ensure!(
-                get(header::CONTENT_LENGTH)
+                get("content-length")
                     .is_none_or(|s| s.parse::<usize>().is_ok_and(|n| n <= MAX_BYTES)),
                 "Page exceeds 5 MiB"
             );
-            let mime = get(header::CONTENT_TYPE)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let bytes = Limited::new(response.into_body(), MAX_BYTES)
-                .collect()
+            let mime = get("content-type").unwrap_or_default().to_ascii_lowercase();
+            let bytes = response
+                .into_wire()
+                .body
+                .read(MAX_BYTES)
                 .await
-                .map_err(|_| anyhow::anyhow!("Page incomplete or exceeds 5 MiB"))?
-                .to_bytes();
+                .map_err(|_| anyhow::anyhow!("Page incomplete or exceeds 5 MiB"))?;
             return Ok(Download { url, mime, bytes });
         }
         anyhow::bail!("Too many page redirects")

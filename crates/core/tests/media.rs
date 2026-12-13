@@ -2,9 +2,7 @@ use anyhow::Result;
 use courierust::courierust_client::{Client, multipart::Multipart};
 use crabforge_core::{config, service::Service};
 use crabforge_test_support::server::{Incoming, IntoResponse, Json, Router, post};
-use futures_util::stream;
 use nextjson::{Value, json};
-use std::convert::Infallible;
 use tokio::net::TcpListener;
 
 #[tokio::test]
@@ -17,44 +15,24 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
         |Incoming {
              uri, headers, body, ..
          }| async move {
-            let boundary =
-                multer::parse_boundary(headers["content-type"].to_str().unwrap()).unwrap();
-            let mut multipart =
-                multer::Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), boundary);
-            let mut model_count = 0;
-            let mut files = 0;
-            while let Some(field) = multipart.next_field().await.unwrap() {
-                match field.name().unwrap() {
-                    "model" => {
-                        assert_eq!(field.text().await.unwrap(), "vendor/m");
-                        model_count += 1;
-                    }
-                    "file" | "image[]" => {
-                        assert_eq!(field.file_name(), Some("sample.bin"));
-                        assert_eq!(
-                            field.content_type().unwrap().as_ref(),
-                            "application/octet-stream"
-                        );
-                        assert_eq!(field.bytes().await.unwrap().as_ref(), BINARY);
-                        files += 1;
-                    }
-                    "mask" => {
-                        assert!(field.file_name().is_none());
-                        assert_eq!(field.content_type().unwrap().as_ref(), "image/png");
-                        assert_eq!(field.bytes().await.unwrap().as_ref(), BINARY);
-                    }
-                    _ => panic!("unexpected field"),
-                }
+            let content_type = headers.get("content-type").unwrap().to_str().unwrap();
+            let mime = mailparse::parse_content_type(content_type);
+            let boundary = mime.params.get("boundary").unwrap();
+            let images = uri.path() == "/v1/images/edits";
+            let name = if images { "image[]" } else { "file" };
+            let mut expected = Multipart::with_boundary(boundary)
+                .text("model", "vendor/m")
+                .file(name, "sample.bin", None, BINARY);
+            if images {
+                expected = expected.file(name, "sample.bin", None, BINARY).part(
+                    courierust::courierust_client::multipart::Part::bytes(
+                        "mask",
+                        "image/png",
+                        BINARY,
+                    ),
+                );
             }
-            assert_eq!(model_count, 1);
-            assert_eq!(
-                files,
-                if uri.path() == "/v1/images/edits" {
-                    2
-                } else {
-                    1
-                }
-            );
+            assert_eq!(body.as_ref(), expected.encode().unwrap());
             "received"
         },
     ));
@@ -133,8 +111,10 @@ async fn media_uploads_rewrite_model_and_preserve_binary_parts() -> Result<()> {
 
 #[tokio::test]
 async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<()> {
-    use crabforge_test_support::{Client, server::get};
-    use http::StatusCode;
+    use crabforge_test_support::{
+        Client,
+        server::{StatusCode, get},
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         time::{Duration, timeout},
@@ -174,7 +154,7 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
                 async move {
                     use crabforge_test_support::server::{Body, Bytes};
                     assert_eq!(uri.query(), Some("variant=video"));
-                    assert_eq!(headers["range"], "bytes=1-3");
+                    assert_eq!(headers.get("range").unwrap().to_str().unwrap(), "bytes=1-3");
                     (
                         StatusCode::PARTIAL_CONTENT,
                         [
@@ -253,10 +233,13 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
         .send()
         .await?;
     assert_eq!(content.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(content.headers()["content-range"], "bytes 1-3/4");
+    assert_eq!(
+        content.headers().get("content-range").unwrap().to_str()?,
+        "bytes 1-3/4"
+    );
     assert_eq!(content.chunk().await?.unwrap().as_ref(), &[0, 255]);
     let delayed = client.get(&job_url).bearer_auth(&key).send().await?;
-    assert_eq!(delayed.status(), 429);
+    assert_eq!(delayed.status().as_u16(), 429);
     assert!(delayed.text().await?.contains("queue_timeout"));
     release.notify_one();
     assert_eq!(content.chunk().await?.unwrap().as_ref(), &[3]);
@@ -285,9 +268,15 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     let created: Value = nextjson::from_slice(&created.bytes().await?).unwrap();
     let address = format!("{base}/{}", created["id"].as_str().unwrap());
     let status = |auth: &str| client.get(&address).bearer_auth(auth).send();
-    assert_eq!(status(credential).await?.status(), 200);
-    assert_eq!(status(other["key"].as_str().unwrap()).await?.status(), 404);
-    assert_eq!(status(&key).await?.status(), 404);
+    assert_eq!(status(credential).await?.status().as_u16(), 200);
+    assert_eq!(
+        status(other["key"].as_str().unwrap())
+            .await?
+            .status()
+            .as_u16(),
+        404
+    );
+    assert_eq!(status(&key).await?.status().as_u16(), 404);
     let named_id = created["id"].as_str().unwrap();
     service.stop().await;
     config::rename_provider(
@@ -311,7 +300,13 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     let checked: Value = nextjson::from_slice(&checked).unwrap();
     assert_eq!(checked["model"], json!("studio/daily"));
     assert_eq!(checked["id"], json!(named_id));
-    assert_eq!(status(other["key"].as_str().unwrap()).await?.status(), 404);
+    assert_eq!(
+        status(other["key"].as_str().unwrap())
+            .await?
+            .status()
+            .as_u16(),
+        404
+    );
     let mut slow = tokio::net::TcpStream::connect(service.addr).await?;
     let head = format!(
         "GET /v1/videos/{named_id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {credential}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nExpect: 100-continue\r\n\r\n",
@@ -333,7 +328,7 @@ async fn video_jobs_stay_with_the_selected_upstream_across_restarts() -> Result<
     let mut response = String::new();
     timeout(Duration::from_secs(5), slow.read_to_string(&mut response)).await??;
     assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-    assert_eq!(status(credential).await?.status(), 403);
+    assert_eq!(status(credential).await?.status().as_u16(), 403);
     service.stop().await;
     server.abort();
     Ok(())
@@ -387,7 +382,7 @@ async fn speech_routes_native_gemini_audio_and_keeps_openai_relays_native() -> R
                     "/v1/audio/speech" => {
                         assert_eq!(body["model"], json!(MODEL));
                         assert_eq!(body["response_format"], json!("mp3"));
-                        assert_eq!(headers["openai-beta"], "speech-fixture");
+                        assert_eq!(headers.get("openai-beta").unwrap().to_str().unwrap(), "speech-fixture");
                         ([("content-type", "audio/mpeg")], "relay-audio").into_response()
                     }
                     path => panic!("unexpected speech path {path}"),
@@ -418,8 +413,14 @@ async fn speech_routes_native_gemini_audio_and_keeps_openai_relays_native() -> R
     let wav = send("group/voice", "mp3", "audio")
         .await?
         .error_for_status()?;
-    assert_eq!(wav.headers()["content-type"], "audio/wav");
-    assert_eq!(wav.headers()["x-request-id"], "speech-fixture");
+    assert_eq!(
+        wav.headers().get("content-type").unwrap().to_str()?,
+        "audio/wav"
+    );
+    assert_eq!(
+        wav.headers().get("x-request-id").unwrap().to_str()?,
+        "speech-fixture"
+    );
     let wav = wav.bytes().await?;
     assert_eq!(&wav[..12], b"RIFF\x2a\0\0\0WAVE");
     assert_eq!(&wav[22..24], &1_u16.to_le_bytes());
@@ -431,22 +432,35 @@ async fn speech_routes_native_gemini_audio_and_keeps_openai_relays_native() -> R
 
     let model = format!("gemini/{MODEL}");
     let pcm = send(&model, "pcm", "audio").await?.error_for_status()?;
-    assert_eq!(pcm.headers()["content-type"], "audio/pcm");
+    assert_eq!(
+        pcm.headers().get("content-type").unwrap().to_str()?,
+        "audio/pcm"
+    );
     assert_eq!(pcm.bytes().await?.as_ref(), PCM);
     let rejected = send(&model, "wav", "sse").await?;
-    assert_eq!(rejected.status(), 400);
+    assert_eq!(rejected.status().as_u16(), 400);
     assert!(rejected.text().await?.contains("single audio response"));
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 
     let pcm_from_wav = send("gemini/wave", "pcm", "audio")
         .await?
         .error_for_status()?;
-    assert_eq!(pcm_from_wav.headers()["content-type"], "audio/pcm");
+    assert_eq!(
+        pcm_from_wav
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()?,
+        "audio/pcm"
+    );
     assert_eq!(pcm_from_wav.bytes().await?.as_ref(), PCM);
     let relay = send(&format!("relay/{MODEL}"), "mp3", "audio")
         .await?
         .error_for_status()?;
-    assert_eq!(relay.headers()["content-type"], "audio/mpeg");
+    assert_eq!(
+        relay.headers().get("content-type").unwrap().to_str()?,
+        "audio/mpeg"
+    );
     assert_eq!(relay.text().await?, "relay-audio");
     service.stop().await;
     server.abort();
@@ -472,7 +486,7 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
             post(move |Incoming { headers, body, .. }: Incoming| {
                 let url = url.clone();
                 async move {
-                    assert_eq!(headers["content-type"], "application/json");
+                    assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
                     assert!(!headers.contains_key("openai-beta"));
                     let value: Value = nextjson::from_slice(&body).unwrap();
                     let content = value.pointer("/input/messages/0/content").and_then(Value::as_array).unwrap();
@@ -520,7 +534,7 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
             post(|Incoming { headers, body, .. }: Incoming| async move {
                 let value: Value = nextjson::from_slice(&body).unwrap();
                 assert_eq!(value["model"], json!(MODEL));
-                assert_eq!(headers["openai-beta"], "image-fixture");
+                assert_eq!(headers.get("openai-beta").unwrap().to_str().unwrap(), "image-fixture");
                 Json(json!({"relay":true}))
             }),
         );
@@ -549,7 +563,10 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
     )
     .await?
     .error_for_status()?;
-    assert_eq!(response.headers()["x-request-id"], "dashscope-fixture");
+    assert_eq!(
+        response.headers().get("x-request-id").unwrap().to_str()?,
+        "dashscope-fixture"
+    );
     let result: Value = nextjson::from_slice(&response.bytes().await?).unwrap();
     assert_eq!(result["data"][0]["url"], json!(image_url));
     assert!(
@@ -602,7 +619,7 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
     assert_eq!(calls.try_recv()?, "/image.png");
 
     let rejected = send("edits", json!({"model":model,"prompt":"edit","image":"https://example.com/original.png","mask":"https://example.com/mask.png"})).await?;
-    assert_eq!(rejected.status(), 400);
+    assert_eq!(rejected.status().as_u16(), 400);
     assert!(rejected.text().await?.contains("no mask"));
     assert!(calls.try_recv().is_err());
     for (prompt, detail) in [
@@ -614,7 +631,7 @@ async fn dashscope_images_use_native_generation_and_edits_with_group_fallback() 
             json!({"model":model,"prompt":prompt,"response_format":"b64_json"}),
         )
         .await?;
-        assert_eq!(rejected.status(), 502);
+        assert_eq!(rejected.status().as_u16(), 502);
         assert!(rejected.text().await?.contains(detail));
         assert_eq!(
             calls.try_recv()?,
@@ -660,7 +677,7 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
         .route(
             "/api/v1/services/audio/tts/SpeechSynthesizer",
             post(move |Incoming { body, headers, .. }: Incoming| async move {
-                assert_eq!(headers["content-type"], "application/json");
+                assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
                 let value: Value = nextjson::from_slice(&body).unwrap();
                 assert_eq!(value["model"], json!(TTS));
                 let input = &value["input"];
@@ -695,7 +712,7 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
         .route(
             "/api/v1/services/aigc/multimodal-generation/generation",
             post(|Incoming { body, headers, .. }: Incoming| async move {
-                assert_eq!(headers["content-type"], "application/json");
+                assert_eq!(headers.get("content-type").unwrap().to_str().unwrap(), "application/json");
                 let value: Value = nextjson::from_slice(&body).unwrap();
                 assert_eq!(value["model"], json!(ASR));
                 assert_eq!(value.pointer("/parameters/format"), Some(&json!("mp3")));
@@ -729,8 +746,14 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
     let mp3 = send(&model, "", "alloy", "audio")
         .await?
         .error_for_status()?;
-    assert_eq!(mp3.headers()["content-type"], "audio/mpeg");
-    assert_eq!(mp3.headers()["request-id"], "dashscope-audio");
+    assert_eq!(
+        mp3.headers().get("content-type").unwrap().to_str()?,
+        "audio/mpeg"
+    );
+    assert_eq!(
+        mp3.headers().get("request-id").unwrap().to_str()?,
+        "dashscope-audio"
+    );
     assert_eq!(mp3.bytes().await?.as_ref(), MP3);
     assert_eq!(
         calls.try_recv()?,
@@ -740,7 +763,10 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
     let pcm = send(&model, "pcm", "longanlufeng", "")
         .await?
         .error_for_status()?;
-    assert_eq!(pcm.headers()["content-type"], "audio/pcm");
+    assert_eq!(
+        pcm.headers().get("content-type").unwrap().to_str()?,
+        "audio/pcm"
+    );
     assert_eq!(pcm.bytes().await?.as_ref(), PCM);
     assert_eq!(
         calls.try_recv()?,
@@ -756,7 +782,10 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
     );
     assert_eq!(calls.try_recv()?, "/v1/audio/speech");
     for (format, stream) in [("flac", ""), ("mp3", "sse")] {
-        assert_eq!(send(&model, format, "", stream).await?.status(), 400);
+        assert_eq!(
+            send(&model, format, "", stream).await?.status().as_u16(),
+            400
+        );
     }
     for (path, format) in [
         ("transcriptions", "json"),
@@ -828,7 +857,7 @@ async fn dashscope_audio_synthesizes_and_transcribes_through_native_endpoints() 
     )?;
     service.reload_model_catalog()?;
     let limited = send(&model, "", "alloy", "audio").await?;
-    assert_eq!(limited.status(), 429);
+    assert_eq!(limited.status().as_u16(), 429);
     assert!(limited.text().await?.contains("rpm_limit"));
     assert_eq!(
         calls.try_recv()?,

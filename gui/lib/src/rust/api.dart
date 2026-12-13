@@ -844,6 +844,7 @@ Future<String> saveInstructionSet({
   required bool enabled,
   required List<String> agents,
   required String revision,
+  String? file,
 }) => RustLib.instance.api.crateApiSaveInstructionSet(
   id: id,
   name: name,
@@ -851,6 +852,7 @@ Future<String> saveInstructionSet({
   enabled: enabled,
   agents: agents,
   revision: revision,
+  file: file,
 );
 
 Future<String> moveInstructionSet({
@@ -881,11 +883,23 @@ Future<String> saveInstructionExtra({
   revision: revision,
 );
 
-Future<String> composeInstructions({required String agent, String? revision}) =>
-    RustLib.instance.api.crateApiComposeInstructions(
-      agent: agent,
-      revision: revision,
-    );
+Future<String> stopFollowingInstructions({
+  required String agent,
+  required String revision,
+}) => RustLib.instance.api.crateApiStopFollowingInstructions(
+  agent: agent,
+  revision: revision,
+);
+
+Future<String> composeInstructions({
+  required String agent,
+  String? revision,
+  bool? follow,
+}) => RustLib.instance.api.crateApiComposeInstructions(
+  agent: agent,
+  revision: revision,
+  follow: follow,
+);
 
 Future<String> agentInstructions({required String agent}) =>
     RustLib.instance.api.crateApiAgentInstructions(agent: agent);

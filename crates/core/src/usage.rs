@@ -2,11 +2,11 @@
 
 use crate::{config, opencode::Console, upstream::ForwardClient};
 use anyhow::{Context, Result, ensure};
-use http::{HeaderValue, Request, header};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::HeaderValue;
+
 use nextjson::{NsonSerialize, Value, json};
 use std::{path::Path, time::Duration};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::{Ticks, Zone, Zoned};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -49,17 +49,12 @@ pub struct Window {
 }
 
 impl Window {
-    fn percent(
-        name: impl Into<String>,
-        percent: f64,
-        span: u64,
-        reset: Option<OffsetDateTime>,
-    ) -> Self {
+    fn percent(name: impl Into<String>, percent: f64, span: u64, reset: Option<Zoned>) -> Self {
         Self {
             name: name.into(),
             used_percent: Some(percent.clamp(0.0, 100.0)),
             duration_seconds: (span > 0).then_some(span),
-            resets_at: reset.and_then(|date| date.format(&Rfc3339).ok()),
+            resets_at: reset.map(|date| date.to_string()),
             used: None,
             limit: None,
             balance: None,
@@ -312,33 +307,29 @@ async fn fetch(client: &ForwardClient, url: &Url, key: &str, bearer: bool) -> Re
     } else {
         key.to_owned()
     });
-    let mut value =
-        HeaderValue::from_str(&auth).context("invalid subscription authorization header")?;
-    value.set_sensitive(true);
-    let mut request = Request::get(url.as_str())
-        .header(header::AUTHORIZATION, value)
-        .header(header::ACCEPT, "application/json")
-        .header(header::ACCEPT_LANGUAGE, "en-US,en");
+    let value = HeaderValue::from_bytes(auth.as_bytes())
+        .context("invalid subscription authorization header")?;
+
+    let mut request = crate::exchange::Submission::get(url.as_str())
+        .header("authorization", value)
+        .header("accept", "application/json")
+        .header("accept-language", "en-US,en");
     if url.host_str() == Some("opencode.ai") && url.path() == "/zen/go/v1/usage" {
         request = crate::opencode::conversation(request, None, b"subscription usage", key);
     }
-    let request = request.body(Vec::new())?;
+    let request = request.segments(Vec::new())?;
     tokio::time::timeout(TIMEOUT, async {
         let response = client
             .send(request)
             .await
             .context("subscription request failed")?;
-        let status = response.status();
+        let status = response.status;
         ensure!(
             status.is_success(),
             "subscription endpoint returned HTTP {}",
             status.as_u16()
         );
-        let bytes = Limited::new(response.into_body(), MAX_REPLY)
-            .collect()
-            .await
-            .map_err(anyhow::Error::from_boxed)?
-            .to_bytes();
+        let bytes = response.into_wire().body.read(MAX_REPLY).await?;
         crate::json::unique_object(&bytes).context("invalid subscription response JSON")
     })
     .await
@@ -353,17 +344,18 @@ fn number(value: Option<&Value>) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
-fn reset(value: Option<&Value>) -> Option<OffsetDateTime> {
+fn reset(value: Option<&Value>) -> Option<Zoned> {
     let value = value?;
     if let Some(date) = value
         .as_str()
-        .and_then(|date| OffsetDateTime::parse(date, &Rfc3339).ok())
+        .and_then(|date| crate::timestamps::parse_zoned(date).ok())
     {
         return Some(date);
     }
     let n = number(Some(value)).filter(|n| *n > 0.0)?;
     let ms = if n >= 1e11 { n } else { n * 1000.0 };
-    OffsetDateTime::from_unix_timestamp_nanos((ms as i128).checked_mul(1_000_000)?).ok()
+    let at = Ticks::from_timestamp_millis(ms as i64).ok()?;
+    (at.date_utc().ok()?.year() <= 9999).then(|| at.to_zoned(Zone::Utc))
 }
 
 fn duration_name(span: u64) -> String {

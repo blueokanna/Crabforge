@@ -1,3 +1,4 @@
+use super::behaviour::NetworkEvent;
 use super::*;
 use crate::{config, service::Service};
 use futures_util::{AsyncReadExt, AsyncWriteExt};

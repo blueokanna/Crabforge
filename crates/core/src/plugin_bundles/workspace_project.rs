@@ -3,8 +3,10 @@ use super::{
     project::{self, Edit, Row, Store, View, checksum, hash, path_key, stage_tree, verified_tree},
     revision, valid_name, windows_filename,
 };
+use crate::toml_config::{self, table};
 use crate::{agents::NativeAgent, native_settings, project_mcp::jsonc, rules::resolved_folder};
 use anyhow::{Context, Result, ensure};
+use nextjson::Map;
 use nextjson::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -12,7 +14,6 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, Item, Table, value};
 
 #[derive(Clone, Copy)]
 pub enum Agent {
@@ -212,9 +213,9 @@ impl Workspace {
                 !toml_entry(&toml(profile.unwrap_or(""))?, "plugins", &pin.id)?.is_some_and(
                     |entry| {
                         entry
-                            .as_table_like()
+                            .as_object()
                             .and_then(|table| table.get("enabled"))
-                            .and_then(Item::as_bool)
+                            .and_then(Value::as_bool)
                             != Some(false)
                     }
                 ),
@@ -254,30 +255,16 @@ impl Workspace {
     }
 }
 
-fn toml(text: &str) -> Result<DocumentMut> {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .parse()
-        .context("invalid Codex plugin settings TOML")
+fn toml(text: &str) -> Result<Map> {
+    toml_config::parse(text).context("invalid Codex plugin settings TOML")
 }
 
-fn table<'a>(document: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn toml_edit::TableLike> {
-    let entry = document.entry(key).or_insert_with(|| {
-        let mut table = Table::new();
-        table.set_implicit(true);
-        Item::Table(table)
-    });
-    entry
-        .as_table_like_mut()
-        .with_context(|| format!("expected a Codex {key} table"))
-}
-
-fn toml_entry<'a>(document: &'a DocumentMut, table: &str, id: &str) -> Result<Option<&'a Item>> {
+fn toml_entry<'a>(document: &'a Map, table: &str, id: &str) -> Result<Option<&'a Value>> {
     document
         .get(table)
         .map(|item| {
             Ok(item
-                .as_table_like()
+                .as_object()
                 .with_context(|| format!("expected a Codex {table} table"))?
                 .get(id))
         })
@@ -333,13 +320,13 @@ fn placement(agent: Agent, settings: Option<&str>, pin: &Pin<'_>) -> Result<(boo
             let entry = toml_entry(&document, "plugins", &pin.id)?;
             let market = toml_entry(&document, "marketplaces", &pin.market)?;
             let path = native_settings::conventional_path(&pin.catalog);
-            let flag_owned = entry.and_then(Item::as_table_like).is_some_and(|entry| {
-                entry.len() == 1 && entry.get("enabled").and_then(Item::as_bool) == Some(true)
+            let flag_owned = entry.and_then(Value::as_object).is_some_and(|entry| {
+                entry.len() == 1 && entry.get("enabled").and_then(Value::as_bool) == Some(true)
             });
-            let market_owned = market.and_then(Item::as_table_like).is_some_and(|entry| {
+            let market_owned = market.and_then(Value::as_object).is_some_and(|entry| {
                 entry.len() == 2
-                    && entry.get("source_type").and_then(Item::as_str) == Some("local")
-                    && entry.get("source").and_then(Item::as_str) == path.to_str()
+                    && entry.get("source_type").and_then(Value::as_str) == Some("local")
+                    && entry.get("source").and_then(Value::as_str) == path.to_str()
             });
             let owned = flag_owned && market_owned;
             Ok((owned, !owned && (entry.is_some() || market.is_some())))
@@ -360,39 +347,29 @@ fn change(agent: Agent, settings: Option<&str>, pin: &Pin<'_>, active: bool) -> 
             let mut document = toml(original)?;
             let entries = table(&mut document, "plugins")?;
             if active {
-                let mut entry = Table::new();
-                entry.insert("enabled", value(true));
-                entries.insert(&pin.id, Item::Table(entry));
+                let mut entry = Map::new();
+                entry.insert("enabled".into(), true.into());
+                entries.insert(pin.id.clone(), Value::Object(entry));
             } else {
                 entries.remove(&pin.id);
             }
             let markets = table(&mut document, "marketplaces")?;
             if active {
                 let path = native_settings::conventional_path(&pin.catalog);
-                let mut market = Table::new();
-                market.insert("source_type", value("local"));
+                let mut market = Map::new();
+                market.insert("source_type".into(), "local".into());
                 market.insert(
-                    "source",
-                    value(
+                    "source".into(),
+                    Value::from(
                         path.to_str()
                             .context("Codex marketplace path must be UTF-8")?,
                     ),
                 );
-                markets.insert(&pin.market, Item::Table(market));
+                markets.insert(pin.market.clone(), Value::Object(market));
             } else {
                 markets.remove(&pin.market);
             }
-            let mut updated = document.to_string();
-            if original
-                .find('\n')
-                .is_some_and(|index| original[..index].ends_with('\r'))
-            {
-                updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
-            }
-            if original.starts_with('\u{feff}') {
-                updated.insert(0, '\u{feff}');
-            }
-            Ok(updated)
+            toml_config::render(original, &document)
         }
         Agent::Antigravity => {
             let text = settings.unwrap_or("{}\n");

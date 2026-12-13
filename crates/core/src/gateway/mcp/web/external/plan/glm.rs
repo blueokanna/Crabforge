@@ -1,8 +1,8 @@
 //! A GLM Coding Plan exposes search over Streamable HTTP. Each search owns a
 //! fresh MCP session bound to the same provider credential for its lifetime.
 use super::*;
+use crate::exchange::Response;
 use crate::{gateway::mcp::transport, mcp_stdio::VERSIONS, translate::sse};
-use axum_core::{body::Body, response::Response};
 use tokio::time::{Instant, timeout_at};
 
 #[cfg(test)]
@@ -73,7 +73,12 @@ impl Step {
         }
     }
 
-    fn request(self, url: &Url, query: &Query, session: &Session) -> Result<Request<Vec<Bytes>>> {
+    fn request(
+        self,
+        url: &Url,
+        query: &Query,
+        session: &Session,
+    ) -> Result<crate::exchange::Outbound> {
         let mut req = match self {
             Self::Initialize => post(
                 url.as_str(),
@@ -94,19 +99,23 @@ impl Step {
                     "params":{"name":"web_search_prime","arguments":{"search_query":query.scoped()}}
                 }),
             )?,
-            Self::Close => Request::delete(url.as_str()).body(Vec::new())?,
+            Self::Close => crate::exchange::Submission::new(
+                courierust::courierust_http::Method::DELETE,
+                url.as_str(),
+            )
+            .segments(Vec::new())?,
         };
         headers(&mut req);
-        let headers = req.headers_mut();
+        let headers = &mut req.request.headers;
         headers.insert(
-            header::ACCEPT,
+            "accept".into(),
             HeaderValue::from_static("application/json, text/event-stream"),
         );
         if let Some(id) = &session.id {
-            headers.insert("mcp-session-id", id.clone());
+            headers.insert("mcp-session-id".into(), id.clone());
         }
         if let Some(version) = &session.version {
-            headers.insert("mcp-protocol-version", version.clone());
+            headers.insert("mcp-protocol-version".into(), version.clone());
         }
         Ok(req)
     }
@@ -133,17 +142,17 @@ fn rpc_result(message: Value, id: u64) -> Result<Value> {
 // stream open, and may send notifications before answering tools/call.
 async fn rpc(response: Response, step: Step, permit: &Arc<OwnedSemaphorePermit>) -> Result<Value> {
     let id = step.id().context("Missing GLM RPC ID")?;
-    let event_stream = sse::is_event_stream(response.headers());
-    let response = response.map(|body| Body::new(Limited::new(body, MAX_REPLY)));
+    let event_stream = sse::is_event_stream(&response.headers);
+    let response = response.map_body(|body| body.limited(MAX_REPLY));
     let mut events = if event_stream {
         transport::events(response)
     } else {
         let bytes = response
-            .into_body()
-            .collect()
+            .into_wire()
+            .body
+            .read(usize::MAX)
             .await
-            .context("Incomplete GLM reply")?
-            .to_bytes();
+            .context("Incomplete GLM reply")?;
         return rpc_result(decode(bytes, permit).await?, id);
     };
     for _ in 0..256 {
@@ -193,15 +202,15 @@ impl Session {
         mut keys: Arc<Keys>,
         permit: OwnedSemaphorePermit,
     ) -> Result<Vec<Source>> {
-        validate_headers(response.headers())?;
+        validate_headers(&response.headers)?;
         let permit = Arc::new(permit);
         match step {
             Step::Initialize => {
-                self.id = transport::session_id(response.headers())?;
+                self.id = transport::session_id(&response.headers)?;
                 let result = rpc(response, step, &permit).await?;
                 let version = field(&result, "protocolVersion");
                 ensure!(VERSIONS.contains(&version), "Unsupported GLM MCP protocol");
-                self.version = Some(HeaderValue::from_str(version)?);
+                self.version = Some(HeaderValue::from_bytes(version.as_bytes())?);
             }
             Step::Search => {
                 let result = rpc(response, step, &permit).await?;
@@ -218,8 +227,10 @@ impl Session {
                 .context("GLM search processing interrupted")?;
             }
             Step::Notify | Step::Close => {
-                Limited::new(response.into_body(), MAX_REPLY)
-                    .collect()
+                response
+                    .into_wire()
+                    .body
+                    .read(MAX_REPLY)
                     .await
                     .map_err(|_| anyhow::anyhow!("Invalid GLM acknowledgment"))?;
             }
@@ -257,14 +268,14 @@ impl Session {
                 .send(req)
                 .await
                 .context("GLM search unavailable")?;
-            status = response.status().as_u16();
+            status = response.status.as_u16();
             if status == 429 {
                 dispatch.gw.mcp.searches.plan_limits.pause(
                     account,
-                    crate::gateway::rate_limit::retry_after(response.headers()),
+                    crate::gateway::rate_limit::retry_after(&response.headers),
                 );
             }
-            if !response.status().is_success() {
+            if !response.status.is_success() {
                 refusal::check_with(response, |msg| step.limited(msg)).await?;
                 anyhow::bail!("GLM search failed (HTTP {status})");
             }

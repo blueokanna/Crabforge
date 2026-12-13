@@ -207,9 +207,9 @@ impl Namespaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exchange::IntoResponse;
     use crate::translate::{Format, ReplyOptions, convert_reply, convert_request};
-    use axum_core::response::IntoResponse;
-    use http_body_util::BodyExt;
+
     use nextjson::json;
 
     fn convert(to: Format, value: &Value) -> Result<(Value, ReplyOptions)> {
@@ -286,7 +286,7 @@ mod tests {
                     Arc::new(permit),
                 )
                 .await?;
-                let bytes = reply.into_body().collect().await?.to_bytes();
+                let bytes = reply.into_wire().body.read(usize::MAX).await?;
                 let text = std::str::from_utf8(&bytes)?;
                 assert!(!text.contains("web__run"));
                 let item = if stream {

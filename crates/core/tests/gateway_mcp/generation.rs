@@ -162,7 +162,7 @@ async fn generation_menus_match_saved_groups_and_only_accept_supported_defaults(
         );
         let list = rpc("image", "tools/list", json!({})).await?;
         if key == "imageGen" {
-            assert_eq!(list.status(), 404);
+            assert_eq!(list.status().as_u16(), 404);
         } else {
             let reply = data(list).await?;
             assert!(!reply.to_string().contains("generate_video"));
@@ -244,10 +244,13 @@ async fn generation_cancel_and_revocation_release_the_only_lane_before_and_after
         "hold"
     );
     for (key, session) in [(&owner[..], "a"), (secret, "b")] {
-        assert_eq!(rpc(key, session, cancel.clone()).await?.status(), 202);
+        assert_eq!(
+            rpc(key, session, cancel.clone()).await?.status().as_u16(),
+            202
+        );
         assert!(!first.is_finished());
     }
-    assert_eq!(rpc(secret, "a", cancel).await?.status(), 202);
+    assert_eq!(rpc(secret, "a", cancel).await?.status().as_u16(), 202);
     assert_eq!(
         data(timeout(Duration::from_secs(3), first).await???).await?["error"]["code"],
         json!(-32800)
@@ -269,7 +272,10 @@ async fn generation_cancel_and_revocation_release_the_only_lane_before_and_after
     tokio::time::advance(Duration::from_secs(6)).await;
     tokio::time::resume();
     assert_eq!(
-        timeout(Duration::from_secs(3), second).await???.status(),
+        timeout(Duration::from_secs(3), second)
+            .await???
+            .status()
+            .as_u16(),
         403
     );
     let another = keys::manage(root, "add", "", "Pending renderer", vec![], vec![])?;
@@ -298,7 +304,7 @@ async fn generation_cancel_and_revocation_release_the_only_lane_before_and_after
         "a",
         json!({"jsonrpc":"2.0","method":"tools/call","id":8,"params":call("generation_result",json!({"id":id}))}),
     );
-    assert_eq!(poll.await?.status(), 403);
+    assert_eq!(poll.await?.status().as_u16(), 403);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6)).await;
     tokio::time::resume();
@@ -418,7 +424,8 @@ async fn generation_catalog_grants_edits_and_authenticated_files() -> Result<()>
         )
         .send()
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         403
     );
     assert_eq!(
@@ -426,7 +433,8 @@ async fn generation_catalog_grants_edits_and_authenticated_files() -> Result<()>
             .header("sec-fetch-mode", "cors")
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let selected = data(
@@ -473,11 +481,17 @@ async fn generation_catalog_grants_edits_and_authenticated_files() -> Result<()>
         .unwrap();
     assert!(url.starts_with(&format!("{base}/mcp/magpie/image/files/")));
     let download = |secret: &str| client.get(url).bearer_auth(secret).send();
-    assert_eq!(download(other).await?.status(), 404);
-    assert_eq!(download(&owner).await?.status(), 404);
+    assert_eq!(download(other).await?.status().as_u16(), 404);
+    assert_eq!(download(&owner).await?.status().as_u16(), 404);
     let response = download(key).await?;
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(
+        response.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
+    assert_eq!(
+        response.headers().get("content-type").unwrap().to_str()?,
+        "image/png"
+    );
     assert_eq!(response.bytes().await?.as_ref(), IMAGE);
     let spent = data(ask(key, json!({"prompt":"again"})).await?).await?;
     assert!(spent.to_string().contains("429"), "{spent}");
@@ -496,8 +510,11 @@ async fn generation_catalog_grants_edits_and_authenticated_files() -> Result<()>
     let mut cfg = config::Config::parse(&before)?;
     cfg.image_gen = "off".into();
     config::save(root, &before, &cfg.to_json()?)?;
-    assert_eq!(download(key).await?.status(), 404);
-    assert_eq!(ask(&owner, json!({"prompt":"a"})).await?.status(), 404);
+    assert_eq!(download(key).await?.status().as_u16(), 404);
+    assert_eq!(
+        ask(&owner, json!({"prompt":"a"})).await?.status().as_u16(),
+        404
+    );
     server.abort();
     Ok(())
 }
@@ -607,7 +624,8 @@ async fn generation_video_waits_for_completion_and_binds_the_download_to_the_key
             .bearer_auth(config::token(root)?)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     assert_eq!(
@@ -630,10 +648,22 @@ async fn generation_video_waits_for_completion_and_binds_the_download_to_the_key
     config::save(root, &before, &cfg.to_json()?)?;
     release.notify_one();
     let response = timeout(Duration::from_secs(5), reading).await???;
-    assert_eq!(response.status(), 404);
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.status().as_u16(), 404);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
     assert_ne!(response.bytes().await?.as_ref(), b"fixture");
-    assert_eq!(client.get(url).bearer_auth(key).send().await?.status(), 404);
+    assert_eq!(
+        client
+            .get(url)
+            .bearer_auth(key)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        404
+    );
     assert_eq!(
         data(rpc("tools/list", json!({})).await?).await?["result"]["tools"],
         json!([])
@@ -716,7 +746,14 @@ async fn generation_pending_job_survives_the_post_and_expires_without_resubmissi
     let file_url = info["url"].as_str().unwrap();
     let get = || client.get(file_url).bearer_auth(key).send();
     let mut interrupted = get().await?;
-    assert_eq!(interrupted.headers()["cache-control"], "no-store");
+    assert_eq!(
+        interrupted
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()?,
+        "no-store"
+    );
     assert!(interrupted.chunk().await?.unwrap().len() < file.len());
     drop(interrupted);
     let (a, b) = tokio::try_join!(get(), get())?;
@@ -725,7 +762,7 @@ async fn generation_pending_job_survives_the_post_and_expires_without_resubmissi
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(3601)).await;
     tokio::time::resume();
-    assert_eq!(get().await?.status(), 404);
+    assert_eq!(get().await?.status().as_u16(), 404);
     assert_eq!(
         data(poll(key).await?).await?["result"]["isError"],
         json!(true)

@@ -791,6 +791,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get syncSkills => 'कौशल सिंक करें';
 
   @override
+  String get syncPlugins => 'प्लगइन बंडल सिंक करें';
+
+  @override
+  String get syncPluginsHelp =>
+      'एन्क्रिप्ट किए गए बैकअप में प्लगइन के पूरे फ़ोल्डर मर्ज करें। किसी प्रोजेक्ट से जोड़ने से पहले डाउनलोड की गई फ़ाइलों की जाँच करें। स्रोत, इंस्टॉलेशन और प्रोजेक्ट असाइनमेंट इसी डिवाइस पर रहते हैं।';
+
+  @override
   String get syncSkillsHelp =>
       'समूह, SKILL.md और स्क्रिप्ट सहित उससे जुड़ी फ़ाइलें सिंक करें। स्रोत पथ और क्लाइंट असाइनमेंट इसी डिवाइस पर रहते हैं। कौशल असाइन करने से पहले डाउनलोड की गई फ़ाइलें जाँचें।';
 
@@ -869,6 +876,21 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get instructionSets => 'निर्देश सेट';
+
+  @override
+  String get linkInstructions => 'Markdown फ़ाइल लिंक करें';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'प्रकाशित करते समय फ़ाइल की मौजूदा सामग्री पढ़ी जाती है। लिंक किए गए सेट इसी डिवाइस पर रहते हैं। टेक्स्ट बदलने के लिए मूल फ़ाइल में बदलाव करें।';
+
+  @override
+  String get followInstructions =>
+      'लिंक की गई फ़ाइलें बदलने पर इस क्लाइंट को अपडेट करें';
+
+  @override
+  String get stopFollowingInstructions =>
+      'फ़ाइलों के अपने आप होने वाले अपडेट रोकें';
 
   @override
   String get instructionSetIdHelp =>
@@ -1689,6 +1711,16 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'निजी या अनुपलब्ध चयन वाले क्लाइंट छोड़ दिए गए';
+
+  @override
+  String get syncAgentFiles => 'क्लाइंट की प्राथमिकताएँ सिंक करें';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Claude Code, Codex और Pi की मौजूदा सेटिंग में समर्थित प्राथमिकताएँ मिलाएँ। अनुमतियों और सैंडबॉक्स में बदलाव लागू करने से पहले उनकी समीक्षा करें। शेड्यूल किया गया सिंक इन बदलावों को छोड़ देता है। खाते और मॉडल इसी डिवाइस पर रहते हैं।';
+
+  @override
+  String get syncAgentFilesSkipped => 'छोड़ी गई फ़ाइलें और प्राथमिकताएँ';
 
   @override
   String get agyGatewayHelp =>

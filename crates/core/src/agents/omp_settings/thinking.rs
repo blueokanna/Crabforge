@@ -1,9 +1,9 @@
-use super::yaml::{self, Mapping, Value};
+use super::yaml;
 use super::{configuration, persist, source};
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{collections::BTreeMap, path::Path};
-use yaml_edit::YamlFile;
 
 const ROLES: &[&str] = &[
     "task", "smol", "slow", "plan", "vision", "advisor", "commit", "tiny", "memory",
@@ -47,24 +47,19 @@ pub(super) fn single_model(value: &str) -> Option<RoleThinking> {
     })
 }
 
-fn thinking(root: &Mapping) -> Result<Thinking> {
+fn thinking(root: &Map) -> Result<Thinking> {
     let session = root
-        .get(&yaml::text("defaultThinkingLevel"))
+        .get("defaultThinkingLevel")
         .map(|v| v.as_str().context("defaultThinkingLevel must be a string"))
         .transpose()?
         .map(str::to_owned);
     let roles = root
-        .get(&yaml::text("modelRoles"))
-        .map(|v| v.as_mapping().context("modelRoles must be a mapping"))
+        .get("modelRoles")
+        .map(|v| v.as_object().context("modelRoles must be a mapping"))
         .transpose()?;
     let roles = ROLES
         .iter()
-        .filter_map(|&name| {
-            Some((
-                name.to_owned(),
-                single_model(roles?.get(&yaml::text(name))?.as_str()?)?,
-            ))
-        })
+        .filter_map(|&name| Some((name.to_owned(), single_model(roles?.get(name)?.as_str()?)?)))
         .collect();
     Ok(Thinking { session, roles })
 }
@@ -87,8 +82,6 @@ pub fn save_thinking(
     let mut expected =
         configuration(&text).with_context(|| format!("invalid {}", path.display()))?;
     let current = thinking(&expected)?;
-    let yaml: YamlFile = text.parse()?;
-    let doc = yaml.ensure_document();
     if let Some(level) = changes.session.as_deref() {
         ensure!(
             previous.is_none_or(|old| old.session == current.session),
@@ -99,15 +92,9 @@ pub fn save_thinking(
             "invalid session thinking level {level:?}"
         );
         if level == "inherit" {
-            if expected
-                .remove(&yaml::text("defaultThinkingLevel"))
-                .is_some()
-            {
-                doc.remove("defaultThinkingLevel");
-            }
+            expected.remove("defaultThinkingLevel");
         } else if current.session.as_deref() != Some(level) {
-            expected.insert(yaml::text("defaultThinkingLevel"), yaml::text(level));
-            doc.set("defaultThinkingLevel", level);
+            expected.insert("defaultThinkingLevel".into(), level.into());
         }
     }
     for (name, level) in &changes.roles {
@@ -136,18 +123,16 @@ pub fn save_thinking(
             continue;
         }
         let value = suffix.map_or_else(|| role.model.clone(), |s| format!("{}:{s}", role.model));
-        doc.get_mapping("modelRoles")
-            .context("cannot edit modelRoles in this YAML document")?
-            .set(name.as_str(), value.as_str());
-        expected
-            .get_mut(&yaml::text("modelRoles"))
-            .and_then(Value::as_mapping_mut)
-            .context("invalid modelRoles")?
-            .insert(yaml::text(name), yaml::text(value));
+        yaml::section(&mut expected, "modelRoles")?.insert(name.clone(), value.into());
     }
     let updated = thinking(&expected)?;
     if updated != current {
-        persist(home, &path, &text, &yaml, &expected)?;
+        persist(
+            home,
+            &path,
+            &text,
+            &yaml::edit(&text, &Value::Object(expected))?,
+        )?;
     }
     Ok(updated)
 }

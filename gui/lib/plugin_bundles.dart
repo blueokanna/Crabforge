@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'material_symbols.dart';
+import 'appearance.dart';
+import 'backup_dialog.dart';
 import 'collection_view.dart';
 import 'language.dart';
+import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 part 'plugin_bundles_project.dart';
@@ -22,6 +25,9 @@ String _projectPackagesTitle(
 };
 
 typedef _Json = Map<String, dynamic>;
+
+List<_Json> _decodeBundles(String raw) =>
+    (jsonDecode(raw) as List).cast<_Json>();
 
 const _archiveType = XTypeGroup(label: 'TAR', extensions: ['tar']);
 
@@ -49,13 +55,24 @@ class _PluginBundlesState extends State<PluginBundles> {
       _error = null;
     });
     try {
-      final rows = (jsonDecode(await operation()) as List).cast<_Json>();
+      final raw = await operation();
+      final rows = raw.length > 65536
+          ? await compute(_decodeBundles, raw)
+          : _decodeBundles(raw);
       if (mounted) setState(() => _entries = rows);
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _syncDefinitions() async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => const BackupDialog(action: BackupAction.syncPlugins),
+    );
+    if (mounted) await _refresh(api.pluginBundles);
   }
 
   Future<({String source, bool marketplace})?> _chooseSource() async {
@@ -171,12 +188,10 @@ class _PluginBundlesState extends State<PluginBundles> {
   }
 
   Future<void> _import([_Json? previous]) async {
-    final choice = previous == null
+    final stored = previous?['bundle']['source'] as String?;
+    final choice = stored == null || stored.isEmpty
         ? await _chooseSource()
-        : (
-            source: (previous['bundle'] as _Json)['source'] as String,
-            marketplace: false,
-          );
+        : (source: stored, marketplace: false);
     if (!mounted || choice == null || choice.source.isEmpty) return;
     setState(() {
       _busy = true;
@@ -385,9 +400,9 @@ class _PluginBundlesState extends State<PluginBundles> {
       key: const ValueKey('plugin-bundles'),
       child: SizedBox(
         width: 800,
-        height: 550,
+        height: 620,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(MaterialSpacing.inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -395,35 +410,48 @@ class _PluginBundlesState extends State<PluginBundles> {
                 style: Theme.of(context).textTheme.titleLarge!,
                 child: EditorHeading(strings.pluginBundles),
               ),
-              Wrap(
-                children: [
-                  TextButton.icon(
-                    onPressed: _busy ? null : () => _import(),
-                    icon: const Icon(CrabforgeSymbols.download),
-                    label: Text(strings.importPluginBundle),
-                  ),
-                  for (final agent in api.ProjectPluginAgent.values)
-                    TextButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => showDialog<void>(
-                              context: context,
-                              builder: (_) => _ProjectPackages(agent),
-                            ),
-                      icon: const Icon(CrabforgeSymbols.folder),
-                      label: Text(_projectPackagesTitle(context, agent)),
-                    ),
-                  IconButton(
-                    onPressed: _busy ? null : () => _refresh(api.pluginBundles),
-                    icon: const Icon(CrabforgeSymbols.refresh),
-                    tooltip: strings.reload,
-                  ),
-                ],
-              ),
               if (_busy) const LinearProgressIndicator(),
               Expanded(
                 child: CustomScrollView(
                   slivers: [
+                    SliverToBoxAdapter(
+                      child: Wrap(
+                        runSpacing: MaterialSpacing.small,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _busy ? null : () => _import(),
+                            icon: const Icon(CrabforgeSymbols.download),
+                            label: Text(strings.importPluginBundle),
+                          ),
+                          TextButton.icon(
+                            key: const ValueKey('resource-sync-definitions'),
+                            onPressed: _busy ? null : _syncDefinitions,
+                            icon: const Icon(CrabforgeSymbols.sync),
+                            label: Text(strings.syncPlugins),
+                          ),
+                          for (final agent in api.ProjectPluginAgent.values)
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => showDialog<void>(
+                                      context: context,
+                                      builder: (_) => _ProjectPackages(agent),
+                                    ),
+                              icon: const Icon(CrabforgeSymbols.folder),
+                              label: Text(
+                                _projectPackagesTitle(context, agent),
+                              ),
+                            ),
+                          IconButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _refresh(api.pluginBundles),
+                            icon: const Icon(CrabforgeSymbols.refresh),
+                            tooltip: strings.reload,
+                          ),
+                        ],
+                      ),
+                    ),
                     if (_error != null)
                       SliverToBoxAdapter(child: SelectableText('$_error')),
                     if (!_busy && _entries.isEmpty && _error == null)

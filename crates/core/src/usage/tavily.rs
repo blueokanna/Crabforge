@@ -153,7 +153,7 @@ mod tests {
         let url = Url::parse(&format!("http://{}/usage", listener.local_addr()?))?;
         let router = Router::new().route("/usage", any(|req: Incoming| async move {
             assert!(req.uri.query().is_none() && req.body.is_empty());
-            match req.headers["authorization"].to_str().unwrap() {
+            match req.headers.get("authorization").unwrap().to_str().unwrap() {
                 "Bearer first-secret" => r#"{"key":{"usage":9,"limit":null},"account":{"current_plan":"first-secret","plan_usage":4,"plan_limit":20,"paygo_usage":0,"paygo_limit":0}}"#,
                 "Bearer second-secret" => r#"{"key":{"usage":5,"usage":6},"error":"second-secret"}"#,
                 "Bearer third-secret" => r#"{"key":{"usage":12,"limit":10},"account":{"plan_usage":-2,"paygo_usage":0.5}}"#,

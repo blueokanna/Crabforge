@@ -3,7 +3,7 @@ use super::{Config, Provider, valid_model_id, valid_model_ref};
 use crate::usage::Prices;
 use anyhow::{Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
-use time::OffsetDateTime;
+use tzcraft::Ticks;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct CatalogTraits {
@@ -141,25 +141,30 @@ pub struct BillingTime {
 
 impl BillingTime {
     pub(crate) fn at(seconds: u64) -> Option<Self> {
-        OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).ok()?)
-            .ok()
-            .map(Self::from)
+        let at = Ticks::from_timestamp(i64::try_from(seconds).ok()?, 0).ok()?;
+        Self::try_from(at).ok()
     }
 }
 
 impl Default for BillingTime {
     fn default() -> Self {
-        Self::from(OffsetDateTime::now_utc())
+        let now = crate::timestamps::from_system_time(std::time::SystemTime::now());
+        Self::try_from(now).expect("current UTC billing date")
     }
 }
 
-impl From<OffsetDateTime> for BillingTime {
-    fn from(value: OffsetDateTime) -> Self {
-        let utc = value.to_offset(time::UtcOffset::UTC);
-        Self {
-            day: utc.weekday().number_from_monday(),
-            minute: u16::from(utc.hour()) * 60 + u16::from(utc.minute()),
+impl TryFrom<Ticks> for BillingTime {
+    type Error = tzcraft::Error;
+
+    fn try_from(value: Ticks) -> tzcraft::Result<Self> {
+        let utc = value.to_civil_utc()?;
+        if !(-9999..=9999).contains(&utc.year()) {
+            return Err(tzcraft::Error::out_of_range("billing year"));
         }
+        Ok(Self {
+            day: utc.weekday().number_from_monday(),
+            minute: (utc.hour() * 60 + utc.minute()) as u16,
+        })
     }
 }
 

@@ -64,7 +64,7 @@ async fn ollama_routes_preserve_streamed_calls_usage_and_fallback() -> Result<()
             .body(v.to_string())
     };
     let unauthorized = http.get(format!("{base}/tags")).send().await?;
-    assert_eq!(unauthorized.status(), 401);
+    assert_eq!(unauthorized.status().as_u16(), 401);
     assert_eq!(
         decode(unauthorized).await?["error"],
         json!("gateway key required")
@@ -90,7 +90,8 @@ async fn ollama_routes_preserve_streamed_calls_usage_and_fallback() -> Result<()
         post("show", json!({"model":"missing"}))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     let load = decode(post("generate", json!({"model":"m:latest"})).send().await?).await?;
@@ -105,8 +106,17 @@ async fn ollama_routes_preserve_streamed_calls_usage_and_fallback() -> Result<()
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(resp.headers()["x-crabforge-session"], "gateway-session");
-    assert_eq!(resp.headers()["content-type"], "application/x-ndjson");
+    assert_eq!(
+        resp.headers()
+            .get("x-crabforge-session")
+            .unwrap()
+            .to_str()?,
+        "gateway-session"
+    );
+    assert_eq!(
+        resp.headers().get("content-type").unwrap().to_str()?,
+        "application/x-ndjson"
+    );
     let mut first = Vec::new();
     while !first.ends_with(b"\n") {
         first.extend_from_slice(&resp.chunk().await?.context("missing first NDJSON line")?);

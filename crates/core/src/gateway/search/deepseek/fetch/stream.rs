@@ -207,10 +207,11 @@ fn encode(mut v: Value, index: Option<u64>) -> Result<Bytes> {
 
 impl Turn {
     pub(super) fn stream(self, response: Response) -> Response {
-        Response::builder()
-            .header(header::CONTENT_TYPE, "text/event-stream")
-            .body(Body::from_stream(self.events(response)))
-            .expect("static stream headers")
+        Response::from_wire(
+            courierust::courierust_http::Response::ok()
+                .header("content-type", "text/event-stream")
+                .with_body(Body::from_stream(self.events(response))),
+        )
     }
 
     fn events(mut self, mut response: Response) -> impl Stream<Item = Result<Bytes>> {
@@ -218,7 +219,7 @@ impl Turn {
             let mut visible = 0;
             let mut remaining = 16 * 1024 * 1024usize;
             let end = loop {
-                if !sse::is_event_stream(response.headers()) {
+                if !sse::is_event_stream(&response.headers) {
                     Err(anyhow::anyhow!("Expected a Messages stream"))?;
                 }
                 let mut message = Message::default();
@@ -226,7 +227,7 @@ impl Turn {
                     // End this round at its protocol terminator. Drop the old
                     // socket and settle its meter before awaiting a page.
                     let mut meter = self.meter();
-                    let frames = sse::data_with_limit(response.into_body().into_data_stream(), &mut remaining);
+                    let frames = sse::data_with_limit(response.into_wire().body.into_data_stream(), &mut remaining);
                     futures_util::pin_mut!(frames);
                     loop {
                         let data = frames.next().await.context("Interrupted DeepSeek stream")??;

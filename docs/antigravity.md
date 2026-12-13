@@ -35,6 +35,8 @@ The launcher passes a temporary, credential-free menu of `gemini-api://` entries
 
 Antigravity and `agy` share `~/.gemini/config/GEMINI.md`. Open **Client connections → User instructions** for either client or run `crabforge-cli user-instructions agy --from instructions.md`. `--restore` restores the previous matching version. Publishing memory to this file makes global and `agy` notes available to both clients. [User instructions and backup imports](gateway-behavior.md#user-instructions)
 
+To follow an existing Markdown file, choose **Instruction sets → Link a Markdown file** and enable updates when publishing the preview. Both clients see the same changes. **Stop automatic file updates** keeps the last published text in `GEMINI.md`.
+
 Project instructions use `AGENTS.md`. Project MCP servers, hooks and subagents use `.agents`. Global hooks, skills and subagents use `~/.gemini/config`. Use stdio or Streamable HTTP with `serverUrl` for new MCP entries. [Configuration discovery](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 
 Windows tests with the official `agy` 1.5.30 and a local Gemini-compatible endpoint covered streaming, upstream rejection, recovery in a new session and project HTTP MCP discovery. The tests checked that native settings, project instructions and MCP files retained their original contents. The account-mode check used a fresh, signed-out profile.
@@ -77,6 +79,8 @@ Crabforge 将选择保存到数据目录的 `agy-gateway.json`。应用命名方
 启动器通过 `agy --settings` 传入不含凭据的临时 `gemini-api://` 模型菜单，每个支持的推理档位都有对应的 `thinkingLevel`。子进程通过 `GEMINI_API_KEY` 和 `GOOGLE_GEMINI_BASE_URL` 接收网关密钥与以 `/agent/agy` 结尾的地址。可在 `--` 后追加 CLI 参数。覆盖所选模型、设置或远程代理的参数会导致启动失败。在 `agent` 命令中，`antigravity` 是 `agy` 的别名。
 
 Antigravity 和 `agy` 共用 `~/.gemini/config/GEMINI.md`。在「客户端连接」中任选一个客户端，打开「用户指令」编辑，或运行 `crabforge-cli user-instructions agy --from instructions.md`。使用 `--restore` 可恢复与当前修订匹配的上一版文件。发布到这里的全局记忆和 `agy` 专属记忆摘要对两个客户端都可见。[用户指令和备份导入](../CRABFORGE.md#用户指令)
+
+要沿用已有的 Markdown 文件，可选择「指令集 → 关联 Markdown 文件」，在发布预览中开启自动更新。两个客户端会同时收到更新。选择「停止自动更新关联文件」后，`GEMINI.md` 会保留上次发布的正文。
 
 项目指令使用 `AGENTS.md`，项目 MCP、钩子和子代理使用 `.agents`，全局钩子、技能和子代理使用 `~/.gemini/config`。新建 MCP 条目可选 stdio 或使用 `serverUrl` 的 Streamable HTTP。[配置发现规则](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 

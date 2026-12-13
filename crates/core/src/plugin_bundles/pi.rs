@@ -61,9 +61,13 @@ pub(super) fn inspect(tree: &Tree, source: String) -> Result<Bundle> {
         package.len() <= MAX_MANIFEST,
         "Pi package manifest exceeds 256 KiB"
     );
-    let doc: Value = nextjson::from_str(package.strip_prefix('\u{feff}').unwrap_or(package))
-        .map_err(anyhow::Error::msg)
-        .context("read Pi package.json")?;
+    let doc = crate::json::unique_object(
+        package
+            .strip_prefix('\u{feff}')
+            .unwrap_or(package)
+            .as_bytes(),
+    )
+    .context("read Pi package.json")?;
     let config = doc
         .get("pi")
         .filter(|pi| pi.is_object())
@@ -142,6 +146,7 @@ pub(super) fn inspect(tree: &Tree, source: String) -> Result<Bundle> {
         components,
         other_manifest_entries: other,
         files: files.len(),
+        exec: Default::default(),
     })
 }
 

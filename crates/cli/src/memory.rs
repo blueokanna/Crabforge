@@ -92,8 +92,9 @@ pub(super) enum Command {
         #[command(subcommand)]
         command: Tidy,
     },
-    /// Inspect, publish or restore memory in Claude Code, Codex or Antigravity user instructions.
+    /// Inspect, publish or restore memory in a client's user instructions.
     AgentInstructions {
+        #[arg(value_parser = super::instructions::recipients())]
         agent: String,
         #[arg(long, group = "change")]
         publish: bool,

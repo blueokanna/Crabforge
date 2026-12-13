@@ -1,7 +1,11 @@
+use crate::exchange::Parts;
 use anyhow::{Context, Result, anyhow, ensure};
 use bytes::{Buf, Bytes, BytesMut};
-use courierust::{courierust_h1::parse_version, courierust_http::Version as WireVersion};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version, header};
+use courierust::courierust_h1::parse_request_line;
+use courierust::courierust_http::{
+    HeaderMap, HeaderName, HeaderValue, Method, PathAndQuery, StatusCode, Version,
+};
+use crabforge_io::stream::{after_ows, chunk_size, is_token_byte};
 use std::net::Ipv6Addr;
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
@@ -26,7 +30,7 @@ impl Framing {
 }
 
 pub(super) struct Head {
-    pub(super) request: Request<()>,
+    pub(super) request: Parts,
     pub(super) framing: Framing,
     pub(super) keep_alive: bool,
     pub(super) expect_continue: bool,
@@ -133,7 +137,7 @@ impl Input {
                 self.buffer.advance(end);
                 return Ok(head);
             }
-            let headers = request.headers_mut();
+            let headers = &mut request.head.headers;
             if headers.len() == FIELD_LIMIT {
                 return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
             }
@@ -218,9 +222,9 @@ impl Input {
             ensure!(count < FIELD_LIMIT, "too many trailers");
             let (name, _) = field(&self.buffer[start..end - 2]).context("invalid trailer field")?;
             ensure!(
-                name != header::CONTENT_LENGTH
-                    && name != header::TRANSFER_ENCODING
-                    && name != header::HOST,
+                name.as_str() != "content-length"
+                    && name.as_str() != "transfer-encoding"
+                    && name.as_str() != "host",
                 "forbidden trailer field"
             );
             start = end;
@@ -229,61 +233,61 @@ impl Input {
     }
 }
 
-fn request_line(line: &[u8]) -> Result<Request<()>, StatusCode> {
-    let mut parts = line.split(|&byte| byte == b' ');
-    let (Some(method), Some(target), Some(version), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(StatusCode::BAD_REQUEST);
-    };
-    let method = Method::from_bytes(method).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let uri = request_target(&method, target).ok_or(StatusCode::BAD_REQUEST)?;
-    let version = match parse_version(version) {
-        Ok(WireVersion::HTTP_11) => Version::HTTP_11,
-        Ok(WireVersion::HTTP_10) => Version::HTTP_10,
-        _ if matches!(
-            version,
-            [b'H', b'T', b'T', b'P', b'/', b'0'..=b'9', b'.', b'0'..=b'9']
-        ) =>
-        {
-            return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
-        }
-        _ => return Err(StatusCode::BAD_REQUEST),
-    };
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .version(version)
-        .body(())
-        .map_err(|_| StatusCode::BAD_REQUEST)
-}
-
-fn request_target(method: &Method, target: &[u8]) -> Option<Uri> {
+fn request_line(line: &[u8]) -> Result<Parts, StatusCode> {
+    let parsed =
+        parse_request_line(line).map_err(|_| match line.rsplit(|&b| b == b' ').next() {
+            Some([b'H', b'T', b'T', b'P', b'/', b'0'..=b'9', b'.', b'0'..=b'9'])
+                if !line.ends_with(b" HTTP/1.1") && !line.ends_with(b" HTTP/1.0") =>
+            {
+                StatusCode::HTTP_VERSION_NOT_SUPPORTED
+            }
+            _ => StatusCode::BAD_REQUEST,
+        })?;
+    if !matches!(parsed.version, Version::HTTP_10 | Version::HTTP_11) {
+        return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
+    }
+    let target = parsed.target.as_bytes();
     if !target
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?[]%".contains(byte))
         || !valid_percent_encoding(target)
     {
-        return None;
+        return Err(StatusCode::BAD_REQUEST);
     }
-    let uri = Uri::try_from(target).ok()?;
-    let valid = if method == Method::CONNECT {
-        uri.scheme().is_none()
-            && uri.path_and_query().is_none()
-            && valid_authority(std::str::from_utf8(target).ok()?, true)
-    } else if target == b"*" {
-        method == Method::OPTIONS
-    } else {
-        (target.starts_with(b"/")
-            || uri.scheme().is_some_and(|_| {
-                uri.authority()
-                    .is_some_and(|authority| valid_authority(authority.as_str(), false))
-            }))
-            && !uri
-                .path_and_query()
-                .is_some_and(|path| path.as_str().contains(['[', ']']))
-    };
-    valid.then_some(uri)
+    let mut parts = Parts::new(parsed.method, parsed.target);
+    parts.head.version = parsed.version;
+    let target = parts.head.uri.as_str();
+    if parts.method == Method::CONNECT {
+        if !valid_authority(target, true) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        parts.authority = Some(target.to_owned());
+        return Ok(parts);
+    } else if target == "*" {
+        if parts.method != Method::OPTIONS {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    } else if !target.starts_with('/') {
+        let (scheme, rest) = target.split_once("://").ok_or(StatusCode::BAD_REQUEST)?;
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(end);
+        if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            || !valid_authority(authority, false)
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        parts.authority = Some(authority.to_owned());
+        parts.head.uri = if path.starts_with('/') {
+            PathAndQuery::from_bytes(path.as_bytes())
+        } else {
+            PathAndQuery::from_bytes(format!("/{path}").as_bytes())
+        }
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    }
+    if parts.uri.as_str().contains(['[', ']']) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(parts)
 }
 
 fn valid_percent_encoding(value: &[u8]) -> bool {
@@ -334,26 +338,23 @@ fn field(line: &[u8]) -> Option<(HeaderName, HeaderValue)> {
     Some((name, HeaderValue::from_bytes(&value[..end]).ok()?))
 }
 
-fn request_head(request: Request<()>) -> Result<Head, StatusCode> {
-    let headers = request.headers();
-    let http11 = request.version() == Version::HTTP_11;
-    let mut hosts = headers.get_all(header::HOST).iter();
+fn request_head(request: Parts) -> Result<Head, StatusCode> {
+    let headers = &request.headers;
+    let http11 = request.version == Version::HTTP_11;
+    let mut hosts = headers.get_all("host");
     let valid_host = match hosts.next() {
         Some(host) => host
             .to_str()
             .is_ok_and(|host| host.is_empty() || valid_authority(host, false)),
         None => !http11,
     };
-    if !valid_host
-        || hosts.next().is_some()
-        || headers.get_all(header::UPGRADE).iter().nth(1).is_some()
-    {
+    if !valid_host || hosts.next().is_some() || headers.get_all("upgrade").nth(1).is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let framing = request_framing(headers, http11)?;
     let mut expect_continue = false;
     if http11 {
-        for value in headers.get_all(header::EXPECT) {
+        for value in headers.get_all("expect") {
             if !value.as_bytes().eq_ignore_ascii_case(b"100-continue") {
                 return Err(StatusCode::EXPECTATION_FAILED);
             }
@@ -362,13 +363,13 @@ fn request_head(request: Request<()>) -> Result<Head, StatusCode> {
     }
     let has_connection_token = |token: &[u8]| {
         headers
-            .get_all(header::CONNECTION)
-            .iter()
+            .get_all("connection")
             .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
             .any(|part| part.trim_ascii().eq_ignore_ascii_case(token))
     };
     let keep_alive =
         !has_connection_token(b"close") && (http11 || has_connection_token(b"keep-alive"));
+    drop(hosts);
     Ok(Head {
         request,
         framing,
@@ -378,15 +379,14 @@ fn request_head(request: Request<()>) -> Result<Head, StatusCode> {
 }
 
 fn request_framing(headers: &HeaderMap, http11: bool) -> Result<Framing, StatusCode> {
-    if headers.contains_key(header::TRANSFER_ENCODING) {
-        if !http11 || headers.contains_key(header::CONTENT_LENGTH) {
+    if headers.contains_key("transfer-encoding") {
+        if !http11 || headers.contains_key("content-length") {
             return Err(StatusCode::BAD_REQUEST);
         }
         let mut count = 0;
         let mut chunked = false;
         for coding in headers
-            .get_all(header::TRANSFER_ENCODING)
-            .iter()
+            .get_all("transfer-encoding")
             .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
             .map(<[u8]>::trim_ascii)
         {
@@ -402,7 +402,7 @@ fn request_framing(headers: &HeaderMap, http11: bool) -> Result<Framing, StatusC
             _ => Err(StatusCode::BAD_REQUEST),
         };
     }
-    let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
+    let mut lengths = headers.get_all("content-length");
     let Some(length) = lengths.next() else {
         return Ok(Framing::Length(0));
     };
@@ -415,56 +415,6 @@ fn request_framing(headers: &HeaderMap, http11: bool) -> Result<Framing, StatusC
         .and_then(|value| value.parse().ok())
         .map(Framing::Length)
         .ok_or(StatusCode::BAD_REQUEST)
-}
-
-fn is_token_byte(byte: &u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte)
-}
-
-fn after_ows(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
-        .count();
-    &value[start..]
-}
-
-fn after_token(value: &[u8]) -> Option<&[u8]> {
-    let length = value.iter().take_while(|byte| is_token_byte(byte)).count();
-    (length != 0).then_some(&value[length..])
-}
-
-fn after_quoted_string(value: &[u8]) -> Option<&[u8]> {
-    let mut escaped = false;
-    for (index, byte) in value.iter().copied().enumerate() {
-        match byte {
-            b'"' if !escaped => return Some(&value[index + 1..]),
-            b'\t' | 0x20..=0x7e | 0x80..=0xff => escaped = byte == b'\\' && !escaped,
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn chunk_size(line: &[u8]) -> Option<usize> {
-    let digits = line
-        .iter()
-        .take_while(|byte| byte.is_ascii_hexdigit())
-        .count();
-    let size = usize::from_str_radix(std::str::from_utf8(&line[..digits]).ok()?, 16).ok()?;
-    let mut rest = &line[digits..];
-    while !rest.is_empty() {
-        let extension = after_ows(rest).strip_prefix(b";")?;
-        rest = after_token(after_ows(extension))?;
-        if let Some(value) = after_ows(rest).strip_prefix(b"=") {
-            let value = after_ows(value);
-            rest = match value.strip_prefix(b"\"") {
-                Some(quoted) => after_quoted_string(quoted)?,
-                None => after_token(value)?,
-            };
-        }
-    }
-    Some(size)
 }
 
 #[cfg(test)]
@@ -482,7 +432,7 @@ mod tests {
         }
         let mut input = Input::new(receiver);
         let head = input.head().await.map_err(|status| anyhow!("{status}"))?;
-        assert_eq!(head.request.uri().path(), "/v1/responses");
+        assert_eq!(head.request.uri.path(), "/v1/responses");
         assert!(head.keep_alive);
         let body = input
             .body(
@@ -494,8 +444,8 @@ mod tests {
             .await?;
         assert_eq!(body, "hello");
         let next = input.head().await.map_err(|status| anyhow!("{status}"))?;
-        assert_eq!(next.request.uri().path(), "/v1/models");
-        assert_eq!(next.request.version(), Version::HTTP_10);
+        assert_eq!(next.request.uri.path(), "/v1/models");
+        assert_eq!(next.request.version, Version::HTTP_10);
         assert!(!next.keep_alive);
         Ok(())
     }

@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 mod grok;
 pub mod mcp;
@@ -842,7 +841,9 @@ impl Log<'_> {
     }
 
     fn timestamp(&self) -> Result<String> {
-        Ok(OffsetDateTime::from(self.modified).format(&Rfc3339)?)
+        Ok(crate::timestamps::rfc3339(
+            crate::timestamps::from_system_time(self.modified),
+        )?)
     }
 
     fn summary(&self, id: String, cwd: String, title: String) -> Result<Session> {

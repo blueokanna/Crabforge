@@ -1,10 +1,12 @@
+use crate::exchange::Response;
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use futures_util::stream;
-use http::header;
-use std::convert::Infallible;
+use courierust::{
+    courierust_h1::read_headers,
+    courierust_io::{BufReader, SliceReader},
+};
+use memchr::memmem;
 use url::Url;
 
 pub(crate) mod ark;
@@ -135,38 +137,120 @@ pub(crate) struct Upload {
     fields: Vec<Field>,
 }
 
+// mailparse folds repeated parameters into a map. Reject ambiguous input
+// before forwarding the original headers to a provider with different rules.
+fn check_parameters(header: &str, parsed: usize) -> Result<()> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut count = 0;
+    for byte in header.bytes() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && byte == b';' {
+            count += 1;
+        }
+    }
+    ensure!(!quoted && count == parsed, "ambiguous multipart parameters");
+    Ok(())
+}
+
 impl Upload {
     pub async fn parse(content_type: &str, bytes: Bytes) -> Result<Self> {
-        let boundary = multer::parse_boundary(content_type)?;
-        let delimiter = format!("--{boundary}");
-        let mut form = multer::Multipart::new(
-            stream::once(async move { Ok::<_, Infallible>(bytes) }),
-            boundary,
+        let media = mailparse::parse_content_type(content_type);
+        check_parameters(content_type, media.params.len())?;
+        let boundary = media
+            .params
+            .get("boundary")
+            .context("missing multipart boundary")?;
+        ensure!(
+            media.mimetype == "multipart/form-data"
+                && (1..=70).contains(&boundary.len())
+                && !boundary.ends_with(' ')
+                && boundary
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&b)),
+            "invalid multipart boundary"
         );
+        let delimiter = format!("--{boundary}");
+        let marker = format!("\r\n{delimiter}");
+        let finder = memmem::Finder::new(marker.as_bytes());
+        ensure!(
+            bytes.starts_with(delimiter.as_bytes()),
+            "missing opening multipart boundary"
+        );
+        let mut cursor = delimiter.len();
         let mut fields = Vec::new();
         let mut model = None;
-        while let Some(field) = form.next_field().await? {
+        loop {
+            if let Some(tail) = bytes[cursor..].strip_prefix(b"--") {
+                ensure!(
+                    tail.is_empty() || tail.starts_with(b"\r\n"),
+                    "invalid closing multipart boundary"
+                );
+                break;
+            }
             ensure!(fields.len() < 128, "too many multipart fields");
-            let name = field
-                .name()
-                .context("missing multipart field name")?
-                .to_owned();
-            let filename = field.file_name().map(str::to_owned);
-            let mime = field.content_type().map(ToString::to_string);
-            // Preserve the sender's quoted parameters and per-part MIME type, including absence.
-            let mut head = Vec::new();
-            if !fields.is_empty() {
-                head.extend_from_slice(b"\r\n");
+            ensure!(
+                bytes[cursor..].starts_with(b"\r\n"),
+                "invalid multipart delimiter"
+            );
+            cursor += 2;
+            let block = &bytes[cursor..bytes.len().min(cursor + 16 * 1024)];
+            let end = memmem::find(block, b"\r\n\r\n").context("invalid multipart headers")? + 4;
+            let mut reader = BufReader::new(SliceReader::new(&block[..end]), end);
+            let headers = read_headers(&mut reader)?;
+            ensure!(
+                reader.buffered() == 0
+                    && headers.get_all("content-disposition").count() == 1
+                    && headers.get_all("content-type").count() <= 1,
+                "ambiguous multipart headers"
+            );
+            let disposition = headers
+                .get("content-disposition")
+                .context("missing content disposition")?
+                .to_str()?;
+            let mut form = mailparse::parse_content_disposition(disposition);
+            check_parameters(disposition, form.params.len())?;
+            ensure!(
+                form.disposition == mailparse::DispositionType::FormData,
+                "expected a form field"
+            );
+            let name = form
+                .params
+                .remove("name")
+                .context("missing multipart field name")?;
+            let filename = form.params.remove("filename");
+            let mime = headers
+                .get("content-type")
+                .map(|value| value.to_str().map(str::to_owned))
+                .transpose()?;
+            let mut head = if fields.is_empty() {
+                delimiter.clone()
+            } else {
+                marker.clone()
+            };
+            head.push_str("\r\nContent-Disposition: ");
+            head.push_str(disposition);
+            if let Some(mime) = &mime {
+                head.push_str("\r\nContent-Type: ");
+                head.push_str(mime);
             }
-            head.extend_from_slice(delimiter.as_bytes());
-            head.extend_from_slice(b"\r\nContent-Disposition: ");
-            head.extend_from_slice(field.headers()[header::CONTENT_DISPOSITION].as_bytes());
-            if let Some(mime) = field.headers().get(header::CONTENT_TYPE) {
-                head.extend_from_slice(b"\r\nContent-Type: ");
-                head.extend_from_slice(mime.as_bytes());
-            }
-            head.extend_from_slice(b"\r\n\r\n");
-            let value = field.bytes().await?;
+            head.push_str("\r\n\r\n");
+            cursor += end;
+            let next = finder
+                .find_iter(&bytes[cursor..])
+                .map(|i| cursor + i)
+                .find(|&i| {
+                    let suffix = &bytes[i + marker.len()..];
+                    suffix.starts_with(b"\r\n") || suffix == b"--" || suffix.starts_with(b"--\r\n")
+                })
+                .context("missing closing multipart boundary")?;
+            let value = bytes.slice(cursor..next);
+            cursor = next + marker.len();
             if name == "model" {
                 ensure!(
                     model.is_none() && filename.is_none() && value.len() <= 512,
@@ -206,5 +290,42 @@ impl Upload {
         }
         parts.push(format!("\r\n{}--\r\n", self.delimiter).into());
         Ok(parts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TYPE: &str = "multipart/form-data; boundary=part";
+    const BODY: &str = concat!(
+        "--part\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nlocal/m\r\n",
+        "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a;b\"\r\n\r\n",
+        "data\r\n--part--suffix\r\n--part--\r\n"
+    );
+
+    #[tokio::test]
+    async fn multipart_rewrites_only_the_model_and_preserves_boundary_lookalikes() -> Result<()> {
+        let upload = Upload::parse(TYPE, BODY.into()).await?;
+        assert_eq!(upload.fields[1].filename.as_deref(), Some("a;b"));
+        assert_eq!(
+            upload.body("wire/m")?.concat(),
+            BODY.replace("local/m", "wire/m").as_bytes()
+        );
+        assert!(upload.body("wire/m\r\n--part").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multipart_rejects_ambiguous_fields_and_incomplete_uploads() {
+        let duplicate = format!("{TYPE}; BOUNDARY=part");
+        assert!(Upload::parse(&duplicate, BODY.into()).await.is_err());
+        for input in [
+            BODY.replace("name=\"model\"", "name=other; NAME=\"model\""),
+            BODY.replace("name=\"file\"; filename=\"a;b\"", "name=model"),
+            BODY.trim_end_matches("--part--\r\n").to_owned(),
+        ] {
+            assert!(Upload::parse(TYPE, input.into()).await.is_err());
+        }
     }
 }

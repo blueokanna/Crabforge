@@ -1,13 +1,13 @@
 //! DeepSeek runs its page reader on the upstream. The ordinary Messages
 //! request remains available for a single explicit tool refusal.
+use crate::exchange::Response;
 use crate::{
     anthropic_auth,
     config::AuthHeader,
     gateway::{Target, lanes, patience},
 };
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Request, StatusCode, header};
+use courierust::courierust_http::StatusCode;
 use nextjson::{Decoder, Value};
 use std::{
     collections::BTreeSet,
@@ -267,7 +267,7 @@ impl Negotiation {
     pub(in crate::gateway) async fn send(
         &self,
         client: &lanes::Client<'_>,
-        request: Request<Vec<Bytes>>,
+        request: crate::exchange::Outbound,
         auth: &OnceLock<AuthHeader>,
         context: Context<'_>,
         original: &Bytes,
@@ -275,15 +275,15 @@ impl Negotiation {
         let target = context.target;
         let key = (target.provider, target.model);
         let refused = || self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let uri = request.uri();
-        if uri.scheme_str() != Some("https")
-            || uri.host() != Some("api.deepseek.com")
+        let uri = &request.url;
+        if uri.scheme() != "https"
+            || uri.host_str() != Some("api.deepseek.com")
             || uri.port().is_some()
             || uri.path() != "/anthropic/v1/messages"
         {
             return anthropic_auth::send(client, request, auth).await;
         }
-        let Some((parts, slot)) = prepare(request.body(), original) else {
+        let Some((parts, slot)) = prepare(&request.request.body, original) else {
             return anthropic_auth::send(client, request, auth).await;
         };
         if slot.is_none() && refused().contains(&key)
@@ -294,15 +294,16 @@ impl Negotiation {
         let mut native = request.clone();
         let length: usize = parts.iter().map(Bytes::len).sum();
         native
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, length.into());
-        *native.body_mut() = parts;
+            .request
+            .headers
+            .insert("content-length".into(), length.to_string().into());
+        native.request.body = parts;
         if let Some(slot) = slot {
             return context.send(client, native, auth, slot).await;
         }
         let response = anthropic_auth::send(client, native, auth).await?;
-        if response.status() != StatusCode::BAD_REQUEST
-            || response.headers().contains_key(header::CONTENT_ENCODING)
+        if response.status != StatusCode::BAD_REQUEST
+            || response.headers.contains_key("content-encoding")
         {
             return Ok(response);
         }
@@ -313,7 +314,7 @@ impl Negotiation {
         drop(response);
         client.scope.revalidate().await?;
         let response = anthropic_auth::send(client, request, auth).await?;
-        if response.status().is_success() {
+        if response.status.is_success() {
             refused().insert(key);
         }
         Ok(response)

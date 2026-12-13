@@ -2,12 +2,16 @@
 //! WebDAV hrefs and S3 keys are untrusted directory entries, never targets.
 use super::{Backend, Changed, Document, Store, check_limit};
 use anyhow::{Context, Result, bail, ensure};
-use http::{Request, StatusCode, header};
+use courierust::{
+    courierust_body::Body,
+    courierust_client::{Client, ClientConfig},
+    courierust_http::{HeaderValue, Method, Request, Response, StatusCode},
+};
 use jiff::civil::Date;
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
-use xml::reader::{ParserConfig2, XmlEvent};
+use xml::reader::{ParserConfig, XmlEvent};
 
 const LIST_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
@@ -86,22 +90,15 @@ impl<'a> Files<'a> {
         Ok(())
     }
 
-    fn dav(&self, method: &str, url: &Url) -> Result<http::Response<ureq::Body>> {
+    fn dav(&self, client: &Client, method: &str, url: &Url) -> Result<Response<Body>> {
         self.check()?;
-        let mut request = Request::builder()
-            .method(method)
-            .uri(url.as_str())
-            .header(header::ACCEPT_ENCODING, "identity");
+        let mut request = Request::new(Method::from_bytes(method.as_bytes())?, "/")
+            .header("accept-encoding", "identity");
         if method == "PROPFIND" {
             request = request.header("depth", "1");
         }
-        if let Backend::WebDav(Some(auth)) = &self.store.backend {
-            request = request.header(header::AUTHORIZATION, auth.clone());
-        }
-        let response = self
-            .store
-            .client
-            .run(request.body(())?)
+        let response = client
+            .execute(url.as_str(), self.store.authenticate(request, url)?)
             .context("usage collection request failed")?;
         check_limit(&response)?;
         Ok(response)
@@ -110,12 +107,12 @@ impl<'a> Files<'a> {
     pub fn create(&self) -> Result<()> {
         if matches!(self.store.backend, Backend::WebDav(_)) {
             for url in [self.folder.join("../")?, self.folder.clone()] {
-                let response = self.dav("MKCOL", &url)?;
+                let response = self.dav(&self.store.client, "MKCOL", &url)?;
                 ensure!(
-                    response.status().is_success()
-                        || response.status() == StatusCode::METHOD_NOT_ALLOWED,
+                    response.status.is_success()
+                        || response.status == StatusCode::METHOD_NOT_ALLOWED,
                     "could not create usage folder, HTTP {}",
-                    response.status().as_u16()
+                    response.status.as_u16()
                 );
             }
         }
@@ -129,7 +126,12 @@ impl<'a> Files<'a> {
         let mut token = String::new();
         for _ in 0..64 {
             self.check()?;
-            let (mut response, prefix) = if let Backend::S3(bucket) = &self.store.backend {
+            // HTTP/1 buffers the whole page before execute returns.
+            let client = Client::with_config(ClientConfig {
+                max_body: remaining,
+                ..self.store.client.config().clone()
+            });
+            let (response, prefix) = if let Backend::S3(bucket) = &self.store.backend {
                 let mut url = bucket.root.clone();
                 let prefix = percent_decode_str(
                     self.folder
@@ -145,38 +147,33 @@ impl<'a> Files<'a> {
                 }
                 query.push_str(&format!("list-type=2&prefix={}", encode(&prefix)));
                 url.set_query(Some(&query));
-                let response = bucket
-                    .sign(self.store.client.get(url.as_str()), &url, "GET", &[])?
-                    .header(header::ACCEPT_ENCODING, "identity")
-                    .call()
+                let request = Request::new(Method::GET, "/").header("accept-encoding", "identity");
+                let response = client
+                    .execute(url.as_str(), bucket.sign(request, &url)?)
                     .context("could not list S3 usage objects")?;
                 check_limit(&response)?;
                 ensure!(
-                    response.status() == StatusCode::OK,
+                    response.status == StatusCode::OK,
                     "listing usage returned HTTP {}",
-                    response.status().as_u16()
+                    response.status.as_u16()
                 );
                 (response, Some(prefix))
             } else {
-                let response = self.dav("PROPFIND", &self.folder)?;
+                let response = self.dav(&client, "PROPFIND", &self.folder)?;
                 if matches!(
-                    response.status(),
+                    response.status,
                     StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::GONE
                 ) {
                     return Ok(None);
                 }
                 ensure!(
-                    response.status() == StatusCode::MULTI_STATUS,
+                    response.status.as_u16() == 207,
                     "listing usage returned HTTP {}",
-                    response.status().as_u16()
+                    response.status.as_u16()
                 );
                 (response, None)
             };
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(remaining as u64)
-                .read_to_vec()?;
+            let body = response.body.collect_limited(remaining)?;
             remaining = remaining
                 .checked_sub(body.len())
                 .context("usage listing too large")?;
@@ -224,25 +221,19 @@ impl<'a> Files<'a> {
             .version
             .as_deref()
             .context("removing usage requires a strong ETag")?;
-        let request = self
-            .store
-            .client
-            .delete(url.as_str())
-            .header(header::IF_MATCH, tag);
+        let request = Request::new(Method::DELETE, "/")
+            .header("if-match", HeaderValue::from_bytes(tag.as_bytes())?);
         let response = self
             .store
-            .authenticate(request, &url, "DELETE", &[])?
-            .call()
+            .client
+            .execute(url.as_str(), self.store.authenticate(request, &url)?)
             .context("could not remove expired usage")?;
         check_limit(&response)?;
+        ensure!(response.status != StatusCode::PRECONDITION_FAILED, Changed);
         ensure!(
-            response.status() != StatusCode::PRECONDITION_FAILED,
-            Changed
-        );
-        ensure!(
-            response.status().is_success() || response.status() == StatusCode::NOT_FOUND,
+            response.status.is_success() || response.status == StatusCode::NOT_FOUND,
             "removing usage returned HTTP {}",
-            response.status().as_u16()
+            response.status.as_u16()
         );
         Ok(())
     }
@@ -259,7 +250,7 @@ fn listing(
     } else {
         ("multistatus", "response", "href", "getetag")
     };
-    let mut config = ParserConfig2::new();
+    let mut config = ParserConfig::new();
     config.max_entity_expansion_depth = 0;
     config.max_entity_expansion_length = 0;
     config.max_attributes = 64;

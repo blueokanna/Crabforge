@@ -1,6 +1,7 @@
 use super::{Entry, Kind, Target, encode, path_key, validate_name};
 use crate::{agents::NativeAgent, native_settings, rules::resolved_folder};
 use anyhow::{Context, Result, ensure};
+use nextjson::Map;
 use regex::Regex;
 use std::{
     collections::BTreeMap,
@@ -8,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
 };
-use toml_edit::{DocumentMut, value};
 
 const SUBAGENTS: &[&str] = &[
     "claude", "codex", "opencode", "qwen", "droid", "grok", "cursor", "copilot", "agy",
@@ -230,17 +230,17 @@ fn body(prompt: &str) -> String {
 fn subagent(agent: &str, entry: &Entry) -> Result<String> {
     let prompt = body(&entry.prompt);
     if agent == "codex" {
-        let mut doc = DocumentMut::new();
-        doc["name"] = value(&entry.name);
-        doc["description"] = value(&entry.description);
+        let mut doc = Map::new();
+        doc.insert("name".into(), (&entry.name).into());
+        doc.insert("description".into(), (&entry.description).into());
         if let Some(model) = &entry.model {
-            doc["model"] = value(model);
+            doc.insert("model".into(), model.into());
         }
         if let Some(effort) = &entry.effort {
-            doc["model_reasoning_effort"] = value(effort);
+            doc.insert("model_reasoning_effort".into(), effort.into());
         }
-        doc["developer_instructions"] = value(prompt);
-        return Ok(doc.to_string());
+        doc.insert("developer_instructions".into(), prompt.into());
+        return crate::toml_config::fields(&doc);
     }
     let mut fields = vec![("description", encode(&entry.description)?)];
     if agent == "opencode" {
@@ -320,12 +320,12 @@ pub(super) fn command(agent: &str, toml: bool, entry: &Entry) -> Result<String> 
         prompt = prompt.replace("$ARGUMENTS", "{{args}}");
     }
     if toml {
-        let mut doc = DocumentMut::new();
+        let mut doc = Map::new();
         if !entry.description.is_empty() {
-            doc["description"] = value(&entry.description);
+            doc.insert("description".into(), (&entry.description).into());
         }
-        doc["prompt"] = value(prompt);
-        return Ok(doc.to_string());
+        doc.insert("prompt".into(), prompt.into());
+        return crate::toml_config::fields(&doc);
     }
     let fields = if entry.description.is_empty() {
         Vec::new()

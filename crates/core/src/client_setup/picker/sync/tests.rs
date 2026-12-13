@@ -26,7 +26,10 @@ async fn magpie_agents_preserve_foreign_fields_and_isolate_private_routes() -> R
                 if body.is_empty() {
                     return ([("etag", r#""current""#)], current.clone()).into_response();
                 }
-                assert_eq!(headers["if-match"], r#""current""#);
+                assert_eq!(
+                    headers.get("if-match").unwrap().to_str().unwrap(),
+                    r#""current""#
+                );
                 *current = body.to_vec();
                 if let Some(edit) = race.lock().unwrap().take() {
                     let _lock = native_settings::lock(&root).unwrap();

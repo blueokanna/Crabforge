@@ -2,9 +2,10 @@ use super::{
     Access, Gateway, Route, VERSIONS, denied, error, failure, json_response, memory, request_key,
     result, settings,
 };
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::{gateway::admin, service::Connection, sessions::mcp};
-use axum_core::response::Response;
-use http::{HeaderValue, StatusCode, request::Parts};
+use courierust::courierust_http::{HeaderValue, StatusCode};
 use nextjson::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::OwnedSemaphorePermit;
@@ -34,11 +35,11 @@ pub(super) fn with_session(
             if getrandom::fill(&mut bytes).is_err() {
                 return error(id, -32603, "Session unavailable");
             }
-            HeaderValue::from_str(&hex::encode(bytes)).unwrap()
+            HeaderValue::from_bytes(hex::encode(bytes).as_bytes()).unwrap()
         }
     };
     remember(&session);
-    response.headers_mut().insert("mcp-session-id", session);
+    response.headers.insert("mcp-session-id".into(), session);
     response
 }
 
@@ -79,7 +80,7 @@ pub(super) async fn serve(
         gw.mcp.stop_all();
         return failure(StatusCode::NOT_FOUND, "MCP router disabled");
     };
-    if parts.extensions.get::<Connection>() == Some(&Connection::Network) && !cfg.share_lan
+    if parts.source.as_ref() == Some(&Connection::Network) && !cfg.share_lan
         || gw.mcp.shutdown.is_cancelled()
         || !access.can_publish(gw).await
     {

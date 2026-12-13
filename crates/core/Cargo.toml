@@ -6,10 +6,11 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 zeroize = "1"
-http-body-util = "0.1"
+crabforge-io.workspace = true
 html5gum = "0.9.2"
 encoding_rs = "0.8"
 memchr = "2"
+mailparse = "0.19"
 base64 = "0.23"
 percent-encoding = "2"
 url = "2"
@@ -33,26 +34,13 @@ libp2p = { version = "0.57.1", features = [
 ] }
 libp2p-stream = "0.5.0-alpha"
 tokio-util = { version = "0.7", features = ["codec", "compat", "rt"] }
-axum-core = "0.5"
 bytes = "1"
-http = "1"
 ipnet = "2"
-http-body = "1"
-ureq = { version = "3.5.2", default-features = false, features = [
-    "rustls",
-    "platform-verifier",
-] }
-no-proxy = { version = "0.3.7", default-features = false }
-multer = "3.1"
-saphyr = { version = "0.4.1", default-features = false }
-saphyr-parser = "0.4.1"
-toml_edit = "0.25"
 semver = "1"
-yaml-edit = { version = "0.3.6", default-features = false }
 subtle = "2"
 tempfile = "3"
 flate2 = "1"
-xml-rs = "0.8.29"
+xml-rs = "1.0.0"
 tar = { version = "0.4.46", default-features = false }
 open = "5"
 futures-util = "0.3"
@@ -65,7 +53,6 @@ jiff = { version = "1.0.3", default-features = false, features = [
 ] }
 glob = "0.3.4"
 regex = "1"
-rquickjs = "0.15"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 async-stream = "0.3"
 getrandom = "0.4"
@@ -73,19 +60,24 @@ flutter_rust_bridge = { version = "2.13" }
 
 sha2 = "0.11"
 hex = "0.4"
-time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tzcraft.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cap-std = "4.0.3"
+rquickjs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

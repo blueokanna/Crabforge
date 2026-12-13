@@ -141,11 +141,11 @@ const PREFIX: &str = "sk-forge-client-";
 const MAX_KEYS: usize = 256;
 const MAX_BYTES: usize = 512 * 1024;
 
-pub(super) fn forbidden() -> axum_core::response::Response {
+pub(super) fn forbidden() -> crate::exchange::Response {
     denied(super::Api::Chat(""))
 }
 
-pub(super) fn no_model_access(path: &str, ollama: bool) -> axum_core::response::Response {
+pub(super) fn no_model_access(path: &str, ollama: bool) -> crate::exchange::Response {
     let message = "gateway key has no model access";
     let path = path.strip_prefix("v1/").unwrap_or(path);
     let body = if ollama {
@@ -161,10 +161,10 @@ pub(super) fn no_model_access(path: &str, ollama: bool) -> axum_core::response::
     } else {
         json!({"error":{"type":"gateway_error","message":message,"code":"gateway_key_mcp_only"}})
     };
-    super::json_response(http::StatusCode::FORBIDDEN, &body)
+    super::json_response(courierust::courierust_http::StatusCode::FORBIDDEN, &body)
 }
 
-pub(super) fn denied(api: super::Api<'_>) -> axum_core::response::Response {
+pub(super) fn denied(api: super::Api<'_>) -> crate::exchange::Response {
     let message = "gateway key does not allow this model or account";
     let body = match api {
         super::Api::Messages(_) => {
@@ -175,7 +175,7 @@ pub(super) fn denied(api: super::Api<'_>) -> axum_core::response::Response {
         }
         _ => json!({"error":{"message":message,"type":"gateway_error","code":"gateway_key_held"}}),
     };
-    super::json_response(http::StatusCode::FORBIDDEN, &body)
+    super::json_response(courierust::courierust_http::StatusCode::FORBIDDEN, &body)
 }
 
 #[derive(NsonDeserialize, NsonSerialize)]
@@ -1087,12 +1087,10 @@ impl Access {
 
 pub(super) async fn authenticate_request(
     gw: &Arc<Gateway>,
-    parts: &http::request::Parts,
+    parts: &crate::exchange::Parts,
 ) -> Option<Arc<Access>> {
     let access = authenticate(gw, super::credential(&parts.headers)?).await?;
-    if !access.named()
-        && parts.extensions.get::<super::Connection>() != Some(&super::Connection::Local)
-    {
+    if !access.named() && parts.source.as_ref() != Some(&super::Connection::Local) {
         return Some(
             gw.peer_access
                 .get_or_init(|| Arc::new(Access::peer(&gw.config)))

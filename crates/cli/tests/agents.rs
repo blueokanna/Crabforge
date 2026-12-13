@@ -522,7 +522,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
         move |Incoming { headers, body, .. }| {
             let flags = flags.clone();
             async move {
-                assert_eq!(headers["x-crabforge-fixture"], "project-mcp");
+                assert_eq!(headers.get("x-crabforge-fixture").unwrap().to_str().unwrap(), "project-mcp");
                 let req: Value = nextjson::from_slice(&body).unwrap();
                 let id = req.get("id").cloned();
                 let result = match req["method"].as_str() {
@@ -1424,15 +1424,12 @@ async fn omp_provider_rename_updates_profiles_and_keeps_old_gateway_addresses() 
     assert!(renamed.auto_group_skip.contains("lab"));
     assert_eq!(renamed.model_same_as["lab/n"], "other");
     let text = fs::read_to_string(profile.join("config.yaml"))?;
-    use saphyr::{LoadableYamlNode, Yaml};
-    let docs = Yaml::load_from_str(&text)?;
-    let [parsed] = docs.as_slice() else {
-        anyhow::bail!("expected one Oh My Pi profile")
-    };
+    let parsed: Value = nextjson::formats::decode_with(text.as_bytes(), nextjson::formats::Yaml)
+        .map_err(anyhow::Error::msg)?;
     assert!(text.contains("# personal"));
     assert_eq!(
         parsed["retry"]["fallbackChains"]["crabforge/lab/m"],
-        Yaml::load_from_str("[crabforge/lab/n]")?[0]
+        json!(["crabforge/lab/n"])
     );
     assert_eq!(
         parsed["task"]["agentModelOverrides"]["review"].as_str(),
@@ -1440,7 +1437,7 @@ async fn omp_provider_rename_updates_profiles_and_keeps_old_gateway_addresses() 
     );
     assert_eq!(
         parsed["enabledModels"][0],
-        Yaml::load_from_str("{path: crabforge/local/folder, models: [crabforge/lab/m]}")?[0]
+        json!({"path": "crabforge/local/folder", "models": ["crabforge/lab/m"]})
     );
     assert!(fs::read_to_string(default.join("config.yml"))?.contains("crabforge/lab/m"));
     assert!(
@@ -2062,11 +2059,11 @@ max_context_size = 32768
     );
     if client == "kimi" {
         let text = fs::read_to_string(root.join("agents/kimi/config.toml"))?;
-        let config: toml_edit::DocumentMut = text.parse()?;
+        let config = crabforge_core::toml_config::parse(&text)?;
         assert_eq!(config["default_model"].as_str(), Some("personal"));
         assert_eq!(
-            config["models"]["crabforge/local/m"]["max_context_size"].as_integer(),
-            Some(32768)
+            config["models"]["crabforge/local/m"]["max_context_size"],
+            json!(32768)
         );
         assert!(text.contains("# my Kimi settings") && !text.contains("crabforge/gone"));
         assert!(!text.contains(&config::token(root)?));
@@ -2093,18 +2090,13 @@ max_context_size = 32768
                 .exists()
         );
         let text = fs::read_to_string(omp_file)?;
-        use saphyr::{LoadableYamlNode, Yaml};
-        let docs = Yaml::load_from_str(&text)?;
-        let [doc] = docs.as_slice() else {
-            anyhow::bail!("expected one Oh My Pi catalog")
-        };
+        let doc: Value = nextjson::formats::decode_with(text.as_bytes(), nextjson::formats::Yaml)
+            .map_err(anyhow::Error::msg)?;
         assert_eq!(
             doc["providers"]["personal"]["models"][0]["id"].as_str(),
             Some("personal")
         );
-        let models = doc["providers"]["crabforge"]["models"]
-            .as_sequence()
-            .unwrap();
+        let models = doc["providers"]["crabforge"]["models"].as_array().unwrap();
         let direct = models
             .iter()
             .find(|m| m["id"].as_str() == Some("local/m"))
@@ -2117,13 +2109,13 @@ max_context_size = 32768
         };
         assert_eq!(
             direct
-                .as_mapping_get("api")
-                .and_then(Yaml::as_str)
+                .get("api")
+                .and_then(Value::as_str)
                 .unwrap_or("openai-completions"),
             expected
         );
         assert_eq!(
-            models[0].as_mapping_get("api").and_then(Yaml::as_str),
+            models[0].get("api").and_then(Value::as_str),
             (protocol == "responses").then_some("openai-responses")
         );
         assert_eq!(
@@ -2209,9 +2201,11 @@ max_context_size = 32768
     }
     if client == "vibe" {
         let text = fs::read_to_string(root.join("agents/vibe/config.toml"))?;
-        let doc: toml_edit::DocumentMut = text.parse()?;
+        let doc = crabforge_core::toml_config::parse(&text)?;
         assert_eq!(doc["active_model"].as_str(), Some("personal"));
-        assert_eq!(doc["providers"].as_array_of_tables().unwrap().len(), 2);
+        let providers = doc["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 2);
+        assert!(providers.iter().all(Value::is_object));
         assert!(text.contains("# personal settings") && text.contains("crabforge/local/m"));
         assert!(!text.contains("crabforge/gone"));
         assert!(!text.contains(&config::token(root)?));

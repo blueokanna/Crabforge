@@ -1,15 +1,13 @@
 //! Bridge server questions to the original HTTP call. A pooled upstream
 //! connection never owns a downstream session or a client's answer.
 use super::{Access, Dispatch, client_key, error};
+use crate::exchange::Parts;
+use crate::exchange::{Body, IntoResponse, Response};
 use anyhow::{Context, Result, ensure};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
 use bytes::Bytes;
+use courierust::courierust_http::StatusCode;
 use futures_util::StreamExt;
-use http::{StatusCode, header, request::Parts};
-use http_body_util::BodyExt;
+
 use nextjson::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -394,8 +392,8 @@ pub(super) async fn run(
         drop(_slot);
         if !streamed {
             yield Output::Direct(response);
-        } else if let Ok(body) = response.into_body().collect().await {
-            let body = body.to_bytes();
+        } else if let Ok(body) = response.into_wire().body.read(usize::MAX).await {
+            let body = body;
             let mut frame = Vec::with_capacity(body.len()+24);
             frame.extend_from_slice(b"event: message\ndata: ");
             frame.extend_from_slice(&body);
@@ -414,8 +412,8 @@ pub(super) async fn run(
     };
     (
         [
-            (header::CONTENT_TYPE, "text/event-stream"),
-            (header::CACHE_CONTROL, "no-store"),
+            ("content-type", "text/event-stream"),
+            ("cache-control", "no-store"),
         ],
         Body::from_stream(stream),
     )

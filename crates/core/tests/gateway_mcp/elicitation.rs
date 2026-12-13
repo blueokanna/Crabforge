@@ -48,7 +48,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
                 Some("tools/list") => return json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"tools":[{"name":"ask"}]}}).to_string().into_response(),
                 Some("tools/call") => (),
                 None => {
-                    assert_eq!(headers["mcp-session-id"],format!("private-{param}"));
+                    assert_eq!(headers.get("mcp-session-id").unwrap().to_str().unwrap(),format!("private-{param}"));
                     observed.send((param.clone(),rpc.clone())).unwrap();
                     let tx = channels.lock().unwrap()[&param].clone();
                     tx.send(rpc).await.unwrap();
@@ -102,7 +102,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
         client.post(&url).bearer_auth(&key).body(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":caps}}).to_string()).send()
     };
     let hello = init(json!({"elicitation":{}})).await?;
-    let sid = hello.headers()["mcp-session-id"].to_str()?;
+    let sid = hello.headers().get("mcp-session-id").unwrap().to_str()?;
     assert_eq!(sid.len(), 32);
     let send = |secret: &str, sid: &str, body: Value| {
         client
@@ -141,7 +141,10 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     let mut waiting = Vec::new();
     for i in 0..8 {
         let mut stream = ask(sid, i, "form").await?;
-        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        assert_eq!(
+            stream.headers().get("content-type").unwrap().to_str()?,
+            "text/event-stream"
+        );
         let question = frame(&mut stream).await?;
         assert_eq!(question["method"], json!("elicitation/create"));
         assert_eq!(
@@ -151,7 +154,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
         assert_eq!(question["id"].as_str().unwrap().len(), 32);
         waiting.push((stream, question));
     }
-    assert_eq!(ask(sid, 0, "form").await?.status(), 429);
+    assert_eq!(ask(sid, 0, "form").await?.status().as_u16(), 429);
     let question = &waiting[0].1;
     let answer = reply(question, "wrong");
     let direct = client
@@ -176,7 +179,14 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     for (i, (mut stream, question)) in waiting.into_iter().enumerate().rev() {
         let name = format!("s{i}");
         let answer = reply(&question, &name);
-        assert_eq!(send(&key, sid, answer.clone()).send().await?.status(), 202);
+        assert_eq!(
+            send(&key, sid, answer.clone())
+                .send()
+                .await?
+                .status()
+                .as_u16(),
+            202
+        );
         let result = frame(&mut stream).await?;
         assert_eq!(result["id"], json!(i));
         assert_eq!(result.pointer("/result/content/0/text"), Some(&json!(name)));
@@ -196,12 +206,18 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     tokio::time::advance(Duration::from_secs(150)).await;
     tokio::time::resume();
     let decline = json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"decline"}});
-    assert_eq!(send(&key, sid, decline).send().await?.status(), 202);
+    assert_eq!(
+        send(&key, sid, decline).send().await?.status().as_u16(),
+        202
+    );
     let second = frame(&mut twice).await?;
     assert_ne!(first["id"], second["id"]);
     let failure =
         json!({"jsonrpc":"2.0","id":second["id"],"error":{"code":-32001,"message":"cancelled"}});
-    assert_eq!(send(&key, sid, failure).send().await?.status(), 202);
+    assert_eq!(
+        send(&key, sid, failure).send().await?.status().as_u16(),
+        202
+    );
     assert!(frame(&mut twice).await?.get("result").is_some());
     assert_eq!(
         answers.recv().await.unwrap().1["result"]["action"],
@@ -233,7 +249,10 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
         .send(),
     )
     .await??;
-    assert_eq!(reset.headers()["mcp-session-id"], sid);
+    assert_eq!(
+        reset.headers().get("mcp-session-id").unwrap().to_str()?,
+        sid
+    );
     assert_eq!(frame(&mut next).await?["error"]["code"], json!(-32603));
     assert_eq!(
         data(send(&key, sid, reply(&newer, "stale")).send().await?).await?["error"]["code"],
@@ -241,7 +260,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     );
     assert!(answers.try_recv().is_err());
     let hello = init(json!({"elicitation":{"url":{},"form":{}}})).await?;
-    let sid = hello.headers()["mcp-session-id"].to_str()?;
+    let sid = hello.headers().get("mcp-session-id").unwrap().to_str()?;
     for kind in ["unsafe", "ambiguous"] {
         assert!(
             data(ask(sid, 0, kind).await?)
@@ -291,7 +310,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     assert_eq!(q["params"]["url"], json!("https://example.org/confirm"));
     let cancel =
         json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}});
-    assert_eq!(send(&key, sid, cancel).send().await?.status(), 202);
+    assert_eq!(send(&key, sid, cancel).send().await?.status().as_u16(), 202);
     assert_eq!(frame(&mut cancelled).await?["error"]["code"], json!(-32800));
     let late = json!({"jsonrpc":"2.0","id":q["id"],"result":{"action":"accept"}});
     assert_eq!(
@@ -301,7 +320,7 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
     let named = keys::manage(root, "add", "", "One tool", vec![], vec![])?;
     let secret = named["key"].as_str().unwrap();
     let hello = client.post(&url).bearer_auth(secret).body(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"elicitation":{"form":{}}}}}).to_string()).send().await?;
-    let named_session = hello.headers()["mcp-session-id"].to_str()?;
+    let named_session = hello.headers().get("mcp-session-id").unwrap().to_str()?;
     let mut lost = send(secret, named_session, call(3, "form"))
         .header("accept", "text/event-stream")
         .send()
@@ -319,7 +338,8 @@ async fn questions_are_scoped_one_shot_and_answerable_under_full_load() -> Resul
         send(secret, named_session, reply(&question, "withdrawn"))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
@@ -412,7 +432,7 @@ async fn stdio_questions_never_forward_sampling_and_survive_reused_ids() -> Resu
             .body(rpc.to_string())
     };
     let init = post(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"elicitation":{}}}})).send().await?;
-    let session = init.headers()["mcp-session-id"].to_str()?;
+    let session = init.headers().get("mcp-session-id").unwrap().to_str()?;
     let mut call = post(
         json!({"jsonrpc":"2.0","id":"client","method":"tools/call","params":{"name":"inspect"}}),
     )
@@ -427,7 +447,7 @@ async fn stdio_questions_never_forward_sampling_and_survive_reused_ids() -> Resu
             .header("mcp-session-id", session)
             .send()
             .await?;
-    assert_eq!(response.status(), 202);
+    assert_eq!(response.status().as_u16(), 202);
     let result = frame(&mut call).await?;
     assert_eq!(result["id"], json!("client"));
     assert_eq!(result["result"]["content"][0]["text"], json!("confirmed"));

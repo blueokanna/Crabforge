@@ -160,17 +160,24 @@ void main() {
         );
         expect(limited['active_tier_limit'], 'ultrafast-only');
         expect(limited['offer_apis'], ['auto']);
-        if (Platform.isWindows) {
-          final registry = File(
-            '${Platform.environment['CRABFORGE_HOME']}/routing-plugins.json',
-          );
+        if (Platform.isWindows || Platform.isAndroid) {
+          final home = Platform.isAndroid
+              ? jsonDecode(await native.status())['data_directory'] as String
+              : Platform.environment['CRABFORGE_HOME']!;
+          if (Platform.isAndroid) {
+            expect(home, endsWith('/no_backup/crabforge'));
+          }
+          final registry = File('$home/routing-plugins.json');
           await registry.create(exclusive: true);
           addTearDown(registry.delete);
           await registry.writeAsString(
             jsonEncode({
               for (final name in ['installed', 'offline'])
                 name: {
-                  'source': 'export const strategies = {Pick: (_, seats) => seats.map((_, i) => i)}',
+                  'source': '''
+                    export const strategies = {
+                      Pick: (_, seats) => seats.map((_, i) => i).reverse()
+                    }''',
                   'options': {'local': 'private'},
                   'enabled': name == 'installed',
                   'strategies': ['Pick'],
@@ -441,8 +448,10 @@ void main() {
             (models['data'] as List).map((model) => model['id']),
             contains('smoke-test/fixture-model'),
           );
+          if (Platform.isAndroid || Platform.isWindows) {
+            await _verifyRoutingPlugin(client, token);
+          }
           if (Platform.isWindows) {
-            await native.setRunning(on_: false);
             final upstream = await HttpServer.bind(
               InternetAddress.loopbackIPv4,
               0,
@@ -722,6 +731,72 @@ void main() {
       }
     },
   );
+}
+
+// Loading the registry alone does not start QuickJS. A real group request
+// must reach the second model first, even on a cross-compiled Android build.
+Future<void> _verifyRoutingPlugin(HttpClient client, String token) async {
+  await native.setRunning(on_: false);
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final models = <String>[];
+  server.listen((request) async {
+    final body = jsonDecode(await utf8.decoder.bind(request).join());
+    models.add(body['model'] as String);
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(
+      jsonEncode({
+        'model': body['model'],
+        'choices': [
+          {
+            'finish_reason': 'stop',
+            'message': {'role': 'assistant', 'content': 'OK'},
+          },
+        ],
+      }),
+    );
+    await request.response.close();
+  });
+  try {
+    await native.saveConfiguration(
+      previous: await native.configuration(),
+      text: jsonEncode({
+        'listen': '127.0.0.1:0',
+        'providers': [
+          {
+            'id': 'smoke-test',
+            'models': ['first', 'second'],
+            'endpoints': {'chat': 'http://127.0.0.1:${server.port}/v1'},
+          },
+        ],
+        'groups': {
+          'probe': ['smoke-test/first', 'smoke-test/second'],
+        },
+        'group_quota': {'probe': 'installed/Pick'},
+      }),
+    );
+    await native.setRunning(on_: true);
+    final address = jsonDecode(await native.status())['address'];
+    final request = await client.postUrl(
+      Uri.parse('http://$address/v1/chat/completions'),
+    );
+    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    request.headers.contentType = ContentType.json;
+    request.write(
+      jsonEncode({
+        'model': 'group/probe',
+        'messages': [
+          {'role': 'user', 'content': 'test'},
+        ],
+      }),
+    );
+    final response = await request.close().timeout(const Duration(seconds: 15));
+    final body = await utf8.decoder.bind(response).join();
+    expect(response.statusCode, HttpStatus.ok, reason: body);
+    expect(models, ['second']);
+  } finally {
+    await server.close(force: true);
+    await native.setRunning(on_: false);
+  }
 }
 
 Future<void> _codexSetup(WidgetTester tester, String home) async {

@@ -29,6 +29,13 @@ if ! build_apk; then
   build_apk
 fi
 test -s "$apk"
+entries=$(unzip -Z1 "$apk")
+test "$(awk -F/ '/^lib\// {print $2}' <<<"$entries" | LC_ALL=C sort -u)" = x86_64
+libraries=$(grep -E '^lib/[^/]+/[^/]+\.so$' <<<"$entries" | LC_ALL=C sort)
+if [[ "$libraries" != $'lib/x86_64/libcrabforge_bridge.so\nlib/x86_64/libflutter.so' ]]; then
+  printf 'Unexpected emulator APK libraries\n%s\n' "$libraries" >&2
+  exit 1
+fi
 
 adb_device=("$adb" -s emulator-5554)
 emulator_pid=''
@@ -82,9 +89,17 @@ for attempt in 1 2; do
     -gpu swiftshader_indirect -no-boot-anim -no-snapshot -wipe-data > "$emulator_log" 2>&1 &
   emulator_pid=$!
   if wait_for_boot; then
+    timeout 10s "${adb_device[@]}" logcat -c
     if timeout --kill-after=10s 300s flutter drive -d emulator-5554 --debug --no-dds --no-pub \
         --use-application-binary="$apk" --driver=integration_test/driver.dart --target="$target" \
         2>&1 | tee "$drive_log"; then
+      # Flutter can filter native tags out of the driver output.
+      device_log="$RUNNER_TEMP/android-logcat-$attempt.log"
+      timeout 10s "${adb_device[@]}" logcat -d -v brief > "$device_log"
+      if grep -Eq 'local-provider-fixture|[VD]/(ureq(_proto)?|courierust[^:]*)::' "$drive_log" "$device_log"; then
+        echo 'Gateway HTTP tracing exposed request data in Android logs.' >&2
+        exit 1
+      fi
       exit 0
     fi
     timeout --kill-after=2s 10s "${adb_device[@]}" logcat -d -t 160 -s AndroidRuntime Flutter flutter ActivityTaskManager >&2 || true

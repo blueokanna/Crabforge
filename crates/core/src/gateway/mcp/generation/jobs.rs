@@ -2,7 +2,7 @@ use super::{
     Access, Availability, Choice, Gateway, IMAGE, Kind, Route, Settings, Target, WAIT,
     files::Image, result, tool_error, tool_settings,
 };
-use axum_core::response::Response;
+use crate::exchange::Response;
 use nextjson::json;
 use std::{
     collections::VecDeque,
@@ -24,7 +24,7 @@ pub(in crate::gateway::mcp) struct Store(Mutex<VecDeque<Arc<Job>>>);
 
 pub(super) enum Output {
     Failed(&'static str),
-    Rejected(http::StatusCode),
+    Rejected(courierust::courierust_http::StatusCode),
     Images(Vec<Arc<Image>>),
     Video(String),
 }

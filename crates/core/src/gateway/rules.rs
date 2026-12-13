@@ -10,7 +10,7 @@ use crate::{
     translate::Format,
 };
 use anyhow::Result;
-use http::HeaderMap;
+use courierust::courierust_http::HeaderMap;
 use nextjson::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -288,7 +288,7 @@ impl Facts {
             .iter()
             .any(|name| {
                 headers
-                    .get(*name)
+                    .get(name)
                     .and_then(|v| v.to_str().ok())
                     .is_some_and(|v| !v.trim().is_empty())
             }),

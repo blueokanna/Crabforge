@@ -197,8 +197,8 @@ fn encode(value: &Value, changed: bool) -> anyhow::Result<Option<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum_core::{body::Body, response::Response};
-    use http_body_util::BodyExt;
+    use crate::exchange::{Body, Response};
+
     use nextjson::json;
 
     #[test]
@@ -242,11 +242,14 @@ mod tests {
         let arguments = json!({"value":tag}).to_string();
         let reply = json!({"id":tag,"choices":[{"message":{"content":masked["messages"][0]["content"].clone(),"tool_calls":[{"function":{"arguments":arguments}}]}}]});
         let restored = table
-            .restore(Response::new(Body::from(reply.to_string())))
-            .into_body()
-            .collect()
-            .await?
-            .to_bytes();
+            .restore(Response::from_wire(
+                courierust::courierust_http::Response::ok()
+                    .with_body(Body::from(reply.to_string())),
+            ))
+            .into_wire()
+            .body
+            .read(usize::MAX)
+            .await?;
         let decoded: Value = nextjson::from_slice(&restored).unwrap();
         assert_eq!(decoded["id"], json!(tag));
         assert_eq!(
@@ -313,15 +316,16 @@ mod tests {
             .chunks(2)
             .map(|s| Ok::<_, std::io::Error>(Bytes::copy_from_slice(s)))
             .collect::<Vec<_>>();
-        let response = Response::builder()
-            .header("content-type", "text/event-stream")
-            .body(Body::from_stream(futures_util::stream::iter(chunks)))?;
+        let response = crate::exchange::reply(
+            "text/event-stream",
+            Body::from_stream(futures_util::stream::iter(chunks)),
+        );
         let restored = table
             .restore(response)
-            .into_body()
-            .collect()
-            .await?
-            .to_bytes();
+            .into_wire()
+            .body
+            .read(usize::MAX)
+            .await?;
         let output = std::str::from_utf8(&restored)?;
         assert_eq!(output.matches("sensitive").count(), 1);
         assert!(output.contains(&tag[11..]));

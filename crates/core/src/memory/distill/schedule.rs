@@ -1,4 +1,5 @@
 use super::{Conversation, Preview, Proposal, infer, model_gateway, prepare, publish};
+use crate::timestamps;
 use crate::{agents::NativeAgent, config, memory::on_disk_while, sessions};
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
@@ -10,7 +11,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::Ticks;
 
 const STATE: &str = "memory-distillation.json";
 const MAX_STATE: usize = 256 * 1024;
@@ -115,7 +116,7 @@ pub fn configure(dir: &Path, model: Option<&str>, days: i16) -> Result<State> {
         Some(Options {
             model: model.into(),
             days,
-            enabled_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
+            enabled_at: timestamps::rfc3339(Ticks::now()?)?,
             revision: crate::memory::schedule_revision()?,
         })
     } else {
@@ -134,14 +135,14 @@ pub(crate) async fn hourly(dir: &Path) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        if let Err(error) = run_at(dir, OffsetDateTime::now_utc().unix_timestamp(), false).await {
+        if let Err(error) = run_at(dir, timestamps::now_seconds(), false).await {
             eprintln!("Memory distillation: {error:#}");
         }
     }
 }
 
 pub async fn run(dir: &Path) -> Result<Report> {
-    run_at(dir, OffsetDateTime::now_utc().unix_timestamp(), true)
+    run_at(dir, timestamps::now_seconds(), true)
         .await?
         .context("automatic distillation is disabled, was stopped, or is already running")
 }
@@ -302,22 +303,24 @@ impl Checkpoint<'_> {
 }
 
 impl Run {
-    fn since(&self) -> Result<Option<OffsetDateTime>> {
+    fn since(&self) -> Result<Option<Ticks>> {
         if self.options.days == -1 {
             return Ok(None);
         }
-        let enabled = OffsetDateTime::parse(&self.options.enabled_at, &Rfc3339)?;
-        Ok(enabled.checked_sub(time::Duration::days(i64::from(self.options.days))))
+        let enabled = timestamps::parse_rfc3339(&self.options.enabled_at)?;
+        Ok(Some(enabled.checked_sub(tzcraft::Duration::days(
+            i64::from(self.options.days),
+        ))?))
     }
 
     fn list(&self, dir: &Path, active: &dyn Fn() -> bool) -> Result<sessions::Listing> {
-        let since = self.since()?.map(SystemTime::from);
+        let since = self.since()?.map(timestamps::to_system_time).transpose()?;
         sessions::list_while(dir, None, MAX_SESSIONS, since, active)
     }
 
     // Retain earlier completions when the lookback narrows without reopening
     // expired logs. The current listing has priority within the 400 slots.
-    fn keep_history(&self, latest: &mut BTreeSet<String>, since: Option<OffsetDateTime>) {
+    fn keep_history(&self, latest: &mut BTreeSet<String>, since: Option<Ticks>) {
         let Some(since) = since else { return };
         let remaining = MAX_SESSIONS.saturating_sub(latest.len());
         if remaining == 0 {
@@ -328,7 +331,7 @@ impl Run {
             .iter()
             .filter(|(key, _)| !latest.contains(*key))
             .filter_map(|(key, modified)| {
-                let time = OffsetDateTime::parse(modified, &Rfc3339).ok()?;
+                let time = timestamps::parse_rfc3339(modified).ok()?;
                 (time < since).then_some((time, key))
             })
             .collect();
@@ -386,7 +389,7 @@ async fn run_at(dir: &Path, now: i64, manual: bool) -> Result<Option<Report>> {
             report.error = Some(error.to_string());
         }
     }
-    report.finished = Some(OffsetDateTime::now_utc().unix_timestamp());
+    report.finished = Some(timestamps::now_seconds());
     let saved = run
         .checkpoint(dir, &mut report, |check| {
             check.save(|| Ok(()), |_, _, ()| Ok(()))
@@ -474,11 +477,11 @@ async fn process(
     let options = &run.options;
     let since = run.since()?;
     report.unreadable = sessions.unreadable;
-    let quiet = OffsetDateTime::from_unix_timestamp(now.saturating_sub(QUIET))?;
+    let quiet = Ticks::from_unix_seconds(now.saturating_sub(QUIET), 0)?;
     let mut latest = BTreeSet::new();
     let mut batches: VecDeque<Batch> = VecDeque::new();
     for session in sessions.sessions {
-        let modified = OffsetDateTime::parse(&session.modified, &Rfc3339)?;
+        let modified = timestamps::parse_rfc3339(&session.modified)?;
         let key = key(&session);
         let done = run.done.get(&key) == Some(&session.modified);
         latest.insert(key);
@@ -492,12 +495,14 @@ async fn process(
             && batch.agent == agent
             && batch.profile == session.profile
         {
-            batch.pending.insert(session.id, modified.into());
+            batch
+                .pending
+                .insert(session.id, timestamps::to_system_time(modified)?);
         } else {
             batches.push_back(Batch {
                 agent,
                 profile: session.profile,
-                pending: HashMap::from([(session.id, modified.into())]),
+                pending: HashMap::from([(session.id, timestamps::to_system_time(modified)?)]),
             });
         }
     }
@@ -563,7 +568,7 @@ mod tests {
         let dir = home.path();
         let profile = dir.join("agents/pi/sessions");
         fs::create_dir_all(&profile)?;
-        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let now = timestamps::now_seconds();
         let quiet = UNIX_EPOCH + Duration::from_secs((now - QUIET) as u64);
         let write =
             |name: &str, id: &str, start: &str, second: bool, time: SystemTime| -> Result<()> {
@@ -675,7 +680,7 @@ mod tests {
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Use metric units.\"}}\n",
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Continue.\"}}\n",
         );
-        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let now = timestamps::now_seconds();
         let listed = UNIX_EPOCH + Duration::from_secs((now - HOUR) as u64);
         let replace = |text: &str| -> Result<()> {
             fs::write(&log, text)?;
@@ -789,7 +794,7 @@ mod tests {
     async fn cancelled_checkpoint_retains_exclusive_ownership_until_saved() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dir = home.path();
-        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let now = timestamps::now_seconds();
         configure(dir, Some("local/m"), 7)?;
         let (run, mut report) = begin(dir, now, false, &|| true)?.context("initial run")?;
         let root = dir.to_owned();
@@ -864,7 +869,7 @@ mod tests {
     async fn hourly_distillation_resumes_and_keeps_verified_memories_for_review() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        let now = OffsetDateTime::now_utc().unix_timestamp() + 40 * 86_400;
+        let now = timestamps::now_seconds() + 40 * 86_400;
         assert!(run_at(root, now, false).await?.is_none());
         let profile = root.join("agents/pi/sessions");
         fs::create_dir_all(&profile)?;
@@ -908,7 +913,7 @@ mod tests {
         config::save(root, &config::snapshot(root)?, &settings.to_string())?;
         let mut state = configure(root, Some("local/m"), 7)?;
         state.options.as_mut().unwrap().enabled_at =
-            OffsetDateTime::from_unix_timestamp(now)?.format(&Rfc3339)?;
+            timestamps::rfc3339(Ticks::from_unix_seconds(now, 0)?)?;
         state.save(root)?;
 
         let first = run_at(root, now, false).await?.context("initial run")?;
@@ -964,7 +969,7 @@ mod tests {
         for days in [7, 30] {
             let mut state = configure(root, Some("local/m"), days)?;
             state.options.as_mut().unwrap().enabled_at =
-                OffsetDateTime::from_unix_timestamp(later)?.format(&Rfc3339)?;
+                timestamps::rfc3339(Ticks::from_unix_seconds(later, 0)?)?;
             state.save(root)?;
             let report = run_at(root, later, false)
                 .await?

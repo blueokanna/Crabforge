@@ -31,6 +31,7 @@ mod pi;
 mod pi_project;
 mod project;
 mod resources;
+pub(crate) mod sync;
 mod workspace_project;
 
 pub use backup::import_backup;
@@ -93,6 +94,8 @@ struct Bundle {
     components: BTreeMap<String, Vec<String>>,
     other_manifest_entries: Vec<String>,
     files: usize,
+    #[njson(default, skip_serializing_if = "BTreeSet::is_empty")]
+    exec: BTreeSet<String>,
 }
 
 #[derive(NsonSerialize)]
@@ -216,10 +219,8 @@ fn inspect(tree: &Tree, source: String) -> Result<Bundle> {
                 "plugin manifest exceeds 256 KiB: {path}"
             );
             let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-            let doc: Value = nextjson::from_str(text)
-                .map_err(anyhow::Error::msg)
+            let doc = crate::json::unique_object(text.as_bytes())
                 .with_context(|| format!("read {path}"))?;
-            ensure!(doc.is_object(), "expected a plugin manifest object: {path}");
             docs.push((path, doc));
         }
     }
@@ -301,6 +302,7 @@ fn inspect(tree: &Tree, source: String) -> Result<Bundle> {
             .collect(),
         other_manifest_entries: other.into_iter().collect(),
         files: files.len(),
+        exec: BTreeSet::new(),
     })
 }
 
@@ -368,11 +370,12 @@ fn snapshot(root: &Path, content: &str, tree: &Tree) -> Result<()> {
 }
 
 fn export(bundle: &Bundle, folder: &Path, output: &Path) -> Result<String> {
-    let tree = Tree::read(folder)?;
+    let mut tree = Tree::read(folder)?;
     ensure!(
         tree.hash() == bundle.content,
         "saved plugin snapshot was modified"
     );
+    tree.restore_executables(&bundle.exec)?;
     export_tree(&tree, &bundle.content, output)
 }
 
@@ -406,7 +409,8 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
     let _lock = lock_library(&library)?;
     let index = library.join("index.json");
     let snapshots = library.join("objects");
-    let mut bundles = read_index(&index)?;
+    let mut catalog = read_index(&index)?;
+    let bundles = &mut catalog.bundles;
     match operation {
         Edit::Read => {}
         Edit::Preview { .. } | Edit::Marketplace { .. } => unreachable!(),
@@ -422,7 +426,7 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             );
             let key = bundle.name.to_ascii_lowercase();
             if let Some(expected) = expected {
-                check_revision(&bundles, &key, expected)?;
+                check_revision(bundles, &key, expected)?;
             } else {
                 ensure!(
                     !bundles.contains_key(&key),
@@ -433,7 +437,7 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             bundles.insert(key, bundle);
         }
         Edit::Remove { name, revision } => {
-            check_revision(&bundles, name, revision)?;
+            check_revision(bundles, name, revision)?;
             bundles.remove(&name.to_ascii_lowercase());
         }
         Edit::Export {
@@ -441,7 +445,7 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             revision,
             output,
         } => {
-            let bundle = check_revision(&bundles, name, revision)?;
+            let bundle = check_revision(bundles, name, revision)?;
             return export(bundle, &snapshots.join(&bundle.content), output);
         }
         Edit::Resources {
@@ -451,7 +455,7 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             path,
             copy,
         } => {
-            let bundle = check_revision(&bundles, name, revision)?;
+            let bundle = check_revision(bundles, name, revision)?;
             return resources::edit(
                 dir,
                 bundle,
@@ -462,10 +466,10 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             );
         }
         Edit::PiProject { project, edit } => {
-            return pi_project::edit(dir, &library, &snapshots, &bundles, project, edit);
+            return pi_project::edit(dir, &library, &snapshots, bundles, project, edit);
         }
         Edit::ClaudeProject { project, edit } => {
-            return claude_project::edit(dir, &library, &snapshots, &bundles, project, edit);
+            return claude_project::edit(dir, &library, &snapshots, bundles, project, edit);
         }
         Edit::WorkspaceProject {
             agent,
@@ -473,14 +477,15 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
             edit,
         } => {
             return workspace_project::edit(
-                agent, dir, &library, &snapshots, &bundles, project, edit,
+                agent, dir, &library, &snapshots, bundles, project, edit,
             );
         }
     }
     if !matches!(operation, Edit::Read) {
-        replace(&index, &encode_index(&bundles)?)?;
+        replace(&index, &encode_index(&catalog)?)?;
     }
-    let entries = bundles
+    let entries = catalog
+        .bundles
         .values()
         .map(|bundle| {
             Ok(Entry {
@@ -499,6 +504,10 @@ pub fn edit(dir: &Path, operation: Edit<'_>) -> Result<String> {
 }
 
 fn lock_library(library: &Path) -> Result<File> {
+    lock_library_while(library, None)
+}
+
+fn lock_library_while(library: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(library)?;
     let lock = File::options()
         .create(true)
@@ -506,30 +515,55 @@ fn lock_library(library: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(library.join("library.lock"))?;
-    lock.lock()?;
+    crate::config::acquire_lock(&lock, active)?;
     Ok(lock)
 }
 
-fn read_index(index: &Path) -> Result<BTreeMap<String, Bundle>> {
-    let bundles: BTreeMap<String, Bundle> = match read_limited(index, MAX_INDEX) {
-        Ok(bytes) => nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?,
-        Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
-        Err(error) => return Err(error.into()),
-    };
-    for bundle in bundles.values() {
-        ensure!(
-            bundle.content.len() == 64
-                && bundle.content.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "invalid saved plugin snapshot hash"
-        );
-    }
-    Ok(bundles)
+// The reserved key cannot collide with a legacy plugin name. Once a
+// destination is linked, publish the index and its baselines in one rename.
+#[derive(Default, NsonSerialize, NsonDeserialize)]
+#[njson(deny_unknown_fields)]
+struct Catalog {
+    #[njson(rename = "$bundles")]
+    bundles: BTreeMap<String, Bundle>,
+    sync_baselines: BTreeMap<String, crate::backup_sync::named::Baseline>,
 }
 
-fn encode_index(bundles: &BTreeMap<String, Bundle>) -> Result<String> {
-    let data = encode(bundles)?;
+fn read_index(index: &Path) -> Result<Catalog> {
+    let bytes = match read_limited(index, MAX_INDEX) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Catalog::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let doc = crate::json::unique_object_with_limit(&bytes, 512 * 1024)
+        .context("invalid plugin catalog")?;
+    let catalog = if doc.get("$bundles").is_some() {
+        nextjson::from_value(doc).map_err(anyhow::Error::msg)?
+    } else {
+        Catalog {
+            bundles: nextjson::from_value(doc).map_err(anyhow::Error::msg)?,
+            ..Default::default()
+        }
+    };
+    for (key, bundle) in &catalog.bundles {
+        ensure!(
+            valid_name(&bundle.name)
+                && *key == bundle.name.to_ascii_lowercase()
+                && project::checksum(&bundle.content),
+            "invalid saved plugin snapshot"
+        );
+    }
+    Ok(catalog)
+}
+
+fn encode_index(catalog: &Catalog) -> Result<String> {
+    let data = if catalog.sync_baselines.is_empty() {
+        encode(&catalog.bundles)?
+    } else {
+        encode(catalog)?
+    };
     ensure!(
-        data.len() <= MAX_INDEX,
+        data.len() <= MAX_INDEX && crate::json::within_limit(data.as_bytes(), 512 * 1024),
         "plugin bundle catalog exceeds 8 MiB"
     );
     Ok(data)

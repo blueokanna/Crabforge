@@ -793,6 +793,13 @@ class AppLocalizationsDe extends AppLocalizations {
   String get syncSkills => 'Skills synchronisieren';
 
   @override
+  String get syncPlugins => 'Plugin-Pakete synchronisieren';
+
+  @override
+  String get syncPluginsHelp =>
+      'Vollständige Plugin-Ordner in der verschlüsselten Sicherung zusammenführen. Prüfen Sie heruntergeladene Dateien vor der Projektzuweisung. Quellen, Installationen und Projektzuweisungen bleiben auf diesem Gerät.';
+
+  @override
   String get syncSkillsHelp =>
       'Gruppen, SKILL.md und zugehörige Dateien einschließlich Skripten synchronisieren. Quellpfade und Clientzuweisungen bleiben auf diesem Gerät. Prüfen Sie die heruntergeladenen Dateien, bevor Sie einen Skill zuweisen.';
 
@@ -872,6 +879,21 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get instructionSets => 'Anweisungssätze';
+
+  @override
+  String get linkInstructions => 'Markdown-Datei verknüpfen';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'Beim Veröffentlichen wird der aktuelle Inhalt gelesen. Verknüpfte Sätze bleiben auf diesem Gerät. Bearbeiten Sie den Text in der Originaldatei.';
+
+  @override
+  String get followInstructions =>
+      'Diesen Client bei Änderungen verknüpfter Dateien aktualisieren';
+
+  @override
+  String get stopFollowingInstructions =>
+      'Automatische Dateiaktualisierungen beenden';
 
   @override
   String get instructionSetIdHelp =>
@@ -1696,6 +1718,16 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'Clients mit nicht verfügbarer oder privater Auswahl wurden übersprungen';
+
+  @override
+  String get syncAgentFiles => 'Client-Einstellungen synchronisieren';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Unterstützte Einstellungen aus vorhandenen Konfigurationen von Claude Code, Codex und Pi zusammenführen. Prüfe Änderungen an Berechtigungen und Sandbox vor dem Anwenden. Die geplante Synchronisierung überspringt diese Änderungen. Konten und Modelle bleiben lokal.';
+
+  @override
+  String get syncAgentFilesSkipped => 'Übersprungene Dateien und Einstellungen';
 
   @override
   String get agyGatewayHelp =>

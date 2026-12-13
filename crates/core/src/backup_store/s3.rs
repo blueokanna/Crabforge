@@ -1,10 +1,10 @@
 use super::{Backend, Store, client, options};
 use crate::aws::{Credentials, ENCODE};
 use anyhow::{Context, Result, ensure};
+use courierust::{courierust_body::Body, courierust_http::Request};
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
-use ureq::RequestBuilder;
 use url::Url;
 
 pub(super) struct Bucket {
@@ -84,7 +84,7 @@ impl Bucket {
                 .context("use path-style=yes for a numeric S3 endpoint")?;
             url.set_host(Some(&format!("{bucket}.{domain}")))?;
         }
-        let client = client(&url)?;
+        let client = client(&url, false)?;
         let mut path = String::new();
         let prefix = url
             .path()
@@ -128,25 +128,21 @@ impl Bucket {
         })
     }
 
-    pub(super) fn sign<T>(
-        &self,
-        mut request: RequestBuilder<T>,
-        url: &Url,
-        method: &str,
-        bytes: &[u8],
-    ) -> Result<RequestBuilder<T>> {
+    pub(super) fn sign(&self, mut request: Request<Body>, url: &Url) -> Result<Request<Body>> {
+        ensure!(
+            !request.body.is_stream(),
+            "S3 signing requires a complete payload"
+        );
+        let bytes = request.body.as_bytes().unwrap_or_default();
         let headers = self.credentials.sign(
             (&self.region, "s3"),
-            method,
+            request.method.as_str(),
             url,
             (url.path(), url.query().unwrap_or_default()),
             &hex::encode(Sha256::digest(bytes)),
             SystemTime::now(),
         )?;
-        request
-            .headers_mut()
-            .context("invalid S3 request")?
-            .extend(headers);
+        request.headers.extend(headers.into_vec());
         Ok(request)
     }
 }

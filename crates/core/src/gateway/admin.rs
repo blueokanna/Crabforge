@@ -1,11 +1,12 @@
 //! Provisioning API. Never accept browser requests or expose the local
 //! credential store. Role changes are available only through local tools.
 use super::{Connection, Gateway, credential, failure, json_response, keys};
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::{catalog, config};
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Method, StatusCode, header, request::Parts, uri::Authority};
+use courierust::courierust_http::{Method, StatusCode};
 use nextjson::{Value, json};
 use std::{net::IpAddr, path::Path, sync::Arc};
 use tokio::sync::Semaphore;
@@ -24,10 +25,18 @@ fn forbidden() -> Response {
     )
 }
 
-fn local_host(authority: &Authority) -> bool {
-    let host = authority.host();
-    let Some(rest) = authority.as_str().strip_prefix(host) else {
-        return false;
+fn local_host(authority: &str) -> bool {
+    let (host, rest) = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return false;
+        };
+        let host = &authority[1..end];
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        (host, &authority[end + 1..])
+    } else {
+        authority.split_at(authority.find(':').unwrap_or(authority.len()))
     };
     if !rest.is_empty()
         && !rest.strip_prefix(':').is_some_and(|port| {
@@ -38,7 +47,6 @@ fn local_host(authority: &Authority) -> bool {
     }
     host.eq_ignore_ascii_case("localhost")
         || host
-            .trim_matches(['[', ']'])
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
@@ -52,7 +60,7 @@ fn only_direct_loopback_authorities_are_local() {
         "[::ffff:127.0.0.1]:80",
         "LOCALHOST",
     ] {
-        assert!(local_host(&host.parse().unwrap()), "{host}");
+        assert!(local_host(host), "{host}");
     }
     for host in [
         "127.0.0.1:",
@@ -63,33 +71,27 @@ fn only_direct_loopback_authorities_are_local() {
         "127.0.0.1.example.org",
         "0.0.0.0",
     ] {
-        assert!(!host.parse().is_ok_and(|a| local_host(&a)), "{host}");
+        assert!(!local_host(host), "{host}");
     }
 }
 
 pub(super) fn source(parts: &Parts) -> Option<Connection> {
-    if parts.headers.contains_key(header::ORIGIN)
+    if parts.headers.contains_key("origin")
         || parts
             .headers
-            .keys()
-            .any(|k| k.as_str().starts_with("sec-fetch-"))
+            .iter()
+            .any(|(k, _)| k.as_str().starts_with("sec-fetch-"))
     {
         return None;
     }
-    let source = *parts.extensions.get::<Connection>()?;
+    let source = parts.source?;
     match source {
         Connection::Local => {
-            if parts.headers.get_all(header::HOST).iter().count() != 1 {
+            if parts.headers.get_all("host").count() != 1 {
                 return None;
             }
-            let host = parts
-                .headers
-                .get(header::HOST)?
-                .to_str()
-                .ok()?
-                .parse::<Authority>()
-                .ok()?;
-            if !local_host(&host) || !parts.uri.authority().is_none_or(local_host) {
+            let host = parts.headers.get("host")?.to_str().ok()?;
+            if !local_host(host) || !parts.authority.as_deref().is_none_or(local_host) {
                 return None;
             }
         }
@@ -146,7 +148,7 @@ pub(super) async fn serve(
                 super::accounts::Audience::Admin,
             )
             .await;
-        return if response.status().is_success() && !access.can_publish(gw).await {
+        return if response.status.is_success() && !access.can_publish(gw).await {
             forbidden()
         } else {
             response
@@ -224,7 +226,7 @@ pub(super) async fn serve(
                 } else {
                     providers::edit(root, &route, data)
                 };
-                reload = response.as_ref().is_ok_and(|res| res.status().is_success());
+                reload = response.as_ref().is_ok_and(|res| res.status.is_success());
                 response
             }
             Some(data) => change(root, &route, data),

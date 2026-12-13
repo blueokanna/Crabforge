@@ -1,11 +1,10 @@
 use super::{Upload, asset_url, image_source, image_type};
+use crate::exchange::Response;
 use crate::{config::Provider, gateway::lanes::Client};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
@@ -243,12 +242,11 @@ pub(crate) async fn image_reply(
     source: &Url,
     client: &Client<'_>,
 ) -> Result<Response> {
-    let (parts, body) = upstream.into_parts();
-    let bytes = Limited::new(body, 1024 * 1024)
-        .collect()
+    let (parts, body) = upstream.split();
+    let bytes = body
+        .read(1024 * 1024)
         .await
-        .map_err(|_| anyhow::anyhow!("could not read DashScope image result within 1 MiB"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("could not read DashScope image result within 1 MiB"))?;
     let reply: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
     let choices = reply
         .pointer("/output/choices")
@@ -292,12 +290,10 @@ pub(crate) async fn image_reply(
         .as_secs();
     let mut response =
         crate::gateway::json_response(parts.status, &json!({"created":created,"data":data}));
-    response
-        .extensions_mut()
-        .insert(crate::usage::tokens::AdapterUsage::read(&reply));
+    response.meta.usage = Some(crate::usage::tokens::AdapterUsage::read(&reply));
     for name in ["x-request-id", "request-id"] {
         if let Some(value) = parts.headers.get(name) {
-            response.headers_mut().insert(name, value.clone());
+            response.headers.insert(name.into(), value.clone());
         }
     }
     Ok(response)
@@ -319,24 +315,20 @@ async fn download(client: &Client<'_>, source: &Url, url: &Url, limit: usize) ->
         // Use a new request without credentials. The forwarding client disables redirects.
         let response = client
             .send(
-                Request::get(url.as_str())
-                    .header(header::CONTENT_LENGTH, 0)
-                    .body(Vec::new())?,
+                crate::exchange::Submission::get(url.as_str())
+                    .header("content-length", 0.to_string())
+                    .segments(Vec::new())?,
             )
             .await
             .context("DashScope result download failed")?;
         ensure!(
-            response.status().is_success(),
+            response.status.is_success(),
             "DashScope result download returned HTTP {}",
-            response.status().as_u16()
+            response.status.as_u16()
         );
-        Ok(Limited::new(response.into_body(), limit)
-            .collect()
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("could not read DashScope result within the 16 MiB response limit")
-            })?
-            .to_bytes())
+        response.into_wire().body.read(limit).await.map_err(|_| {
+            anyhow::anyhow!("could not read DashScope result within the 16 MiB response limit")
+        })
     };
     tokio::time::timeout(Duration::from_secs(60), download)
         .await

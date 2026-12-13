@@ -40,6 +40,11 @@ void main() {
         of: editor,
         matching: find.byType(TextField),
       );
+      Future<int> settle() => tester.pumpAndSettle(
+        const Duration(milliseconds: 50),
+        EnginePhase.sendSemanticsUpdate,
+        const Duration(seconds: 15),
+      );
       Future<void> tap(Finder finder) async {
         final end = DateTime.now().add(const Duration(seconds: 15));
         while (finder.evaluate().isEmpty && DateTime.now().isBefore(end)) {
@@ -47,9 +52,9 @@ void main() {
         }
         expect(finder, findsOneWidget);
         await tester.ensureVisible(finder);
-        await tester.pumpAndSettle();
+        await settle();
         await tester.tap(finder.hitTestable());
-        await tester.pumpAndSettle();
+        await settle();
       }
 
       Future<void> open(String agent) async {
@@ -116,6 +121,7 @@ void main() {
         expect(tester.widget<FilterChip>(recipient).selected, isTrue);
         if (name == 'Tests') {
           await tap(find.byKey(const ValueKey('instruction-client-codex')));
+          await tap(find.byKey(const ValueKey('instruction-client-pi')));
         }
         await tester.enterText(setText, 'Run $name.');
         await tester.pumpAndSettle();
@@ -149,8 +155,66 @@ void main() {
       );
       await tap(find.widgetWithText(TextButton, 'Restore previous version'));
       await tap(find.widgetWithText(FilledButton, 'Restore previous version'));
+      final source = File('${root.path}/review.md')
+        ..writeAsStringSync('Check the first version.');
+      await tap(find.text('Instruction sets'));
+      await tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('instruction-review')),
+          matching: find.byTooltip('Edit instruction set'),
+        ),
+      );
+      await tap(find.byKey(const ValueKey('instruction-link')));
+      await tester.enterText(
+        find.byKey(const ValueKey('instruction-source')),
+        source.path,
+      );
+      await settle();
+      await tap(find.widgetWithText(FilledButton, 'Save').last);
+      await tap(find.widgetWithText(FilledButton, 'Preview'));
+      final follow = find.byKey(const ValueKey('instruction-follow'));
+      expect(tester.widget<SwitchListTile>(follow).value, isFalse);
+      source.writeAsStringSync('Review current changes.');
+      await tap(find.widgetWithText(FilledButton, 'Publish instructions'));
+      expect(file.readAsBytesSync(), original);
+      expect(find.textContaining('preview again'), findsOneWidget);
+      await tap(find.widgetWithText(FilledButton, 'Preview'));
+      await tap(follow);
+      await tap(find.widgetWithText(FilledButton, 'Publish instructions'));
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        preview.replaceFirst('Run Review.', 'Review current changes.'),
+      );
+      expect(jsonDecode(await native.instructionSets())['following'], ['agy']);
+      await tap(find.text('Instruction sets'));
+      await tap(find.byKey(const ValueKey('instruction-stop-following')));
+      expect(jsonDecode(await native.instructionSets())['following'], isEmpty);
+      await tap(find.widgetWithText(TextButton, 'Close').last);
+      await tap(find.widgetWithText(TextButton, 'Restore previous version'));
+      await tap(find.widgetWithText(FilledButton, 'Restore previous version'));
+      expect(source.readAsStringSync(), 'Review current changes.');
       await tap(find.widgetWithText(TextButton, 'Close'));
       expect(file.readAsBytesSync(), original);
+
+      final pi = Directory(Platform.environment['PI_CODING_AGENT_DIR']!);
+      expect(pi.uri, root.uri.resolve('pi/'));
+      final override = File('${pi.path}/AGENTS.override.md');
+      override.parent.createSync(recursive: true);
+      override.writeAsBytesSync(original);
+      tester
+          .widget<DropdownMenu<String>>(find.byType(DropdownMenu<String>))
+          .onSelected!('pi');
+      await settle();
+      await tap(find.widgetWithText(OutlinedButton, 'User instructions'));
+      await tap(find.text('Instruction sets'));
+      await tap(find.widgetWithText(FilledButton, 'Preview'));
+      expect(find.byKey(const ValueKey('instruction-follow')), findsNothing);
+      await tap(find.widgetWithText(FilledButton, 'Publish instructions'));
+      expect(tester.widget<TextField>(field).controller!.text, 'Run Tests.');
+      expect(override.readAsStringSync(), contains('Run Tests.\r\n'));
+      expect(File('${pi.path}/AGENTS.md').existsSync(), isFalse);
+      expect(file.readAsBytesSync(), original);
+      await tap(find.widgetWithText(TextButton, 'Close'));
     },
   );
 }

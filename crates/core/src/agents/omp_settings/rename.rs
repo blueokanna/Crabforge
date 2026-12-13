@@ -1,13 +1,13 @@
-use super::yaml::{self, Mapping, Scalar, Value};
+use super::yaml;
 use super::{configuration, roles::ROLES, scope, source};
 use crate::agents::{omp_catalog, omp_profiles};
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value};
 use std::{
     fs,
     io::{ErrorKind, Write},
     path::Path,
 };
-use yaml_edit::{YamlFile, YamlNode};
 
 pub(crate) fn rename_provider(dir: &Path, from: &str, to: &str) -> Result<()> {
     let profiles = omp_profiles::installed().and_then(|cmd| omp_profiles::list(dir, &cmd));
@@ -47,30 +47,24 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
     };
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
-    scope::rename_history(home, expected.get(&yaml::text("enabledModels")), rename)?;
-    let yaml: YamlFile = text.parse()?;
-    let doc = yaml.ensure_document();
+    scope::rename_history(home, expected.get("enabledModels"), rename)?;
     for (parent, field) in [
         (None, "modelRoles"),
         (Some("retry"), "fallbackChains"),
         (None, "enabledModels"),
         (Some("task"), "agentModelOverrides"),
     ] {
-        let (value, node) = match parent {
-            Some(parent) => (
-                expected
-                    .get_mut(&yaml::text(parent))
-                    .and_then(|p| p.as_mapping_get_mut(field)),
-                doc.get_mapping(parent).and_then(|p| p.get(field)),
-            ),
-            None => (expected.get_mut(&yaml::text(field)), doc.get(field)),
+        let value = match parent {
+            Some(parent) => expected.get_mut(parent).and_then(|v| v.get_mut(field)),
+            None => expected.get_mut(field),
         };
-        if let (Some(value), Some(node)) = (value, node) {
-            edit_refs(value, node, &rename)?;
+        if let Some(value) = value {
+            edit_refs(value, &rename)?;
         }
     }
     if !text.is_empty() {
-        super::persist(home, &path, &text, &yaml, &expected)?;
+        let rendered = yaml::edit(&text, &Value::Object(expected))?;
+        super::persist(home, &path, &text, &rendered)?;
     }
     for role in ROLES {
         let backup = home.join(format!("crabforge-role-{role}.yml"));
@@ -79,19 +73,11 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
         }
         let text = fs::read_to_string(&backup)?;
         let mut expected = configuration(&text)?;
-        let yaml: YamlFile = text.parse()?;
-        if let (Some(value), Some(node)) = (
-            expected.get_mut(&yaml::text("previous")),
-            yaml.ensure_document().get("previous"),
-        ) {
-            edit_refs(value, node, &rename)?;
+        if let Some(value) = expected.get_mut("previous") {
+            edit_refs(value, &rename)?;
         }
-        let rendered = yaml.to_string();
+        let rendered = yaml::edit(&text, &Value::Object(expected))?;
         if rendered != text {
-            ensure!(
-                yaml::same_mapping(&configuration(&rendered)?, &expected),
-                "could not preserve saved {role} role"
-            );
             let mut tmp = tempfile::NamedTempFile::new_in(home)?;
             tmp.write_all(rendered.as_bytes())?;
             tmp.as_file().sync_all()?;
@@ -106,18 +92,18 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
         let text = fs::read_to_string(&path)?;
         let mut catalog = configuration(&text)?;
         if let Some(models) = catalog
-            .get_mut(&yaml::text("providers"))
-            .and_then(|v| v.as_mapping_get_mut("crabforge"))
-            .and_then(|p| p.as_mapping_get_mut("models"))
-            .and_then(Value::as_sequence_mut)
+            .get_mut("providers")
+            .and_then(|v| v.get_mut("crabforge"))
+            .and_then(|p| p.get_mut("models"))
+            .and_then(Value::as_array_mut)
         {
             let mut changed = false;
             for model in models {
-                if let Some(id) = model.as_mapping_get_mut("id")
+                if let Some(id) = model.get_mut("id")
                     && let Some((provider, name)) = id.as_str().and_then(|m| m.split_once('/'))
                     && provider == from
                 {
-                    *id = yaml::text(format!("{to}/{name}"));
+                    *id = format!("{to}/{name}").into();
                     changed = true;
                 }
             }
@@ -129,45 +115,30 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-// Edit the lossless syntax tree and check it against the parsed YAML before saving.
-fn edit_refs(value: &mut Value, node: YamlNode, rename: &impl Fn(&str) -> String) -> Result<()> {
-    match (value, node) {
-        (Value::Value(Scalar::String(original)), YamlNode::Scalar(scalar)) => {
-            let new = rename(original);
-            if *original != new {
-                scalar.set_value(&nextjson::to_string(&new).map_err(anyhow::Error::msg)?);
-                *original = new;
+fn edit_refs(value: &mut Value, rename: &impl Fn(&str) -> String) -> Result<()> {
+    match value {
+        Value::String(text) => *text = rename(text),
+        Value::Array(list) => {
+            for item in list {
+                edit_refs(item, rename)?;
             }
         }
-        (Value::Sequence(values), YamlNode::Sequence(sequence)) => {
-            for (value, node) in values.iter_mut().zip(sequence.values().collect::<Vec<_>>()) {
-                edit_refs(value, node, rename)?;
-            }
-        }
-        (Value::Mapping(values), YamlNode::Mapping(mapping)) => {
-            let mut updated = Mapping::new();
-            for (mut key, mut value) in std::mem::take(values) {
-                if let Some(name) = key.as_str() {
-                    if name != "path"
-                        && let Some(node) = mapping.get(name)
-                    {
-                        edit_refs(&mut value, node, rename)?;
-                    }
-                    let new = rename(name);
-                    if new != name {
-                        ensure!(
-                            mapping.get(&new).is_none(),
-                            "duplicate model key after rename: {new}"
-                        );
-                        ensure!(mapping.rename_key(name, &new), "could not rename model key");
-                        key = yaml::text(new);
-                    }
+        Value::Object(map) => {
+            let mut next = Map::new();
+            for (key, mut item) in std::mem::take(map) {
+                if key != "path" {
+                    edit_refs(&mut item, rename)?;
                 }
-                updated.insert(key, value);
+                let key = rename(&key);
+                ensure!(
+                    !next.contains_key(&key),
+                    "duplicate model key after rename: {key}"
+                );
+                next.insert(key, item);
             }
-            *values = updated;
+            *map = next;
         }
-        _ => (),
+        _ => {}
     }
     Ok(())
 }

@@ -6,8 +6,7 @@ use crabforge_core::{
         local_directory,
     },
 };
-use crabforge_test_support::server::{Incoming, Router, any, serve};
-use http::{HeaderMap, StatusCode, header};
+use crabforge_test_support::server::{Incoming, IntoResponse, Router, StatusCode, any, serve};
 use nextjson::{Value, json};
 use std::{
     path::Path,
@@ -80,25 +79,20 @@ async fn webdav_merges_disjoint_changes_and_checks_previews_and_references() -> 
             async move {
                 let mut contents = remote.lock().unwrap();
                 if body.is_empty() {
-                    let mut out = HeaderMap::new();
-                    out.insert(header::ETAG, r#""abc""#.parse().unwrap());
-                    (
-                        if contents.is_empty() {
-                            StatusCode::NOT_FOUND
-                        } else {
-                            StatusCode::OK
-                        },
-                        out,
-                        contents.clone(),
-                    )
+                    let status = if contents.is_empty() {
+                        StatusCode::NOT_FOUND
+                    } else {
+                        StatusCode::OK
+                    };
+                    (status, [("etag", r#""abc""#)], contents.clone()).into_response()
                 } else {
                     if contents.is_empty() {
-                        assert_eq!(headers[header::IF_NONE_MATCH], "*");
+                        assert_eq!(headers.get("if-none-match").unwrap().as_bytes(), b"*");
                     } else {
-                        assert_eq!(headers[header::IF_MATCH], r#""abc""#);
+                        assert_eq!(headers.get("if-match").unwrap().as_bytes(), br#""abc""#);
                     }
                     *contents = body.to_vec();
-                    (StatusCode::NO_CONTENT, HeaderMap::new(), vec![])
+                    StatusCode::NO_CONTENT.into_response()
                 }
             }
         }),

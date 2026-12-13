@@ -22,7 +22,7 @@ async fn data(response: Response) -> Result<Value> {
 
 #[tokio::test]
 async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Result<()> {
-    use crabforge_test_support::server::{Body, Bytes, Incoming};
+    use crabforge_test_support::server::{Body, Bytes, Incoming, StatusCode};
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -37,7 +37,7 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
         sent.send((param.clone(),message.clone())).unwrap();
         async move {
             if message == "pause" {
-                return (http::StatusCode::TOO_MANY_REQUESTS, [("retry-after","1")], Body::from("busy"));
+                return (StatusCode::TOO_MANY_REQUESTS, [("retry-after","1")], Body::from("busy"));
             }
             if message == "error" {
                 let body = async_stream::stream! {
@@ -45,7 +45,7 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
                     gate.notified().await;
                     yield Ok(Bytes::from_static(b"loaded"));
                 };
-                return (http::StatusCode::SERVICE_UNAVAILABLE, [("content-type","text/plain")], Body::from_stream(body));
+                return (StatusCode::SERVICE_UNAVAILABLE, [("content-type","text/plain")], Body::from_stream(body));
             }
             let chunks = async_stream::stream! {
                 if message == "reorder" {
@@ -60,7 +60,7 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
                     if param == "a" {gate.notified().await;} else {std::future::pending::<()>().await;}
                 }
             };
-            (http::StatusCode::OK,[("content-type","text/event-stream")],Body::from_stream(chunks))
+            (StatusCode::OK,[("content-type","text/event-stream")],Body::from_stream(chunks))
         }
     }))));
     let cfg = json!({"listen":"127.0.0.1:0","providers":[
@@ -148,10 +148,10 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
     let waiting = tokio::spawn(send("timed/m", "wait", "two"));
     wait("timed", 1).await?;
     let full = send("timed/m", "full", "three").await?;
-    assert_eq!(full.status(), 429);
+    assert_eq!(full.status().as_u16(), 429);
     assert!(full.text().await?.contains("queue_full"));
     let expired = timeout(Duration::from_secs(4), waiting).await???;
-    assert_eq!(expired.status(), 429);
+    assert_eq!(expired.status().as_u16(), 429);
     assert!(expired.text().await?.contains("queue_timeout"));
     drop(held);
     for (model, msg, thread) in [
@@ -167,16 +167,26 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
         receive(model.split_once('/').unwrap().0, msg).await?;
     }
     let rate = send("paced/m", "rate", "one").await?;
-    assert_eq!(rate.status(), 429);
-    assert!(rate.headers()["retry-after"].to_str()?.parse::<usize>()? > 1);
+    assert_eq!(rate.status().as_u16(), 429);
+    assert!(
+        rate.headers()
+            .get("retry-after")
+            .unwrap()
+            .to_str()?
+            .parse::<usize>()?
+            > 1
+    );
     let denied = send("chat/n", "other", "two").await?;
-    assert_eq!(denied.status(), 429);
-    assert_eq!(denied.headers()["x-should-retry"], "false");
+    assert_eq!(denied.status().as_u16(), 429);
+    assert_eq!(
+        denied.headers().get("x-should-retry").unwrap().to_str()?,
+        "false"
+    );
     assert!(denied.text().await?.contains("account_sessions"));
     let mut a = send("a/m", "hold", "one").await?.error_for_status()?;
     a.chunk().await?.unwrap();
     receive("a", "hold").await?;
-    assert_eq!(send("b/m", "pause", "two").await?.status(), 429);
+    assert_eq!(send("b/m", "pause", "two").await?.status().as_u16(), 429);
     receive("b", "pause").await?;
     let recovered = tokio::spawn(send("group/rotate", "recovered", "three"));
     wait("a", 1).await?;
@@ -209,7 +219,7 @@ async fn upstream_queues_span_eof_and_group_turns_move_to_ready_members() -> Res
 
     let mut failed = send("b/m", "error", "failed").await?;
     receive("b", "error").await?;
-    assert_eq!(failed.status(), 503);
+    assert_eq!(failed.status().as_u16(), 503);
     assert_eq!(failed.chunk().await?.unwrap(), "over");
     let after = tokio::spawn(send("b/m", "after", "later"));
     wait("b", 1).await?;
@@ -235,7 +245,7 @@ async fn published_rotation_releases_old_waiters_without_replaying_their_request
     let gate = release.clone();
     let server = tokio::spawn(serve(listener, Router::new().route("/v1/chat/completions", post(move |Incoming{headers,..}| {
         let gate = gate.clone();
-        sent.send(headers["authorization"].clone()).unwrap();
+        sent.send(headers.get("authorization").unwrap().to_str().unwrap().to_owned()).unwrap();
         async move {
             let chunks = async_stream::stream! {
                 yield Ok::<_,std::convert::Infallible>(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"));
@@ -293,7 +303,10 @@ async fn published_rotation_releases_old_waiters_without_replaying_their_request
     config::save_with_provider_key(root, &saved, &saved, "p", "replacement-fixture")?;
     svc.reload_model_catalog()?;
     assert_eq!(
-        timeout(Duration::from_secs(3), queued).await???.status(),
+        timeout(Duration::from_secs(3), queued)
+            .await???
+            .status()
+            .as_u16(),
         503
     );
     let replacement = lane()?;
@@ -376,7 +389,7 @@ async fn fallback_classifier_can_reuse_the_failed_models_only_slot_and_costs_one
         assert_eq!(calls.try_recv()?, expected);
     }
     let refused = send("p/ordinary").await?;
-    assert_eq!(refused.status(), 429);
+    assert_eq!(refused.status().as_u16(), 429);
     assert!(refused.text().await?.contains("rpm_limit"));
     assert!(calls.try_recv().is_err());
     svc.stop().await;
@@ -448,7 +461,7 @@ async fn messages_auth_negotiation_counts_each_exchange_without_reacquiring_a_sl
         .body(r#"{"model":"messages/m","speed":"fast","max_tokens":4,"messages":[{"role":"user","content":"hello"}]}"#).send()
     };
     let first = send().await?;
-    assert_eq!(first.status(), 429);
+    assert_eq!(first.status().as_u16(), 429);
     assert!(first.text().await?.contains("rpm_limit"));
     assert_eq!(calls.try_recv()?, (true, true));
     assert_eq!(calls.try_recv()?, (false, true));
@@ -513,7 +526,7 @@ async fn messages_auth_negotiation_counts_each_exchange_without_reacquiring_a_sl
         (success.tier_asked, success.tier_sent, success.tier_served),
         (Some("fast"), Some("fast"), None)
     );
-    assert_eq!(send().await?.status(), 429);
+    assert_eq!(send().await?.status().as_u16(), 429);
     assert!(calls.try_recv().is_err());
     svc.stop().await;
     let mut spans = vec![];
@@ -696,7 +709,10 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .bearer_auth(key)
             .send()
     };
-    assert_eq!(issue(token, json!({"ttl":"1h"})).await?.status(), 403);
+    assert_eq!(
+        issue(token, json!({"ttl":"1h"})).await?.status().as_u16(),
+        403
+    );
     manage(root, "issuer", id, "on", vec![], vec![])?;
     for invalid in [
         json!({}),
@@ -708,7 +724,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
         json!({"ttl":"1h","tokens":0}),
     ] {
         assert_eq!(
-            issue(token, invalid.clone()).await?.status(),
+            issue(token, invalid.clone()).await?.status().as_u16(),
             400,
             "{invalid}"
         );
@@ -723,7 +739,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .body(body)
             .send()
             .await?;
-        assert_eq!(response.status(), 400);
+        assert_eq!(response.status().as_u16(), 400);
     }
     assert_eq!(
         client
@@ -733,7 +749,8 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .body(r#"{"ttl":60}"#)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     let response = issue(
@@ -741,14 +758,20 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
         json!({"ttl":60,"name":"Job","models":["work/*"],"accounts":[pin]}),
     )
     .await?;
-    assert_eq!(response.status(), 201);
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.status().as_u16(), 201);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
     let key = data(response).await?;
     let child = key["key"].as_str().unwrap();
     let child_id = key["id"].as_str().unwrap();
-    assert_eq!(issue(child, json!({"ttl":60})).await?.status(), 403);
-    assert_eq!(revoke(other_secret, child_id).await?.status(), 404);
-    assert_eq!(revoke(token, id).await?.status(), 404);
+    assert_eq!(
+        issue(child, json!({"ttl":60})).await?.status().as_u16(),
+        403
+    );
+    assert_eq!(revoke(other_secret, child_id).await?.status().as_u16(), 404);
+    assert_eq!(revoke(token, id).await?.status().as_u16(), 404);
     assert_eq!(
         data(get(other_secret, "crabforge/keys").await?).await?["keys"],
         json!([])
@@ -774,7 +797,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     let inherited = data(get(child, "magpie/limit").await?).await?;
     assert_eq!(inherited["routing"], json!("fast"));
     assert_eq!(inherited["serviceTier"], json!("follow"));
-    assert_eq!(get(child, "models/Parent").await?.status(), 404);
+    assert_eq!(get(child, "models/Parent").await?.status().as_u16(), 404);
     manage(
         root,
         "aliases",
@@ -788,7 +811,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     let limits = data(get(child, "crabforge/limit").await?).await?;
     assert_eq!(limits["models"], json!(["work/a"]));
     assert_eq!(limits["routing"], json!("order"));
-    assert_eq!(get(child, "models/job").await?.status(), 403);
+    assert_eq!(get(child, "models/job").await?.status().as_u16(), 403);
     assert!(
         manage(
             root,
@@ -807,14 +830,15 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .body(r#"{"model":"work/b","messages":[]}"#)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     manage(root, "accounts", id, "", vec![], vec!["!@Office".into()])?;
     assert_eq!(data(get(child, "models").await?).await?["data"], json!([]));
     manage(root, "accounts", id, "", vec![], vec!["@Office".into()])?;
     manage(root, "off", id, "", vec![], vec![])?;
-    assert_eq!(get(child, "models").await?.status(), 401);
+    assert_eq!(get(child, "models").await?.status().as_u16(), 401);
     manage(root, "on", id, "", vec![], vec![])?;
     let display = data(issue(token, json!({"ttl":"720h","readOnly":true})).await?).await?;
     let display = display["key"].as_str().unwrap();
@@ -840,7 +864,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .header("accept", "text/event-stream")
             .send()
             .await?;
-        assert_eq!(denied.status(), 403, "{path}");
+        assert_eq!(denied.status().as_u16(), 403, "{path}");
         assert!(denied.text().await?.contains("gateway_key_read_only"));
     }
     for path in ["v1/responses", "api/chat", "mcp/crabforge/hub"] {
@@ -850,11 +874,11 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
             .body("{}")
             .send()
             .await?;
-        assert_eq!(denied.status(), 403);
+        assert_eq!(denied.status().as_u16(), 403);
         assert!(denied.text().await?.contains("gateway_key_read_only"));
     }
-    assert_eq!(revoke(token, child_id).await?.status(), 200);
-    assert_eq!(get(child, "magpie/limit").await?.status(), 401);
+    assert_eq!(revoke(token, child_id).await?.status().as_u16(), 200);
+    assert_eq!(get(child, "magpie/limit").await?.status().as_u16(), 401);
     let expired = data(issue(token, json!({"ttl":"1m"})).await?).await?;
     let registry = root.join("gateway-keys.json");
     let mut disk: Value = nextjson::from_slice(&std::fs::read(&registry)?).unwrap();
@@ -873,7 +897,8 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     assert_eq!(
         get(expired["key"].as_str().unwrap(), "models")
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     let listing = data(get(token, "magpie/keys").await?).await?;
@@ -888,7 +913,7 @@ async fn issued_credentials_follow_live_grants_and_have_an_isolated_lifecycle() 
     assert_eq!(listing["keys"].as_array().unwrap().len(), 1);
     assert!(!std::fs::read_to_string(&registry)?.contains(expired["id"].as_str().unwrap()));
     manage(root, "remove", id, "", vec![], vec![])?;
-    assert_eq!(get(display, "models").await?.status(), 401);
+    assert_eq!(get(display, "models").await?.status().as_u16(), 401);
     service.stop().await;
     Ok(())
 }
@@ -943,7 +968,10 @@ async fn route_events_resume_across_fallback_and_revoke_an_idle_display() -> Res
             .send()
     };
     assert_eq!(
-        snapshot(limited["key"].as_str().unwrap()).await?.status(),
+        snapshot(limited["key"].as_str().unwrap())
+            .await?
+            .status()
+            .as_u16(),
         403
     );
     let initial = data(snapshot(key).await?).await?;
@@ -953,7 +981,7 @@ async fn route_events_resume_across_fallback_and_revoke_an_idle_display() -> Res
         .bearer_auth(key)
         .send()
         .await?;
-    assert_eq!(rejected.status(), 409);
+    assert_eq!(rejected.status().as_u16(), 409);
     assert!(rejected.text().await?.contains("snapshot_required"));
     let mut events = client
         .get(format!(
@@ -964,7 +992,10 @@ async fn route_events_resume_across_fallback_and_revoke_an_idle_display() -> Res
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(events.headers()["cache-control"], "no-store");
+    assert_eq!(
+        events.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
     assert!(events.chunk().await?.unwrap().starts_with(b":"));
     let call = tokio::spawn(client.post(format!("http://{}/v1/chat/completions",svc.addr))
         .bearer_auth(config::token(root)?).header("user-agent","private-client/1").header("x-magpie-session","private-session")
@@ -1207,8 +1238,11 @@ async fn shared_slots_span_streams_and_cancelled_or_revoked_waiters_never_dispat
         send(&second, "thread-c", "rejected"),
     )
     .await??;
-    assert_eq!(full.status(), 429);
-    assert_eq!(full.headers()["x-should-retry"], "false");
+    assert_eq!(full.status().as_u16(), 429);
+    assert_eq!(
+        full.headers().get("x-should-retry").unwrap().to_str()?,
+        "false"
+    );
     assert!(!full.headers().contains_key("retry-after"));
     assert!(full.text().await?.contains("gateway_key_sessions"));
     drop(cancelled);
@@ -1229,7 +1263,7 @@ async fn shared_slots_span_streams_and_cancelled_or_revoked_waiters_never_dispat
     )?;
     release.notify_one();
     assert!(live.await??.text().await?.contains("[DONE]"));
-    assert_eq!(revoked.await??.status(), 403);
+    assert_eq!(revoked.await??.status().as_u16(), 403);
     assert_eq!(receive().await?, "second");
     wait(2, 1).await?;
     release.notify_one();
@@ -1238,7 +1272,10 @@ async fn shared_slots_span_streams_and_cancelled_or_revoked_waiters_never_dispat
     release.notify_one();
     assert!(last.await??.text().await?.contains("[DONE]"));
     wait(0, 0).await?;
-    assert_eq!(send(&first, "thread-b", "new").await?.status(), 429);
+    assert_eq!(
+        send(&first, "thread-b", "new").await?.status().as_u16(),
+        429
+    );
     assert!(svc.attempts().1.iter().any(|a| a.queued_ms > 0));
     // Increasing the issuer cap wakes the oldest sibling without a new
     // model request. Lowering it leaves both live streams intact.
@@ -1336,7 +1373,8 @@ async fn shared_parent_budget(route: &str, models: Vec<String>) -> Result<()> {
     assert_eq!(
         timeout(Duration::from_secs(5), send(&second))
             .await??
-            .status(),
+            .status()
+            .as_u16(),
         429
     );
     manage(
@@ -1362,9 +1400,9 @@ async fn shared_parent_budget(route: &str, models: Vec<String>) -> Result<()> {
     assert_eq!(status["limits"][0]["usedTokens"], json!(10));
     assert_eq!(status["limits"][1]["usedTokens"], json!(20));
     assert_eq!(status["limits"][1]["reservedTokens"], json!(0));
-    assert_eq!(send(&parent).await?.status(), 429);
+    assert_eq!(send(&parent).await?.status().as_u16(), 429);
     budget::configure(root, id, "reset", None, None, false)?;
-    assert_eq!(send(&second).await?.status(), 429);
+    assert_eq!(send(&second).await?.status().as_u16(), 429);
     svc.stop().await;
     upstream.abort();
     Ok(())

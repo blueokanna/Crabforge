@@ -2,12 +2,14 @@
 use super::{Backend, Store, client, options, secret};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use http::header;
+use courierust::{
+    courierust_body::Body,
+    courierust_http::{Method, Request},
+};
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use ring::hmac;
 use std::collections::BTreeSet;
-use time::{OffsetDateTime, macros::format_description};
-use ureq::RequestBuilder;
+use tzcraft::Ticks;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -141,7 +143,7 @@ impl Container {
             None => Url::parse(&format!("https://{account}.blob.core.windows.net/"))?,
         };
         ensure!(options.is_empty(), "unsupported Azure backup option");
-        let client = client(&url)?;
+        let client = client(&url, false)?;
         let prefix = url.path().trim_end_matches('/');
         ensure!(
             match url.domain() {
@@ -181,45 +183,39 @@ impl Container {
         })
     }
 
-    pub(super) fn sign<T>(
-        &self,
-        request: RequestBuilder<T>,
-        url: &Url,
-        method: &str,
-        length: usize,
-    ) -> Result<RequestBuilder<T>> {
-        let date = OffsetDateTime::now_utc().format(format_description!(
-            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
-        ))?;
+    pub(super) fn sign(&self, request: Request<Body>, url: &Url) -> Result<Request<Body>> {
+        let date = crate::timestamps::http_date(Ticks::now()?)?;
         let mut request = request
-            .header("x-ms-date", &date)
+            .header("x-ms-date", date)
             .header("x-ms-version", VERSION);
-        if method == "PUT" {
+        if request.method == Method::PUT {
             request = request.header("x-ms-blob-type", "BlockBlob");
         }
         let key = match &self.credential {
             Credential::Sas(query) => {
-                let uri = Zeroizing::new(format!("{url}?{}", query.as_str()));
-                return Ok(request.uri(uri.as_str()));
+                let uri = Zeroizing::new(format!("{}?{}", url.path(), query.as_str()));
+                request.uri = uri.parse()?;
+                return Ok(request);
             }
             Credential::Key(key) => key,
         };
         // Azure signs twelve ordered fields followed by sorted x-ms-* headers
         // and the encoded resource path. Azurite includes the account twice.
-        let headers = request.headers_ref().context("invalid Azure request")?;
-        let mut canonical = format!("{method}\n\n\n");
+        let headers = &request.headers;
+        let length = request.body.len().context("missing Azure body length")?;
+        let mut canonical = format!("{}\n\n\n", request.method);
         if length > 0 {
             canonical.push_str(&length.to_string());
         }
         canonical.push_str("\n\n");
         for field in [
-            header::CONTENT_TYPE,
-            header::DATE,
-            header::IF_MODIFIED_SINCE,
-            header::IF_MATCH,
-            header::IF_NONE_MATCH,
-            header::IF_UNMODIFIED_SINCE,
-            header::RANGE,
+            "content-type",
+            "date",
+            "if-modified-since",
+            "if-match",
+            "if-none-match",
+            "if-unmodified-since",
+            "range",
         ] {
             if let Some(value) = headers.get(field) {
                 canonical.push_str(value.to_str()?);
@@ -249,6 +245,6 @@ impl Container {
             )
             .into(),
         )?;
-        Ok(request.header(header::AUTHORIZATION, auth))
+        Ok(request.header("authorization", auth))
     }
 }

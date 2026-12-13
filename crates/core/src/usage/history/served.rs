@@ -13,13 +13,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::Ticks;
 
 const LIMIT: usize = 4096;
 type Entries = BTreeMap<String, i64>;
 
 fn now() -> i64 {
-    OffsetDateTime::now_utc().unix_timestamp_nanos() as i64
+    crate::timestamps::now_nanos()
 }
 
 fn trim(entries: &mut Entries, at: i64) {
@@ -155,10 +155,9 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub(crate) fn annotate(&self, row: &mut nextjson::Value, id: &str) {
         if let Some(at) = self.entries.get(id)
-            && let Ok(when) = OffsetDateTime::from_unix_timestamp_nanos(*at as i128)
-            && let Ok(time) = when.format(&Rfc3339)
             && let Some(fields) = row.as_object_mut()
         {
+            let time = Ticks::from_unix_nanos(i128::from(*at)).to_string();
             fields.insert("lastServedAt".into(), nextjson::Value::String(time));
             if self.latest.as_deref() == Some(id) {
                 fields.insert("last".into(), nextjson::Value::Bool(true));

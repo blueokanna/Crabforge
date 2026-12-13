@@ -30,10 +30,10 @@ async fn auto_search_ranks_original_models_and_rechecks_cooldowns_on_cached_rout
         (wire, id.to_owned())
     };
     let rest = |index: usize, model| {
-        let mut headers = http::HeaderMap::new();
+        let mut headers = courierust::courierust_http::HeaderMap::new();
         headers.insert(
-            http::header::RETRY_AFTER,
-            http::HeaderValue::from_static("15"),
+            "retry-after".into(),
+            courierust::courierust_http::HeaderValue::from_static("15"),
         );
         gw.rate_limits[index].observe(model, &headers);
     };
@@ -153,10 +153,10 @@ async fn search_relay_eligibility_depends_on_the_selection_even_after_caching() 
     }
     let tried = std::collections::BTreeSet::from([1]);
     assert!(select_provider(&gw, &access, None, Some(&tried)).is_none());
-    let mut headers = http::HeaderMap::new();
+    let mut headers = courierust::courierust_http::HeaderMap::new();
     headers.insert(
-        http::header::RETRY_AFTER,
-        http::HeaderValue::from_static("60"),
+        "retry-after".into(),
+        courierust::courierust_http::HeaderValue::from_static("60"),
     );
     gw.rate_limits[1].observe("gpt-5-mini", &headers);
     assert!(matches!(

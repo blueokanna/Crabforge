@@ -1,7 +1,7 @@
 //! Shared menu fitting for the Antigravity desktop catalog and local profiles.
 use super::{Gateway, NativeProtocols, Route, json_response, keys::Access};
-use axum_core::response::Response;
-use http::StatusCode;
+use crate::exchange::Response;
+use courierust::courierust_http::StatusCode;
 use nextjson::{NsonSerialize, json};
 
 const MENU_LIMIT: usize = 32;

@@ -1,9 +1,9 @@
 use super::Replacements;
+use crate::exchange::{Body, Response};
 use crate::translate::sse;
-use axum_core::{body::Body, response::Response};
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
-use http::header;
+
 use nextjson::Value;
 use std::{collections::BTreeMap, io};
 
@@ -77,21 +77,21 @@ impl Replacements {
     /// headers, unsuccessful responses and foreign tags alone.
     pub(crate) fn restore(self, response: Response) -> Response {
         if self.0.is_empty()
-            || !response.status().is_success()
-            || response.headers().contains_key(header::CONTENT_ENCODING)
+            || !response.status.is_success()
+            || response.headers.contains_key("content-encoding")
         {
             return response;
         }
-        let events = sse::is_event_stream(response.headers());
+        let events = sse::is_event_stream(&response.headers);
         let lines = response
-            .headers()
-            .get(header::CONTENT_TYPE)
+            .headers
+            .get("content-type")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(';').next())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-ndjson"));
-        let (mut head, body) = response.into_parts();
-        head.headers.remove(header::CONTENT_LENGTH);
-        head.headers.remove(header::ETAG);
+        let (mut head, body) = response.split();
+        head.headers.remove("content-length");
+        head.headers.remove("etag");
         head.headers.remove("content-digest");
         head.headers.remove("content-md5");
         let output = async_stream::try_stream! {
@@ -159,10 +159,9 @@ impl Replacements {
             }
             if !batch.frames.is_empty() { yield batch.drain()?; }
         };
-        Response::from_parts(
-            head,
-            Body::from_stream(output.map(|item: io::Result<Bytes>| item)),
-        )
+        head.with_body(Body::from_stream(
+            output.map(|item: io::Result<Bytes>| item),
+        ))
     }
 }
 

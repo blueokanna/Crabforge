@@ -111,7 +111,7 @@ async fn codex_and_claude_code_tool_results_translate_to_chat() -> Result<()> {
             .body(body.to_string())
             .send()
             .await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let reply = reply.text().await?;
         assert_eq!(status, 200, "{path}: {reply}");
         assert!(reply.contains(completion), "{path}: {reply}");
@@ -149,7 +149,10 @@ async fn vendor(
             json!({"status":"completed","output":[{"type":"function_call","call_id":"call_7","name":"weather","arguments":args.to_string()}],"usage":{"input_tokens":13,"output_tokens":6}})
         }
         "/v1/messages" => {
-            assert_eq!(headers["anthropic-version"], "2023-06-01");
+            assert_eq!(
+                headers.get("anthropic-version").unwrap().to_str().unwrap(),
+                "2023-06-01"
+            );
             assert!(req["max_tokens"].as_u64().unwrap() > 0);
             json!({"content":[{"type":"tool_use","id":"call_7","name":"weather","input":args}],"stop_reason":"tool_use","usage":{"input_tokens":13,"output_tokens":6}})
         }
@@ -412,7 +415,7 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
                     .body(body.to_string())
                     .send()
                     .await?;
-                let status = r.status();
+                let status = r.status().as_u16();
                 let body = r.text().await?;
                 assert_eq!(status, 200, "{from} -> {to}: {body}");
                 if stream {
@@ -448,7 +451,7 @@ async fn four_protocols_preserve_function_calls_and_usage_across_the_gateway() -
         .body(body.to_string())
         .send()
         .await?;
-    assert_eq!(response.status(), 400);
+    assert_eq!(response.status().as_u16(), 400);
     assert!(response.text().await?.contains("store"));
     service.stop().await;
     task.abort();
@@ -538,7 +541,12 @@ async fn translated_media_preserves_inline_images_audio_and_tool_order() -> Resu
         };
         for to in formats.into_iter().filter(|to| *to != from) {
             let res = send(from, to, input.clone()).await?;
-            assert_eq!(res.status(), 200, "{from} -> {to}: {}", res.text().await?);
+            assert_eq!(
+                res.status().as_u16(),
+                200,
+                "{from} -> {to}: {}",
+                res.text().await?
+            );
             let (pointer, image_part, prompt) = image(to);
             assert_eq!(
                 captures.lock().unwrap().last().unwrap().pointer(pointer),
@@ -554,7 +562,7 @@ async fn translated_media_preserves_inline_images_audio_and_tool_order() -> Resu
         {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"record","arguments":"{}"}}]},
         {"role":"tool","tool_call_id":"call_1","content":[{"type":"text","text":"recorded"},chat_audio]}
     ]})).await?;
-    assert_eq!(res.status(), 200, "{}", res.text().await?);
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await?);
     {
         let bodies = captures.lock().unwrap();
         let sent = bodies.last().unwrap();
@@ -575,7 +583,7 @@ async fn translated_media_preserves_inline_images_audio_and_tool_order() -> Resu
         ]}]}),
     )
     .await?;
-    assert_eq!(res.status(), 200, "{}", res.text().await?);
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await?);
     assert_eq!(
         captures
             .lock()
@@ -595,7 +603,7 @@ async fn translated_media_preserves_inline_images_audio_and_tool_order() -> Resu
         ]}]}),
     )
     .await?;
-    assert_eq!(res.status(), 200, "{}", res.text().await?);
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await?);
     assert_eq!(
         captures
             .lock()
@@ -632,7 +640,7 @@ async fn translated_media_preserves_inline_images_audio_and_tool_order() -> Resu
         ),
     ] {
         let res = send(from, to, input).await?;
-        assert_eq!(res.status(), 400);
+        assert_eq!(res.status().as_u16(), 400);
         let body = res.text().await?;
         assert!(body.contains(error), "{body}");
     }
@@ -929,7 +937,7 @@ async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled
         ),
     ] {
         let reply = send(from, model, options).await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let body = reply.text().await?;
         assert_eq!(status, 200, "{from} -> {model}: {body}");
         assert!(
@@ -947,7 +955,7 @@ async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled
         json!({"reasoning":{"effort":"high","summary":"detailed"}}),
     )
     .await?;
-    assert_eq!(reject.status(), 400);
+    assert_eq!(reject.status().as_u16(), 400);
     assert!(reject.text().await?.contains("reasoning summaries"));
     assert_eq!(captures.lock().unwrap().len(), 6);
     service.stop().await;
@@ -998,7 +1006,8 @@ async fn translated_search_rejects_unknown_hosts_and_recovers_before_visible_out
     assert_eq!(
         ask(SCOPED.replace("group/search", "relay/gpt-4.1"))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     ask(SCOPED.into())
@@ -1185,7 +1194,7 @@ async fn incomplete_responses_and_cut_chat_streams_keep_their_wire_diagnostics()
     };
     for stream in [false, true] {
         let response = ask("reason/m", stream).await?;
-        assert_eq!(response.status(), 502);
+        assert_eq!(response.status().as_u16(), 502);
         let body = response.text().await?;
         assert!(body.contains("upstream_truncated"), "{body}");
     }

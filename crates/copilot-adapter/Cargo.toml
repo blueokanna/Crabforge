@@ -8,7 +8,7 @@ rust-version.workspace = true
 anyhow.workspace = true
 nextjson.workspace = true
 open = "5"
-time = { version = "0.3", features = ["parsing"] }
+tzcraft.workspace = true
 tokio = { workspace = true, features = ["process"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }

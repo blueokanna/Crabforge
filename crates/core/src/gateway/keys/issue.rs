@@ -1,14 +1,15 @@
 //! Short-lived credentials. Keep both scopes until route resolution so a
 //! group grant never becomes a grant for direct calls to its members.
 use super::{Access, Entry, Gateway, MAX_KEYS, Masking, Scope, budget, load_locked, save};
+use crate::exchange::Parts;
+use crate::exchange::Response;
 use crate::{
     config,
     gateway::{admin, failure, json_response},
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
 use bytes::Bytes;
-use http::{Method, StatusCode, request::Parts};
+use courierust::courierust_http::{Method, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use nextjson::{NsonDeserialize, Value, json};
 use sha2::{Digest, Sha256};

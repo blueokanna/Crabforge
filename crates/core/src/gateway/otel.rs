@@ -6,8 +6,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Request, header};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::{HeaderMap, HeaderName, HeaderValue};
+
 use nextjson::{Value, json};
 use std::{
     borrow::Cow,
@@ -99,6 +99,14 @@ struct Collector {
     client: ForwardClient,
 }
 
+impl std::fmt::Debug for Collector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Collector")
+            .field("metrics", &self.metrics)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Collector {
     fn new(
         base: &str,
@@ -126,8 +134,9 @@ impl Collector {
                 ),
                 "reserved OTLP header"
             );
-            let mut value = HeaderValue::from_str(&v).context("invalid OTLP header value")?;
-            value.set_sensitive(true);
+            let value =
+                HeaderValue::from_bytes(v.as_bytes()).context("invalid OTLP header value")?;
+
             custom.insert(name, value);
         }
         attributes
@@ -148,25 +157,26 @@ impl Collector {
 
     async fn post(&self, signal: &str, bytes: Bytes) -> Result<Delivery> {
         let url = self.base.join(signal)?;
-        let mut req = Request::post(url.as_str())
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::CONTENT_LENGTH, bytes.len())
-            .body(vec![bytes])?;
-        req.headers_mut().extend(self.headers.clone());
+        let mut req = crate::exchange::Submission::post(url.as_str())
+            .header("content-type", "application/json")
+            .header("content-length", bytes.len().to_string())
+            .segments(vec![bytes])?;
+        req.request.headers.extend(self.headers.clone().into_vec());
         let response = self.client.send(req).await?;
-        if matches!(response.status().as_u16(), 429 | 502 | 503 | 504) {
+        if matches!(response.status.as_u16(), 429 | 502 | 503 | 504) {
             return Ok(Delivery::Retry(super::rate_limit::retry_after(
-                response.headers(),
+                &response.headers,
             )));
         }
-        if !response.status().is_success() {
+        if !response.status.is_success() {
             return Ok(Delivery::Rejected);
         }
-        let body = Limited::new(response.into_body(), 64 * 1024)
-            .collect()
+        let body = response
+            .into_wire()
+            .body
+            .read(64 * 1024)
             .await
-            .map_err(|_| anyhow::anyhow!("invalid collector response"))?
-            .to_bytes();
+            .map_err(|_| anyhow::anyhow!("invalid collector response"))?;
         if !body.is_empty() {
             let Ok(result) = nextjson::from_slice::<Value>(&body) else {
                 return Ok(Delivery::Rejected);
@@ -352,7 +362,7 @@ fn now() -> u64 {
 }
 
 fn parent(headers: &HeaderMap) -> Option<(&str, &str)> {
-    let mut values = headers.get_all("traceparent").iter();
+    let mut values = headers.get_all("traceparent");
     let raw = values.next()?.to_str().ok()?;
     if values.next().is_some() {
         return None;
@@ -524,8 +534,11 @@ mod tests {
             false,
             BTreeMap::new(),
         )?;
-        assert_eq!(c.headers["authorization"], "Bearer x,y+z");
-        assert!(c.headers["authorization"].is_sensitive());
+        assert_eq!(
+            c.headers.get("authorization").unwrap().to_str().unwrap(),
+            "Bearer x,y+z"
+        );
+        assert!(!format!("{c:?}").contains("Bearer x,y+z"));
         assert_eq!(pairs("a=x,%61=y%3Db")?["a"], "y=b");
         Ok(())
     }

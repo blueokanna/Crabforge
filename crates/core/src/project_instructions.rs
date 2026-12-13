@@ -15,6 +15,8 @@ mod backup;
 pub use backup::{BackupInstructions, import_backup};
 pub mod publication;
 pub mod sets;
+mod user;
+use user::agent_target;
 
 const BEGIN: &str = "<!-- crabforge:instructions:begin -->";
 const END: &str = "<!-- crabforge:instructions:end -->";
@@ -46,19 +48,18 @@ impl Section {
 const MAX_DOCUMENT: u64 = 256 * 1024;
 const MAX_BACKUPS: usize = 16;
 const MAX_HISTORY: u64 = MAX_DOCUMENT * 6 * MAX_BACKUPS as u64 + 4096;
+const CODEX_FILES: &[&str] = &["AGENTS.override.md", "AGENTS.md"];
+const PI_FILES: &[&str] = &[
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+];
 const AGENTS: &[(&str, &[&str])] = &[
     ("claude", &["CLAUDE.md", ".claude/CLAUDE.md"]),
-    ("codex", &["AGENTS.override.md", "AGENTS.md"]),
-    (
-        "pi",
-        &[
-            "AGENTS.override.md",
-            "AGENTS.md",
-            "AGENTS.MD",
-            "CLAUDE.md",
-            "CLAUDE.MD",
-        ],
-    ),
+    ("codex", CODEX_FILES),
+    ("pi", PI_FILES),
     ("opencode", &["AGENTS.md", "CLAUDE.md"]),
     ("agy", &["AGENTS.md"]),
     ("antigravity", &["AGENTS.md"]),
@@ -79,6 +80,10 @@ const AGENTS: &[(&str, &[&str])] = &[
 
 pub fn agents() -> impl Iterator<Item = &'static str> {
     AGENTS.iter().map(|(agent, _)| *agent).chain(["omp"])
+}
+
+pub fn user_agents() -> impl Iterator<Item = &'static str> {
+    user::TARGETS.into_iter().chain(["antigravity"])
 }
 
 fn context_filename(settings: &Path) -> Result<Option<String>> {
@@ -105,21 +110,30 @@ fn context_filename(settings: &Path) -> Result<Option<String>> {
     .map(str::to_owned))
 }
 
+fn context_profile(agent: &str) -> Option<(&'static str, &'static str)> {
+    match agent {
+        "qwen" => Some(("QWEN_HOME", ".qwen")),
+        "qoder" => Some(("QODER_CONFIG_DIR", ".qoder")),
+        "qoder-cn" => Some(("QODERCN_CONFIG_DIR", ".qoder-cn")),
+        _ => None,
+    }
+}
+
+fn profile(key: &str, folder: &str) -> Option<PathBuf> {
+    env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(folder)))
+}
+
 fn configured_filename(dir: &Path, project: &Path, agent: &str) -> Result<Option<String>> {
-    let (folder, env_key, profile) = match agent {
-        "qwen" => (".qwen", "QWEN_HOME", Some("agents/qwen")),
-        "qoder" => (".qoder", "QODER_CONFIG_DIR", None),
-        "qoder-cn" => (".qoder-cn", "QODERCN_CONFIG_DIR", None),
-        _ => return Ok(None),
-    };
-    let native = match env::var_os(env_key).filter(|value| !value.is_empty()) {
-        Some(home) => Some(PathBuf::from(home)),
-        None => env::home_dir().map(|home| home.join(folder)),
+    let Some((key, folder)) = context_profile(agent) else {
+        return Ok(None);
     };
     let paths = [
         Some(project.join(folder)),
-        profile.map(|profile| dir.join(profile)),
-        native,
+        (agent == "qwen").then(|| dir.join("agents/qwen")),
+        profile(key, folder),
     ];
     for path in paths.into_iter().flatten() {
         if let Some(name) = context_filename(&path.join("settings.json"))? {
@@ -198,38 +212,6 @@ fn existing_in(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
 /// publication record so independent schedules cannot overwrite one another.
 pub fn instruction_owner(agent: &str) -> &str {
     if agent == "antigravity" { "agy" } else { agent }
-}
-
-fn agent_target(agent: &str) -> Result<PathBuf> {
-    use crate::agents::NativeAgent;
-
-    let (folder, names): (_, &[&str]) = match instruction_owner(agent) {
-        "claude" => (NativeAgent::Claude.home(), &["CLAUDE.md"]),
-        "codex" => (
-            NativeAgent::Codex.home(),
-            &["AGENTS.override.md", "AGENTS.md"],
-        ),
-        "agy" => {
-            let home = env::home_dir()
-                .context("missing home directory")?
-                .canonicalize()?;
-            let config = home.join(".gemini/config");
-            ensure!(
-                crate::rules::resolved_folder(&config)? == config,
-                "Antigravity configuration directory was redirected"
-            );
-            (Some(config), &["GEMINI.md"])
-        }
-        _ => bail!("user instructions support Claude Code, Codex and Antigravity"),
-    };
-    let folder = folder.context("cannot locate the agent's configuration folder")?;
-    let root = crate::rules::resolved_folder(&std::path::absolute(folder)?)?;
-    for name in names {
-        if let Some(path) = existing_in(&root, &root.join(name))? {
-            return Ok(path);
-        }
-    }
-    Ok(root.join(names.last().unwrap()))
 }
 
 struct Block {
@@ -496,13 +478,15 @@ pub fn publish_agent_memory(
 }
 
 pub fn edit_agent(dir: &Path, agent: &str, previous: &str, text: Option<&str>) -> Result<()> {
-    write(
+    let _guard = library_lock(dir, None)?;
+    write_locked(
         dir,
         || agent_target(agent),
         previous,
         text,
         Section::Instructions,
-    )
+    )?;
+    sets::linked::stop(dir, agent)
 }
 
 fn write(
@@ -537,8 +521,6 @@ fn write_locked(
 ) -> Result<()> {
     let path = resolve()?;
     let before = optional(&path, MAX_DOCUMENT)?;
-    // The file revision uses the caller's target. The no-clobber writer also
-    // needs the resolved parent, including the extended Windows path prefix.
     let new_path = before
         .is_none()
         .then(|| crate::native_settings::path(&path))
@@ -555,8 +537,6 @@ fn write_locked(
         );
         match (contents, new_path.as_deref()) {
             (Some(contents), Some(native)) => {
-                // A fresh profile may not have its configuration folder yet.
-                // Never replace a file created since the final revision check.
                 ensure!(
                     crate::native_settings::path(&path)? == native,
                     "instruction folder changed"
@@ -583,8 +563,6 @@ fn write_locked(
             if before == result {
                 return Ok(());
             }
-            // Persist the backup first. An interrupted write can be retried, and an
-            // unapplied backup is only visible if its resulting file revision exists.
             let after = revision(&path, result.as_deref());
             entries.push(Backup {
                 after,

@@ -783,7 +783,7 @@ mod tests {
                 .unwrap()
                 .contains("skills: [\"review\"]")
         );
-        let role: toml_edit::DocumentMut = fs::read_to_string(&codex).unwrap().parse().unwrap();
+        let role = crate::toml_config::parse(&fs::read_to_string(&codex).unwrap()).unwrap();
         assert_eq!(role["model"].as_str(), Some("local/m"));
         assert_eq!(
             role["developer_instructions"].as_str(),

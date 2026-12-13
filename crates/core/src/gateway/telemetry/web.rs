@@ -281,7 +281,7 @@ mod tests {
             Default::default(),
             dir.path(),
         )?;
-        let headers = http::HeaderMap::new();
+        let headers = courierust::courierust_http::HeaderMap::new();
         let caller = Caller::new(None, &headers, Arc::default());
         let start = || {
             let ticket = gw.traffic.start(&caller, "web_search", None).ok().unwrap();

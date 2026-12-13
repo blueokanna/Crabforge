@@ -5,30 +5,12 @@ use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use ureq::{
-    Agent,
-    config::Config,
-    unversioned::{
-        resolver::{ResolvedSocketAddrs, Resolver},
-        transport::NextTimeout,
-    },
-};
 
-#[derive(Debug)]
-struct Fixture(SocketAddr);
-
-impl Resolver for Fixture {
-    fn resolve(
-        &self,
-        uri: &http::Uri,
-        _: &Config,
-        _: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        assert_eq!(uri.host(), Some("page.example.org"));
-        let mut out = self.empty();
-        out.push(self.0);
-        Ok(out)
-    }
+fn fixture(addr: SocketAddr) -> ForwardClient {
+    ForwardClient::with_resolver(None, None, move |host, _| {
+        assert_eq!(host, "page.example.org");
+        addr
+    })
 }
 
 #[tokio::test]
@@ -36,19 +18,14 @@ async fn redirects_are_checked_before_each_request_and_links_use_the_final_addre
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let routes = Router::new()
-        .route("/start",get(|_: Incoming| async { (http::StatusCode::FOUND,[("location","/guide/index")],"") }))
-        .route("/private",get(|_: Incoming| async { (http::StatusCode::TEMPORARY_REDIRECT,[("location","http://127.0.0.1/")],"") }))
+        .route("/start",get(|_: Incoming| async { (courierust::courierust_http::StatusCode::FOUND,[("location","/guide/index")],"") }))
+        .route("/private",get(|_: Incoming| async { (courierust::courierust_http::StatusCode::TEMPORARY_REDIRECT,[("location","http://127.0.0.1/")],"") }))
         .route("/guide/index",get(|Incoming{headers,..}| async move {
             assert!(!headers.contains_key("authorization") && !headers.contains_key("cookie"));
             ([("content-type","text/html; charset=UTF-8")],"<title> Example &amp; docs </title><script>secret()</script><h1>Guide</h1><p>visit <a href='next?a=1&amp;b=2'> next </a>.</p><ol><li>One</li><li><code>two</code></li></ol><pre> a\n  b</pre>")
         }));
     let server = tokio::spawn(serve(listener, routes));
-    let config = Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build();
-    let client = ForwardClient::with_resolver(None, config, move || Fixture(addr));
+    let client = fixture(addr);
     let page = |path: &str| {
         Page::parse(
             &json!({"url":format!("http://page.example.org/{path}")}),
@@ -187,11 +164,7 @@ async fn page_download_rejects_truncation_oversize_and_unrequested_encodings() -
         }
         Ok::<_, std::io::Error>(())
     });
-    let client = ForwardClient::with_resolver(
-        None,
-        Agent::config_builder().proxy(None).build(),
-        move || Fixture(addr),
-    );
+    let client = fixture(addr);
     let page = Page::parse(&json!({"url":"http://page.example.org/"}), false)?;
     for expected in ["5 MiB", "incomplete", "encoding", "5 MiB"] {
         let err = page

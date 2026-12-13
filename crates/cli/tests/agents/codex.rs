@@ -199,8 +199,9 @@ async fn web_run_continues_through_native_and_translated_routes() -> Result<()> 
             };
             if matches!(launch, Launch::Lite) {
                 // Exercise a separate client catalog without changing the managed profile.
-                let doc = fs::read_to_string(home.join("crabforge.config.toml"))?
-                    .parse::<toml_edit::DocumentMut>()?;
+                let doc = crabforge_core::toml_config::parse(&fs::read_to_string(
+                    home.join("crabforge.config.toml"),
+                )?)?;
                 let catalog = fs::read(doc["model_catalog_json"].as_str().unwrap())?;
                 let mut data =
                     nextjson::from_slice::<Value>(&catalog).map_err(anyhow::Error::msg)?;

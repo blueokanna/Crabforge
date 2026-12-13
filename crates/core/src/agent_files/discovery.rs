@@ -3,9 +3,7 @@ use crate::native_settings;
 use anyhow::{Context, Result, ensure};
 use nextjson::NsonSerialize;
 use regex::{Captures, Regex};
-use saphyr::{LoadableYamlNode, YamlOwned};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, sync::LazyLock};
-use toml_edit::{DocumentMut, Item};
 
 const MAX_CANDIDATES: usize = 512;
 
@@ -195,8 +193,12 @@ fn parse(profiles: &Profiles, target: &Target, original: &str) -> Result<Entry> 
         mcp: Vec::new(),
     };
     if target.path.ends_with(".toml") {
-        let doc: DocumentMut = source.parse()?;
-        let string = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
+        let doc = crate::toml_config::parse(&source)?;
+        let string = |key: &str| {
+            doc.get(key)
+                .and_then(nextjson::Value::as_str)
+                .map(str::to_owned)
+        };
         entry.description = string("description").unwrap_or_default();
         entry.prompt = match profiles.kind {
             Kind::Command => string("prompt"),
@@ -209,14 +211,18 @@ fn parse(profiles: &Profiles, target: &Target, original: &str) -> Result<Entry> 
         }
     } else {
         let (root, body) = markdown(&source)?;
-        let field = |key| root.as_ref().and_then(|root| root.as_mapping_get(key));
-        let string = |key| field(key).and_then(YamlOwned::as_str).map(str::to_owned);
+        let field = |key| root.as_ref().and_then(|root| root.get(key));
+        let string = |key| {
+            field(key)
+                .and_then(nextjson::Value::as_str)
+                .map(str::to_owned)
+        };
         let strings = |key| match field(key) {
             Some(value) => value
-                .as_vec()
+                .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(YamlOwned::as_str)
+                .filter_map(nextjson::Value::as_str)
                 .map(str::to_owned)
                 .collect(),
             None => Vec::new(),
@@ -246,7 +252,7 @@ pub(super) fn normalize(original: &str) -> String {
         .replace("\r\n", "\n")
 }
 
-pub(super) fn markdown(source: &str) -> Result<(Option<YamlOwned>, &str)> {
+pub(super) fn markdown(source: &str) -> Result<(Option<nextjson::Map>, &str)> {
     let Some(front) = source.strip_prefix("---\n") else {
         return Ok((None, source));
     };
@@ -257,12 +263,22 @@ pub(super) fn markdown(source: &str) -> Result<(Option<YamlOwned>, &str)> {
             .split_once("\n---\n")
             .context("unclosed Markdown front matter")?
     };
-    let mut docs = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
-    ensure!(
-        docs.len() <= 1 && docs.first().is_none_or(YamlOwned::is_mapping),
-        "expected a front matter mapping"
-    );
-    Ok((docs.pop(), body))
+    let document = crate::agents::yaml::parse(front)?;
+    let root = match document {
+        nextjson::Value::Null
+            if front
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) =>
+        {
+            None
+        }
+        value => Some(
+            value
+                .into_object()
+                .context("expected a front matter mapping")?,
+        ),
+    };
+    Ok((root, body))
 }
 
 static CLAUDE_ARGUMENT: LazyLock<Regex> =

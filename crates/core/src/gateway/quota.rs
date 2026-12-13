@@ -11,11 +11,18 @@ use std::{
     sync::{Arc, Mutex as SyncMutex},
     time::Duration,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::Mutex,
     time::{Instant, timeout},
 };
+
+fn reset_seconds(value: &str) -> Option<u64> {
+    let seconds = crate::timestamps::parse_rfc3339(value)
+        .ok()?
+        .timestamp()
+        .ok()?;
+    Some(seconds.max(0) as u64)
+}
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -128,7 +135,7 @@ impl Cache {
             {
                 journal.quota(report, id);
             }
-            let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+            let now = crate::timestamps::now_seconds().max(0) as u64;
             let meter = credential.as_ref().map(|id| {
                 let mut entry = self.meter.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((key, meter)) = entry.as_ref()
@@ -146,11 +153,7 @@ impl Cache {
                 .iter()
                 .filter(|w| !w.aside)
                 .map(|window| {
-                    let reset = window
-                        .resets_at
-                        .as_deref()
-                        .and_then(|v| OffsetDateTime::parse(v, &Rfc3339).ok())
-                        .map(|v| v.unix_timestamp().max(0) as u64);
+                    let reset = window.resets_at.as_deref().and_then(reset_seconds);
                     if let Some(reset) = reset.filter(|end| *end > now) {
                         ttl = ttl.min(reset - now);
                     }
@@ -363,14 +366,11 @@ impl Gateway {
                                                 reset: w
                                                     .resets_at
                                                     .as_deref()
-                                                    .and_then(|v| {
-                                                        OffsetDateTime::parse(v, &Rfc3339).ok()
-                                                    })
-                                                    .map(|t| t.unix_timestamp().max(0) as u64),
+                                                    .and_then(reset_seconds),
                                                 ..Default::default()
                                             }
                                         }),
-                                        OffsetDateTime::now_utc().unix_timestamp().max(0) as u64,
+                                        crate::timestamps::now_seconds().max(0) as u64,
                                     );
                                     Box::new(seat)
                                 })

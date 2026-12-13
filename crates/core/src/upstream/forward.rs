@@ -1,73 +1,51 @@
-use anyhow::{Context, Result};
-use axum_core::{body::Body, response::Response};
+use crate::exchange::{Body, Outbound, Response};
+use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use http::Request;
+use courierust::{
+    courierust_h1 as h1,
+    courierust_http::{Method, Version},
+};
 use std::{
-    collections::VecDeque,
-    io::{self, Read},
+    io::BufRead,
+    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
-use ureq::{
-    Agent, Proxy, RequestExt, SendBody,
-    config::{AutoHeaderValue, Config},
-    tls::{RootCerts, TlsConfig},
-    unversioned::resolver::Resolver,
-};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 mod socket;
 
-/// An agent is used by one exchange at a time so dropping a response can interrupt
-/// a blocked socket read without interrupting any other request to the same host.
+#[derive(Clone)]
 pub(crate) struct ForwardClient {
-    make_agent: Box<dyn Fn() -> Agent + Send + Sync>,
-    idle: Arc<Mutex<Vec<Agent>>>,
-    bypass: Option<no_proxy::NoProxy>,
+    idle: Arc<Mutex<Vec<socket::Connection>>>,
+    bypass: Option<Vec<String>>,
+    deadline: Option<Duration>,
+    public: bool,
     workers: Arc<Semaphore>,
+    #[cfg(test)]
+    resolver: Option<Arc<Resolver>>,
+    #[cfg(test)]
+    certificate: Option<Vec<u8>>,
 }
+#[cfg(test)]
+type Resolver = dyn Fn(&str, u16) -> SocketAddr + Send + Sync;
 
 impl ForwardClient {
     pub(crate) fn new() -> Self {
         Self::configured(None)
     }
-
     pub(crate) fn directory(deadline: Duration) -> Self {
         Self::configured(Some(deadline))
     }
-
-    fn config(deadline: Option<Duration>) -> Config {
-        Agent::config_builder()
-            .proxy(None)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(1)
-            .timeout_resolve(Some(Duration::from_secs(10)))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(deadline)
-            .timeout_per_read(Some(Duration::from_secs(120)))
-            .timeout_per_write(Some(Duration::from_secs(120)))
-            .user_agent(AutoHeaderValue::None)
-            .accept_encoding(AutoHeaderValue::None)
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-    }
-
-    /// Direct connections only. An environment proxy would resolve the
-    /// original hostname independently of our address checks.
     pub(crate) fn public_web() -> Self {
-        Self::with_resolver(
-            None,
-            Self::config(Some(Duration::from_secs(30))),
-            socket::PublicResolver::default,
-        )
+        Self {
+            public: true,
+            bypass: None,
+            ..Self::directory(Duration::from_secs(30))
+        }
     }
-
     pub(crate) fn public_ip(ip: std::net::IpAddr) -> bool {
         socket::public_ip(ip)
     }
@@ -90,48 +68,42 @@ impl ForwardClient {
     }
 
     fn configured(deadline: Option<Duration>) -> Self {
-        Self::with_resolver(
-            Some(Self::environment_bypass()),
-            Self::config(deadline),
-            socket::UpstreamResolver::default,
-        )
-    }
-
-    pub(crate) fn environment_bypass() -> no_proxy::NoProxy {
-        super::no_proxy_from_env()
-            .into_iter()
-            .map(|entry| {
-                entry
-                    .trim_start_matches("*.")
-                    .trim_start_matches('.')
-                    .to_ascii_lowercase()
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-            .into()
-    }
-
-    pub(crate) fn with_resolver<R: Resolver>(
-        bypass: Option<no_proxy::NoProxy>,
-        config: Config,
-        resolver: impl Fn() -> R + Send + Sync + 'static,
-    ) -> Self {
         Self {
-            make_agent: Box::new(move || socket::agent(config.clone(), resolver())),
             idle: Default::default(),
-            bypass,
+            bypass: Some(Self::environment_bypass()),
+            deadline,
+            public: false,
             workers: Arc::new(Semaphore::new(crate::gateway::MAX_IN_FLIGHT)),
+            #[cfg(test)]
+            resolver: None,
+            #[cfg(test)]
+            certificate: None,
         }
     }
-
-    pub(crate) async fn send(&self, request: Request<Vec<Bytes>>) -> Result<Response> {
+    pub(crate) fn environment_bypass() -> Vec<String> {
+        super::no_proxy_from_env()
+    }
+    #[cfg(test)]
+    pub(crate) fn with_resolver(
+        bypass: Option<Vec<String>>,
+        certificate: Option<&[u8]>,
+        resolver: impl Fn(&str, u16) -> SocketAddr + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            bypass,
+            resolver: Some(Arc::new(resolver)),
+            certificate: certificate.map(Vec::from),
+            ..Self::new()
+        }
+    }
+    pub(crate) async fn send(&self, request: Outbound) -> Result<Response> {
         self.send_on(request, self.workers.clone().acquire_owned().await?, None)
             .await
     }
 
     pub(crate) async fn send_with_read_timeout(
         &self,
-        request: Request<Vec<Bytes>>,
+        request: Outbound,
         timeout: Duration,
     ) -> Result<Response> {
         self.send_on(
@@ -146,7 +118,7 @@ impl ForwardClient {
     /// second connection. Their worker limits must allow both legs to run.
     pub(crate) async fn send_on(
         &self,
-        request: Request<Vec<Bytes>>,
+        request: Outbound,
         worker_slot: OwnedSemaphorePermit,
         read_timeout: Option<Duration>,
     ) -> Result<Response> {
@@ -158,29 +130,25 @@ impl ForwardClient {
     /// revocable credentials on that worker immediately before submission.
     pub(crate) async fn send_checked(
         &self,
-        request: Request<Vec<Bytes>>,
+        request: Outbound,
         worker_slot: OwnedSemaphorePermit,
         read_timeout: Option<Duration>,
         check: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<Response> {
-        let url = Url::parse(&request.uri().to_string())?;
+        crabforge_io::check_request_privacy()?;
+        let deadline = self.deadline.map(|d| tokio::time::Instant::now() + d);
         let proxy = self
             .bypass
             .as_ref()
-            .filter(|rules| !rules.matches(url.host_str().unwrap_or_default()))
-            .and_then(|_| super::proxy_url(&url))
-            .map(|address| Proxy::new(&address))
+            .filter(|rules| !socket::bypassed(rules, &request.url))
+            .and_then(|_| super::proxy_url(&request.url))
+            .map(|v| Url::parse(&v))
             .transpose()?;
-        let agent = self
-            .idle
-            .lock()
-            .unwrap()
-            .pop()
-            .unwrap_or_else(|| (self.make_agent)());
-        let lease = Lease {
-            agent: Some(agent.clone()),
-            idle: self.idle.clone(),
-        };
+        let endpoint = proxy.as_ref().unwrap_or(&request.url);
+        let addresses = until(deadline, socket::resolve(self, endpoint)).await??;
+        let current = CancellationToken::new();
+        let cancel = current.clone().drop_guard();
+        let client = self.clone();
         let (head_tx, head_rx) = oneshot::channel();
         let (body_tx, mut body_rx) = mpsc::channel(1);
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -188,97 +156,110 @@ impl ForwardClient {
             if head_tx.is_closed() {
                 return Ok(());
             }
-            // A reader with unknown length uses chunked framing even when it
-            // immediately returns EOF. Omit framing on bodyless GET and DELETE.
-            let bodyless = matches!(*request.method(), http::Method::GET | http::Method::DELETE)
-                && request.body().is_empty();
-            let request = request.map(|parts| {
-                if bodyless {
-                    SendBody::none()
-                } else {
-                    SendBody::from_owned_reader(Segments(parts.into()))
-                }
-            });
-            let mut configured = request.with_agent(&agent).configure().proxy(proxy);
-            if let Some(timeout) = read_timeout {
-                configured = configured.timeout_per_read(Some(timeout));
+            let Outbound { url, mut request } = request;
+            let mut conn = socket::open(
+                &client,
+                &url,
+                proxy.as_ref(),
+                &addresses,
+                &current,
+                read_timeout,
+            )?;
+            let length: usize = request.body.iter().map(Bytes::len).sum();
+            let headers = &mut request.headers;
+            ensure!(
+                !headers.contains_key("transfer-encoding"),
+                "unexpected upstream transfer encoding"
+            );
+            headers.remove("proxy-authorization");
+            headers.insert(
+                "host".into(),
+                url[url::Position::BeforeHost..url::Position::AfterPort]
+                    .to_owned()
+                    .into(),
+            );
+            if length != 0
+                || !matches!(request.method, Method::GET | Method::DELETE | Method::HEAD)
+                || headers.contains_key("content-length")
+            {
+                headers.insert("content-length".into(), length.to_string().into());
             }
+            if let Some(proxy) = &proxy
+                && url.scheme() == "http"
+            {
+                request.uri = url.as_str().parse()?;
+                socket::authenticate(proxy, headers)?;
+            }
+            let mut buf = Vec::new();
+            h1::write_request_head(
+                &mut buf,
+                &request.method,
+                &request.uri,
+                Version::HTTP_11,
+                headers,
+            )?;
             check()?;
             if head_tx.is_closed() {
                 return Ok(());
             }
-            let response = configured.run()?;
-            let (parts, body) = response.into_parts();
-            if head_tx.send(parts).is_err() {
+            conn.stream.write_all(&buf)?;
+            for segment in request.body {
+                conn.stream.write_all(&segment)?;
+            }
+            conn.stream.flush()?;
+            let (response, mut input) =
+                crabforge_io::stream::receive(&mut *conn.stream, &request.method)?;
+            let reuse = !h1::wants_close(headers)
+                && h1::keep_alive_requested(response.version, &response.headers);
+            if head_tx.send(response).is_err() {
                 return Ok(());
             }
-            let mut reader = body.into_reader();
-            let mut buffer = [0; 16 * 1024];
             loop {
-                let count = reader.read(&mut buffer)?;
-                if count == 0
-                    || body_tx
-                        .blocking_send(Bytes::copy_from_slice(&buffer[..count]))
-                        .is_err()
-                {
+                let data = input.fill_buf()?;
+                if data.is_empty() {
                     break;
+                }
+                let n = data.len();
+                if body_tx.blocking_send(Bytes::copy_from_slice(data)).is_err() {
+                    return Ok(());
+                }
+                input.consume(n);
+            }
+            if reuse && input.complete() && !body_tx.is_closed() && !current.is_cancelled() {
+                let mut pool = client.idle.lock().unwrap();
+                if pool.len() < 32 {
+                    conn.used = std::time::Instant::now();
+                    pool.push(conn);
                 }
             }
             Ok(())
         });
-        let parts = match head_rx.await {
-            Ok(parts) => parts,
+        let head = match until(deadline, head_rx).await? {
+            Ok(head) => head,
             Err(_) => {
                 worker.await??;
-                anyhow::bail!("upstream closed before sending headers");
+                anyhow::bail!("upstream closed before sending headers")
             }
         };
-        let stream = async_stream::stream! {
-            while let Some(bytes) = body_rx.recv().await { yield Ok(bytes); }
-            match worker.await.context("upstream reader stopped").and_then(|result| result) {
-                Ok(()) => lease.recycle(),
-                Err(error) => yield Err(error),
+        let stream = async_stream::try_stream! {
+            let _interrupt = cancel;
+            while let Some(data) = until(deadline, body_rx.recv()).await? {
+                yield data;
             }
+            worker.await.context("upstream reader stopped")??;
         };
-        Ok(Response::from_parts(parts, Body::from_stream(stream)))
+        let stream = futures_util::StreamExt::map(stream, |chunk: Result<Bytes>| chunk);
+        Ok(Response::from_wire(
+            head.with_body(Body::from_stream(stream)),
+        ))
     }
 }
 
-struct Lease {
-    agent: Option<Agent>,
-    idle: Arc<Mutex<Vec<Agent>>>,
-}
-
-impl Lease {
-    fn recycle(mut self) {
-        let mut idle = self.idle.lock().unwrap();
-        if idle.len() < 2 {
-            idle.push(self.agent.take().unwrap());
-        }
-    }
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if let Some(agent) = self.agent.take() {
-            agent.shutdown();
-        }
-    }
-}
-
-struct Segments(VecDeque<Bytes>);
-
-impl Read for Segments {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        while let Some(first) = self.0.front_mut() {
-            if first.is_empty() {
-                self.0.pop_front();
-                continue;
-            }
-            let count = first.len().min(out.len());
-            out[..count].copy_from_slice(&first.split_to(count));
-            return Ok(count);
-        }
-        Ok(0)
+async fn until<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Result<F::Output> {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, future)
+            .await
+            .map_err(|_| courierust::Error::timeout("upstream deadline expired").into()),
+        None => Ok(future.await),
     }
 }

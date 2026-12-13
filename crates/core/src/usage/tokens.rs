@@ -1,10 +1,10 @@
 //! Observe reported usage without changing the upstream body or requesting extra events.
 use super::outcome::Reported;
+use crate::exchange::{Body, Response};
 use crate::{json::unsigned, translate::sse};
-use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
 use futures_util::StreamExt;
-use http::header;
+
 use nextjson::{NsonDeserialize, NsonSerialize, Value};
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -589,32 +589,33 @@ pub(crate) fn observe(
     first_content: impl FnOnce(std::time::Duration) + Send + 'static,
     publish: impl FnOnce(Option<Tokens>, Option<BodyError>, Reported, Option<Timing>) + Send + 'static,
 ) -> Response {
-    if (!response.status().is_success() || response.status() == http::StatusCode::NO_CONTENT)
-        && response.extensions().get::<AdapterUsage>().is_none()
+    if (!response.status.is_success()
+        || response.status == courierust::courierust_http::StatusCode::NO_CONTENT)
+        && response.meta.usage.is_none()
     {
         return response;
     }
     let encoded = response
-        .headers()
-        .get(header::CONTENT_ENCODING)
+        .headers
+        .get("content-encoding")
         .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"));
-    let streaming = !encoded && sse::is_event_stream(response.headers());
+    let streaming = !encoded && sse::is_event_stream(&response.headers);
     let expect_json = response
-        .headers()
-        .get(header::CONTENT_TYPE)
+        .headers
+        .get("content-type")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(';').next())
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
-    let (mut parts, body) = response.into_parts();
+    let (mut parts, body) = response.split();
     let mut report = Report {
         counts: Tokens::default(),
         prices,
         publish: Some(publish),
-        cache: parts.extensions.remove(),
+        cache: parts.meta.cache.take(),
         error: Some(BodyError::Cancelled),
         timing: None,
     };
-    if let Some(adapter) = parts.extensions.remove::<AdapterUsage>() {
+    if let Some(adapter) = parts.meta.usage.take() {
         // The adapter already completed. Its measured usage, model and stop
         // reason must survive even if local tool reconstruction fails.
         report.counts = adapter.counts;
@@ -626,7 +627,7 @@ pub(crate) fn observe(
             .error
             .or_else(|| (!parts.status.is_success()).then_some(BodyError::Failed));
         report.finish();
-        return Response::from_parts(parts, body);
+        return parts.with_body(body);
     }
     let output = async_stream::stream! {
         // Inner adapters may still have a partially measured round when the
@@ -702,13 +703,12 @@ pub(crate) fn observe(
         };
         drop(report);
     };
-    Response::from_parts(parts, Body::from_stream(output))
+    parts.with_body(Body::from_stream(output))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http_body_util::BodyExt;
 
     #[tokio::test]
     async fn hosted_web_usage_keeps_streamed_actions_and_cumulative_counts_separate()
@@ -783,9 +783,7 @@ mod tests {
             for event in events {
                 data.push_str(&format!("data: {event}\n\n"));
             }
-            let response = Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(Body::from(data.clone()))?;
+            let response = crate::exchange::reply("text/event-stream", Body::from(data.clone()));
             let (tx, rx) = tokio::sync::oneshot::channel();
             let measured = observe(
                 response,
@@ -798,7 +796,7 @@ mod tests {
                         .unwrap();
                 },
             );
-            assert_eq!(measured.into_body().collect().await?.to_bytes(), data);
+            assert_eq!(measured.into_wire().body.read(usize::MAX).await?, data);
             assert_eq!(rx.await?, expected);
         }
         let full = AdapterUsage::read(
@@ -843,9 +841,7 @@ mod tests {
             let body =
                 json!({"response":{"model":reported,"usage":{"input_tokens":1,"output_tokens":1}}})
                     .to_string();
-            let response = Response::builder()
-                .header("content-type", "application/json")
-                .body(Body::from(body.clone()))?;
+            let response = crate::exchange::reply("application/json", Body::from(body.clone()));
             let (send, receive) = tokio::sync::oneshot::channel();
             let measured = observe(
                 response,
@@ -856,7 +852,7 @@ mod tests {
                     send.send((t, e, served)).unwrap();
                 },
             );
-            assert_eq!(measured.into_body().collect().await?.to_bytes(), body);
+            assert_eq!(measured.into_wire().body.read(usize::MAX).await?, body);
             let (counts, error, served) = receive.await?;
             assert_eq!(error, None);
             assert_eq!(
@@ -886,9 +882,7 @@ mod tests {
                 "cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":long}}}});
             let end = json!({"usage":{"input_tokens":10,"cache_read_input_tokens":30,"cache_creation_input_tokens":3+long,"output_tokens":9}});
             let wire = format!("data: {start}\n\ndata: {end}\n\ndata: [DONE]\n\n");
-            let response = Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(Body::from(wire.clone()))?;
+            let response = crate::exchange::reply("text/event-stream", Body::from(wire.clone()));
             let (tx, rx) = tokio::sync::oneshot::channel();
             let measured = observe(
                 response,
@@ -900,7 +894,7 @@ mod tests {
                     tx.send(t.unwrap()).unwrap();
                 },
             );
-            assert_eq!(measured.into_body().collect().await?.to_bytes(), wire);
+            assert_eq!(measured.into_wire().body.read(usize::MAX).await?, wire);
             let counts = rx.await?;
             assert_eq!(
                 (counts.input, counts.cache_write, counts.cache_write_1h),
@@ -921,9 +915,7 @@ mod tests {
         let body = Body::from_stream(futures_util::stream::iter(
             wire.as_bytes().chunks(3).map(Ok::<_, std::io::Error>),
         ));
-        let response = Response::builder()
-            .header("content-type", "text/event-stream")
-            .body(body)?;
+        let response = crate::exchange::reply("text/event-stream", body);
         let (send, receive) = tokio::sync::oneshot::channel();
         let prices = Prices {
             input: 2.0,
@@ -945,7 +937,7 @@ mod tests {
                 send.send(t.unwrap()).unwrap()
             },
         );
-        assert_eq!(measured.into_body().collect().await?.to_bytes(), wire);
+        assert_eq!(measured.into_wire().body.read(usize::MAX).await?, wire);
         let counts = receive.await?;
         assert_eq!((counts.input, counts.output), (Some(45), Some(9)));
         assert_eq!(counts.estimated_usd, Some(86.0 / 1e6));
@@ -969,9 +961,7 @@ mod tests {
                 yield Ok("data: {\"usage\":{\"completion_tokens\":201}}\n\n");
                 yield Ok(last);
             });
-            let response = Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(body)?;
+            let response = crate::exchange::reply("text/event-stream", body);
             let mut stream = observe(
                 response,
                 Rates::default(),
@@ -984,7 +974,8 @@ mod tests {
                     tx.send(seconds).unwrap();
                 },
             )
-            .into_body()
+            .into_wire()
+            .body
             .into_data_stream();
             for _ in 0..3 {
                 stream.next().await.unwrap()?;
@@ -1028,9 +1019,8 @@ mod tests {
                 .as_bytes()
                 .chunks(3)
                 .map(|b| Ok::<_, std::io::Error>(bytes::Bytes::from_static(b)));
-            let response = Response::builder()
-                .header("content-type", mime)
-                .body(Body::from_stream(futures_util::stream::iter(chunks)))?;
+            let response =
+                crate::exchange::reply(mime, Body::from_stream(futures_util::stream::iter(chunks)));
             let (tx, rx) = tokio::sync::oneshot::channel();
             let result = observe(
                 response,
@@ -1041,7 +1031,7 @@ mod tests {
                     tx.send((counts, error, reported.credits)).unwrap();
                 },
             );
-            assert_eq!(result.into_body().collect().await?.to_bytes(), wire);
+            assert_eq!(result.into_wire().body.read(usize::MAX).await?, wire);
             assert_eq!(rx.await?, (None, None, want));
         }
         Ok(())
@@ -1097,9 +1087,7 @@ mod tests {
                 None,
             ),
         ] {
-            let response = Response::builder()
-                .header("content-type", mime)
-                .body(Body::from(wire))?;
+            let response = crate::exchange::reply(mime, Body::from(wire));
             let (tx, rx) = tokio::sync::oneshot::channel();
             let response = observe(
                 response,
@@ -1110,7 +1098,7 @@ mod tests {
                     tx.send((t, e, report.tier, report.stop)).unwrap();
                 },
             );
-            assert_eq!(response.into_body().collect().await?.to_bytes(), wire);
+            assert_eq!(response.into_wire().body.read(usize::MAX).await?, wire);
             let (counts, observed, got_tier, got_stop) = rx.await?;
             assert!(counts.is_none());
             assert_eq!(
@@ -1148,9 +1136,7 @@ mod tests {
             ),
         ];
         for &(mime, wire, expected) in cases {
-            let response = Response::builder()
-                .header("content-type", mime)
-                .body(Body::from(wire.to_vec()))?;
+            let response = crate::exchange::reply(mime, Body::from(wire.to_vec()));
             let (tx, rx) = tokio::sync::oneshot::channel();
             let response = observe(
                 response,
@@ -1159,7 +1145,7 @@ mod tests {
                 |_| (),
                 move |t, e, _, _| tx.send((t, e)).unwrap(),
             );
-            assert_eq!(response.into_body().collect().await?.to_bytes(), wire);
+            assert_eq!(response.into_wire().body.read(usize::MAX).await?, wire);
             let (counts, error) = rx.await?;
             assert_eq!(error, Some(expected));
             assert_eq!(counts.unwrap().input, Some(7));

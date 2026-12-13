@@ -1,7 +1,7 @@
 use super::*;
 use crate::config;
 use crabforge_test_support::server::Json;
-use http_body_util::BodyExt;
+
 use nextjson::Value;
 
 const KEY: &str = "synthetic-relay-key";
@@ -27,21 +27,25 @@ pub(super) async fn raw_call(
     pin: Option<&str>,
 ) -> Result<(u16, Bytes)> {
     let body = body.into();
-    let mut req = Request::post(path)
-        .extension(crate::service::Connection::Local)
-        .header(header::HOST, "127.0.0.1")
-        .header(header::AUTHORIZATION, format!("Bearer {key}"))
-        .header("originator", "codex_cli_rs")
-        .header("session_id", "turn")
-        .header("x-openai-actor-authorization", "local-only")
-        .header(header::CONTENT_TYPE, "application/json");
+    let mut req = crate::exchange::Parts::internal(
+        courierust::courierust_http::Method::POST,
+        path,
+        crate::service::Connection::Local,
+    )?
+    .header("host", "127.0.0.1")?
+    .header("authorization", format!("Bearer {key}"))?
+    .header("originator", "codex_cli_rs")?
+    .header("session_id", "turn")?
+    .header("x-openai-actor-authorization", "local-only")?
+    .header("content-type", "application/json")?;
     if let Some(pin) = pin {
-        req = req.header("x-crabforge-account", pin);
+        req = req.header("x-crabforge-account", pin)?;
     }
-    let req = req.body(async { Ok(body) })?;
-    let res = tokio::time::timeout(Duration::from_secs(6), dispatch(gw, req)).await?;
-    let status = res.status().as_u16();
-    let bytes = res.into_body().collect().await?.to_bytes();
+
+    let payload = async { Ok(body) };
+    let res = tokio::time::timeout(Duration::from_secs(6), dispatch(gw, (req, payload))).await?;
+    let status = res.status.as_u16();
+    let bytes = res.into_wire().body.read(usize::MAX).await?;
     Ok((status, bytes))
 }
 
@@ -49,7 +53,7 @@ const OPAQUE_REPLY: &str = r#"{ "encrypted_output":"op\u0061que", "out\u0070ut" 
 
 fn fixture(step: usize, req: Incoming) -> Response {
     assert_eq!(
-        req.headers[header::CONTENT_LENGTH],
+        req.headers.get("content-length").unwrap().to_str().unwrap(),
         req.body.len().to_string()
     );
     assert!(!req.headers.contains_key("x-openai-actor-authorization"));
@@ -57,9 +61,18 @@ fn fixture(step: usize, req: Incoming) -> Response {
     let close = [("connection", "close")];
     if matches!(step, 0 | 1 | 4 | 5 | 6 | 8) {
         assert_eq!(req.uri.path(), "/relay/v1/alpha/search");
-        assert_eq!(req.headers[header::AUTHORIZATION], format!("Bearer {KEY}"));
-        assert_eq!(req.headers["originator"], "codex_cli_rs");
-        assert_eq!(req.headers["session_id"], "turn");
+        assert_eq!(
+            req.headers.get("authorization").unwrap().to_str().unwrap(),
+            format!("Bearer {KEY}")
+        );
+        assert_eq!(
+            req.headers.get("originator").unwrap().to_str().unwrap(),
+            "codex_cli_rs"
+        );
+        assert_eq!(
+            req.headers.get("session_id").unwrap().to_str().unwrap(),
+            "turn"
+        );
         assert_eq!(body["model"], json!("upstream"));
         match step {
             0 => {
@@ -99,7 +112,7 @@ fn fixture(step: usize, req: Incoming) -> Response {
         }
     }
     assert_eq!(req.uri.path(), "/managed/v1/responses");
-    assert!(!req.headers.contains_key(header::AUTHORIZATION));
+    assert!(!req.headers.contains_key("authorization"));
     assert_eq!(body["model"], json!("small"));
     let input = body["input"].as_str().unwrap();
     if step == 2 {
@@ -274,7 +287,7 @@ async fn codex_web_run_overrides_only_eligible_live_relay_queries() -> Result<()
                 let body = crate::json::bounded_value(&req.body).unwrap();
                 if matches!(case, "group" | "failure") {
                     assert_eq!(req.uri.path(), "/managed/v1/responses");
-                    assert!(!req.headers.contains_key(header::AUTHORIZATION));
+                    assert!(!req.headers.contains_key("authorization"));
                     assert_eq!(body["input"], json!("lookup"));
                     let instructions = body["instructions"].as_str().unwrap();
                     assert!(instructions.contains("last 7 days") && instructions.contains("short summary"));
@@ -285,7 +298,7 @@ async fn codex_web_run_overrides_only_eligible_live_relay_queries() -> Result<()
                     return (close,Json(json!({"output":[{"type":"web_search_call","status":"completed","action":{"sources":[{"url":"https://docs.example.org/managed"}]}}]}))).into_response();
                 }
                 assert_eq!(req.uri.path(), "/v1/alpha/search");
-                assert_eq!(req.headers[header::AUTHORIZATION], format!("Bearer {KEY}"));
+                assert_eq!(req.headers.get("authorization").unwrap().to_str().unwrap(), format!("Bearer {KEY}"));
                 assert_eq!(body["model"], json!("daily"));
                 assert_eq!(body.pointer("/commands/search_query/0/q"), Some(&json!("lookup")));
                 assert_eq!(body.pointer("/commands/response_length"),Some(&json!("short")));
@@ -578,14 +591,14 @@ async fn codex_web_run_uses_only_the_current_plans_allowance_then_distinct_autho
                 assert!(!body.to_string().contains("name@example.org"));
                 let close=[("connection","close")];
                 if i<2 {
-                    assert_eq!(req.headers[header::AUTHORIZATION],format!("Bearer {KEY}"));
+                    assert_eq!(req.headers.get("authorization").unwrap().to_str().unwrap(),format!("Bearer {KEY}"));
                     assert!(body["text_query"].as_str().unwrap().contains("⟦cf_"));
                     if i==0 {
                         return (close,Json(json!({"search_results":[{"url":"https://docs.example.org/plan","title":body["text_query"]}]}))).into_response();
                     }
                     return (StatusCode::TOO_MANY_REQUESTS,close,[("retry-after","60")],KEY).into_response();
                 }
-                assert!(!req.headers.contains_key(header::AUTHORIZATION));
+                assert!(!req.headers.contains_key("authorization"));
                 assert_eq!(body["model"],json!("gpt-5-mini"));
                 if expected=="/two/responses" {return (StatusCode::BAD_REQUEST,close,"failed").into_response();}
                 let sources=if i==4 {json!([{"url":"https://docs.example.org/third"}])} else {json!([])};
@@ -674,14 +687,14 @@ async fn codex_web_run_glm_honors_cached_mode_explicit_search_and_retry_after() 
                 let close=[("connection","close")];
                 if step==8 {
                     assert_eq!(req.uri.path(),"/chosen/responses");
-                    assert!(!req.headers.contains_key(header::AUTHORIZATION));
+                    assert!(!req.headers.contains_key("authorization"));
                     return (close,Json(json!({"output":[{"type":"web_search_call","status":"completed","action":{"sources":[{"url":"https://chosen.example.org/page"}]}}]}))).into_response();
                 }
                 assert_eq!(req.uri.path(),"/api/mcp/web_search_prime/mcp");
-                assert_eq!(req.headers[header::AUTHORIZATION],format!("Bearer {KEY}"));
+                assert_eq!(req.headers.get("authorization").unwrap().to_str().unwrap(),format!("Bearer {KEY}"));
                 if step==3 || step==7 {
                     assert!(req.body.is_empty());
-                    assert_eq!(req.headers["mcp-session-id"],"synthetic-session");
+                    assert_eq!(req.headers.get("mcp-session-id").unwrap().to_str().unwrap(),"synthetic-session");
                     return (StatusCode::NO_CONTENT,close).into_response();
                 }
                 let body=crate::json::bounded_value(&req.body).unwrap();
@@ -975,7 +988,7 @@ async fn codex_web_run_and_mcp_only_expand_after_a_primary_provider_limit() -> R
                         return (StatusCode::TOO_MANY_REQUESTS, close, "x".repeat(2 * 1024 * 1024 + 1)).into_response();
                     }
                     let error = json!({"error":{"code":code,"message":"insufficient_quota"}});
-                    return (StatusCode::from_u16(status).unwrap(), close, Json(error)).into_response();
+                    return (StatusCode::from_u16(status), close, Json(error)).into_response();
                 }
                 let sources = if code == "hit" { json!([{"url":format!("https://docs.example.org/{provider}")}]) } else { json!([]) };
                 (close, Json(json!({"output":[{"type":"web_search_call","status":"completed","action":{"sources":sources}}],"usage":{"input_tokens":2,"output_tokens":1}}))).into_response()
@@ -1029,8 +1042,11 @@ async fn codex_web_run_and_mcp_only_expand_after_a_primary_provider_limit() -> R
     cfg.web_search = "first/mini".into();
     cfg.searcher_then.clear();
     config::write_settings(root, &cfg)?;
-    let mut headers = http::HeaderMap::new();
-    headers.insert(header::RETRY_AFTER, http::HeaderValue::from_static("120"));
+    let mut headers = courierust::courierust_http::HeaderMap::new();
+    headers.insert(
+        "retry-after".into(),
+        courierust::courierust_http::HeaderValue::from_static("120"),
+    );
     for (index, model) in [(1, "gpt-5-mini"), (2, "gpt-5-mini"), (2, "gpt-5")] {
         gw.rate_limits[index].observe(model, &headers);
     }

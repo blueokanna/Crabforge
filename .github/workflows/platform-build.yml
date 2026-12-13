@@ -130,6 +130,9 @@ jobs:
           persist-credentials: false
       - name: Install Flutter and Android build tools
         run: |
+          # bindgen loads host libclang while cargo-ndk supplies Android headers.
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libclang-dev
           export JAVA_HOME="$JAVA_HOME_17_X64"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           bash .github/scripts/flutter-unix.sh linux
@@ -161,22 +164,36 @@ jobs:
           test "${#candidates[@]}" -eq 1
           apk="${candidates[0]}"
           unzip -tq "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          entries=$(unzip -Z1 "$apk")
+          test "$(awk -F/ '/^lib\// {print $2}' <<<"$entries" | LC_ALL=C sort -u)" = $'arm64-v8a\nx86_64'
           for abi in arm64-v8a x86_64; do
-            unzip -p "$apk" "lib/$abi/libcrabforge_bridge.so" > "$RUNNER_TEMP/libcrabforge_bridge.so"
+            libraries=$(awk -F/ -v abi="$abi" '$1 == "lib" && $2 == abi && /\.so$/ {print $3}' <<<"$entries" | LC_ALL=C sort)
+            test "$libraries" = $'libapp.so\nlibcrabforge_bridge.so\nlibflutter.so'
             case "$abi" in
               arm64-v8a) machine='AArch64' ;;
               x86_64) machine='Advanced Micro Devices X86-64' ;;
             esac
-            header=$(readelf -h "$RUNNER_TEMP/libcrabforge_bridge.so")
-            grep -Eq 'Class:[[:space:]]+ELF64' <<<"$header"
-            grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
-            grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
-            segments=$(readelf -lW "$RUNNER_TEMP/libcrabforge_bridge.so" | awk '$1 == "LOAD" { print $NF }')
-            test -n "$segments"
-            while IFS= read -r alignment; do
-              [[ "$alignment" =~ ^0x[[:xdigit:]]+$ ]]
-              (( alignment >= 16384 ))
-            done <<<"$segments"
+            for library in libapp.so libflutter.so libcrabforge_bridge.so; do
+              so="$RUNNER_TEMP/$library"
+              unzip -p "$apk" "lib/$abi/$library" > "$so"
+              header=$(readelf -h "$so")
+              grep -Eq 'Class:[[:space:]]+ELF64' <<<"$header"
+              grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
+              grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
+              segments=$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+              test -n "$segments"
+              while IFS= read -r alignment; do
+                [[ "$alignment" =~ ^0x[[:xdigit:]]+$ ]]
+                (( alignment >= 16384 ))
+              done <<<"$segments"
+            done
+            symbols=$(readelf --dyn-syms --wide "$RUNNER_TEMP/libcrabforge_bridge.so")
+            grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +Java_io_github_blueokanna_crabforge_MainActivity_initVerifier$' <<<"$symbols"
+            if grep -Eq 'UND +(JS_|js_)' <<<"$symbols"; then
+              echo "Unresolved QuickJS symbols for $abi" >&2
+              exit 1
+            fi
           done
           mkdir -p "$RUNNER_TEMP/artifacts"
           cp "$apk" "$RUNNER_TEMP/artifacts/crabforge-android-unsigned.apk"

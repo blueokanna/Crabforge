@@ -1,44 +1,32 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
+use crabforge_core::toml_config::table;
+use nextjson::{Value, json};
 use std::{collections::HashSet, path::Path};
-use toml_edit::{Array, Item, Table, TableLike, value};
-
-fn table<'a>(parent: &'a mut dyn TableLike, key: &str) -> Result<&'a mut dyn TableLike> {
-    parent
-        .entry(key)
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .with_context(|| format!("invalid Kimi table {key}"))
-}
 
 pub(super) fn profile(home: &Path, ids: Vec<String>, root: &str) -> Result<()> {
     super::edit_toml(home, |doc| {
-        let provider = table(table(doc.as_table_mut(), "providers")?, "crabforge")?;
+        let provider = table(table(doc, "providers")?, "crabforge")?;
         provider.remove("api_key");
-        provider.insert("type", value("kimi"));
-        provider.insert("base_url", value(format!("{root}/v1")));
-        provider.insert("api_key_env", value("CRABFORGE_GATEWAY_KEY"));
-        let models = table(doc.as_table_mut(), "models")?;
+        provider.insert("type".into(), "kimi".into());
+        provider.insert("base_url".into(), format!("{root}/v1").into());
+        provider.insert("api_key_env".into(), "CRABFORGE_GATEWAY_KEY".into());
+        let models = table(doc, "models")?;
         let current: HashSet<_> = ids.iter().map(String::as_str).collect();
-        let stale: Vec<_> = models
-            .iter()
-            .filter(|(k, v)| {
-                k.strip_prefix("crabforge/")
-                    .is_some_and(|id| !current.contains(id))
-                    && v.get("provider").and_then(Item::as_str) == Some("crabforge")
-            })
-            .map(|(k, _)| k.to_owned())
-            .collect();
-        for alias in stale {
-            models.remove(&alias);
-        }
+        models.retain(|key, row| {
+            key.strip_prefix("crabforge/")
+                .is_none_or(|id| current.contains(id))
+                || row.get("provider").and_then(Value::as_str) != Some("crabforge")
+        });
         for id in ids {
             let model = table(models, &format!("crabforge/{id}"))?;
-            model.insert("provider", value("crabforge"));
-            model.insert("model", value(id));
-            model.entry("max_context_size").or_insert(value(128000));
-            model
-                .entry("capabilities")
-                .or_insert(value(Array::from_iter(["tool_use"])));
+            model.insert("provider".into(), "crabforge".into());
+            model.insert("model".into(), id.into());
+            if !model.contains_key("max_context_size") {
+                model.insert("max_context_size".into(), 128000.into());
+            }
+            if !model.contains_key("capabilities") {
+                model.insert("capabilities".into(), json!(["tool_use"]));
+            }
         }
         Ok(())
     })

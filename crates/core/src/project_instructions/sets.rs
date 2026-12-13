@@ -1,7 +1,7 @@
 //! Reusable instruction text. Saving a definition never writes to a native profile.
 use super::{
     MAX_DOCUMENT, Section, agent_target, instruction_owner, library_lock, replace, updated,
-    write_locked,
+    user::TARGETS,
 };
 use crate::{backup_sync::named, config};
 use anyhow::{Context, Result, ensure};
@@ -13,11 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod linked;
 pub(crate) mod sync;
 
 const MAX_LIBRARY: usize = 4 * 1024 * 1024;
 pub(super) const MAX_SETS: usize = 1024;
-const TARGETS: [&str; 3] = ["agy", "claude", "codex"];
 const DEFAULT: &str = "default";
 
 #[derive(NsonDeserialize, NsonSerialize)]
@@ -26,6 +26,8 @@ pub struct Set {
     pub id: String,
     pub name: String,
     pub text: String,
+    #[njson(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     pub on: bool,
     pub agents: Vec<String>,
 }
@@ -45,6 +47,7 @@ pub enum Edit {
     Remove(String),
     Move { id: String, up: bool },
     Extra { agent: String, text: String },
+    StopFollowing(String),
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -117,6 +120,7 @@ impl Store {
 
     fn validate(&self) -> Result<()> {
         let mut seen = BTreeSet::new();
+        let mut files = BTreeSet::new();
         ensure!(self.sets.len() <= MAX_SETS, "too many instruction sets");
         for (index, set) in self.sets.iter().enumerate() {
             ensure!(
@@ -124,6 +128,12 @@ impl Store {
                 "invalid or duplicate instruction set ID"
             );
             ensure!(valid_name(&set.name), "invalid instruction set name");
+            if let Some(file) = &set.file {
+                ensure!(
+                    set.text.is_empty() && Path::new(file).is_absolute() && files.insert(file),
+                    "duplicate or invalid linked instruction file"
+                );
+            }
             ensure!(
                 set.agents.iter().all(|id| TARGETS.contains(&id.as_str()))
                     && set.agents.windows(2).all(|pair| pair[0] < pair[1]),
@@ -139,7 +149,11 @@ impl Store {
             compose([extra])?;
         }
         for agent in TARGETS {
-            self.preview(agent)?;
+            compose(
+                self.selected(agent)
+                    .map(|s| &s.text)
+                    .chain(self.extra.get(agent)),
+            )?;
         }
         Ok(())
     }
@@ -160,15 +174,10 @@ impl Store {
         Ok(hex::encode(Sha256::digest(bytes)))
     }
 
-    fn preview(&self, agent: &str) -> Result<String> {
-        let agent = target(agent)?;
-        compose(
-            self.sets
-                .iter()
-                .filter(|s| s.on && s.agents.iter().any(|a| a == agent))
-                .map(|s| &s.text)
-                .chain(self.extra.get(agent)),
-        )
+    fn selected<'a>(&'a self, agent: &'a str) -> impl Iterator<Item = &'a Set> {
+        self.sets
+            .iter()
+            .filter(move |s| s.on && s.agents.iter().any(|a| a == agent))
     }
 
     fn index(&self, id: &str) -> Result<usize> {
@@ -178,7 +187,7 @@ impl Store {
             .context("instruction set not found")
     }
 
-    fn edit(&mut self, change: Edit) -> Result<()> {
+    fn edit(&mut self, dir: &Path, change: Edit) -> Result<()> {
         match change {
             Edit::Save(mut set) => {
                 set.name = set.name.trim().into();
@@ -187,6 +196,10 @@ impl Store {
                     "enter an instruction set name"
                 );
                 set.text = compose([&set.text])?;
+                if let Some(file) = &mut set.file {
+                    ensure!(set.text.is_empty(), "choose linked or inline Markdown");
+                    *file = linked::resolve(dir, file)?;
+                }
                 for agent in &mut set.agents {
                     *agent = target(agent)?.into();
                 }
@@ -230,6 +243,7 @@ impl Store {
                     self.extra.insert(id.into(), text);
                 }
             }
+            Edit::StopFollowing(agent) => linked::stop(dir, &agent)?,
         }
         Ok(())
     }
@@ -240,6 +254,7 @@ struct View<'a> {
     sets: &'a [Set],
     extra: &'a BTreeMap<String, String>,
     revision: String,
+    following: Vec<&'static str>,
 }
 
 pub fn library(dir: &Path, change: Option<(Edit, &str)>) -> Result<String> {
@@ -251,46 +266,54 @@ pub fn library(dir: &Path, change: Option<(Edit, &str)>) -> Result<String> {
             store.revision()? == expected,
             "instruction sets changed, reload the library"
         );
-        store.edit(change)?;
-        replace(&path, &store.contents()?)?;
+        let stop = matches!(change, Edit::StopFollowing(_));
+        store.edit(dir, change)?;
+        if !stop {
+            let contents = store.contents()?;
+            linked::stop_changed(dir, &store)?;
+            replace(&path, &contents)?;
+        }
     }
     nextjson::to_string(&View {
         sets: &store.sets,
         extra: &store.extra,
         revision: store.revision()?,
+        following: linked::following(dir),
     })
     .map_err(anyhow::Error::msg)
 }
 
 /// A preview binds both revisions. An empty selection cannot remove an existing
 /// block. Explicit removal is available in the user instructions editor.
-pub fn preview(dir: &Path, agent: &str, expected: Option<&str>) -> Result<nextjson::Value> {
+pub fn preview(
+    dir: &Path,
+    agent: &str,
+    expected: Option<&str>,
+    follow: bool,
+) -> Result<nextjson::Value> {
+    let agent = target(agent)?;
     let _guard = library_lock(dir, None)?;
     let store = Store::load(&path(dir))?;
-    let text = store.preview(agent)?;
+    let selection = store.selection(dir, agent, &|| true)?;
     let current = super::read_agent(dir, agent)?;
+    let following = linked::following(dir).contains(&agent);
     let revision = hex::encode(
         Sha256::new()
             .chain_update(store.revision()?)
             .chain_update(&current.revision)
-            .chain_update(target(agent)?)
+            .chain_update(agent)
+            .chain_update([following as u8])
+            .chain_update(&selection.text)
             .finalize(),
     );
     if let Some(expected) = expected {
         ensure!(
             revision == expected,
-            "instruction sets or user file changed, preview again"
+            "instruction sets, linked Markdown or user file changed, preview again"
         );
-        ensure!(!text.is_empty(), "no instructions selected for this client");
-        write_locked(
-            dir,
-            || agent_target(agent),
-            &current.revision,
-            Some(&text),
-            Section::Instructions,
-        )?;
+        linked::publish(dir, agent, &current, &selection, follow)?;
     }
     Ok(
-        nextjson::json!({"agent":target(agent)?,"path":current.path,"text":text,"revision":revision,"applied":expected.is_some()}),
+        nextjson::json!({"agent":agent,"path":current.path,"text":selection.text,"files":selection.files,"following":if expected.is_some(){follow}else{following},"revision":revision,"applied":expected.is_some()}),
     )
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     config,
+    exchange::Body,
     gateway::{
         self, keys,
         mcp::web::{self, Backend, Operation, Policy, Purpose},
@@ -8,7 +9,7 @@ use crate::{
     usage::history,
 };
 use crabforge_test_support::server::{
-    Incoming, IntoResponse, Json, Router, StatusCode, any, serve,
+    Incoming, IntoResponse, Json, Response, Router, StatusCode, any, serve,
 };
 
 const MODEL: &str = "team/local";
@@ -43,7 +44,7 @@ fn fixture(root: &std::path::Path, rpm: u16) -> Result<Arc<Gateway>> {
 }
 
 async fn invoke(gw: &Gateway, addr: std::net::SocketAddr, text: &str) -> Result<String> {
-    let headers = http::HeaderMap::new();
+    let headers = courierust::courierust_http::HeaderMap::new();
     let mut caller = Caller::new(None, &headers, Arc::default());
     caller.tool_policy = Some(Policy {
         configured: MODEL,
@@ -148,14 +149,34 @@ async fn glm_search_uses_one_turn_and_matches_the_streamed_tool_reply() -> Resul
     }
     for step in [Step::Initialize, Step::Notify, Step::Search, Step::Close] {
         let req = rx.try_recv()?;
-        assert_eq!(req.headers["authorization"], format!("Bearer {SECRET}"));
-        assert_eq!(req.headers["accept-encoding"], "identity");
+        assert_eq!(
+            req.headers.get("authorization").unwrap().to_str().unwrap(),
+            format!("Bearer {SECRET}")
+        );
+        assert_eq!(
+            req.headers
+                .get("accept-encoding")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "identity"
+        );
         if step == Step::Initialize {
             assert!(!req.headers.contains_key("mcp-session-id"));
             assert!(!req.headers.contains_key("mcp-protocol-version"));
         } else {
-            assert_eq!(req.headers["mcp-session-id"], SESSION);
-            assert_eq!(req.headers["mcp-protocol-version"], "2025-06-18");
+            assert_eq!(
+                req.headers.get("mcp-session-id").unwrap().to_str().unwrap(),
+                SESSION
+            );
+            assert_eq!(
+                req.headers
+                    .get("mcp-protocol-version")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "2025-06-18"
+            );
         }
         if step == Step::Close {
             assert!(req.body.is_empty() && !req.headers.contains_key("transfer-encoding"));

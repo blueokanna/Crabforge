@@ -1,11 +1,8 @@
 //! Stream library changes without exposing server names or configuration.
 use super::{Access, Config, Gateway, Route, failure, session::session_key};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
+use crate::exchange::{Body, IntoResponse, Response};
 use bytes::Bytes;
-use http::{HeaderMap, StatusCode, header};
+use courierust::courierust_http::{HeaderMap, StatusCode};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -18,8 +15,7 @@ const COMMENT: Bytes = Bytes::from_static(b": crabforge\n\n");
 
 pub(super) fn accepts(headers: &HeaderMap) -> bool {
     headers
-        .get_all(header::ACCEPT)
-        .iter()
+        .get_all("accept")
         .filter_map(|v| v.to_str().ok())
         .flat_map(|s| s.split(','))
         .any(|item| {
@@ -128,7 +124,7 @@ pub(super) fn subscribe(
         }
     };
     (
-        [(header::CONTENT_TYPE, "text/event-stream")],
+        [("content-type", "text/event-stream")],
         Body::from_stream(stream),
     )
         .into_response()

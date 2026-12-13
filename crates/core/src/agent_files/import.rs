@@ -8,7 +8,6 @@ use std::{
     io::Read,
     path::Path,
 };
-use toml_edit::{DocumentMut, Item};
 
 const MAX_FILES: usize = 5000;
 const MAX_PATHS: usize = 32768;
@@ -91,7 +90,7 @@ fn subagent(path: &str, local_folder: Option<&str>, raw: &str) -> Option<Entry> 
     let normalized = discovery::normalize(raw);
     let (front, body) = discovery::markdown(&normalized).ok()?;
     let front = front?;
-    let field = |key| front.as_mapping_get(key).and_then(|value| value.as_str());
+    let field = |key| front.get(key).and_then(|value| value.as_str());
     let description = field("description")?
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -144,10 +143,10 @@ fn command(path: &str, native_path: &str, selected: bool, raw: &str) -> Option<E
     }
     let source = discovery::normalize(raw);
     let (agent, description, prompt) = if extension.eq_ignore_ascii_case("toml") {
-        let doc: DocumentMut = source.parse().ok()?;
+        let doc = crate::toml_config::parse(&source).ok()?;
         let description = doc
             .get("description")
-            .and_then(Item::as_str)
+            .and_then(nextjson::Value::as_str)
             .unwrap_or_default();
         let prompt = doc.get("prompt")?.as_str()?;
         ("qwen", description.to_owned(), prompt.to_owned())
@@ -155,7 +154,7 @@ fn command(path: &str, native_path: &str, selected: bool, raw: &str) -> Option<E
         let (front, prompt) = discovery::markdown(&source).ok()?;
         let description = front
             .as_ref()
-            .and_then(|root| root.as_mapping_get("description"))
+            .and_then(|root| root.get("description"))
             .and_then(|value| value.as_str())
             .unwrap_or_default();
         let agent = if in_folder(".claude") {

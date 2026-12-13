@@ -9,10 +9,10 @@ mod refusal;
 pub(super) use refusal::Negotiation;
 
 pub(super) fn anthropic_beta(
-    mut request: http::request::Builder,
-    incoming: Option<&http::HeaderMap>,
+    mut request: crate::exchange::Submission,
+    incoming: Option<&courierust::courierust_http::HeaderMap>,
     fast: bool,
-) -> http::request::Builder {
+) -> crate::exchange::Submission {
     const HEADER: &str = "anthropic-beta";
     const FAST: &str = "fast-mode-2026-02-01";
     let mut add = fast;
@@ -26,7 +26,7 @@ pub(super) fn anthropic_beta(
             {
                 add = false;
             }
-            request = request.header(HEADER, value);
+            request = request.header(HEADER, value.clone());
         }
     }
     if add {
@@ -218,11 +218,11 @@ mod tests {
             br#"{"speed":"fast","model":"relay/m","metadata":{"speed":"other"},"messages":[]}"#[..]
         );
         assert!(selection(br#"{"model":"m","speed":"fast","sp\u0065ed":null}"#, api).is_err());
-        let mut headers = http::HeaderMap::new();
-        headers.append("anthropic-beta", "context-1".parse().unwrap());
+        let mut headers = courierust::courierust_http::HeaderMap::new();
+        headers.append("anthropic-beta".into(), "context-1".into());
         headers.append(
-            "anthropic-beta",
-            "tools-2, fast-mode-2026-02-01".parse().unwrap(),
+            "anthropic-beta".into(),
+            "tools-2, fast-mode-2026-02-01".into(),
         );
         for (incoming, expected) in [
             (
@@ -231,14 +231,18 @@ mod tests {
             ),
             (None, vec!["fast-mode-2026-02-01"]),
         ] {
-            let request = anthropic_beta(http::Request::builder(), incoming, true)
-                .body(())
-                .unwrap();
+            let request = anthropic_beta(
+                crate::exchange::Submission::get("https://example.com/"),
+                incoming,
+                true,
+            )
+            .segments(Vec::new())
+            .unwrap();
             assert_eq!(
                 request
-                    .headers()
+                    .request
+                    .headers
                     .get_all("anthropic-beta")
-                    .iter()
                     .map(|v| v.to_str().unwrap())
                     .collect::<Vec<_>>(),
                 expected

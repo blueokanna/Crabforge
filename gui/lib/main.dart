@@ -3153,7 +3153,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         icon: const Icon(CrabforgeSymbols.hub),
         label: Text(context.strings.projectMcp),
       ),
-    if (const {'claude', 'codex', 'agy', 'antigravity'}.contains(selectedAgent))
+    if (supportsUserInstructions(selectedAgent))
       OutlinedButton.icon(
         onPressed: () => showDialog<void>(
           context: context,

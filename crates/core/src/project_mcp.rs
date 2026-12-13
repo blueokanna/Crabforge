@@ -1,5 +1,7 @@
+use crate::toml_config;
 use crate::{config::read_limited, rules::resolved_folder};
 use anyhow::{Context, Result, ensure};
+use nextjson::Map;
 use nextjson::{
     NsonSerialize, Value,
     formats::{Format, Json5},
@@ -12,7 +14,6 @@ use std::{
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, Item, Table};
 
 pub(crate) mod jsonc;
 pub mod library;
@@ -267,65 +268,40 @@ fn json_edit(text: &str, path: &[&str], name: &str, source: Option<&str>) -> Res
     anyhow::bail!("missing MCP configuration object")
 }
 
-fn toml_document(text: &str) -> Result<DocumentMut> {
-    Ok(parts(text).1.parse()?)
+fn toml_document(text: &str) -> Result<Map> {
+    toml_config::parse(parts(text).1)
 }
 
-fn toml_entries(document: &DocumentMut) -> Result<BTreeMap<String, String>> {
-    let Some(servers) = document.as_table().get("mcp_servers") else {
+fn toml_entries(document: &Map) -> Result<BTreeMap<String, String>> {
+    let Some(servers) = document.get("mcp_servers") else {
         return Ok(BTreeMap::new());
     };
     servers
-        .as_table_like()
+        .as_object()
         .context("mcp_servers must be a table")?
         .iter()
         .map(|(key, value)| {
-            let value = value
-                .as_table_like()
+            let entry = value
+                .as_object()
                 .with_context(|| format!("MCP server {key:?} must be a table"))?;
-            let mut entry = DocumentMut::new();
-            for (key, value) in value.iter() {
-                entry.insert(key, value.clone());
-            }
-            Ok((key.to_owned(), entry.to_string()))
+            Ok((key.to_owned(), toml_config::fields(entry)?))
         })
         .collect()
 }
 
-fn toml_edit(
-    mut document: DocumentMut,
-    text: &str,
-    name: &str,
-    source: Option<&str>,
-) -> Result<String> {
+fn update_toml(mut document: Map, text: &str, name: &str, source: Option<&str>) -> Result<String> {
     if let Some(source) = source {
-        let table = toml_document(source)?.into_table();
+        let table = toml_document(source)?;
         ensure!(!table.is_empty(), "an MCP server table cannot be empty");
-        let servers = document
-            .as_table_mut()
-            .entry("mcp_servers")
-            .or_insert_with(|| {
-                let mut table = Table::new();
-                table.set_implicit(true);
-                Item::Table(table)
-            });
-        servers
-            .as_table_like_mut()
-            .context("mcp_servers must be a table")?
-            .insert(name, Item::Table(table));
+        toml_config::table(&mut document, "mcp_servers")?.insert(name.into(), Value::Object(table));
     } else if let Some(servers) = document
         .get_mut("mcp_servers")
-        .and_then(Item::as_table_like_mut)
+        .and_then(Value::as_object_mut)
     {
         servers.remove(name);
     }
-    let after = document.to_string();
-    let after = if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
-        after.replace("\r\n", "\n").replace('\n', "\r\n")
-    } else {
-        after
-    };
-    Ok(format!("{}{after}", parts(text).0))
+    let (prefix, body) = parts(text);
+    Ok(format!("{prefix}{}", toml_config::render(body, &document)?))
 }
 
 pub fn edit(dir: &Path, project: &Path, agent: &str, edit: Edit) -> Result<String> {
@@ -451,7 +427,7 @@ fn edit_native(
     };
     if let Some((server, source)) = update {
         let after = match document {
-            Some(document) => toml_edit(document, text, &server, source.as_deref())?,
+            Some(document) => update_toml(document, text, &server, source.as_deref())?,
             None => {
                 let path = server_path(settings.as_ref().expect("JSON settings"), target, &server);
                 json_edit(text, path, &server, source.as_deref())?

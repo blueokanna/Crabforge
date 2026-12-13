@@ -41,7 +41,7 @@ impl Kubo {
 async fn check_catalog(addr: std::net::SocketAddr, key: &str) -> Result<()> {
     let client = crabforge_test_support::Client::with_timeout(Duration::from_secs(8));
     let url = format!("http://{addr}/v1/models");
-    assert_eq!(client.get(&url).send().await?.status(), 401);
+    assert_eq!(client.get(&url).send().await?.status().as_u16(), 401);
     let response = client
         .get(url)
         .bearer_auth(key)

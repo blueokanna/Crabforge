@@ -895,11 +895,11 @@ pub(crate) async fn maintain(root: &Path, app: Arc<Gateway>) {
 mod tests {
     use super::*;
     use crate::{gateway, service};
+    use courierust::courierust_http::StatusCode;
     use crabforge_test_support::{
         Client,
         server::{Incoming, Router, get, post, serve},
     };
-    use http::StatusCode;
     use nextjson::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{net::TcpListener, sync::Notify};
@@ -1234,7 +1234,7 @@ mod tests {
                 get(|Incoming { headers, .. }| async move {
                     if headers
                         .get("authorization")
-                        .is_some_and(|value| value == "Bearer fixture-upstream")
+                        .is_some_and(|value| value.as_bytes() == b"Bearer fixture-upstream")
                     {
                         (
                             StatusCode::OK,
@@ -1248,7 +1248,10 @@ mod tests {
             .route(
                 "/v1/chat/completions",
                 post(|Incoming { headers, body, .. }| async move {
-                    assert_eq!(headers["authorization"], "Bearer fixture-upstream");
+                    assert_eq!(
+                        headers.get("authorization").unwrap().to_str().unwrap(),
+                        "Bearer fixture-upstream"
+                    );
                     let request: Value = nextjson::from_slice(&body).unwrap();
                     assert_eq!(request["model"], json!("account-model"));
                     json!({"choices":[]}).to_string()
@@ -1387,9 +1390,9 @@ mod tests {
             "/v1/models", get(move |Incoming { headers, .. }| {
                 let call = state.fetch_add(1, Ordering::Relaxed);
                 async move {
-                    assert_eq!(headers["x-magpie-drawers"], "1");
-                    assert_eq!(headers["x-magpie-deciders"], "1");
-                    assert_eq!(headers["x-magpie-videomakers"], "1");
+                    assert_eq!(headers.get("x-magpie-drawers").unwrap().to_str().unwrap(), "1");
+                    assert_eq!(headers.get("x-magpie-deciders").unwrap().to_str().unwrap(), "1");
+                    assert_eq!(headers.get("x-magpie-videomakers").unwrap().to_str().unwrap(), "1");
                     let payload = match call {
                         0 => json!({"data":[{"id":"keep"},{"id":"steady"},{"id":"vendor/old"},{"id":"chat-muted"}]}),
                         1 => json!({"data":[{"id":"keep","rate":0.03,"rateWas":0.29,"free":false,"pricing":{"prompt":"0.00000029","completion":"0.000002","input_cache_read":"0.00000001"},"context_length":8192,"max_context_window":32768,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},{"id":"steady"},{"id":"chat-muted"},{"id":"CHAT-new","free":true,"native_endpoints":["/v1/chat/completions"],"reasoning_levels":["low","high"]},{"id":"embed-new"}]}),

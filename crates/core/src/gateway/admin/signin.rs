@@ -274,15 +274,22 @@ mod tests {
         let (job, _pending) = start();
         let status = job.status.clone();
         *gw.signins.0.lock().await = Some(job);
-        assert_eq!(serve(&gw, second, "signin/job", None).await.status(), 404);
         assert_eq!(
-            serve(&gw, first.clone(), "signin/job", None).await.status(),
+            serve(&gw, second, "signin/job", None).await.status.as_u16(),
+            404
+        );
+        assert_eq!(
+            serve(&gw, first.clone(), "signin/job", None)
+                .await
+                .status
+                .as_u16(),
             200
         );
         assert_eq!(
             serve(&gw, first.clone(), "signin/job/cancel", Some(json!({})))
                 .await
-                .status(),
+                .status
+                .as_u16(),
             200
         );
         assert_eq!(*status.borrow(), "cancelled");

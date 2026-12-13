@@ -4,7 +4,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val rustLibraries = layout.buildDirectory.dir("generated/crabforge/jniLibs")
+val minimumAndroidApi = 24
+val supportedAbis = mapOf("android-arm64" to "arm64-v8a", "android-x64" to "x86_64")
+val targetPlatforms = providers.gradleProperty("target-platform").orNull
+    ?.split(',')?.toSet() ?: supportedAbis.keys
+val rustAbis = supportedAbis.filterKeys { it in targetPlatforms }.values
+require(rustAbis.isNotEmpty()) { "Crabforge supports --target-platform=android-arm64,android-x64" }
+// Keep a previous universal build out of a single-ABI APK, and vice versa.
+val rustLibraries = layout.buildDirectory.dir("generated/crabforge/${rustAbis.joinToString("-")}/jniLibs")
 val signingStore = providers.environmentVariable("CRABFORGE_ANDROID_KEYSTORE")
 val rustlsAndroidVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../../Cargo.lock"))
     .asText.map { lock ->
@@ -21,6 +28,23 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.2.13676358"
 
+    // cargo-ndk copies every cdylib it sees. if-watch is already linked into
+    // the bridge as a Rust library and also emits a hashed standalone cdylib.
+    packaging.jniLibs.excludes.add("**/libif_watch-*.so")
+
+    if (splits.abi.isEnable) {
+        splits.abi {
+            reset()
+            include(*rustAbis.toTypedArray())
+        }
+    } else {
+        // Flutter's default ABI list also includes ARMv7, which lacks a Rust bridge.
+        defaultConfig.ndk.abiFilters.apply {
+            clear()
+            addAll(rustAbis)
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -28,7 +52,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.blueokanna.crabforge"
-        minSdk = 24
+        minSdk = minimumAndroidApi
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -60,8 +84,9 @@ androidComponents {
             environment("ANDROID_NDK_HOME", sdkComponents.ndkDirectory.get().asFile.absolutePath)
             environment("CARGO_TARGET_DIR", layout.buildDirectory.dir("cargo").get().asFile.absolutePath)
         }
-        commandLine(
-            "cargo", "ndk", "--platform", "24", "-t", "arm64-v8a", "-t", "x86_64",
+        commandLine("cargo", "ndk", "--platform", minimumAndroidApi.toString())
+        rustAbis.forEach { args("-t", it) }
+        args(
             "-o", rustLibraries.get().asFile.absolutePath, "build", "--locked", "--release",
             "--package", "crabforge-bridge"
         )

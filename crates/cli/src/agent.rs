@@ -1,12 +1,12 @@
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
-use crabforge_core::agents::{DesktopClient, omp_catalog, omp_profiles, pi_model};
+use crabforge_core::agents::{gateway_command, omp_catalog, omp_profiles, pi_model};
 use crabforge_core::client_setup::{
     CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_catalog_entry, gateway_root,
     opencode_catalog,
 };
-use crabforge_core::config;
 use crabforge_core::gateway::{AgentCatalog, NativeProtocols};
+use crabforge_core::{config, toml_config};
 use nextjson::{Map, Value, json};
 mod crush;
 mod kimi;
@@ -20,7 +20,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -61,27 +60,6 @@ impl Agent {
         }
         Ok(())
     }
-    fn command(self, binary: &str) -> Result<Command> {
-        let package = match self {
-            Self::Codex => return DesktopClient::Codex.command(),
-            Self::Copilot => "@github/copilot",
-            Self::Claude => return DesktopClient::Claude.command(),
-            Self::Antigravity => return DesktopClient::Antigravity.command(),
-            Self::Deveco => "@deveco/deveco-code",
-            Self::Mimocode => "@mimo-ai/cli",
-            Self::Kimi => "@moonshot-ai/kimi-code",
-            Self::Pi => "@earendil-works/pi-coding-agent",
-            Self::Mu => "mu-agent",
-            Self::Omo => "omo-ai",
-            Self::Omp => return omp_profiles::installed(),
-            Self::Opencode => "@opencode/cli",
-            Self::Goose | Self::Vibe | Self::Crush | Self::Nanobot | Self::Prime => "",
-            Self::Grok => return DesktopClient::Grok.command(),
-            Self::Qwen => return DesktopClient::Qwen.command(),
-        };
-        crabforge_core::agents::installed_command(binary, package, "node")
-    }
-
     pub(crate) fn launch(
         self,
         dir: &Path,
@@ -103,6 +81,9 @@ impl Agent {
         );
         if matches!(self, Self::Antigravity) {
             return native::agy(dir, model, saved, &args);
+        }
+        if matches!(self, Self::Pi | Self::Mu | Self::Omo | Self::Prime) {
+            pi::check_arguments(&args)?;
         }
         ensure!(
             !saved || matches!(self, Self::Claude | Self::Codex),
@@ -154,10 +135,8 @@ impl Agent {
         } = menu;
         let model = selected.as_str();
         let key = config::token(dir)?;
-        let mut command = self.command(binary)?;
-        if matches!(self, Self::Codex | Self::Claude) {
-            native::gateway_environment(&mut command, &cfg, &root)?;
-        }
+        let mut command = gateway_command(agent_id)?;
+        native::gateway_environment(&mut command, &cfg, &root)?;
         let mut args = args;
         let claude_custom = if matches!(self, Self::Claude) {
             let custom = native::claude_settings(&mut args)?;
@@ -486,10 +465,7 @@ fn write_catalog(path: &Path, catalog: &impl nextjson::NsonSerialize) -> Result<
     Ok(())
 }
 
-fn edit_toml(
-    home: &Path,
-    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-) -> Result<()> {
+fn edit_toml(home: &Path, edit: impl FnOnce(&mut Map) -> Result<()>) -> Result<()> {
     fs::create_dir_all(home)?;
     let lock = fs::File::options()
         .create(true)
@@ -504,11 +480,10 @@ fn edit_toml(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let mut doc = original
-        .parse()
-        .with_context(|| format!("invalid {}", path.display()))?;
+    let mut doc =
+        toml_config::parse(&original).with_context(|| format!("invalid {}", path.display()))?;
     edit(&mut doc)?;
-    let updated = doc.to_string();
+    let updated = toml_config::render(&original, &doc)?;
     if updated != original {
         let mut file = tempfile::NamedTempFile::new_in(home)?;
         file.write_all(updated.as_bytes())?;
@@ -534,6 +509,9 @@ fn pi_profile(
         .write(true)
         .open(home.join("crabforge.lock"))?;
     lock.lock()?;
+    if binary == "pi" {
+        pi::check_auth(&home)?;
+    }
     let key_ref = if binary == "prime-agent" {
         "CRABFORGE_GATEWAY_KEY"
     } else {
@@ -542,6 +520,7 @@ fn pi_profile(
     edit_json_object(&home.join("models.json"), "providers", |providers| {
         let provider =
             object_section(providers, "crabforge").context("invalid Pi gateway provider")?;
+        pi::check_provider(provider)?;
         if !provider.contains_key("api") {
             provider.insert("api".into(), "openai-completions".into());
         }
@@ -569,7 +548,7 @@ fn pi_profile(
                 compat.insert("sendSessionAffinityHeaders".into(), true.into());
             }
         }
-        pi::keep_model_apis(&home, provider.get("models"), &mut models)?;
+        pi::keep_model_apis(&home, root, provider.get("models"), &mut models)?;
         provider.insert("models".into(), Value::Array(models));
         Ok(())
     })?;

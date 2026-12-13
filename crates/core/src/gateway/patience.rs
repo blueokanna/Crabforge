@@ -1,9 +1,9 @@
 use super::{Caller, Gateway, group_session, lanes, routing::Candidate};
+use crate::exchange::{Body, Response};
 use crate::subscription_plugins::{GroupChoice, Prepared, Selection};
-use axum_core::{body::Body, response::Response};
 use bytes::BytesMut;
+use courierust::courierust_http::StatusCode;
 use futures_util::{Stream, StreamExt, stream};
-use http::StatusCode;
 use std::{collections::VecDeque, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
@@ -23,7 +23,7 @@ pub(super) async fn inspect_error(
     response: Response,
     check: impl FnOnce(&[u8], bool) -> bool,
 ) -> (Response, bool) {
-    let (head, body) = response.into_parts();
+    let (head, body) = response.split();
     let mut stream = body.into_data_stream();
     let mut replay = Vec::new();
     let mut prefix = BytesMut::new();
@@ -46,7 +46,7 @@ pub(super) async fn inspect_error(
     .flatten();
     let matched = finish.is_some_and(|complete| check(&prefix, complete));
     let body = Body::from_stream(stream::iter(replay).chain(stream));
-    (Response::from_parts(head, body), matched)
+    (head.with_body(body), matched)
 }
 
 fn busy(prefix: &[u8], _: bool) -> bool {
@@ -372,9 +372,9 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         let Some(candidate) = candidate.filter(|_| self.rounds < MAX_ROUNDS) else {
             return response;
         };
-        let delay = super::rate_limit::retry_after(response.headers());
+        let delay = super::rate_limit::retry_after(&response.headers);
         if delay > candidate.patience()
-            || (response.status() == StatusCode::TOO_MANY_REQUESTS && delay.is_zero())
+            || (response.status == StatusCode::TOO_MANY_REQUESTS && delay.is_zero())
         {
             return response;
         }

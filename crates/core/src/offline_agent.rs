@@ -1,3 +1,4 @@
+use crate::exchange::Response;
 use crate::{
     config,
     gateway::{self, Gateway, History},
@@ -7,10 +8,8 @@ use crate::{
     webchat::Browsers,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::Response;
 use cap_std::{ambient_authority, fs::Dir};
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{NsonSerialize, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -232,10 +231,10 @@ impl Session {
                     .backends
                     .connect(&local.provider, &local.model, &local.weights)
                     .await?;
-                let request = Request::post(endpoint.as_str())
-                    .header(header::AUTHORIZATION, format!("Bearer {key}"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(vec![body.into()])?;
+                let request = crate::exchange::Submission::post(endpoint.as_str())
+                    .header("authorization", format!("Bearer {key}"))
+                    .header("content-type", "application/json")
+                    .segments(vec![body.into()])?;
                 read_reply(local.http.send(request).await?, "local inference").await?
             } else {
                 self.complete_body(body, "model gateway", Some(&self.session_id))
@@ -362,15 +361,19 @@ impl Session {
             .gateway
             .as_ref()
             .context("agent gateway is unavailable")?;
-        let mut request = Request::post("/v1/chat/completions")
-            .extension(crate::service::Connection::Local)
-            .header(header::AUTHORIZATION, format!("Bearer {key}"))
-            .header(header::CONTENT_TYPE, "application/json");
+        let mut request = crate::exchange::Parts::internal(
+            courierust::courierust_http::Method::POST,
+            "/v1/chat/completions",
+            crate::service::Connection::Local,
+        )?
+        .header("authorization", format!("Bearer {key}"))?
+        .header("content-type", "application/json")?;
         if let Some(session) = session {
-            request = request.header("x-crabforge-session", session);
+            request = request.header("x-crabforge-session", session)?;
         }
-        let request = request.body(std::future::ready(Ok(body.into())))?;
-        read_reply(gateway::dispatch(app, request).await, label).await
+
+        let payload = std::future::ready(Ok(body.into()));
+        read_reply(gateway::dispatch(app, (request, payload)).await, label).await
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -558,12 +561,13 @@ fn encode(payload: &Value) -> Result<Vec<u8>> {
 }
 
 async fn read_reply(response: Response, label: &str) -> Result<Value> {
-    let status = response.status();
-    let body = Limited::new(response.into_body(), REPLY_LIMIT)
-        .collect()
+    let status = response.status;
+    let body = response
+        .into_wire()
+        .body
+        .read(REPLY_LIMIT)
         .await
-        .map_err(|error| anyhow::anyhow!("read {label} response: {error}"))?
-        .to_bytes();
+        .map_err(|error| anyhow::anyhow!("read {label} response: {error}"))?;
     let value = nextjson::from_slice::<Value>(&body);
     if !status.is_success() {
         let message = value
@@ -671,7 +675,7 @@ mod tests {
 
     #[tokio::test]
     async fn harness_falls_back_to_an_authorized_api_and_rejects_web_group_members() -> Result<()> {
-        use http::StatusCode;
+        use courierust::courierust_http::StatusCode;
         let root = tempfile::tempdir()?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);

@@ -4,11 +4,12 @@ use super::{
     Gateway, failure, json_response,
     keys::{self, Access},
 };
+use crate::exchange::Parts;
+use crate::exchange::{IntoResponse, Response};
 use crate::project_mcp::library::{self, Config};
 use anyhow::{Result, ensure};
-use axum_core::response::{IntoResponse, Response};
 use bytes::Bytes;
-use http::{Method, StatusCode, request::Parts};
+use courierust::courierust_http::{Method, StatusCode};
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -347,7 +348,7 @@ pub(super) async fn serve(
                 // the large image upload slots are in use.
                 if parts
                     .headers
-                    .get(http::header::CONTENT_LENGTH)
+                    .get("content-length")
                     .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
                     .is_none_or(|n| n > MAX_FRAME)
                 {
@@ -388,8 +389,7 @@ pub(super) async fn serve(
     if current.id != access.id || current.policy_id() != access.policy_id() {
         return denied();
     }
-    let network = parts.extensions.get::<crate::service::Connection>()
-        == Some(&crate::service::Connection::Network);
+    let network = parts.source.as_ref() == Some(&crate::service::Connection::Network);
     let mut rpc = None;
     if let Some(input) = &parsed {
         if transport::session_id(&parts.headers).is_err() {

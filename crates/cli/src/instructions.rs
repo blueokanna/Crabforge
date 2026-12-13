@@ -11,10 +11,14 @@ pub(super) enum Command {
         id: String,
         #[arg(long)]
         name: String,
-        #[arg(long)]
-        from: PathBuf,
+        /// Copy the Markdown into the library.
+        #[arg(long, required_unless_present = "link", conflicts_with = "link")]
+        from: Option<PathBuf>,
+        /// Read this local Markdown file at publication time. Use an absolute path.
+        #[arg(long, required_unless_present = "from")]
+        link: Option<PathBuf>,
         /// Repeat for each recipient. Antigravity and agy share one file.
-        #[arg(long="agent",value_parser=["claude","codex","agy","antigravity"])]
+        #[arg(long = "agent", value_parser = recipients())]
         agents: Vec<String>,
         /// Include this set in previews for its assigned clients.
         #[arg(long)]
@@ -24,6 +28,7 @@ pub(super) enum Command {
     },
     /// Save a client-specific suffix locally. An empty file clears it.
     Extra {
+        #[arg(value_parser = recipients())]
         agent: String,
         #[arg(long)]
         from: PathBuf,
@@ -46,14 +51,29 @@ pub(super) enum Command {
     },
     /// Preview the managed Markdown or apply it with the returned revision.
     Publish {
+        #[arg(value_parser = recipients())]
         agent: String,
         #[arg(long, requires = "apply")]
         revision: Option<String>,
         #[arg(long, requires = "revision")]
         apply: bool,
+        /// Update the published instructions when a linked file changes.
+        #[arg(long, requires = "apply")]
+        follow: bool,
+    },
+    /// Stop linked updates and keep the last published instructions.
+    StopFollowing {
+        #[arg(value_parser = recipients())]
+        agent: String,
+        #[arg(long)]
+        revision: String,
     },
     /// Merge names and Markdown with an encrypted backup.
     SyncDefinitions(Box<super::backup_sync::Sync>),
+}
+
+pub(super) fn recipients() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(instructions::user_agents())
 }
 
 impl Command {
@@ -68,6 +88,7 @@ impl Command {
                 id,
                 name,
                 from,
+                link,
                 agents,
                 enable,
                 revision,
@@ -75,7 +96,18 @@ impl Command {
                 Edit::Save(Set {
                     id,
                     name,
-                    text: instructions::read_markdown(&from)?,
+                    text: from
+                        .as_deref()
+                        .map(instructions::read_markdown)
+                        .transpose()?
+                        .unwrap_or_default(),
+                    file: link
+                        .map(|file| {
+                            file.into_os_string().into_string().map_err(|_| {
+                                anyhow::anyhow!("instruction source path is not UTF-8")
+                            })
+                        })
+                        .transpose()?,
                     on: enable,
                     agents,
                 }),
@@ -104,13 +136,15 @@ impl Command {
                 revision,
             ),
             Self::Remove { id, revision } => (Edit::Remove(id), revision),
+            Self::StopFollowing { agent, revision } => (Edit::StopFollowing(agent), revision),
             Self::Publish {
                 agent,
                 revision,
                 apply,
+                follow,
             } => {
                 let expected = if apply { revision.as_deref() } else { None };
-                println!("{}", sets::preview(dir, &agent, expected)?);
+                println!("{}", sets::preview(dir, &agent, expected, follow)?);
                 return Ok(());
             }
             Self::SyncDefinitions(sync) => {

@@ -1485,6 +1485,18 @@ abstract class AppLocalizations {
   /// **'Sync skills'**
   String get syncSkills;
 
+  /// No description provided for @syncPlugins.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync plugin bundles'**
+  String get syncPlugins;
+
+  /// No description provided for @syncPluginsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge complete plugin folders in the encrypted backup. Review downloaded files before assigning them to a project. Sources, installations and project assignments stay on this device.'**
+  String get syncPluginsHelp;
+
   /// No description provided for @syncSkillsHelp.
   ///
   /// In en, this message translates to:
@@ -1616,6 +1628,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Instruction sets'**
   String get instructionSets;
+
+  /// No description provided for @linkInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Link a Markdown file'**
+  String get linkInstructions;
+
+  /// No description provided for @linkedInstructionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the current file contents at publication. Linked sets stay on this device. Edit the original file to change the text.'**
+  String get linkedInstructionsHelp;
+
+  /// No description provided for @followInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Update this client when linked files change'**
+  String get followInstructions;
+
+  /// No description provided for @stopFollowingInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop automatic file updates'**
+  String get stopFollowingInstructions;
 
   /// No description provided for @instructionSetIdHelp.
   ///
@@ -3098,6 +3134,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clients with unavailable or private selections were skipped'**
   String get syncAgentsSkipped;
+
+  /// No description provided for @syncAgentFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync client preferences'**
+  String get syncAgentFiles;
+
+  /// No description provided for @syncAgentFilesHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge supported preferences in existing Claude Code, Codex and Pi settings. Review permissions and sandbox changes before applying. Scheduled sync skips these changes. Accounts and models stay local.'**
+  String get syncAgentFilesHelp;
+
+  /// No description provided for @syncAgentFilesSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped files and preferences'**
+  String get syncAgentFilesSkipped;
 
   /// No description provided for @agyGatewayHelp.
   ///

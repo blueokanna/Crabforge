@@ -122,20 +122,21 @@ pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
 }
 
 pub async fn desktop_client_executable(client: String) -> Result<Option<String>> {
-    let client = DesktopClient::from_id(&client).context("unknown desktop client")?;
     // PATH and npm launcher checks can touch slow or disconnected drives.
     // Keep the async workers available for the running gateway.
-    tokio::task::spawn_blocking(move || match client.command() {
-        Ok(command) => Ok(Some(command.get_program().to_string_lossy().into_owned())),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    })
+    tokio::task::spawn_blocking(
+        move || match crabforge_core::agents::gateway_command(&client) {
+            Ok(command) => Ok(Some(command.get_program().to_string_lossy().into_owned())),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+    )
     .await?
 }
 
@@ -295,7 +296,9 @@ pub async fn disconnect_peer() {
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
-    flutter_rust_bridge::setup_default_user_utils();
+    // FRB's default console logger enables Trace even in release builds.
+    // Keep HTTP headers and bodies out of Android logcat and Apple OSLog.
+    flutter_rust_bridge::setup_backtrace();
 }
 
 pub fn configuration() -> Result<String> {
@@ -1685,12 +1688,14 @@ pub fn save_instruction_set(
     enabled: bool,
     agents: Vec<String>,
     revision: String,
+    file: Option<String>,
 ) -> Result<String> {
     use crabforge_core::project_instructions::sets::{self, Edit, Set};
     let change = Edit::Save(Set {
         id,
         name,
         text,
+        file,
         on: enabled,
         agents,
     });
@@ -1718,11 +1723,24 @@ pub fn save_instruction_extra(agent: String, text: String, revision: String) -> 
     )
 }
 
-pub fn compose_instructions(agent: String, revision: Option<String>) -> Result<String> {
+pub fn stop_following_instructions(agent: String, revision: String) -> Result<String> {
+    use crabforge_core::project_instructions::sets::{self, Edit};
+    sets::library(
+        &config::data_dir()?,
+        Some((Edit::StopFollowing(agent), &revision)),
+    )
+}
+
+pub fn compose_instructions(
+    agent: String,
+    revision: Option<String>,
+    follow: Option<bool>,
+) -> Result<String> {
     encode(&crabforge_core::project_instructions::sets::preview(
         &config::data_dir()?,
         &agent,
         revision.as_deref(),
+        follow.unwrap_or_default(),
     )?)
 }
 
@@ -2385,7 +2403,15 @@ pub async fn status() -> Result<String> {
         .as_ref()
         .filter(|t| !t.task.is_finished())
         .map(|t| t.address);
-    encode(
-        &json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"usage_failures":usage_failures,"otel_failures":otel_failures,"version":crabforge_core::VERSION,"tunnel":tunnel}),
-    )
+    let status = json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"usage_failures":usage_failures,"otel_failures":otel_failures,"version":crabforge_core::VERSION,"tunnel":tunnel});
+    #[cfg(target_os = "android")]
+    let status = {
+        let mut status = status;
+        status.as_object_mut().unwrap().insert(
+            "data_directory".into(),
+            json!(config::data_dir()?.to_string_lossy().as_ref()),
+        );
+        status
+    };
+    encode(&status)
 }

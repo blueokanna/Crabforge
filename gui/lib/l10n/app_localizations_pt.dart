@@ -792,6 +792,13 @@ class AppLocalizationsPt extends AppLocalizations {
   String get syncSkills => 'Sincronizar habilidades';
 
   @override
+  String get syncPlugins => 'Sincronizar pacotes de plugins';
+
+  @override
+  String get syncPluginsHelp =>
+      'Mescle as pastas completas de plugins no backup criptografado. Revise os arquivos baixados antes de atribuí-los a um projeto. As origens, instalações e atribuições de projetos ficam neste dispositivo.';
+
+  @override
   String get syncSkillsHelp =>
       'Sincronize grupos, SKILL.md e os arquivos de apoio, incluindo scripts. Os caminhos de origem e as atribuições de clientes ficam neste dispositivo. Confira os arquivos baixados antes de atribuir uma habilidade.';
 
@@ -870,6 +877,21 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get instructionSets => 'Conjuntos de instruções';
+
+  @override
+  String get linkInstructions => 'Vincular um arquivo Markdown';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'A publicação usa o conteúdo atual do arquivo. Os conjuntos vinculados ficam neste dispositivo. Edite o arquivo original para alterar o texto.';
+
+  @override
+  String get followInstructions =>
+      'Atualizar este cliente quando os arquivos vinculados mudarem';
+
+  @override
+  String get stopFollowingInstructions =>
+      'Parar atualizações automáticas de arquivos';
 
   @override
   String get instructionSetIdHelp =>
@@ -1694,6 +1716,16 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'Clientes com seleções privadas ou indisponíveis foram ignorados';
+
+  @override
+  String get syncAgentFiles => 'Sincronizar preferências dos clientes';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Combine as preferências compatíveis nas configurações existentes do Claude Code, Codex e Pi. Revise as alterações nas permissões e no isolamento antes de aplicá-las. A sincronização agendada ignora essas alterações. Contas e modelos permanecem no dispositivo.';
+
+  @override
+  String get syncAgentFilesSkipped => 'Arquivos e preferências ignorados';
 
   @override
   String get agyGatewayHelp =>

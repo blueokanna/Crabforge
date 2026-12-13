@@ -33,10 +33,12 @@ async fn anthropic_relays_negotiate_replayable_requests_and_keep_explicit_choice
             let seen = observed.clone();
             let diagnostic = diagnostic.clone();
             async move {
-                let api = h.get("x-api-key").is_some_and(|v| v == "provider-key");
+                let api = h
+                    .get("x-api-key")
+                    .is_some_and(|v| v.as_bytes() == b"provider-key");
                 let bearer = h
                     .get("authorization")
-                    .is_some_and(|v| v == "Bearer provider-key");
+                    .is_some_and(|v| v.as_bytes() == b"Bearer provider-key");
                 let mode = match (api, bearer) {
                     (true, true) => "both",
                     (true, false) => "x-api-key",

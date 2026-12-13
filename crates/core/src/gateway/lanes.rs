@@ -9,8 +9,8 @@ use super::{
     rate_limit::RateLimits,
     telemetry::PendingAttempt,
 };
-use axum_core::response::Response;
-use http::{StatusCode, header};
+use crate::exchange::Response;
+use courierust::courierust_http::StatusCode;
 use nextjson::{NsonSerialize, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -175,7 +175,7 @@ impl Lanes {
         &self,
         limits: &RateLimits,
         model: &str,
-        headers: &http::HeaderMap,
+        headers: &courierust::courierust_http::HeaderMap,
     ) {
         if limits.observe(model, headers) {
             self.changed.notify_waiters();
@@ -345,12 +345,13 @@ impl Refusal {
         let mut response = json_response(StatusCode::TOO_MANY_REQUESTS, &body);
         if let Some(seconds) = retry {
             response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, seconds.max(1).into());
+                .headers
+                .insert("retry-after".into(), seconds.max(1).to_string().into());
         } else {
-            response
-                .headers_mut()
-                .insert("x-should-retry", http::HeaderValue::from_static("false"));
+            response.headers.insert(
+                "x-should-retry".into(),
+                courierust::courierust_http::HeaderValue::from_static("false"),
+            );
         }
         response
     }
@@ -839,7 +840,7 @@ impl Client<'_> {
 
     pub(crate) async fn send(
         &self,
-        request: http::Request<Vec<bytes::Bytes>>,
+        request: crate::exchange::Outbound,
     ) -> anyhow::Result<Response> {
         self.admit(|| async {
             if self.scope.tool_policy.is_some() {
@@ -1208,8 +1209,11 @@ mod tests {
         };
         let routes = [choice("p/local"), choice("p/backup")];
         let pause = |id, seconds| {
-            let mut headers = http::HeaderMap::new();
-            headers.insert(header::RETRY_AFTER, http::HeaderValue::from_static(seconds));
+            let mut headers = courierust::courierust_http::HeaderMap::new();
+            headers.insert(
+                "retry-after".into(),
+                courierust::courierust_http::HeaderValue::from_static(seconds),
+            );
             gw.lanes.observe_limit(&gw.rate_limits[0], id, &headers);
         };
         let (_, busy) = scope.take(&routes).await.unwrap();

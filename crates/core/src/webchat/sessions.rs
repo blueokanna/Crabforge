@@ -726,7 +726,7 @@ impl Turn {
 mod tests {
     use super::*;
     use crabforge_test_support::server::{Router, StatusCode, get, post, serve};
-    use http_body_util::BodyExt;
+
     use nextjson::Value;
     use tokio::{net::TcpListener, sync::Semaphore};
 
@@ -783,12 +783,20 @@ mod tests {
             .body(json!({"model":"deepseek-web/deepseek-web","messages":[{"role":"user","content":"browser HTTP test"}],"stream":true}).to_string())
             .send().await?.error_for_status()?;
         assert!(
-            response.headers()["content-type"]
+            response
+                .headers()
+                .get("content-type")
+                .unwrap()
                 .to_str()?
                 .starts_with("text/event-stream")
         );
         assert_eq!(
-            response.headers()["x-crabforge-session"],
+            response
+                .headers()
+                .get("x-crabforge-session")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "browser-http-fixture"
         );
         let body = response.bytes().await?;
@@ -1499,7 +1507,7 @@ mod tests {
                     |_| {},
                 )
                 .await?;
-            let bytes = response.into_body().collect().await?.to_bytes();
+            let bytes = response.into_wire().body.read(usize::MAX).await?;
             nextjson::from_slice::<Value>(&bytes).map_err(anyhow::Error::msg)
         };
         let opening = json!({"role":"user","content":"opening turn"});

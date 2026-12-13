@@ -452,6 +452,21 @@ Claude Code 只提取所选会话的用户消息。Codex 日志中存在冲突�
 
 执行 `crabforge-cli user-instructions <客户端>` 可查看文件路径、托管正文、记忆摘要和修订号。`claude` 使用 `CLAUDE.md`，`codex` 优先使用已有的 `AGENTS.override.md`，否则使用 `AGENTS.md`。这两个客户端分别遵循 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME`。`agy` 和 `antigravity` 共用 `~/.gemini/config/GEMINI.md`。
 
+| 客户端 ID | 默认用户文件 | 自定义目录 |
+| --- | --- | --- |
+| `dsh` | `~/.dsh/AGENTS.md` | `DSH_HOME` |
+| `grok` | `~/.grok/AGENTS.md` | `GROK_HOME` |
+| `omp` | `~/.omp/agent/AGENTS.md` | `PI_CONFIG_DIR` 替换 `.omp` |
+| `opencode` | `~/.config/opencode/AGENTS.md` | 优先使用 `OPENCODE_CONFIG_DIR`，其次为 `$XDG_CONFIG_HOME/opencode` |
+| `pi` | `~/.pi/agent/AGENTS.md` | `PI_CODING_AGENT_DIR` |
+| `qoder` | `~/.qoder/AGENTS.md` | `QODER_CONFIG_DIR` |
+| `qoder-cn` | `~/.qoder-cn/AGENTS.md` | `QODERCN_CONFIG_DIR` |
+| `qwen` | `~/.qwen/QWEN.md` | `QWEN_HOME` |
+
+Pi 依次查找 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD`，使用第一个已存在的文件。为 OpenCode 创建全局 `AGENTS.md` 后，它会优先读取该文件，跳过 [Claude 的备用指令](https://opencode.ai/docs/instructions/#claudemd-fallback)。Crabforge 只编辑 OpenCode 自己的文件。
+
+Qwen Code 和 Qoder 从用户目录的 `settings.json` 读取 `context.fileName`，支持字符串或列表，使用第一个非空名称。编辑器支持配置目录内的 `.md`、`.markdown` 和 `.txt` 相对路径。目标文件发生变化时，需要重新预览后再发布。
+
 使用 `--from instructions.md` 更新托管正文，`--clear` 移除该区块，`--restore` 恢复匹配的上一版文件。指定 `--revision <修订号>` 可防止覆盖读取后的修改。每个文件最多保留 16 个历史版本。用户手写内容、托管指令和记忆摘要分开保存。
 
 在「用户指令 → 指令集」中新建或编辑 Markdown，选择接收客户端，启用后调整阅读顺序。`default` 始终排在最前。「客户端专属补充」会追加到当前客户端的合成正文末尾。点击「预览 → 发布指令」替换当前客户端的托管正文。预览为空时保留原文件。
@@ -465,6 +480,18 @@ crabforge-cli instruction-sets publish agy --apply --revision <发布预览修�
 ```
 
 每次编辑都会返回新的 `revision`。`save` 需要指定完整的客户端列表和启用状态。用 `move <ID> up|down` 调整顺序，`remove <ID>` 移除指令集，两者都需带上最新的 `--revision`。用空文件可清空默认指令集或专属补充。发布预览同时校验指令库和目标文件，任一处发生修改后都需重新预览。完整的原生文件上限为 256 KiB。
+
+选择「关联 Markdown 文件」或用 `--link` 指定本机 UTF-8 文件的绝对路径。一次发布所用的关联文件合计上限为 256 KiB。预览和发布时会分别读取源文件。如果合成正文发生变化，需重新预览。指令集同步会跳过关联条目，文件路径和正文均保留在本机。
+
+```powershell
+crabforge-cli instruction-sets save team --name Team --link "D:\Docs\team.md" --enable --agent agy --revision <指令库修订号>
+crabforge-cli instruction-sets publish agy
+crabforge-cli instruction-sets publish agy --apply --follow --revision <发布预览修订号>
+crabforge-cli instruction-sets list
+crabforge-cli instruction-sets stop-following agy --revision <指令库修订号>
+```
+
+使用 `--follow` 后，网关会在运行期间每分钟检查一次。源文件缺失或内容无效时保留上次发布的正文。所选指令集的定义、目标路径或托管区块被手动修改后，自动更新会停止。区块外的手写内容会保留。执行 `stop-following` 时使用 `list` 返回的指令库修订号，停止后保留已发布的内容。Antigravity 和 `agy` 共用这项设置。
 
 用 `crabforge-cli import-backup-instructions backup.bin --agent agy` 预览加密备份中的指令。对于支持独立开关的 Magpie 备份，先读取为该客户端启用的默认指令集，再按保存顺序合并其他启用的指令集，最后追加该客户端的专属内容。没有适用的指令集和专属内容时，保留本机指令。旧备份沿用原先激活的指令集。用 `--set <ID>` 可单独选择一组。核对 `selected_sets` 和 `text` 后加 `--apply` 写入，替换已有托管正文时还需提供 `--revision`。
 
@@ -630,6 +657,14 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 
 通过 `crabforge-cli agent codex --saved`、`crabforge-cli agent claude --saved` 或 `crabforge-cli agent agy --saved` 启动时，启动器会读取对应客户端的本机选择，并通过子进程环境变量传入网关密钥。Codex 可用 `--profile <方案名>` 指定 `CODEX_HOME` 下的 `<方案名>.config.toml`，Claude Code 可用 `--profile <路径>` 指定已配置的文件。当前模型同步只管理默认配置文件。
 
+### 同步客户端偏好
+
+在「快速连接客户端 → 同步客户端偏好」中预览，或运行 `crabforge-cli agents sync-settings <地址> --user <用户名> --password-env DAV_PASSWORD`。核对后加上 `--apply <版本号>`。同步读取 Magpie 的 `agentFiles`，仅更新已有的 Claude Code 和 Pi `settings.json`、Codex `config.toml`。每份原生配置最多 1 MiB。登录信息、环境变量、网关配置、模型、插件和钩子保留在本机。
+
+首次合并时，预览会列出远端的主题、界面选项和支持的权限设置。Claude Code 的允许、询问、拒绝和附加目录列表会各自保留原顺序并追加缺少的项目。目录字段仅支持用户主目录下的相对位置。后续按目标地址和本机配置路径比较字段。双端修改同一选项且内容不同时，合并停止。已同步字段在一端消失时，另一端保持原样。
+
+用 `crabforge-cli sync-schedule agent-files status` 查看计划。新增字段、权限、目录、清理期限和沙箱变更须重新预览。写入前会在本机加密保存原文件。运行 `crabforge-cli agents undo-settings claude`、`codex` 或 `pi` 对应的撤销命令，可恢复上一次同步前的文件。路径或文件内容在同步后发生变化时，恢复会停止。撤销只影响本机。
+
 ### 同步 MCP 服务器定义
 
 运行 `crabforge-cli project-mcp library sync-definitions <地址> --user <用户名> --password-env DAV_PASSWORD` 预览，核对后加上 `--apply <版本号>`。使用 `crabforge-cli sync-schedule mcp status` 查看计划。新增的本机服务器需要先核对并应用一次，才能自动上传。
@@ -657,6 +692,16 @@ carbforge-cli tunnel $directAddress --relay-fallback $reservedAddress --listen 1
 「环境变量 → 同步变量名」只交换用户资源库中的名称。新条目的值和客户端列表均为空。已有值、分配和发布记录保留在原设备上。两端出现仅大小写不同的变量名时，同步会停止，以免在 Windows 上混淆。请统一名称后重新预览。`crabforge-cli sync-schedule environment status` 查看计划，`crabforge-cli environment sync` 重试本机分配。
 
 「指令集 → 同步指令集」按 ID 合并名称与 Markdown。下载的指令集按来源顺序追加，默认关闭且不分配客户端。已启用或已分配的指令集受保护，关联外部文件或含有已识别敏感内容的条目会跳过。已有顺序、客户端分配、专属补充和记忆计划保留在本机。指令库最多 1,024 组，含比较记录共 4 MiB。通过 `crabforge-cli sync-schedule instructions status` 查看计划，在[用户指令](#用户指令)中预览并发布。
+
+### 同步插件包
+
+在「客户端连接 → 共享插件库 → 同步插件包」或通过 `crabforge-cli plugin-bundles sync-definitions <地址>` 预览加密备份中的 `library.plugins`。核对名称、大小和文件指纹后，加上 `--apply <版本号>` 应用。`crabforge-cli sync-schedule plugins status` 可查看独立的同步计划。
+
+同步读取本机保存的快照，跳过文件缺失、组件被移除、远端清单有歧义或检测到敏感内容的插件包。Magpie 插件名最多 40 个字符，仅支持英文字母、数字、连字符和下划线，首尾必须是字母或数字。其他名称的插件包保留在本机。名称仅大小写不同时会停止合并。
+
+单个插件包最多 16 MiB、1,024 个文件和目录，远端技能与插件合计最多 32 MiB、32,768 个文件和目录。本机插件索引上限为 8 MiB。Windows 会保留 Unix 可执行标记以供后续同步。
+
+新上传的插件包默认关闭且不分配客户端。同步不会拉取仓库、运行安装程序或写入项目。已分配给项目或正在发布的本机插件包受保护。通过 `crabforge-cli plugin-bundles list` 查看 `folder`，核对文件后再分配给项目。
 
 ### 同步网关设置
 

@@ -1,7 +1,7 @@
 use super::{RelayEndpoint, advertised, check_count, reply_model};
 use crate::config::{self, Endpoints, Provider};
 use anyhow::{Context, Result, ensure};
-use http::StatusCode;
+use courierust::courierust_http::StatusCode;
 use nextjson::{Value, json};
 use url::Url;
 

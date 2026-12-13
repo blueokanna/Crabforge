@@ -1,11 +1,11 @@
 use super::{Upload, asset_url, image_reference, image_type};
 use crate::config::{Endpoints, endpoint};
+use crate::exchange::Response;
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::response::Response;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use http::StatusCode;
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::StatusCode;
+
 use nextjson::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -212,12 +212,11 @@ fn set_size(fields: &mut nextjson::Map, model: &str, size: &str) -> Result<()> {
 
 impl ImageFormat {
     pub(super) async fn reply(self, upstream: Response) -> Result<Response> {
-        let (parts, body) = upstream.into_parts();
-        let bytes = Limited::new(body, MAX_REPLY_BYTES)
-            .collect()
+        let (parts, body) = upstream.split();
+        let bytes = body
+            .read(MAX_REPLY_BYTES)
             .await
-            .map_err(|_| anyhow::anyhow!("could not read the bounded MiniMax image response"))?
-            .to_bytes();
+            .map_err(|_| anyhow::anyhow!("could not read the bounded MiniMax image response"))?;
         let reply: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
         let code = reply
             .pointer("/base_resp/status_code")
@@ -263,9 +262,7 @@ impl ImageFormat {
                 parts.status,
                 &json!({"created":created,"data":data}),
             );
-            response
-                .extensions_mut()
-                .insert(crate::usage::tokens::AdapterUsage::read(&reply));
+            response.meta.usage = Some(crate::usage::tokens::AdapterUsage::read(&reply));
             response
         } else {
             let (status, message) = match code {
@@ -288,7 +285,7 @@ impl ImageFormat {
         };
         for name in ["x-request-id", "request-id", "retry-after"] {
             if let Some(value) = parts.headers.get(name) {
-                response.headers_mut().insert(name, value.clone());
+                response.headers.insert(name.into(), value.clone());
             }
         }
         Ok(response)
@@ -298,8 +295,8 @@ impl ImageFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum_core::body::Body;
-    use axum_core::response::IntoResponse;
+    use crate::exchange::Body;
+    use crate::exchange::IntoResponse;
 
     #[tokio::test]
     async fn translates_multipart_references_and_base64_reply() -> Result<()> {
@@ -328,13 +325,18 @@ mod tests {
         )
             .into_response();
         let reply = format.reply(upstream).await?;
-        assert_eq!(reply.headers()["x-request-id"], "fixture");
-        let bytes = reply.into_body().collect().await?.to_bytes();
+        assert_eq!(
+            reply.headers.get("x-request-id").unwrap().to_str().unwrap(),
+            "fixture"
+        );
+        let bytes = reply.into_wire().body.read(usize::MAX).await?;
         let body: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
         assert_eq!(body.pointer("/data/0/b64_json"), Some(&json!(encoded)));
 
-        let malformed = Response::new(Body::from(
-            json!({"base_resp":{"status_code":0},"data":{"image_base64":["bad"]}}).to_string(),
+        let malformed = Response::from_wire(courierust::courierust_http::Response::ok().with_body(
+            Body::from(
+                json!({"base_resp":{"status_code":0},"data":{"image_base64":["bad"]}}).to_string(),
+            ),
         ));
         assert!(format.reply(malformed).await.is_err());
         Ok(())
@@ -367,7 +369,7 @@ mod tests {
             .to_string()
             .into_response();
         let result = format.reply(upstream).await?;
-        let bytes = result.into_body().collect().await?.to_bytes();
+        let bytes = result.into_wire().body.read(usize::MAX).await?;
         let result: Value = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
         assert_eq!(result.pointer("/data/0/url"), Some(&json!(url)));
         let busy = (
@@ -376,8 +378,11 @@ mod tests {
         )
             .into_response();
         let busy = format.reply(busy).await?;
-        assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(busy.headers()["retry-after"], "2");
+        assert_eq!(busy.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            busy.headers.get("retry-after").unwrap().to_str().unwrap(),
+            "2"
+        );
         Ok(())
     }
 }

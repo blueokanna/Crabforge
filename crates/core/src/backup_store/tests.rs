@@ -78,7 +78,7 @@ async fn azure_preserves_sas_escapes_and_rejects_stale_replacements() -> Result<
                         assert_eq!(query, SAS);
                         assert!(!headers.contains_key("authorization"));
                     } else {
-                        let auth = headers["authorization"].to_str().unwrap();
+                        let auth = headers.get("authorization").unwrap().to_str().unwrap();
                         assert!(auth.starts_with("SharedKey teamstore:"));
                         assert!(!auth.contains(&STANDARD.encode([42; 64])));
                     }
@@ -92,10 +92,16 @@ async fn azure_preserves_sas_escapes_and_rejects_stale_replacements() -> Result<
                             ([("etag", etag)], current.clone()).into_response()
                         };
                     }
-                    assert_eq!(headers["x-ms-blob-type"], "BlockBlob");
+                    assert_eq!(
+                        headers.get("x-ms-blob-type").unwrap().to_str().unwrap(),
+                        "BlockBlob"
+                    );
                     if current.is_empty() {
-                        assert_eq!(headers["if-none-match"], "*");
-                    } else if headers.get("if-match").is_none_or(|v| v != etag.as_str()) {
+                        assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*");
+                    } else if headers
+                        .get("if-match")
+                        .is_none_or(|v| v.as_bytes() != etag.as_bytes())
+                    {
                         return StatusCode::PRECONDITION_FAILED.into_response();
                     }
                     *current = body.to_vec();
@@ -177,7 +183,7 @@ fn s3_signs_the_wire_path_and_keeps_credentials_out_of_the_destination() -> Resu
         std::time::UNIX_EPOCH + Duration::from_secs(1369353600),
     )?;
     assert!(
-        headers[header::AUTHORIZATION].to_str()?.ends_with(
+        headers.get("authorization").unwrap().to_str()?.ends_with(
             "Signature=95feaa7f78321a410686a8c019ef045829ab554ce658fbb2f6dc98c776fdd219"
         )
     );
@@ -192,13 +198,17 @@ async fn s3_checks_the_object_before_and_after_conditional_writes() -> Result<()
         any(move |Incoming { headers, body, .. }| {
             let content = content.clone();
             async move {
-                let auth = headers[header::AUTHORIZATION].to_str().unwrap();
+                let auth = headers.get("authorization").unwrap().to_str().unwrap();
                 assert!(
                     auth.contains("Credential=client/")
                         && auth.contains("/us-east-1/s3/aws4_request")
                 );
                 assert_eq!(
-                    headers["x-amz-content-sha256"],
+                    headers
+                        .get("x-amz-content-sha256")
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
                     hex::encode(Sha256::digest(&body))
                 );
                 let mut data = content.lock().unwrap();
@@ -210,8 +220,10 @@ async fn s3_checks_the_object_before_and_after_conditional_writes() -> Result<()
                         .into_response();
                 }
                 if data.is_empty() {
-                    assert_eq!(headers[header::IF_NONE_MATCH], "*");
-                } else if headers[header::IF_MATCH] != format!("\"{}\"", data.len()) {
+                    assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*");
+                } else if headers.get("if-match").unwrap().to_str().unwrap()
+                    != format!("\"{}\"", data.len())
+                {
                     return StatusCode::PRECONDITION_FAILED.into_response();
                 }
                 if body != "ignored" {
@@ -253,17 +265,17 @@ async fn github_uses_the_blob_revision_and_rechecks_repository_visibility() -> R
     let app=Router::new().route("/repos/team/vault",get(move |req| {
         let private=visibility.load(Ordering::SeqCst);
         async move {
-            assert_eq!(req.headers[header::AUTHORIZATION],"Bearer secret");
+            assert_eq!(req.headers.get("authorization").unwrap().to_str().unwrap(),"Bearer secret");
             Json(json!({"id":123,"default_branch":"main","private":private,"visibility":if private {"private"} else {"public"}}))
         }
     })).route("/repos/team/vault/branches/archive", get(|_|async{StatusCode::OK}))
     .route("/repos/team/vault/contents/folder/file.crabforge-backup",any(move |Incoming{uri,headers,body,..}| {
         let file=file.clone();
         async move {
-            assert_eq!(headers[header::AUTHORIZATION],"Bearer secret");
+            assert_eq!(headers.get("authorization").unwrap().to_str().unwrap(),"Bearer secret");
             let mut bytes=file.lock().unwrap();
             if body.is_empty() {
-                assert_eq!(headers[header::ACCEPT],"application/vnd.github.raw+json");
+                assert_eq!(headers.get("accept").unwrap().to_str().unwrap(),"application/vnd.github.raw+json");
                 assert_eq!(uri.query(),Some("ref=archive"));
                 return if bytes.is_empty(){StatusCode::NOT_FOUND.into_response()} else { ([("etag","W/\"http-only\"")],bytes.clone()).into_response() };
             }

@@ -772,6 +772,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get syncSkills => '스킬 동기화';
 
   @override
+  String get syncPlugins => '플러그인 번들 동기화';
+
+  @override
+  String get syncPluginsHelp =>
+      '암호화된 백업의 플러그인 폴더 전체를 병합합니다. 프로젝트에 할당하기 전에 다운로드한 파일을 확인하세요. 출처, 설치 상태 및 프로젝트 할당은 이 기기에만 저장됩니다.';
+
+  @override
   String get syncSkillsHelp =>
       '그룹, SKILL.md 및 스크립트를 포함한 관련 파일을 동기화합니다. 원본 경로와 클라이언트 할당은 이 기기에만 저장됩니다. 다운로드한 파일을 확인한 후 스킬을 할당하세요.';
 
@@ -850,6 +857,19 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get instructionSets => '지침 세트';
+
+  @override
+  String get linkInstructions => 'Markdown 파일 연결';
+
+  @override
+  String get linkedInstructionsHelp =>
+      '게시할 때 최신 파일 내용을 읽습니다. 연결된 세트는 이 기기에만 보관합니다. 내용을 변경하려면 원본 파일을 편집하세요.';
+
+  @override
+  String get followInstructions => '연결된 파일이 변경되면 이 클라이언트 업데이트';
+
+  @override
+  String get stopFollowingInstructions => '파일 자동 업데이트 중지';
 
   @override
   String get instructionSetIdHelp =>
@@ -1652,6 +1672,16 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get syncAgentsSkipped => '비공개이거나 사용할 수 없는 모델을 선택한 클라이언트를 건너뛰었습니다';
+
+  @override
+  String get syncAgentFiles => '클라이언트 환경설정 동기화';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Claude Code, Codex, Pi의 기존 설정에서 지원되는 항목을 병합합니다. 권한과 샌드박스 변경은 적용 전에 검토하세요. 예약 동기화에서는 이러한 변경을 건너뜁니다. 계정과 모델은 이 기기에 유지됩니다.';
+
+  @override
+  String get syncAgentFilesSkipped => '건너뛴 파일 및 환경설정';
 
   @override
   String get agyGatewayHelp =>

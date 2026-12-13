@@ -14,7 +14,6 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Mutex;
 use url::{Url, form_urlencoded};
 
@@ -88,10 +87,7 @@ impl TokenCache {
         let fingerprint: [u8; 32] = Sha256::digest(&bytes).into();
         if let Some(entry) = cached.as_ref().filter(|c| c.fingerprint == fingerprint) {
             match &entry.result {
-                Ok(t)
-                    if t.expiry.saturating_sub(300)
-                        > OffsetDateTime::now_utc().unix_timestamp() =>
-                {
+                Ok(t) if t.expiry.saturating_sub(300) > crate::timestamps::now_seconds() => {
                     return Ok(t.value.clone());
                 }
                 Err((at, msg)) if at.elapsed() < Duration::from_secs(1) => bail!("{msg}"),
@@ -185,7 +181,7 @@ impl Credentials {
         } else {
             json!({"alg":"RS256","typ":"JWT","kid":self.private_key_id})
         };
-        let now = OffsetDateTime::now_utc().unix_timestamp() - 10;
+        let now = tzcraft::Ticks::now()?.timestamp()? - 10;
         let claims =
             json!({"iss":self.client_email,"scope":SCOPE,"aud":audience,"iat":now,"exp":now+3600});
         let encode = |v: &Value| -> Result<String> {
@@ -246,9 +242,7 @@ impl Credentials {
         );
         Ok(Token {
             value: grant.access_token,
-            expiry: OffsetDateTime::now_utc()
-                .unix_timestamp()
-                .saturating_add(ttl),
+            expiry: tzcraft::Ticks::now()?.timestamp()?.saturating_add(ttl),
         })
     }
 }
@@ -288,9 +282,9 @@ async fn impersonate(iam: &str, source: Token, name: &str, delegates: &[String])
         Some(source.value),
     )
     .await?;
-    let expiry = OffsetDateTime::parse(&grant.expire_time, &Rfc3339)?.unix_timestamp();
+    let expiry = crate::timestamps::parse_rfc3339(&grant.expire_time)?.timestamp()?;
     ensure!(
-        !grant.access_token.is_empty() && expiry > OffsetDateTime::now_utc().unix_timestamp(),
+        !grant.access_token.is_empty() && expiry > tzcraft::Ticks::now()?.timestamp()?,
         "IAM returned an empty or expired token"
     );
     Ok(Token {

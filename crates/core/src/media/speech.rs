@@ -1,9 +1,9 @@
+use crate::exchange::{IntoResponse, Response};
 use anyhow::{Context, Result, bail, ensure};
-use axum_core::response::{IntoResponse, Response};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use http::header;
+
 use nextjson::{Value, json};
 
 pub(crate) fn gemini_model(model: &str) -> bool {
@@ -151,7 +151,7 @@ fn voice(requested: &str) -> &'static str {
 impl AudioFormat {
     pub(crate) async fn reply(self, upstream: Response) -> Result<Response> {
         const AUDIO_JSON_LIMIT: usize = 16 * 1024 * 1024;
-        let (parts, body) = upstream.into_parts();
+        let (parts, body) = upstream.split();
         let mut bytes = Vec::new();
         let mut chunks = body.into_data_stream();
         while let Some(chunk) = chunks.next().await {
@@ -174,10 +174,10 @@ impl AudioFormat {
                 ("audio/pcm", audio)
             }
         };
-        let mut response = ([(header::CONTENT_TYPE, mime)], audio).into_response();
+        let mut response = ([("content-type", mime)], audio).into_response();
         for name in ["x-request-id", "request-id"] {
             if let Some(value) = parts.headers.get(name) {
-                response.headers_mut().insert(name, value.clone());
+                response.headers.insert(name.into(), value.clone());
             }
         }
         Ok(response)

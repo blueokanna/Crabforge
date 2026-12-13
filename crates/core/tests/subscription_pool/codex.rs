@@ -134,7 +134,7 @@ pub(super) async fn exercise() -> Result<()> {
                 .insert("web_search_options".into(), options.clone());
         }
         let response = send("v1/chat/completions", body.to_string()).await?;
-        let status = response.status();
+        let status = response.status().as_u16();
         let text = response.text().await?;
         assert_eq!(status, 200, "{text}");
         assert!(text.contains(expected), "{expected}: {text}");
@@ -159,7 +159,7 @@ pub(super) async fn exercise() -> Result<()> {
         ),
     ] {
         let reply = send(path, body.to_string()).await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let text = reply.text().await?;
         assert_eq!(status, 200, "{path} {text}");
         assert!(text.contains(answer), "{path} {text}");
@@ -184,7 +184,7 @@ pub(super) async fn exercise() -> Result<()> {
     ];
     for (path, body) in functions {
         let reply = send(path, body.to_string()).await?;
-        let status = reply.status();
+        let status = reply.status().as_u16();
         let text = reply.text().await?;
         assert_eq!(status, 200, "{path} {text}");
         assert!(
@@ -197,7 +197,7 @@ pub(super) async fn exercise() -> Result<()> {
         json!({"model":model,"input":"query","tools":[{"type":"web_search"}],"config":{"features":{"shell_tool":true}}}).to_string(),
         r#"{"model":"chatgpt-subscription/gpt-5.4","input":"a@example.org","tools":[{"type":"web_search","external_web_access":false,"external_web_\u0061ccess":true}]}"#.to_string(),
     ] {
-        assert_eq!(send("v1/responses",body).await?.status(),400);
+        assert_eq!(send("v1/responses",body).await?.status().as_u16(),400);
     }
     let log = fs::read_to_string(root.join("codex-subscription/workspace/turns"))?;
     let turns = log

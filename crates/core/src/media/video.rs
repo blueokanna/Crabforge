@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use http::StatusCode;
+use courierust::courierust_http::StatusCode;
 use nextjson::{Map, Value, json};
 use url::Url;
 

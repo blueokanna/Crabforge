@@ -38,7 +38,7 @@ Windows Release 的 Rust 运行器在 `688ea1a` 注册了 Flutter 文件选择�
 
 共享插件合并提交 `340d95dc49f086dfea0451658897b4cddba5cea6` 通过 156 项 Rust 回归，包含默认忽略的真实客户端进程测试。该版的 Windows 本机会话用例切换到 Codex 过滤后超时。同一用例在 `688ea1a` 源码上通过。[完整 Rust 回归](validation/cf-windows-340d95d/regression.log) · [较早的会话尝试](validation/cf-windows-340d95d/agent-resources-attempt-1.log) · [冻结版会话结果](validation/cf-windows-688ea1a/agent-resources.log)
 
-Rust 依赖审计覆盖 Windows x64 与 Cargo 全目标的常规、构建及测试依赖。`Cargo.lock` 中还有可选的 `hyper`、`hyper-util`、`serde`、`serde_core` 和 `serde_derive` 记录，当前启用的依赖树均未使用这些包。
+该存档版本的 Rust 依赖审计覆盖 Windows x64 与 Cargo 全目标的常规、构建及测试依赖。当时的 `Cargo.lock` 中有可选的 `hyper`、`hyper-util`、`serde`、`serde_core` 和 `serde_derive` 记录，该版本均未启用。[当前构建](../README.zh-CN.md#构建与测试) 使用官方 libp2p 地址编解码库，依赖链中包含 Serde。
 
 Claude Code、Codex 和 Antigravity 支持整包项目分配、显式同步、撤销及 JSON/TAR 携带。Claude Code 2.1.332 用八轮本机模型请求验证了各阶段的 `SessionStart` 钩子。首轮同步时 Claude Code 重排安装记录字段，导致两个版本仍登记在案。改用安装路径、版本和时间戳判定所有权后，复测成功加载 2.0.0。Codex 0.172.0 发出九轮本机模型请求，其中一轮使用未声明版本的插件。受信任项目中的请求包含对应的固定版本技能，项目外及撤销后的请求不含该技能。携带至独立 Codex 配置后，两端用户配置均保留原内容。Codex 和 Antigravity 在暂存附件被修改后拒绝导出 JSON 及归档 TAR。[原生客户端试验](validation/shared-plugin-library/native-project-probes.csv) · [Claude Code](validation/shared-plugin-library/claude-bundle-project-native.csv) · [Codex 和 Antigravity](validation/shared-plugin-library/workspace-plugin-native.csv)
 
@@ -309,7 +309,7 @@ Windows 调试控制台与 Oh My Pi 编辑器使用包内 Release CLI，分别�
 
 从 `a4a9e405a19b01e86957187ef3540644336f4aee` 归档构建。构建前后 292 项输入一致，解压后复核清单中 666 个文件和 126 项应用资产。两个 CLI 各列出 97 项相同的供应商预设。并行构建污染了桌面 Release 的 Flutter 中间产物，解压后启动的是集成测试入口。该 ZIP 的验收结论限于独立构建的 CLI 和网关。[构建输入](validation/cf-windows-a4a9e40/build-inputs.sha256) · [解压文件清单](validation/cf-windows-a4a9e40/SHA256SUMS)
 
-`libp2p` 保持 `0.57.1`。Crabforge 自有 Multiaddr 包通过规范字节向量、Peer ID、组件替换和无效输入测试。锁定的 Courierust、NextJSON、Recurse-X 和 RustBinary 分别为 `1.1.3`、`0.1.5`、`0.2.6` 和 `0.1.10`。七个工作区包在 Windows x64 和 Cargo `--target all` 下共检查 28 组正常、构建及测试依赖树，均无启用的 Serde、Hyper 或 Reqwest 包。[地址包](../crates/peer-address/Cargo.toml) · [依赖审计](validation/cf-windows-a4a9e40/dependency-audit.csv)
+该版本使用 `libp2p 0.57.1`，当时的本地 Multiaddr 包通过了规范字节向量、Peer ID、组件替换和无效输入测试。锁定的 Courierust、NextJSON、Recurse-X 和 RustBinary 分别为 `1.1.3`、`0.1.5`、`0.2.6` 和 `0.1.10`。七个工作区包在 Windows x64 和 Cargo `--target all` 下共检查 28 组常规、构建及测试依赖树，均未启用 Serde、Hyper 或 Reqwest。[存档依赖审计](validation/cf-windows-a4a9e40/dependency-audit.csv)
 
 冻结源码的 Rust 串行回归通过 112 项，包含通常忽略的客户端及本地模型测试。全目标 Clippy、Flutter 静态分析和两项组件测试通过。网关三轮采样的工作集及私有字节中位数分别为空目录 7.53 / 1.42 MiB、Chat 8.82 / 1.86 MiB。Magpie 同机采样为 60.88 / 94.78、68.57 / 97.10 MiB。[空目录](validation/cf-windows-a4a9e40/catalog.csv) · [Chat](validation/cf-windows-a4a9e40/chat.csv)
 
@@ -430,7 +430,7 @@ CLI 和 Flutter 桥接层的直接运行依赖已切换到 NextJSON。配置修�
 
 Windows x64 使用 `cargo tree --offline --locked -p <包名> --edges normal,build --prefix none` 检查解析后的依赖，再将 `--edges` 换为 `normal,build,dev` 复核开发和测试依赖。两次检查中，`libp2p` 和 `crabforge-verify` 均未引入名称含 `serde` 的包、Hyper 系列、Reqwest 或 Axum。`crabforge-core`、`crabforge-cli` 和 `crabforge-bridge` 仍引入 `serde`、`serde_core`、`serde_derive`、`serde_json`、`serde_path_to_error`、`serde_yaml`、`hyper`、`hyper-rustls`、`hyper-util`、`reqwest`、`axum` 和 `axum-core`。
 
-- 此次历史构建以修改过的 `multiaddr 0.19.1` 接入 `libp2p 0.57.1`。原 crates.io 压缩包 SHA-256 为 `fd707c05eadfb37577f01cbec206726feeecf0b9edea259aee6fc9bc541ee253`，上游提交为 `d5981da4b337d21807ee5869178fbaf3d5ec7e03`。同机重跑 DCUtR 升级、中继预约与回退、Kubo 双向鉴权共四项，全部通过。当前构建使用 Crabforge 自有地址编解码器。[当前清单](../crates/peer-address/Cargo.toml)
+- 此次历史构建以修改过的 `multiaddr 0.19.1` 接入 `libp2p 0.57.1`。原 crates.io 压缩包 SHA-256 为 `fd707c05eadfb37577f01cbec206726feeecf0b9edea259aee6fc9bc541ee253`，上游提交为 `d5981da4b337d21807ee5869178fbaf3d5ec7e03`。同机重跑 DCUtR 升级、中继预约与回退、Kubo 双向鉴权共四项，全部通过。[当前构建](../README.zh-CN.md#构建与测试) 已移除本地替换，使用 libp2p 依赖的官方 `multiaddr`。
 - 验收工具的 HTTP 客户端和测试服务使用 Courierust，模型目录和内存探针使用 NextJSON。使用 `cf-dcutr-1031922879` 的 `carbforge-cli` 与 Magpie 分别重跑一轮空目录及 Chat 负载，四次均完成。网页对话的 ChromeDriver 请求、模型输入和响应改用 NextJSON 后，两个真实 Chrome 本地夹具通过。
 - 六个控制台页面共用列表或网格偏好，Rust 将选择原子写入数据目录的 `ui-layout`。Windows 桌面集成测试覆盖供应商、路由组、Agent、网关和模型的视图切换或沿用，另核对深色主题、系统剪贴板和独立进程重新启动后的布局。Flutter 静态分析和两个组件测试通过。
 - 配置解析、快照、原子保存及内置预设输出使用 NextJSON。与旧版 CLI 对照，97 项预设的全部 JSON 字段相等。旧版快照测试覆盖 IPv6 监听地址、`noStandIn` 别名、显式空协议列表、匹配规则，以及过期快照、未知字段和重复字段的拒绝。15 项路由组专项和 Anthropic 中转鉴权专项通过。

@@ -1,15 +1,15 @@
 //! Account-backed providers implemented by locally registered executables.
 
+use crate::exchange::{Body, Response};
 use crate::process_group::ProcessGroup;
 use crate::{
     antigravity_subscription::Rejection as AntigravityRejection, catalog::ModelCatalog, config,
     config::QuotaStrategy, gateway::lanes::Choice, quota::Allowance, webchat::WebPrompt,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::{body::Body, response::Response};
 use bytes::Bytes;
+use courierust::courierust_http::StatusCode;
 use futures_util::future::join_all;
-use http::{StatusCode, header};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -740,7 +740,11 @@ async fn start(
         head.version == VERSION,
         "unsupported subscription plugin response version"
     );
-    let status = StatusCode::from_u16(head.status)?;
+    ensure!(
+        (100..=999).contains(&head.status),
+        "invalid subscription plugin status"
+    );
+    let status = StatusCode::from_u16(head.status);
     if (status.is_success() || !head.retryable)
         && let Operation::Complete(_, _, model, scope) = operation
         && let Some(name) = head.sent_model.as_deref()
@@ -2392,7 +2396,7 @@ impl Prepared {
                             "invalid subscription tool reply",
                         )
                     });
-                    response.extensions_mut().insert(usage);
+                    response.meta.usage = Some(usage);
                     response
                 } else {
                     reply(exchange, stream).await?
@@ -2400,7 +2404,7 @@ impl Prepared {
                 let binding = session.map(|key| {
                     let cache = Arc::new(CacheActivity::default());
                     if policy == SessionPolicy::Auto {
-                        response.extensions_mut().insert(cache.clone());
+                        response.meta.cache = Some(cache.clone());
                     }
                     Arc::new(PendingBinding {
                         key,
@@ -2411,7 +2415,7 @@ impl Prepared {
                         _reservation: reservation,
                     })
                 });
-                response.extensions_mut().insert(ServedBy {
+                response.meta.served = Some(ServedBy {
                     lane,
                     account: account.id.clone(),
                     speed,
@@ -2503,11 +2507,10 @@ async fn reply(exchange: Exchange, stream: bool) -> Result<Response> {
     if !stream {
         let body = complete_json(exchange).await?;
         ensure!(body.is_object(), "invalid subscription JSON reply");
-        return Ok(http::Response::builder()
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                nextjson::to_vec(&body).map_err(anyhow::Error::msg)?,
-            ))?);
+        return Ok(crate::exchange::reply(
+            "application/json",
+            Body::from(nextjson::to_vec(&body).map_err(anyhow::Error::msg)?),
+        ));
     }
     let output = async_stream::try_stream! {
         let mut exchange = exchange;
@@ -2539,9 +2542,10 @@ async fn reply(exchange: Exchange, stream: bool) -> Result<Response> {
         }
     };
     let output = futures_util::StreamExt::map(output, |chunk: io::Result<Bytes>| chunk);
-    Ok(http::Response::builder()
-        .header(header::CONTENT_TYPE, "text/event-stream")
-        .body(Body::from_stream(output))?)
+    Ok(crate::exchange::reply(
+        "text/event-stream",
+        Body::from_stream(output),
+    ))
 }
 
 #[cfg(test)]

@@ -1,11 +1,8 @@
 use super::*;
 use super::{sse, stream_input::Decoder, stream_output::Encoder};
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
+use crate::exchange::{Body, IntoResponse, Response};
+use courierust::courierust_http::StatusCode;
 use futures_util::StreamExt;
-use http::StatusCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -155,7 +152,7 @@ impl Reply {
     // The upstream may send deltas even when the caller expects one JSON
     // response. Merge adjacent text as it arrives and keep tool boundaries.
     async fn collect(upstream: Response, from: Format, sources: bool) -> Result<Self> {
-        let frames = sse::data(upstream.into_body().into_data_stream());
+        let frames = sse::data(upstream.into_wire().body.into_data_stream());
         futures_util::pin_mut!(frames);
         let mut decoder = Decoder::new(sources);
         let mut parts = Vec::new();
@@ -268,7 +265,7 @@ fn live(
 ) -> impl futures_util::Stream<Item = Result<String>> {
     async_stream::try_stream! {
         let _permit = permit;
-        let frames = sse::data(upstream.into_body().into_data_stream());
+        let frames = sse::data(upstream.into_wire().body.into_data_stream());
         futures_util::pin_mut!(frames);
         let mut decoder = Decoder::new(sources);
         let mut started = false;
@@ -315,7 +312,7 @@ pub async fn convert_reply(
         sources,
         namespaces,
     } = options;
-    if sse::is_event_stream(upstream.headers()) {
+    if sse::is_event_stream(&upstream.headers) {
         if !stream {
             let reply = Reply::collect(upstream, from, sources).await?;
             return Ok(crate::gateway::json_response(
@@ -338,7 +335,7 @@ pub async fn convert_reply(
         return Ok((SSE_HEADERS, Body::from_stream(body)).into_response());
     }
     let mut bytes = vec![];
-    let mut chunks = upstream.into_body().into_data_stream();
+    let mut chunks = upstream.into_wire().body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
         ensure!(

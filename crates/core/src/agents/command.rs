@@ -142,15 +142,40 @@ fn find_command(
     }))
 }
 
-#[cfg(not(windows))]
-pub fn installed_command(binary: &str, _package: &str, _runtime: &str) -> Result<Command> {
-    Ok(Command::new(binary))
+/// Resolve the same launcher for desktop discovery and `agent` execution. An
+/// unknown gateway path must never be interpreted as a program name.
+pub fn gateway_command(id: &str) -> Result<Command> {
+    if let Some(client) = DesktopClient::from_id(id) {
+        return client.command();
+    }
+    let package = match id {
+        "copilot" => "@github/copilot",
+        "deveco" => "@deveco/deveco-code",
+        "mimocode" => return installed_command("mimo", "@mimo-ai/cli", "node"),
+        "kimi" => "@moonshot-ai/kimi-code",
+        "pi" => "@earendil-works/pi-coding-agent",
+        "mu" => "mu-agent",
+        "omo" => "omo-ai",
+        "omp" => return super::omp_profiles::installed(),
+        "opencode" => "@opencode/cli",
+        "goose" | "vibe" | "crush" | "nanobot" | "prime-agent" => "",
+        _ => anyhow::bail!("unknown gateway launcher"),
+    };
+    installed_command(id, package, "node")
 }
 
 /// Resolve npm launchers without a command shell, preserving the client's argument boundaries.
-#[cfg(windows)]
 pub fn installed_command(binary: &str, package: &str, runtime: &str) -> Result<Command> {
-    find_command(OsStr::new(binary), package, runtime, &search_path())?.ok_or_else(|| {
+    let mut paths = search_path();
+    if let Some(home) = env::home_dir() {
+        paths.extend([home.join(".local/bin"), home.join(".cargo/bin")]);
+    }
+    #[cfg(windows)]
+    if let Some(app_data) = env::var_os("APPDATA").map(PathBuf::from) {
+        paths.push(app_data.join("npm"));
+    }
+    paths.retain(|path| path.is_absolute());
+    find_command(OsStr::new(binary), package, runtime, &paths)?.ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, format!("install {binary} on PATH")).into()
     })
 }

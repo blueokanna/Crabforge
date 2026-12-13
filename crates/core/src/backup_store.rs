@@ -9,20 +9,20 @@ pub(crate) mod usage;
 use crate::config::MAX_BACKUP;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use http::{HeaderValue, Response, StatusCode, header};
+use courierust::{
+    courierust_body::Body,
+    courierust_client::Client,
+    courierust_http::{HeaderValue, Method, Request, Response, StatusCode, form},
+};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
-use ureq::{
-    Body, RequestBuilder,
-    tls::{RootCerts, TlsConfig},
-};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
 pub(crate) struct Store {
     url: Url,
     backend: Backend,
-    client: ureq::Agent,
+    client: Client,
 }
 
 enum Backend {
@@ -59,15 +59,21 @@ impl std::error::Error for Changed {}
 
 fn check_limit(response: &Response<Body>) -> Result<()> {
     if matches!(
-        response.status(),
+        response.status,
         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
     ) {
-        return Err(Limited(crate::gateway::retry_after(response.headers())).into());
+        let delay = response
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(crate::timestamps::retry_after_value)
+            .unwrap_or_default();
+        return Err(Limited(delay).into());
     }
     Ok(())
 }
 
-fn client(url: &Url) -> Result<ureq::Agent> {
+fn client(url: &Url, stream_uploads: bool) -> Result<Client> {
     let loopback = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -84,22 +90,22 @@ fn client(url: &Url) -> Result<ureq::Agent> {
             && url.fragment().is_none(),
         "enter credentials separately and use an endpoint without a query or fragment"
     );
-    let mut client = ureq::Agent::config_builder()
-        // WebDAV collection discovery and creation use PROPFIND and MKCOL.
-        .allow_non_standard_methods(true)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(45)))
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .user_agent("crabforge");
-    if loopback {
-        client = client.proxy(None);
+    let mut config = crate::upstream::client(url, MAX_BACKUP, Duration::from_secs(45))?
+        .config()
+        .clone();
+    // Courierust 1.1.3 requires h2 for streaming uploads and does not fall back to h1.
+    config.http2 = stream_uploads && url.scheme() == "https";
+    if let Some(tls) = &mut config.tls {
+        tls.alpn = vec![if config.http2 {
+            b"h2".to_vec()
+        } else {
+            b"http/1.1".to_vec()
+        }];
     }
-    Ok(client.build().new_agent())
+    config
+        .default_headers
+        .insert("user-agent".into(), "crabforge".into());
+    Ok(Client::with_config(config))
 }
 
 fn options(url: &Url) -> Result<BTreeMap<String, String>> {
@@ -116,9 +122,7 @@ fn options(url: &Url) -> Result<BTreeMap<String, String>> {
 }
 
 fn secret(value: Zeroizing<String>) -> Result<HeaderValue> {
-    let mut header = HeaderValue::from_str(&value).context("invalid backup credentials")?;
-    header.set_sensitive(true);
-    Ok(header)
+    HeaderValue::from_bytes(value.as_bytes()).context("invalid backup credentials")
 }
 
 impl Store {
@@ -148,7 +152,7 @@ impl Store {
                 github::Repository::open(url, password, Url::parse("https://api.github.com/")?)
             }
             _ => {
-                let client = client(&url)?;
+                let client = client(&url, false)?;
                 ensure!(
                     !user.contains(':')
                         && !user.chars().any(char::is_control)
@@ -202,18 +206,12 @@ impl Store {
         hex::encode(digest.finalize())
     }
 
-    fn authenticate<T>(
-        &self,
-        request: RequestBuilder<T>,
-        url: &Url,
-        method: &str,
-        bytes: &[u8],
-    ) -> Result<RequestBuilder<T>> {
+    fn authenticate(&self, request: Request<Body>, url: &Url) -> Result<Request<Body>> {
         Ok(match &self.backend {
-            Backend::WebDav(Some(value)) => request.header(header::AUTHORIZATION, value.clone()),
+            Backend::WebDav(Some(value)) => request.header("authorization", value.clone()),
             Backend::WebDav(None) => request,
-            Backend::S3(bucket) => bucket.sign(request, url, method, bytes)?,
-            Backend::Azure(container) => container.sign(request, url, method, bytes.len())?,
+            Backend::S3(bucket) => bucket.sign(request, url)?,
+            Backend::Azure(container) => container.sign(request, url)?,
             Backend::Github(repo) => repo.authenticate(request),
         })
     }
@@ -223,27 +221,28 @@ impl Store {
     }
 
     fn read_at(&self, url: &Url) -> Result<Option<Document>> {
-        let mut request = self.authenticate(self.client.get(url.as_str()), url, "GET", &[])?;
+        let mut request = Request::new(Method::GET, "/")
+            .header("accept-encoding", "identity")
+            .header("cache-control", "no-cache");
         if let Backend::Github(repo) = &self.backend {
-            request = request
-                .query("ref", &repo.branch)
-                .header(header::ACCEPT, "application/vnd.github.raw+json");
+            let query = form::serialize([("ref", repo.branch.as_str())]);
+            request.uri = format!("{}?{query}", url.path()).parse()?;
+            request = request.header("accept", "application/vnd.github.raw+json");
         }
-        let response = request
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .call()
+        let response = self
+            .client
+            .execute(url.as_str(), self.authenticate(request, url)?)
             .context("could not read the remote backup")?;
         check_limit(&response)?;
-        match response.status() {
+        match response.status {
             StatusCode::NOT_FOUND => Ok(None),
             StatusCode::OK => self.document(response).map(Some),
             status => anyhow::bail!("reading the backup returned HTTP {}", status.as_u16()),
         }
     }
 
-    fn document(&self, mut response: Response<Body>) -> Result<Document> {
-        let mut etags = response.headers().get_all(header::ETAG).iter();
+    fn document(&self, response: Response<Body>) -> Result<Document> {
+        let mut etags = response.headers.get_all("etag");
         let etag = etags
             .next()
             .filter(|_| etags.next().is_none())
@@ -258,11 +257,10 @@ impl Store {
             })
             .map(str::to_owned);
         let content = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BACKUP as u64)
-            .read_to_vec()
-            .context("could not download the backup within its size limit")?;
+            .body
+            .collect_limited(MAX_BACKUP)
+            .context("could not download the backup within its size limit")?
+            .into_vec();
         let version = if matches!(self.backend, Backend::Github(_)) {
             Some(github::blob_id(&content))
         } else {
@@ -295,36 +293,33 @@ impl Store {
             bytes.len() <= MAX_BACKUP,
             "encrypted backup exceeds its size limit"
         );
-        let request = self.client.put(url.as_str());
         let response = if let Backend::Github(repo) = &self.backend {
-            repo.write(
-                &self.client,
-                repo.authenticate(request),
-                previous,
-                bytes,
-                active,
-            )?
+            repo.write(url, previous, bytes, active)?
         } else {
+            let request = Request::<Body>::new(Method::PUT, "/");
             let request = match previous {
-                Some(previous) => request.header(
-                    header::IF_MATCH,
-                    previous
+                Some(previous) => {
+                    let tag = previous
                         .version
                         .as_deref()
-                        .context("updating a backup requires a strong ETag")?,
-                ),
-                None => request.header(header::IF_NONE_MATCH, "*"),
+                        .context("updating a backup requires a strong ETag")?;
+                    request.header("if-match", HeaderValue::from_bytes(tag.as_bytes())?)
+                }
+                None => request.header("if-none-match", "*"),
             };
             // Azure Shared Key covers both the content type and the condition.
-            let request = request.header(header::CONTENT_TYPE, "application/octet-stream");
-            let request = self.authenticate(request, url, "PUT", bytes)?;
+            let request = request
+                .header("content-type", "application/octet-stream")
+                .header("content-length", bytes.len().to_string())
+                .with_body(Body::from(bytes.to_vec()));
+            let request = self.authenticate(request, url)?;
             ensure!(active.is_none_or(|check| check()), "sync cancelled");
-            request
-                .send(bytes)
+            self.client
+                .execute(url.as_str(), request)
                 .context("could not write the remote backup")?
         };
         check_limit(&response)?;
-        let status = response.status();
+        let status = response.status;
         drop(response);
         ensure!(
             !matches!(

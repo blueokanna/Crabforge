@@ -117,7 +117,7 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
             .body(json!({"model":model,"messages":[]}).to_string())
             .send()
             .await?;
-        assert_eq!(response.status(), 429, "{model}");
+        assert_eq!(response.status().as_u16(), 429, "{model}");
     }
     manage(root, "aliases", id, r#"{"Job":"work/a"}"#, vec![], vec![])?;
     for (from, name) in [("a", "daily"), ("daily", "Daily V2")] {
@@ -139,7 +139,7 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
                 .body(json!({"model":model,"messages":[]}).to_string())
                 .send()
                 .await?;
-            assert_eq!(response.status(), 429, "{model}");
+            assert_eq!(response.status().as_u16(), 429, "{model}");
         }
     }
     assert_eq!(
@@ -148,7 +148,8 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
             json!({"id":"work","model":"Daily V2","name":"b"})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     edit("provider/name", json!({"id":"work","name":"branch"}))
@@ -188,7 +189,8 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
             json!({"id":"shared","members":["other/c"]})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     edit("provider/delete", json!({"id":"branch"}))
@@ -200,7 +202,8 @@ async fn provider_and_group_renames_keep_grants_exclusions_and_budget_scopes() -
             json!({"id":"branch","models":["a"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     let manifest = root.join("replacement.json");
@@ -295,7 +298,7 @@ async fn managed_refresh_checks_authorization_before_publishing_a_directory() ->
     timeout(Duration::from_secs(5), entered.notified()).await?;
     manage(root, "admin", id, "off", vec![], vec![])?;
     release.notify_one();
-    assert_eq!(request.await??.status(), 403);
+    assert_eq!(request.await??.status().as_u16(), 403);
     assert_eq!(config::snapshot(root)?, before);
     manage(root, "admin", id, "local", vec![], vec![])?;
     let request = refresh();
@@ -351,7 +354,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             .get(format!("{base}/crabforge/admin/providers"))
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     assert_eq!(
@@ -360,12 +364,16 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             .bearer_auth(&config::token(root)?)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
-    assert_eq!(get("providers").send().await?.status(), 403);
-    assert_eq!(get("routing-templates").send().await?.status(), 403);
-    assert_eq!(get("routing-plugins").send().await?.status(), 403);
+    assert_eq!(get("providers").send().await?.status().as_u16(), 403);
+    assert_eq!(
+        get("routing-templates").send().await?.status().as_u16(),
+        403
+    );
+    assert_eq!(get("routing-plugins").send().await?.status().as_u16(), 403);
     manage(root, "admin", id, "local", vec![], vec![])?;
     for (header, value) in [
         ("origin", "https://example.com"),
@@ -379,19 +387,23 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
                 .header(header, value)
                 .send()
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             403
         );
     }
     let providers = get("providers").send().await?.error_for_status()?;
-    assert_eq!(providers.headers()["cache-control"], "no-store");
+    assert_eq!(
+        providers.headers().get("cache-control").unwrap().to_str()?,
+        "no-store"
+    );
     let providers = providers.text().await?;
     assert!(
         providers.contains("review")
             && !providers.contains(env)
             && !providers.contains("private-upstream-value")
     );
-    assert_eq!(get("signin").send().await?.status(), 404);
+    assert_eq!(get("signin").send().await?.status().as_u16(), 404);
     for body in [
         r#"{"id":"work","\u0069d":"other"}"#,
         r#"{"id":"work","contexts":{"review":100,"review":200}}"#,
@@ -402,21 +414,24 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             .body(body)
             .send()
             .await?;
-        assert_eq!(response.status(), 400);
+        assert_eq!(response.status().as_u16(), 400);
         assert!(response.text().await?.contains("unambiguous"));
     }
     for invalid in [
         json!({"agent":"unknown"}),
         json!({"agent":"codex","password":"not accepted"}),
     ] {
-        assert_eq!(change("signin", invalid).await?.status(), 400);
+        assert_eq!(change("signin", invalid).await?.status().as_u16(), 400);
     }
     for invalid in [
         json!({"id":"work","endpoints":{"chat":"http://127.0.0.1:2/v1"}}),
         json!({"id":"work","key_env":"SOME_SECRET"}),
         json!({"id":"work","offline_gguf":"file"}),
     ] {
-        assert_eq!(change("provider/save", invalid).await?.status(), 400);
+        assert_eq!(
+            change("provider/save", invalid).await?.status().as_u16(),
+            400
+        );
     }
     let new_provider = json!({"id":"added","key":"temporary-key-value","models":["m"],"searches":true,"endpoints":{"chat":"http://127.0.0.1:1/v1","responses":"http://127.0.0.1:1/v1"}});
     let saved = change("provider/save", new_provider)
@@ -452,7 +467,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             json!({"id":"added","limit":2,"wait":3601})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     let configured = config::load(root)?;
@@ -530,7 +546,13 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         json!({"kind":"plan"}),
         json!({"kind":"even","members":["work/draft"]}),
     ] {
-        assert_eq!(change("routing-groups/template", args).await?.status(), 400);
+        assert_eq!(
+            change("routing-groups/template", args)
+                .await?
+                .status()
+                .as_u16(),
+            400
+        );
         assert_eq!(config::snapshot(root)?, before);
     }
     change(
@@ -565,7 +587,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     assert_eq!(
         change("gateway-keys/rotate-key", json!({"id":id}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     assert_eq!(
@@ -574,7 +597,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             json!({"name":"Other","admin":"any"})
         )
         .await?
-        .status(),
+        .status()
+        .as_u16(),
         400
     );
     let rows: Value = nextjson::from_slice(
@@ -597,7 +621,13 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     change("routing-groups/create", create.clone())
         .await?
         .error_for_status()?;
-    assert_eq!(change("routing-groups/create", create).await?.status(), 409);
+    assert_eq!(
+        change("routing-groups/create", create)
+            .await?
+            .status()
+            .as_u16(),
+        409
+    );
     change(
         "routing-groups/update",
         json!({"id":"review","note":"Updated"}),
@@ -611,7 +641,10 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         json!({"id":"review","stays":"unknown"}),
     ] {
         assert_eq!(
-            change("routing-groups/update", invalid).await?.status(),
+            change("routing-groups/update", invalid)
+                .await?
+                .status()
+                .as_u16(),
             400
         );
         assert_eq!(config::snapshot(root)?, saved);
@@ -680,7 +713,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
         assert_eq!(
             change(&format!("gateway-keys/{action}"), fields)
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             status,
             "{action}"
         );
@@ -705,7 +739,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             .bearer_auth(issued)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         403
     );
     change(
@@ -730,13 +765,15 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     assert_eq!(
         change("gateway-keys/admin-key", json!({"id":cid,"admin":"any"}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         404
     );
     assert_eq!(
         change("account-groups/remove", json!({"name":"Team"}))
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         400
     );
     change(
@@ -769,7 +806,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
                 json!({"key":cid,"index":index})
             )
             .await?
-            .status(),
+            .status()
+            .as_u16(),
             status
         );
     }
@@ -782,7 +820,8 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
             .bearer_auth(issued)
             .send()
             .await?
-            .status(),
+            .status()
+            .as_u16(),
         401
     );
     change("gateway-keys/remove-key", json!({"id":cid}))
@@ -794,9 +833,12 @@ async fn provisioning_is_explicit_non_browser_and_atomic() -> Result<()> {
     change("routing-groups/delete", json!({"id":"review"}))
         .await?
         .error_for_status()?;
-    assert_eq!(get("routing-groups/review").send().await?.status(), 404);
+    assert_eq!(
+        get("routing-groups/review").send().await?.status().as_u16(),
+        404
+    );
     manage(root, "admin", id, "off", vec![], vec![])?;
-    assert_eq!(get("providers").send().await?.status(), 403);
+    assert_eq!(get("providers").send().await?.status().as_u16(), 403);
     svc.stop().await;
     Ok(())
 }
@@ -833,14 +875,15 @@ async fn sharing_preserves_local_address_and_requires_network_admin_permission()
                 .header("forwarded", "for=127.0.0.1")
                 .send()
                 .await?;
-            assert_eq!(response.status(), 403);
+            assert_eq!(response.status().as_u16(), 403);
         }
         assert_eq!(
             query()
                 .header("forwarded", "for=127.0.0.1")
                 .send()
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             expected
         );
         assert_eq!(
@@ -848,7 +891,8 @@ async fn sharing_preserves_local_address_and_requires_network_admin_permission()
                 .header("sec-fetch-dest", "document")
                 .send()
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             403
         );
         assert_eq!(
@@ -856,7 +900,8 @@ async fn sharing_preserves_local_address_and_requires_network_admin_permission()
                 .header("host", "remote.example.org")
                 .send()
                 .await?
-                .status(),
+                .status()
+                .as_u16(),
             403
         );
     }

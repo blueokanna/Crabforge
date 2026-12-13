@@ -795,6 +795,13 @@ class AppLocalizationsFr extends AppLocalizations {
   String get syncSkills => 'Synchroniser les compétences';
 
   @override
+  String get syncPlugins => 'Synchroniser les paquets de plugins';
+
+  @override
+  String get syncPluginsHelp =>
+      'Fusionnez les dossiers complets de plugins dans la sauvegarde chiffrée. Vérifiez les fichiers téléchargés avant de les affecter à un projet. Les sources, les installations et les affectations restent sur cet appareil.';
+
+  @override
   String get syncSkillsHelp =>
       'Synchronisez les groupes, SKILL.md et ses fichiers associés, y compris les scripts. Les chemins sources et les affectations aux clients restent sur cet appareil. Vérifiez les fichiers téléchargés avant d’affecter une compétence.';
 
@@ -873,6 +880,21 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get instructionSets => 'Jeux d’instructions';
+
+  @override
+  String get linkInstructions => 'Lier un fichier Markdown';
+
+  @override
+  String get linkedInstructionsHelp =>
+      'La publication utilise le contenu actuel du fichier. Les jeux liés restent sur cet appareil. Modifiez le texte dans le fichier d’origine.';
+
+  @override
+  String get followInstructions =>
+      'Mettre à jour ce client quand les fichiers liés changent';
+
+  @override
+  String get stopFollowingInstructions =>
+      'Arrêter les mises à jour automatiques des fichiers';
 
   @override
   String get instructionSetIdHelp =>
@@ -1701,6 +1723,16 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get syncAgentsSkipped =>
       'Les clients dont la sélection est privée ou indisponible ont été ignorés';
+
+  @override
+  String get syncAgentFiles => 'Synchroniser les préférences des clients';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Fusionnez les préférences compatibles dans les configurations existantes de Claude Code, Codex et Pi. Vérifiez les modifications des autorisations et du bac à sable avant de les appliquer. La synchronisation planifiée les ignore. Les comptes et les modèles restent locaux.';
+
+  @override
+  String get syncAgentFilesSkipped => 'Fichiers et préférences ignorés';
 
   @override
   String get agyGatewayHelp =>

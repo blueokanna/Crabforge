@@ -1,14 +1,15 @@
 //! Standalone web.run keeps the regular Responses wire format. Codex checks
 //! the presence of its actor header before offering this client tool. Use a
 //! local capability marker, never an account token or the gateway key.
+use crate::toml_config::table;
 use anyhow::{Context, Result, bail, ensure};
-use toml_edit::{DocumentMut, InlineTable, value};
+use nextjson::Map;
 
 const ACTOR: &str = "x-openai-actor-authorization";
 const MARKER: &str = "crabforge-web-run";
 pub(super) const EFFORT: &str = "model_reasoning_effort";
 
-pub(super) fn gateway_endpoint(doc: &DocumentMut) -> Result<&str> {
+pub(super) fn gateway_endpoint(doc: &Map) -> Result<&str> {
     let provider = doc
         .get("model_providers")
         .and_then(|p| p.get("crabforge"))
@@ -28,11 +29,7 @@ pub(super) fn gateway_endpoint(doc: &DocumentMut) -> Result<&str> {
     );
     for table in ["http_headers", "env_http_headers"] {
         if let Some(headers) = provider.get(table) {
-            for (name, item) in headers
-                .as_table_like()
-                .context("invalid Codex headers")?
-                .iter()
-            {
+            for (name, item) in headers.as_object().context("invalid Codex headers")?.iter() {
                 ensure!(
                     ![
                         "authorization",
@@ -60,7 +57,7 @@ pub(super) fn gateway_endpoint(doc: &DocumentMut) -> Result<&str> {
 
 // Carry an explicit preference across model changes only when the new
 // model has an effort menu. Leave the client's default implicit otherwise.
-pub(super) fn select(doc: &mut DocumentMut, model: &str, levels: &[&str]) -> Result<()> {
+pub(super) fn select(doc: &mut Map, model: &str, levels: &[&str]) -> Result<()> {
     if let Some(value) = doc.get(EFFORT) {
         let current = value.as_str().context("invalid Codex reasoning effort")?;
         if !levels.contains(&current) {
@@ -71,13 +68,13 @@ pub(super) fn select(doc: &mut DocumentMut, model: &str, levels: &[&str]) -> Res
             if let Some(level) = crate::config::effort::fitted(current, levels.iter().copied())
                 .or_else(|| levels.first().copied())
             {
-                super::set_toml(doc.as_table_mut(), EFFORT, toml_edit::value(level));
+                doc.insert(EFFORT.into(), level.into());
             } else {
                 doc.remove(EFFORT);
             }
         }
     }
-    super::set_toml(doc.as_table_mut(), "model", value(model));
+    doc.insert("model".into(), model.into());
     Ok(())
 }
 
@@ -124,30 +121,25 @@ impl CodexWebRun {
         }
     }
 
-    pub(super) fn apply(self, doc: &mut DocumentMut) -> Result<()> {
+    pub(super) fn apply(self, doc: &mut Map) -> Result<()> {
         let enabled = self != Self::Off;
-        let provider = &mut doc["model_providers"]["crabforge"];
+        let provider = table(table(doc, "model_providers")?, "crabforge")?;
         if enabled {
-            provider["http_headers"][ACTOR] = value(MARKER);
+            table(provider, "http_headers")?.insert(ACTOR.into(), MARKER.into());
         } else if let Some(headers) = provider
             .get_mut("http_headers")
-            .and_then(|v| v.as_table_like_mut())
+            .and_then(|v| v.as_object_mut())
             && headers.remove(ACTOR).is_some()
             && headers.is_empty()
         {
-            provider.as_table_like_mut().unwrap().remove("http_headers");
+            provider.remove("http_headers");
         }
-        doc["web_search"] = value(self.mode());
-        if !doc.contains_key("features") {
-            doc["features"] = value(InlineTable::new());
-        }
-        let features = doc["features"]
-            .as_table_like_mut()
-            .context("invalid Codex features")?;
-        features.insert("standalone_web_search", value(enabled));
+        doc.insert("web_search".into(), self.mode().into());
+        let features = table(doc, "features")?;
+        features.insert("standalone_web_search".into(), enabled.into());
         // The actor header also unlocks an unrelated image endpoint in Codex.
         if enabled && !features.contains_key("image_generation") {
-            features.insert("image_generation", value(false));
+            features.insert("image_generation".into(), false.into());
         }
         Ok(())
     }

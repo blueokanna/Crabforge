@@ -5,15 +5,12 @@ use std::{
     time::Duration,
 };
 
+use crate::exchange::{Body, IntoResponse, Response};
 use crate::upstream::ForwardClient;
 use anyhow::Result;
-use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
 use bytes::Bytes;
+use courierust::courierust_http::{HeaderMap, Method, StatusCode};
 use futures_util::StreamExt;
-use http::{HeaderMap, Method, Request, StatusCode, header};
 use nextjson::{NsonSerialize, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
@@ -1138,7 +1135,7 @@ fn unavailable(id: &str) -> Response {
 
 pub(crate) fn json_response(status: StatusCode, value: &impl NsonSerialize) -> Response {
     match nextjson::to_vec(value) {
-        Ok(bytes) => (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Ok(bytes) => (status, [("content-type", "application/json")], bytes).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -1245,7 +1242,7 @@ fn selection(bytes: &[u8], api: Api<'_>) -> nextjson::Result<Selected> {
 
 pub(crate) async fn dispatch(
     root: &Arc<Gateway>,
-    req: Request<impl Future<Output = Result<Bytes>>>,
+    (parts, body): (crate::exchange::Parts, impl Future<Output = Result<Bytes>>),
 ) -> Response {
     let refreshed = root
         .refreshed
@@ -1253,8 +1250,7 @@ pub(crate) async fn dispatch(
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let gw = refreshed.as_ref().unwrap_or(root);
-    let (parts, body) = req.into_parts();
-    let source = parts.extensions.get::<Connection>().copied();
+    let source = parts.source;
     if source == Some(Connection::Denied)
         || source == Some(Connection::Network) && !gw.config.share_lan
     {
@@ -1263,7 +1259,7 @@ pub(crate) async fn dispatch(
             "network access is disabled for this connection",
         );
     }
-    let mut origins = parts.headers.get_all(header::ORIGIN).iter();
+    let mut origins = parts.headers.get_all("origin");
     let origin = origins.next();
     let allowed = origin.filter(|v| {
         v.to_str()
@@ -1272,18 +1268,16 @@ pub(crate) async fn dispatch(
     });
     let preflight = allowed.is_some()
         && parts.method == Method::OPTIONS
-        && parts
-            .headers
-            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+        && parts.headers.contains_key("access-control-request-method");
     let path = parts.uri.path().trim_start_matches('/');
     if let Some(resource) = path
         .strip_prefix("v1/crabforge/admin/")
         .or_else(|| path.strip_prefix("v1/magpie/admin/"))
     {
         let mut response = admin::serve(root, resource, &parts, body).await;
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+        response.headers.insert(
+            "cache-control".into(),
+            courierust::courierust_http::HeaderValue::from_static("no-store"),
         );
         return response;
     }
@@ -1331,9 +1325,9 @@ pub(crate) async fn dispatch(
             .filter(|s| *s == "keys" || s.starts_with("keys/"))
         {
             let mut response = keys::issued_keys(gw, resource, &parts, body, access).await;
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                http::HeaderValue::from_static("no-store"),
+            response.headers.insert(
+                "cache-control".into(),
+                courierust::courierust_http::HeaderValue::from_static("no-store"),
             );
             response
         } else if let Some(route) = mcp::Route::parse(path) {
@@ -1345,9 +1339,9 @@ pub(crate) async fn dispatch(
                 gw
             };
             let mut response = Box::pin(mcp::serve(gateway, route, &parts, body, &access)).await;
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                http::HeaderValue::from_static("no-store"),
+            response.headers.insert(
+                "cache-control".into(),
+                courierust::courierust_http::HeaderValue::from_static("no-store"),
             );
             response
         } else if access.no_models()
@@ -1366,7 +1360,7 @@ pub(crate) async fn dispatch(
             } else {
                 serve_http(gw, client, path, &parts, body, &caller).await
             };
-            caller.set_response_headers(response.headers_mut());
+            caller.set_response_headers(&mut response.headers);
             response
         }
     } else if ollama.is_some() {
@@ -1374,13 +1368,16 @@ pub(crate) async fn dispatch(
     } else {
         failure(StatusCode::UNAUTHORIZED, "gateway key required")
     };
-    let headers = response.headers_mut();
-    headers.append(header::VARY, http::HeaderValue::from_static("Origin"));
+    let headers = &mut response.headers;
+    headers.append(
+        "vary".into(),
+        courierust::courierust_http::HeaderValue::from_static("Origin"),
+    );
     if let Some(origin) = allowed {
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        headers.insert("access-control-allow-origin".into(), origin.clone());
         headers.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            http::HeaderValue::from_static("X-Crabforge-Session"),
+            "access-control-expose-headers".into(),
+            courierust::courierust_http::HeaderValue::from_static("X-Crabforge-Session"),
         );
     }
     response
@@ -1396,7 +1393,7 @@ async fn serve_http(
     gw: &Arc<Gateway>,
     client: Option<crate::agents::ClientInfo>,
     path: &str,
-    parts: &http::request::Parts,
+    parts: &crate::exchange::Parts,
     body: impl Future<Output = Result<Bytes>>,
     caller: &Caller<'_>,
 ) -> Response {
@@ -1424,7 +1421,7 @@ async fn serve_http(
             "concurrency" | "route-events" | "route-events/snapshot"
         ) {
             if !matches!(
-                parts.extensions.get::<Connection>(),
+                parts.source.as_ref(),
                 Some(Connection::Local | Connection::Network)
             ) {
                 return keys::forbidden();
@@ -1444,13 +1441,13 @@ async fn serve_http(
                 );
             };
             let mut response = json_response(StatusCode::OK, &status);
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                http::HeaderValue::from_static("no-store"),
+            response.headers.insert(
+                "cache-control".into(),
+                courierust::courierust_http::HeaderValue::from_static("no-store"),
             );
             return response;
         }
-        if parts.extensions.get::<Connection>() != Some(&Connection::Local) {
+        if parts.source.as_ref() != Some(&Connection::Local) {
             return failure(StatusCode::FORBIDDEN, "local owner connection required");
         }
         if access.named() && !(resource == "quotas" && access.quotas) {
@@ -1494,9 +1491,9 @@ async fn serve_http(
             }
         }
         let mut response = json_response(StatusCode::OK, &json!({"object":"list", "data":models}));
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+        response.headers.insert(
+            "cache-control".into(),
+            courierust::courierust_http::HeaderValue::from_static("no-store"),
         );
         return response;
     }
@@ -1531,11 +1528,7 @@ async fn serve_http(
                     .collect();
                 return json_response(StatusCode::OK, &json!({"object":"list","data":data}));
             }
-            return (
-                [(header::CONTENT_TYPE, "application/json")],
-                gw.models.clone(),
-            )
-                .into_response();
+            return ([("content-type", "application/json")], gw.models.clone()).into_response();
         }
         if path == "v1beta/models" {
             return json_response(
@@ -1584,9 +1577,9 @@ async fn serve_http(
             return failure(StatusCode::METHOD_NOT_ALLOWED, "POST required");
         }
         let mut response = Box::pin(mcp::alpha_search(gw, parts, caller, body)).await;
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+        response.headers.insert(
+            "cache-control".into(),
+            courierust::courierust_http::HeaderValue::from_static("no-store"),
         );
         return response;
     }
@@ -1657,7 +1650,7 @@ async fn serve_http(
     let keepalive = parts
         .headers
         .get("x-crabforge-keepalive")
-        .is_some_and(|v| v == "true");
+        .is_some_and(|v| v.as_bytes() == b"true");
     if !web_only
         && let Some((api, format)) = streaming
         && let Ok(Selected { model, .. }) = selection(&bytes, api)
@@ -1845,7 +1838,7 @@ async fn dispatch_logged(
     } = input;
     let classifier = matches!(origin, Origin::Classifier(_));
     let content_type = headers
-        .get(header::CONTENT_TYPE)
+        .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let multipart = ollama.is_none()
@@ -2436,7 +2429,7 @@ async fn dispatch_logged(
                 let response = match answer {
                     Ok(Answer::Capacity(reason)) => {
                         let response = reason.response(api);
-                        record(response.status().as_u16());
+                        record(response.status.as_u16());
                         if !matches!(reason, lanes::Refusal::Revoked) && candidates.advance().await
                         {
                             continue;
@@ -2447,7 +2440,7 @@ async fn dispatch_logged(
                         origin.served(candidate.target);
                         let response =
                             attempt.measure(gw, candidate.target, response, measurement, None);
-                        if !response.status().is_success() {
+                        if !response.status.is_success() {
                             response
                         } else if origin.replay().is_some() {
                             translate::hosted::native(response, Format::Chat)
@@ -2501,14 +2494,14 @@ async fn dispatch_logged(
                         );
                         if let Some(seconds) = retry_after {
                             response
-                                .headers_mut()
-                                .insert(header::RETRY_AFTER, seconds.into());
+                                .headers
+                                .insert("retry-after".into(), seconds.to_string().into());
                         }
                         return response;
                     }
                     Err(error) => failure(StatusCode::BAD_GATEWAY, &format!("{error:#}")),
                 };
-                record(response.status().as_u16());
+                record(response.status.as_u16());
                 return response;
             }
             Destination::Conversation(conversation, format) => {
@@ -2598,7 +2591,7 @@ async fn dispatch_logged(
                 };
                 if !codex && let Err(reason) = admit().await {
                     let response = reason.response(api);
-                    attempt.record(response.status().as_u16());
+                    attempt.record(response.status.as_u16());
                     return response;
                 }
                 let convert =
@@ -2993,9 +2986,9 @@ async fn dispatch_logged(
         } else {
             None
         };
-        let mut request = Request::post(url.as_str());
+        let mut request = crate::exchange::Submission::post(url.as_str());
         if crate::config::kimi_code(&url) {
-            request = request.header(header::USER_AGENT, crate::USER_AGENT);
+            request = request.header("user-agent", crate::USER_AGENT);
         }
         if video_kind == Some(media::video::Kind::DashScope) {
             request = request.header("x-dashscope-async", "enable");
@@ -3031,7 +3024,7 @@ async fn dispatch_logged(
             request = crate::opencode::conversation(request, seed, &bytes, seed_key);
         }
         if upload.is_none() || media_body.is_some() {
-            request = request.header(header::CONTENT_TYPE, "application/json");
+            request = request.header("content-type", "application/json");
         }
         let forward_headers = translation.is_none()
             && media_body.is_none()
@@ -3039,7 +3032,7 @@ async fn dispatch_logged(
             && ollama.is_none();
         for h in ["accept", "anthropic-version", "openai-beta"] {
             if forward_headers && let Some(value) = headers.get(h) {
-                request = request.header(h, value);
+                request = request.header(h, value.clone());
             }
         }
         if matches!(native, Api::Messages(_))
@@ -3114,12 +3107,12 @@ async fn dispatch_logged(
             {
                 Ok(run_url) => {
                     url = run_url;
-                    request = request.uri(url.as_str());
+                    request = request.destination(&url);
                 }
                 Err(error) => {
                     if let Some(reason) = error.downcast_ref::<lanes::Refusal>() {
                         let response = reason.response(api);
-                        record(response.status().as_u16());
+                        record(response.status.as_u16());
                         return response;
                     }
                     record(502);
@@ -3164,9 +3157,7 @@ async fn dispatch_logged(
             };
         } else if let Some(v) = &p.endpoints.vertex {
             match gw.vertex_tokens[&p.id].token(v).await {
-                Ok(token) => {
-                    request = request.header(header::AUTHORIZATION, format!("Bearer {token}"))
-                }
+                Ok(token) => request = request.header("authorization", format!("Bearer {token}")),
                 Err(e) => {
                     record(503);
                     drop(lane);
@@ -3185,7 +3176,7 @@ async fn dispatch_logged(
         } else if let Some(body) = media_body.or(decision_body) {
             vec![body]
         } else if let Some(upload) = &upload {
-            request = request.header(header::CONTENT_TYPE, &upload.content_type);
+            request = request.header("content-type", upload.content_type.as_str());
             match upload.body(original) {
                 Ok(parts) => parts,
                 Err(e) => {
@@ -3223,7 +3214,9 @@ async fn dispatch_logged(
             .filter(|_| metered)
             .and_then(|m| m.begin(p.original_id(model)));
         let send = async {
-            let mut request = request.header(header::CONTENT_LENGTH, length).body(parts)?;
+            let mut request = request
+                .header("content-length", length.to_string())
+                .segments(parts)?;
             let upstream = if let Some(drawing) = ark_drawing {
                 drawing.send(&client, request).await
             } else if let Some(drawing) = modelscope_drawing {
@@ -3307,13 +3300,13 @@ async fn dispatch_logged(
             Err(error) if error.is::<keys::budget::Refusal>() => {
                 let limit = error.downcast::<keys::budget::Refusal>().unwrap();
                 let response = limit.response(api, &caller.access.name);
-                record(response.status().as_u16());
+                record(response.status.as_u16());
                 return response;
             }
             Err(error) if error.is::<lanes::Refusal>() => {
                 let reason = error.downcast::<lanes::Refusal>().unwrap();
                 let response = reason.response(api);
-                record(response.status().as_u16());
+                record(response.status.as_u16());
                 if matches!(reason, lanes::Refusal::Cooling(_)) {
                     drop(lane);
                     if candidates.advance().await {
@@ -3331,9 +3324,9 @@ async fn dispatch_logged(
                 return failure(StatusCode::BAD_GATEWAY, "upstream transport failed");
             }
         };
-        let status = upstream.status();
+        let status = upstream.status;
         if metered {
-            attempt.received(p.remote_gateway, &url, upstream.headers());
+            attempt.received(p.remote_gateway, &url, &upstream.headers);
         }
         if status.is_client_error()
             && status != StatusCode::REQUEST_TIMEOUT
@@ -3345,7 +3338,7 @@ async fn dispatch_logged(
             && let Some(limits) = api_limits
         {
             gw.lanes
-                .observe_limit(limits, p.original_id(model), upstream.headers());
+                .observe_limit(limits, p.original_id(model), &upstream.headers);
         }
         if !status.is_success() {
             let mut upstream = upstream;
@@ -3394,7 +3387,7 @@ async fn dispatch_logged(
             )
             .await;
             attempt.hold(lane);
-            record(response.status().as_u16());
+            record(response.status.as_u16());
             return response;
         }
         let upstream = if metered {
@@ -3434,7 +3427,7 @@ async fn dispatch_logged(
             Ok(upstream_response(upstream, permit.clone()))
         };
         let response = match (response, &ollama) {
-            (Ok(resp), _) if generation && resp.status().is_success() => mcp::measured_images(resp)
+            (Ok(resp), _) if generation && resp.status.is_success() => mcp::measured_images(resp)
                 .await
                 .map(|reply| attempt.measure(gw, candidate.target, reply, None, Some(&url))),
             (Ok(resp), Some(out)) => out.clone().convert(resp).await,
@@ -3444,7 +3437,7 @@ async fn dispatch_logged(
             Ok(r) => r,
             Err(error) if error.is::<lanes::Refusal>() => {
                 let response = error.downcast::<lanes::Refusal>().unwrap().response(api);
-                record(response.status().as_u16());
+                record(response.status.as_u16());
                 return response;
             }
             Err(error) => {
@@ -3456,9 +3449,9 @@ async fn dispatch_logged(
                 return failure(StatusCode::BAD_GATEWAY, &error.to_string());
             }
         };
-        record(response.status().as_u16());
+        record(response.status.as_u16());
         if matches!(native, Api::Chat(minimax::IMAGE))
-            && response.status() == StatusCode::TOO_MANY_REQUESTS
+            && response.status == StatusCode::TOO_MANY_REQUESTS
             && candidates.fallback(&mut lane).await
         {
             continue;
@@ -3473,7 +3466,7 @@ async fn dispatch_logged(
 }
 
 fn upstream_response(upstream: Response, permit: impl Send + 'static) -> Response {
-    let mut response = Response::builder().status(upstream.status());
+    let mut response = courierust::courierust_http::Response::new(upstream.status);
     for h in [
         "content-type",
         "content-encoding",
@@ -3483,17 +3476,19 @@ fn upstream_response(upstream: Response, permit: impl Send + 'static) -> Respons
         "x-request-id",
         "request-id",
     ] {
-        if let Some(v) = upstream.headers().get(h) {
-            response = response.header(h, v);
+        if let Some(v) = upstream.headers.get(h) {
+            response = response.header(h, v.clone());
         }
     }
-    let body = upstream.into_body().into_data_stream().map(move |chunk| {
-        let _keep = &permit;
-        chunk
-    });
-    response
-        .body(Body::from_stream(body))
-        .expect("validated upstream headers")
+    let body = upstream
+        .into_wire()
+        .body
+        .into_data_stream()
+        .map(move |chunk| {
+            let _keep = &permit;
+            chunk
+        });
+    Response::from_wire(response.with_body(Body::from_stream(body)))
 }
 
 impl Gateway {

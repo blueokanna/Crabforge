@@ -1,16 +1,13 @@
+use crate::exchange::{IntoResponse, Response};
 use crate::gateway::{self, Gateway};
 use anyhow::Result;
-use axum_core::response::{IntoResponse, Response};
 use bytes::Bytes;
 use courierust::{
     courierust_h1::{encode_chunk, write_response_head},
-    courierust_http as wire,
+    courierust_http::{HeaderValue, Method, StatusCode, Version},
 };
 use futures_util::StreamExt;
-use http::{HeaderValue, Method, StatusCode, Version, header};
-use http_body::Body as _;
 use std::{sync::Arc, time::Duration};
-use time::{OffsetDateTime, macros::format_description};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
@@ -66,21 +63,22 @@ async fn exchanges(
                 break;
             }
         };
-        let version = head.request.version();
-        let headers_only = head.request.method() == Method::HEAD;
+        let version = head.request.version;
+        let headers_only = head.request.method == Method::HEAD;
         let mut body_complete = head.framing.is_empty();
-        let limit = gateway::body_limit(head.request.uri().path());
-        let mut request = head.request.map(|()| async {
+        let limit = gateway::body_limit(head.request.uri.path());
+        let mut request = head.request;
+        let body = async {
             let body = input
                 .body(head.framing, head.expect_continue, limit, out)
                 .await?;
             body_complete = true;
             Ok(body)
-        });
+        };
         // A proxy can connect over loopback on behalf of a remote client.
         // Forwarding headers can only remove local privileges, never add them.
         let source = if source == Connection::Local
-            && request.headers().keys().any(|name| {
+            && request.headers.iter().any(|(name, _)| {
                 matches!(
                     name.as_str(),
                     "forwarded"
@@ -95,8 +93,8 @@ async fn exchanges(
         } else {
             source
         };
-        request.extensions_mut().insert(source);
-        let response = gateway::dispatch(app, request).await;
+        request.source = Some(source);
+        let response = gateway::dispatch(app, (request, body)).await;
         if !respond(
             out,
             response,
@@ -132,53 +130,40 @@ async fn respond(
     head: bool,
     mut keep_alive: bool,
 ) -> Result<bool> {
-    let (parts, body) = response.into_parts();
+    let parts = response.into_wire();
+    let body = parts.body;
     let status = parts.status;
     let bodyless = status.is_informational()
         || status == StatusCode::NO_CONTENT
         || status == StatusCode::NOT_MODIFIED;
-    let length = body.size_hint().exact();
+    let length = body.len();
     let chunked = !head && !bodyless && length.is_none() && version == Version::HTTP_11;
     if !head && !bodyless && length.is_none() && !chunked {
         keep_alive = false;
     }
     let mut headers = parts.headers;
-    headers.remove(header::CONTENT_LENGTH);
-    headers.remove(header::TRANSFER_ENCODING);
+    headers.remove("content-length");
+    headers.remove("transfer-encoding");
     if !bodyless && let Some(length) = length {
-        headers.insert(header::CONTENT_LENGTH, length.into());
+        headers.insert("content-length".into(), length.to_string().into());
     }
     if chunked {
         headers.insert(
-            header::TRANSFER_ENCODING,
+            "transfer-encoding".into(),
             HeaderValue::from_static("chunked"),
         );
     }
     if !keep_alive {
-        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        headers.insert("connection".into(), HeaderValue::from_static("close"));
     } else if version == Version::HTTP_10 {
-        headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        headers.insert("connection".into(), HeaderValue::from_static("keep-alive"));
     }
-    if let http::header::Entry::Vacant(entry) = headers.entry(header::DATE) {
-        let date = OffsetDateTime::now_utc().format(format_description!(
-            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
-        ))?;
-        entry.insert(HeaderValue::from_str(&date)?);
+    if !headers.contains_key("date") {
+        let date = crate::timestamps::http_date(tzcraft::Ticks::now()?)?;
+        headers.insert("date".into(), HeaderValue::from_bytes(date.as_bytes())?);
     }
-    let mut wire_headers = wire::HeaderMap::new();
-    for (name, value) in &headers {
-        wire_headers.append(
-            wire::HeaderName::from_bytes(name.as_str().as_bytes())?,
-            wire::HeaderValue::from_bytes(value.as_bytes())?,
-        );
-    }
-    let version = if version == Version::HTTP_10 {
-        wire::Version::HTTP_10
-    } else {
-        wire::Version::HTTP_11
-    };
     let mut bytes = Vec::new();
-    write_response_head(&mut bytes, status.as_u16().into(), version, &wire_headers)?;
+    write_response_head(&mut bytes, status, version, &headers)?;
     out.write_all(&bytes).await?;
     out.flush().await?;
     if head || bodyless {

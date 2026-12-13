@@ -1,7 +1,7 @@
 use super::*;
+use crate::exchange::IntoResponse;
 use crate::translate::{RequestOptions, convert_reply, convert_request};
-use axum_core::response::IntoResponse;
-use http_body_util::BodyExt;
+
 use std::sync::Arc;
 
 fn request(from: Format, to: Format, search: Option<Search>, body: &Value) -> Result<Value> {
@@ -257,7 +257,7 @@ async fn reply(from: Format, frames: &[Value], stream: bool) -> Result<String> {
     )
     .await?;
     Ok(String::from_utf8(
-        converted.into_body().collect().await?.to_bytes().to_vec(),
+        converted.into_wire().body.read(usize::MAX).await?.to_vec(),
     )?)
 }
 

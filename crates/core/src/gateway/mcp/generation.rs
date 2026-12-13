@@ -5,6 +5,8 @@ use super::{
     model::{Availability, Policy, Purpose},
     request_key, result, tool_settings, vision,
 };
+use crate::exchange::Parts;
+use crate::exchange::{IntoResponse, Response};
 use crate::{
     config::{Config, Provider},
     gateway::{
@@ -13,9 +15,8 @@ use crate::{
     service::Connection,
 };
 use anyhow::{Context, Result, ensure};
-use axum_core::response::{IntoResponse, Response};
-use http::{HeaderMap, Method, StatusCode, header, request::Parts};
-use http_body_util::{BodyExt, Limited};
+use courierust::courierust_http::{HeaderMap, Method, StatusCode};
+
 use nextjson::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -303,10 +304,7 @@ fn tool_error(id: &Value, message: &str) -> Response {
 fn base(parts: &Parts) -> String {
     // A LAN Host header is not a trusted destination for a bearer token.
     if admin::source(parts) == Some(Connection::Local)
-        && let Some(host) = parts
-            .headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
+        && let Some(host) = parts.headers.get("host").and_then(|h| h.to_str().ok())
     {
         return format!("http://{host}");
     }
@@ -547,8 +545,8 @@ impl Work {
             web_only: false,
         };
         let response = Box::pin(forward(&caller, request, slot)).await;
-        if !response.status().is_success() {
-            return Ok(Output::Rejected(response.status()));
+        if !response.status.is_success() {
+            return Ok(Output::Rejected(response.status));
         }
         let target = served.context("No generation route")?;
         self.job.served(gw, target);
@@ -556,13 +554,7 @@ impl Work {
         let policy = policy.with_results(&targets);
         ensure!(policy.current(gw, &self.access).await, "Generation revoked");
         let output = if kind == Kind::Image {
-            let data = response
-                .into_parts()
-                .0
-                .extensions
-                .remove::<Images>()
-                .context("Missing images")?;
-            let data = Arc::into_inner(data.0).context("Shared image reply")?;
+            let data = response.meta.images.context("Missing images")?;
             files::images(gw, &self.access, policy, data).await?
         } else {
             let data = document(response, super::SMALL_FRAME).await?;
@@ -583,13 +575,13 @@ impl Work {
                 }
                 sleep(Duration::from_secs(5)).await;
                 let response = video::poll(gw, id, &self.access, &policy).await;
-                if response.status() == StatusCode::TOO_MANY_REQUESTS {
-                    let after = crate::gateway::rate_limit::retry_after(response.headers());
+                if response.status == StatusCode::TOO_MANY_REQUESTS {
+                    let after = crate::gateway::rate_limit::retry_after(&response.headers);
                     drop(response);
                     sleep(after.saturating_sub(Duration::from_secs(5))).await;
                     continue;
                 }
-                ensure!(response.status().is_success(), "Video status unavailable");
+                ensure!(response.status.is_success(), "Video status unavailable");
                 status = document(response, super::SMALL_FRAME)
                     .await?
                     .get("status")
@@ -603,15 +595,12 @@ impl Work {
     }
 }
 
-#[derive(Clone)]
-struct Images(Arc<Value>);
-
 // Image data routinely exceeds the usage observer's JSON window. Parse it
 // once, charge the reported usage and pass the decoded result in process.
 pub(in crate::gateway) async fn measured_images(mut response: Response) -> Result<Response> {
     use crate::usage::tokens::AdapterUsage;
-    let status = response.status();
-    let usage = response.extensions_mut().remove::<AdapterUsage>();
+    let status = response.status;
+    let usage = response.meta.usage.take();
     let data = document(response, vision::FRAME).await?;
     let usage = usage.unwrap_or_else(|| AdapterUsage::read(&data));
     let mut response = if usage.failed()
@@ -623,19 +612,20 @@ pub(in crate::gateway) async fn measured_images(mut response: Response) -> Resul
         StatusCode::BAD_GATEWAY.into_response()
     } else {
         let mut response = status.into_response();
-        response.extensions_mut().insert(Images(Arc::new(data)));
+        response.meta.images = Some(data);
         response
     };
-    response.extensions_mut().insert(usage);
+    response.meta.usage = Some(usage);
     Ok(response)
 }
 
 async fn document(response: Response, limit: usize) -> Result<Value> {
-    let bytes = Limited::new(response.into_body(), limit)
-        .collect()
+    let bytes = response
+        .into_wire()
+        .body
+        .read(limit)
         .await
-        .map_err(|_| anyhow::anyhow!("Incomplete generation response"))?
-        .to_bytes();
+        .map_err(|_| anyhow::anyhow!("Incomplete generation response"))?;
     tokio::task::spawn_blocking(move || crate::json::unique_object(&bytes))
         .await?
         .context("Invalid generation response")

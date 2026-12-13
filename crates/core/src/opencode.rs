@@ -1,5 +1,5 @@
+use crate::exchange::Submission as RequestBuilder;
 use crate::{config::Endpoints, translate::Format};
-use http::{header::USER_AGENT, request::Builder as RequestBuilder};
 use nextjson::Value;
 use std::collections::BTreeMap;
 use url::Url;
@@ -141,7 +141,7 @@ pub(crate) fn conversation(
     body: &[u8],
     key: &str,
 ) -> RequestBuilder {
-    let request = request.header(USER_AGENT, crate::USER_AGENT);
+    let request = request.header("user-agent", crate::USER_AGENT);
     if let Some(id) = session {
         return request.header("x-opencode-session", id);
     }
@@ -190,37 +190,57 @@ mod tests {
         let url = Url::parse(
             "https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:generateContent",
         )?;
-        let build = |session: Option<&str>, body: &[u8]| -> anyhow::Result<http::HeaderMap> {
+        let build = |session: Option<&str>,
+                     body: &[u8]|
+         -> anyhow::Result<courierust::courierust_http::HeaderMap> {
             let request = authenticate(
-                http::Request::post(url.as_str()),
+                crate::exchange::Submission::post(url.as_str()),
                 &url,
                 "gemini",
                 "provider-key",
                 AuthHeader::Both,
             );
             Ok(conversation(request, session, body, "local-key")
-                .body(())?
-                .headers()
-                .clone())
+                .segments(Vec::new())?
+                .request
+                .headers)
         };
         let first = build(None, br#"{"messages":[{"role":"user","content":"hello"}]}"#)?;
         assert_eq!(
-            first["x-opencode-session"],
+            first.get("x-opencode-session").unwrap().to_str()?,
             "2929c1e92880a27ab1c601be63cc6f3e"
         );
         let later = build(None, br#"{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"again"}]}"#)?;
-        assert_eq!(first["x-opencode-session"], later["x-opencode-session"]);
-        assert_eq!(first["authorization"], "Bearer provider-key");
-        assert_eq!(first[USER_AGENT], crate::USER_AGENT);
+        assert_eq!(
+            first.get("x-opencode-session").unwrap().to_str()?,
+            later.get("x-opencode-session").unwrap().to_str()?
+        );
+        assert_eq!(
+            first.get("authorization").unwrap().to_str()?,
+            "Bearer provider-key"
+        );
+        assert_eq!(
+            first.get("user-agent").unwrap().to_str()?,
+            crate::USER_AGENT
+        );
         assert!(!first.contains_key("x-goog-api-key"));
         let other = build(None, br#"{"messages":[{"role":"user","content":"else"}]}"#)?;
-        assert_ne!(first["x-opencode-session"], other["x-opencode-session"]);
+        assert_ne!(
+            first.get("x-opencode-session").unwrap().to_str()?,
+            other.get("x-opencode-session").unwrap().to_str()?
+        );
         assert_eq!(
-            build(Some("codex-thread"), b"{}")?["x-opencode-session"],
+            build(Some("codex-thread"), b"{}")?
+                .get("x-opencode-session")
+                .unwrap()
+                .to_str()?,
             "codex-thread"
         );
         assert_eq!(
-            build(Some("client-session"), b"{}")?["x-opencode-session"],
+            build(Some("client-session"), b"{}")?
+                .get("x-opencode-session")
+                .unwrap()
+                .to_str()?,
             "client-session"
         );
         for unrelated in [

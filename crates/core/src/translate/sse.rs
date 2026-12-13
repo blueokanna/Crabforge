@@ -1,11 +1,11 @@
 use anyhow::{Result, anyhow};
 use async_stream::try_stream;
+use courierust::courierust_http::HeaderMap;
 use futures_util::{Stream, StreamExt};
-use http::{HeaderMap, header::CONTENT_TYPE};
 
 pub(crate) fn is_event_stream(headers: &HeaderMap) -> bool {
     headers
-        .get(CONTENT_TYPE)
+        .get("content-type")
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.split(';').next())
         .is_some_and(|h| h.trim().eq_ignore_ascii_case("text/event-stream"))
@@ -75,7 +75,7 @@ pub(crate) fn data<E>(
     chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Unpin,
 ) -> impl Stream<Item = Result<String>>
 where
-    E: std::error::Error + Send + Sync + 'static,
+    E: Into<anyhow::Error> + Send + Sync + 'static,
 {
     data_with_limit(chunks, 16 * 1024 * 1024usize)
 }
@@ -85,7 +85,7 @@ pub(crate) fn data_with_limit<E>(
     mut limit: impl std::borrow::BorrowMut<usize>,
 ) -> impl Stream<Item = Result<String>>
 where
-    E: std::error::Error + Send + Sync + 'static,
+    E: Into<anyhow::Error> + Send + Sync + 'static,
 {
     try_stream! {
         let mut parser = Parser::default();
@@ -93,7 +93,7 @@ where
         // lines. A terminator within the limit can still end a large chunk.
         let remaining = limit.borrow_mut();
         while let Some(chunk) = chunks.next().await {
-            let chunk = chunk?;
+            let chunk = chunk.map_err(Into::into)?;
             let available = (*remaining).min(chunk.len());
             *remaining -= available;
             for &byte in chunk.iter().take(available) {

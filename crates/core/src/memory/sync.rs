@@ -7,9 +7,9 @@ pub use crate::backup_sync::Options;
 use crate::backup_sync::Transfer;
 use crate::config::{self, LEGACY_FORMAT_PREFIX, MAX_BACKUP};
 use crate::skills::tree::{is_link, windows_filename};
+use crate::timestamps;
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, NsonSerialize, Value, json};
-use saphyr::YamlOwned;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +17,7 @@ use std::{
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::Ticks;
 
 #[derive(NsonSerialize)]
 pub struct Report {
@@ -66,7 +66,7 @@ pub(crate) fn merge(dir: &Path, transfer: &Transfer<'_>) -> Result<Report> {
             } else {
                 "crabforge-backup".into()
             };
-            let created = OffsetDateTime::now_utc().format(&Rfc3339)?;
+            let created = timestamps::rfc3339(Ticks::now()?)?;
             let bundle = BTreeMap::from([
                 ("version".into(), json!(2)),
                 ("created".into(), json!(created)),
@@ -95,7 +95,7 @@ pub(crate) fn merge(dir: &Path, transfer: &Transfer<'_>) -> Result<Report> {
         Some(value) => nextjson::from_value(value.clone()).map_err(anyhow::Error::msg)?,
     };
     let mut tombstones = BTreeMap::new();
-    let oldest_deletion = OffsetDateTime::now_utc() - Duration::days(180);
+    let oldest_deletion = Ticks::now()?.checked_sub(tzcraft::Duration::days(180))?;
     for (id, time) in removed {
         sync_filename(&folder, &id)?;
         let time = timestamp(&time)?;
@@ -195,7 +195,7 @@ pub(crate) fn merge(dir: &Path, transfer: &Transfer<'_>) -> Result<Report> {
         if upload {
             let removed = tombstones
                 .into_values()
-                .map(|(id, time)| Ok((id, time.format(&Rfc3339)?)))
+                .map(|(id, time)| Ok((id, timestamps::rfc3339(time)?)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             if removed.is_empty() {
                 section.remove("removed");
@@ -292,7 +292,11 @@ fn local_memories(folder: &Path) -> Result<BTreeMap<String, Local>> {
         );
         let (text, modified, revision) =
             source(&file)?.context("local memory changed while reading")?;
-        let memory = from_markdown(id, &text, &OffsetDateTime::from(modified).format(&Rfc3339)?)?;
+        let memory = from_markdown(
+            id,
+            &text,
+            &timestamps::rfc3339(timestamps::from_system_time(modified))?,
+        )?;
         let key = id.to_lowercase();
         ensure!(
             notes
@@ -320,8 +324,8 @@ fn sync_filename(folder: &Path, id: &str) -> Result<PathBuf> {
 fn from_markdown(id: &str, text: &str, modified: &str) -> Result<Memory> {
     let (front, body) = split(text)?;
     let (entry, document) = parse_document(id, front, body, modified, String::new())?;
-    let field = |key: &str| document.as_ref().and_then(|doc| doc.as_mapping_get(key));
-    let string = |key: &str| field(key).and_then(YamlOwned::as_str).map(str::to_owned);
+    let field = |key: &str| document.get(key);
+    let string = |key: &str| field(key).and_then(Value::as_str).map(str::to_owned);
     let mut memory = Memory {
         id: entry.id,
         text: entry.text,
@@ -340,7 +344,7 @@ fn from_markdown(id: &str, text: &str, modified: &str) -> Result<Memory> {
         merged_from: field("mergedFrom")
             .map(|value| {
                 value
-                    .as_vec()
+                    .as_array()
                     .context("merged memory IDs must be a list")?
                     .iter()
                     .map(|id| {
@@ -351,13 +355,13 @@ fn from_markdown(id: &str, text: &str, modified: &str) -> Result<Memory> {
                     .collect::<Result<Vec<_>>>()
             })
             .transpose()?,
-        sources: field("sources").and_then(YamlOwned::as_vec).map(|entries| {
+        sources: field("sources").and_then(Value::as_array).map(|entries| {
             entries
                 .iter()
                 .map(|item| {
                     let value = |key: &str| {
-                        item.as_mapping_get(key)
-                            .and_then(YamlOwned::as_str)
+                        item.get(key)
+                            .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned()
                     };
@@ -404,16 +408,10 @@ fn remote_memories(folder: &Path, value: Option<Value>) -> Result<BTreeMap<Strin
 }
 
 fn normalize(memory: &mut Memory) -> Result<()> {
-    memory.created = timestamp(&memory.created)?
-        .to_offset(time::UtcOffset::UTC)
-        .format(&Rfc3339)?;
-    memory.updated = timestamp(&memory.updated)?
-        .to_offset(time::UtcOffset::UTC)
-        .format(&Rfc3339)?;
+    memory.created = timestamps::rfc3339(timestamp(&memory.created)?)?;
+    memory.updated = timestamps::rfc3339(timestamp(&memory.updated)?)?;
     if let Some(edited) = memory.edited.take().filter(|value| !value.is_empty()) {
-        let edited = timestamp(&edited)?
-            .to_offset(time::UtcOffset::UTC)
-            .format(&Rfc3339)?;
+        let edited = timestamps::rfc3339(timestamp(&edited)?)?;
         memory.edited = (edited != "0001-01-01T00:00:00Z").then_some(edited);
     }
     memory.text = markdown_text(&memory.text);
@@ -430,9 +428,7 @@ fn normalize(memory: &mut Memory) -> Result<()> {
     memory.merged_from = memory.merged_from.take().filter(|ids| !ids.is_empty());
     for source in memory.sources.iter_mut().flatten() {
         if !source.at.is_empty() {
-            source.at = timestamp(&source.at)?
-                .to_offset(time::UtcOffset::UTC)
-                .format(&Rfc3339)?;
+            source.at = timestamps::rfc3339(timestamp(&source.at)?)?;
             if source.at == "0001-01-01T00:00:00Z" {
                 source.at.clear();
             }
@@ -521,8 +517,8 @@ impl WriteMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use courierust::courierust_http::{HeaderMap, StatusCode};
     use crabforge_test_support::server::{Incoming, Router, any, serve};
-    use http::{HeaderMap, StatusCode, header};
     use std::sync::{Arc, Mutex};
 
     #[tokio::test]
@@ -530,9 +526,9 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let folder = temp.path().join("memory");
         fs::create_dir(&folder)?;
-        let date = OffsetDateTime::now_utc();
-        let oldest = (date - Duration::days(200)).format(&Rfc3339)?;
-        let deleted = (date - Duration::days(190)).format(&Rfc3339)?;
+        let date = Ticks::now()?;
+        let oldest = timestamps::rfc3339(date.checked_sub(tzcraft::Duration::days(200))?)?;
+        let deleted = timestamps::rfc3339(date.checked_sub(tzcraft::Duration::days(190))?)?;
         let body = format!(
             "---\ncreated: \"{oldest}\"\nupdated: \"{oldest}\"\nmergedFrom: [m_first, m_second]\n---\n\nAn older memory.\n"
         );
@@ -557,10 +553,13 @@ mod tests {
                         let mut remote = remote.lock().unwrap();
                         if body.is_empty() {
                             let mut headers = HeaderMap::new();
-                            headers.insert(header::ETAG, r#""fixture""#.parse().unwrap());
+                            headers.insert("etag".into(), r#""fixture""#.into());
                             (StatusCode::OK, headers, remote.clone())
                         } else {
-                            assert_eq!(headers[header::IF_MATCH], r#""fixture""#);
+                            assert_eq!(
+                                headers.get("if-match").unwrap().to_str().unwrap(),
+                                r#""fixture""#
+                            );
                             *remote = body.to_vec();
                             (StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
                         }

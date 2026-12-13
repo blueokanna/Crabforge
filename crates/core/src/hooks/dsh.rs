@@ -1,7 +1,7 @@
 use super::{Agent, Target};
-use crate::{config::read_limited, native_settings};
+use crate::{agents::yaml, config::read_limited, native_settings};
 use anyhow::{Context, Result, ensure};
-use nextjson::Value;
+use nextjson::{Value, json};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -11,7 +11,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use yaml_edit::{Mapping, Sequence, YamlFile, YamlNode};
 
 const FILE: &str = "crabforge-hooks.json";
 const PATCH: &str = "cordis.patch.yml";
@@ -45,68 +44,34 @@ pub(super) fn discover(home: &Path, targets: &mut BTreeMap<Target, &'static str>
     Ok(())
 }
 
-fn field(mapping: &Mapping, key: &str) -> Option<String> {
-    mapping
-        .get(key)
-        .and_then(|node| node.as_scalar().map(|scalar| scalar.as_string()))
-}
-
-fn desired(path: &str) -> YamlNode {
-    let config = Mapping::new();
-    config.set("configPath", path);
-    let plugin = Mapping::new();
-    plugin.set("id", ID);
-    plugin.set("name", PLUGIN);
-    plugin.set("config", config);
-    let inserts = Sequence::new();
-    inserts.push(plugin);
-    let row = Mapping::new();
-    row.set("insert", inserts);
-    YamlNode::Mapping(row)
-}
-
 fn update(source: &str, path: &str, active: bool) -> Result<Option<String>> {
-    let content = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let document: YamlFile = content
-        .parse()
-        .context("invalid DeepSeek Harness profile patch")?;
-    ensure!(
-        document.documents().count() == 1,
-        "expected one DeepSeek Harness profile patch document"
-    );
+    let mut document = yaml::parse(source).context("invalid DeepSeek Harness profile patch")?;
     let sequence = document
-        .document()
-        .and_then(|doc| doc.as_sequence())
+        .as_array_mut()
         .context("expected a DeepSeek Harness profile patch list")?;
-    let row = desired(path);
+    let row = json!({"insert": [{"id": ID, "name": PLUGIN, "config": {"configPath": path}}]});
     let mut owned = None;
-    for (index, entry) in sequence.values().enumerate() {
-        let Some(mapping) = entry.as_mapping() else {
-            continue;
-        };
+    for (index, entry) in sequence.iter().enumerate() {
         ensure!(
-            field(mapping, "id").as_deref() != Some(ID),
+            entry.get("id").and_then(Value::as_str) != Some(ID),
             "DeepSeek Harness hook profile entry is overridden"
         );
-        let Some(insert) = mapping.get("insert") else {
+        let Some(insert) = entry.get("insert") else {
             continue;
         };
-        let list = insert
-            .as_sequence()
-            .context("expected a DeepSeek Harness insert list")?;
-        for node in list.values() {
-            let Some(plugin) = node.as_mapping() else {
-                continue;
-            };
-            if field(plugin, "id").as_deref() == Some(ID) {
+        for plugin in insert
+            .as_array()
+            .context("expected a DeepSeek Harness insert list")?
+        {
+            if plugin.get("id").and_then(Value::as_str) == Some(ID) {
                 ensure!(
-                    owned.is_none() && entry.yaml_eq(&row),
+                    owned.is_none() && crate::json::equivalent(entry, &row),
                     "DeepSeek Harness hook profile entry was edited"
                 );
                 owned = Some(index);
             } else if active {
                 ensure!(
-                    field(plugin, "name").as_deref() != Some(PLUGIN),
+                    plugin.get("name").and_then(Value::as_str) != Some(PLUGIN),
                     "DeepSeek Harness already loads this hook plugin in the profile"
                 );
             }
@@ -119,14 +84,7 @@ fn update(source: &str, path: &str, active: bool) -> Result<Option<String>> {
         }
         _ => return Ok(None),
     }
-    let mut text = document.to_string();
-    if content.contains("\r\n") && !content.replace("\r\n", "").contains('\n') {
-        text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    }
-    if source.starts_with('\u{feff}') {
-        text.insert(0, '\u{feff}');
-    }
-    Ok(Some(text))
+    Ok(Some(yaml::edit(source, &document)?))
 }
 
 pub(super) fn validate_config(source: &str) -> Result<()> {

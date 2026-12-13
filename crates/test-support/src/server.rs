@@ -1,32 +1,21 @@
-pub use axum_core::{
-    body::Body,
-    response::{IntoResponse, Response},
-};
+use crate::read;
 pub use bytes::Bytes;
+pub use courierust::courierust_http::{HeaderMap, StatusCode};
+use courierust::{
+    courierust_h1 as h1,
+    courierust_http::{Method, PathAndQuery, Version},
+};
+pub use crabforge_io::{Body, IntoResponse, Json, Response};
 use futures_util::{TryStreamExt, future::BoxFuture};
-pub use http::{HeaderMap, StatusCode};
-use http::{Method, Uri};
-use http_body::Body as _;
-use nextjson::Value;
 use std::{io, sync::Arc};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpListener,
     task::JoinSet,
 };
-use tokio_util::{compat::TokioAsyncReadCompatExt, io::StreamReader};
-use trillium_http::{Conn, HttpContext};
-
-pub struct Json(pub Value);
-
-impl IntoResponse for Json {
-    fn into_response(self) -> Response {
-        ([("content-type", "application/json")], self.0.to_string()).into_response()
-    }
-}
 
 pub struct Incoming {
-    pub uri: Uri,
+    pub uri: PathAndQuery,
     pub headers: HeaderMap,
     pub body: Bytes,
     pub param: String,
@@ -127,7 +116,7 @@ impl Router {
                 None => return StatusCode::NOT_FOUND.into_response(),
             },
         };
-        if route.method.as_ref().is_some_and(|m| m != method) {
+        if route.method.as_ref().is_some_and(|m| m != &method) {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
         (route.handler)(request).await
@@ -149,30 +138,100 @@ pub async fn serve_io(
     io: impl AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static,
     app: Arc<Router>,
 ) {
-    let context = Arc::new(HttpContext::new());
     let mut paths = matchit::Router::new();
     for (index, (path, _)) in app.routes.iter().enumerate() {
         paths.insert(*path, index).unwrap();
     }
-    let _ = context
-        .run(io.compat(), |mut conn: Conn<_>| {
-            let app = &app;
-            let paths = &paths;
-            async move {
-                let method = Method::from_bytes(conn.method().as_ref().as_bytes()).unwrap();
-                let request = Incoming {
-                    uri: conn.path_and_query().parse().unwrap(),
-                    headers: conn.request_headers().clone().try_into().unwrap(),
-                    body: conn.request_body().read_bytes().await.unwrap().into(),
-                    param: String::new(),
-                };
-                let (parts, body) = app.handle(paths, method, request).await.into_parts();
-                *conn.response_headers_mut() = parts.headers.into();
-                let len = body.size_hint().exact();
-                let stream = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
-                conn.with_status(parts.status.as_u16())
-                    .with_response_body(trillium_http::Body::new_streaming(stream.compat(), len))
+    let mut socket = BufReader::new(io);
+    while let Ok(true) = exchange(&mut socket, &app, &paths).await {}
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut BufReader<S>,
+    app: &Router,
+    paths: &matchit::Router<usize>,
+) -> anyhow::Result<bool> {
+    let line = h1::parse_request_line(&read::line(socket).await?)?;
+    let headers = read::headers(socket).await?;
+    let keep = h1::keep_alive_requested(line.version, &headers);
+    let framing = h1::body_length(&headers, Some(&line.method), None)?;
+    if headers.contains_key("expect") {
+        socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        socket.flush().await?;
+    }
+    let body = if framing == h1::BodyLen::None {
+        Bytes::new()
+    } else {
+        read::chunks(&mut *socket, framing)
+            .try_fold(bytes::BytesMut::new(), |mut data, part| async move {
+                anyhow::ensure!(
+                    data.len() + part.len() <= 256 * 1024 * 1024,
+                    "fixture request too large"
+                );
+                data.extend_from_slice(&part);
+                Ok(data)
+            })
+            .await?
+            .freeze()
+    };
+    let head = line.method == Method::HEAD;
+    let mut reply = app
+        .handle(
+            paths,
+            line.method,
+            Incoming {
+                uri: line.target,
+                headers,
+                body,
+                param: String::new(),
+            },
+        )
+        .await
+        .into_wire();
+    let keep = keep && !h1::wants_close(&reply.headers);
+    if !keep {
+        reply.headers.insert("connection".into(), "close".into());
+    }
+    let bodyless = reply.status.is_informational() || matches!(reply.status.as_u16(), 204 | 304);
+    let chunked =
+        !bodyless && reply.body.len().is_none() && !reply.headers.contains_key("content-length");
+    if chunked {
+        reply
+            .headers
+            .insert("transfer-encoding".into(), "chunked".into());
+    } else if !bodyless
+        && !reply.headers.contains_key("content-length")
+        && let Some(n) = reply.body.len()
+    {
+        reply
+            .headers
+            .insert("content-length".into(), n.to_string().into());
+    }
+    let mut buf = Vec::new();
+    h1::write_response_head(&mut buf, reply.status, Version::HTTP_11, &reply.headers)?;
+    socket.write_all(&buf).await?;
+    socket.flush().await?;
+    if !head && !bodyless {
+        while let Some(data) = reply.body.try_next().await? {
+            if data.is_empty() {
+                continue;
             }
-        })
-        .await;
+            if chunked {
+                buf.clear();
+                h1::encode_chunk(&data, &mut buf);
+                socket.write_all(&buf).await?;
+            } else {
+                socket.write_all(&data).await?;
+            }
+            socket.flush().await?;
+        }
+        if chunked {
+            socket.write_all(h1::CHUNKED_END).await?;
+            socket.flush().await?;
+        }
+    }
+    if !keep {
+        socket.shutdown().await?;
+    }
+    Ok(keep)
 }

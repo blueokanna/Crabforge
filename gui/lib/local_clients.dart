@@ -16,82 +16,91 @@ import 'material_symbols.dart';
 import 'model_picker.dart';
 import 'src/rust/api.dart' as api;
 
-const localClients = [
+final _localClients = [
   (
     id: 'codex',
     name: 'Codex',
     preset: 'openai',
     profile: '.codex',
-    launch: 'codex',
+    launch: true,
   ),
   (
     id: 'claude',
     name: 'Claude Code',
     preset: 'anthropic',
     profile: '.claude',
-    launch: 'claude',
+    launch: true,
   ),
   (
     id: 'dsh',
     name: 'DeepSeek Harness',
     preset: 'deepseek',
     profile: '.dsh',
-    launch: null,
+    launch: false,
   ),
   (
     id: 'workbuddy',
     name: 'WorkBuddy',
     preset: null,
     profile: '.workbuddy',
-    launch: null,
+    launch: false,
   ),
   (
     id: 'antigravity',
     name: 'Antigravity',
     preset: 'google',
     profile: '.gemini/config',
-    launch: null,
+    launch: false,
   ),
   (
     id: 'agy',
     name: 'Antigravity CLI',
     preset: 'google',
     profile: '.gemini/antigravity-cli',
-    launch: 'antigravity',
+    launch: true,
   ),
   (
     id: 'copilot',
     name: 'GitHub Copilot CLI',
     preset: null,
     profile: '.copilot',
-    launch: 'copilot',
+    launch: true,
   ),
   (
     id: 'opencode',
     name: 'OpenCode',
     preset: null,
     profile: '.config/opencode',
-    launch: 'opencode',
+    launch: true,
   ),
   (
     id: 'grok',
     name: 'Grok Build',
     preset: null,
     profile: '.grok',
-    launch: 'grok',
+    launch: true,
   ),
-  (
-    id: 'qwen',
-    name: 'Qwen Code',
-    preset: null,
-    profile: '.qwen',
-    launch: 'qwen',
-  ),
+  (id: 'qwen', name: 'Qwen Code', preset: null, profile: '.qwen', launch: true),
+  for (final (id, name) in const [
+    ('pi', 'Pi'),
+    ('omp', 'Oh My Pi'),
+    ('omo', 'OmO'),
+    ('mu', 'mu'),
+    ('prime-agent', 'Prime Agent'),
+    ('crush', 'Crush'),
+    ('deveco', 'DevEco Code'),
+    ('goose', 'Goose'),
+    ('kimi', 'Kimi Code'),
+    ('mimocode', 'MiMo Code'),
+    ('nanobot', 'nanobot'),
+    ('vibe', 'Mistral Vibe'),
+  ])
+    (id: id, name: name, preset: null, profile: null, launch: true),
 ];
 
 typedef ClientLocation = ({String? executable, bool profile});
 
-const _nativeCliClients = {'codex', 'agy', 'claude', 'grok', 'qwen'};
+const _installationGuides = {'codex', 'agy', 'claude', 'grok', 'qwen'};
 const _nativeSetupClients = {
   'agy',
   'antigravity',
@@ -117,8 +126,12 @@ Map<String, Future<ClientLocation>> _clientLocations() {
     if (home != null) ...['$home/.local/bin', '$home/.cargo/bin'],
     if (env['APPDATA'] case final appData?) '$appData/npm',
   };
-  Future<ClientLocation> locate(String id, String profileName) async {
-    final executable = _nativeCliClients.contains(id)
+  Future<ClientLocation> locate(
+    String id,
+    String? profileName,
+    bool launch,
+  ) async {
+    final executable = launch
         ? await _nativeExecutable(id)
         : await _findExecutable(id, {
                 if (id == 'antigravity') ...[
@@ -143,6 +156,7 @@ Map<String, Future<ClientLocation>> _clientLocations() {
               (id == 'dsh' && Platform.isWindows
                   ? await _findHarnessDesktop()
                   : null);
+    if (profileName == null) return (executable: executable, profile: false);
     final profilePath =
         env[switch (id) {
           'codex' => 'CODEX_HOME',
@@ -173,8 +187,8 @@ Map<String, Future<ClientLocation>> _clientLocations() {
   }
 
   return {
-    for (final client in localClients)
-      client.id: locate(client.id, client.profile),
+    for (final client in _localClients)
+      client.id: locate(client.id, client.profile, client.launch),
   };
 }
 
@@ -291,32 +305,6 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     return '$launcher$dataDir';
   }
 
-  String _command(String executable, String client, String model) {
-    final command = '${_gatewayCommand()} agent $client ${_quote(model)}';
-    if (_nativeCliClients.contains(client) || client == 'antigravity') {
-      return command;
-    }
-    final directory = File(executable).parent.path;
-    final onPath =
-        Platform.environment['PATH']?.split(Platform.isWindows ? ';' : ':').any(
-          (entry) {
-            final clean = entry
-                .replaceAll('"', '')
-                .replaceAll('\\', '/')
-                .replaceFirst(RegExp(r'/+$'), '');
-            final executableDir = directory.replaceAll('\\', '/');
-            return Platform.isWindows
-                ? clean.toLowerCase() == executableDir.toLowerCase()
-                : clean == executableDir;
-          },
-        ) ??
-        false;
-    if (onPath) return command;
-    return Platform.isWindows
-        ? '\$env:Path = ${_quote('$directory;')} + \$env:Path\n$command'
-        : 'PATH=${_quote('$directory:')}"\$PATH" $command';
-  }
-
   @override
   Widget build(BuildContext context) {
     final strings = context.strings;
@@ -331,17 +319,17 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(strings.quickClientSetupHelp),
-            if (widget.fixedPort)
-              Wrap(
-                spacing: MaterialSpacing.small,
-                children: [
+            Wrap(
+              spacing: MaterialSpacing.small,
+              children: [
+                if (widget.fixedPort) ...[
                   TextButton.icon(
                     onPressed: () => showDialog<void>(
                       context: context,
                       builder: (_) => ClientProfiles(
                         models: widget.models,
                         clients: {
-                          for (final client in localClients)
+                          for (final client in _localClients)
                             if (_nativeSetupClients.contains(client.id))
                               client.id: client.name,
                         },
@@ -362,7 +350,19 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     label: Text(strings.syncAgents),
                   ),
                 ],
-              ),
+                TextButton.icon(
+                  key: const ValueKey('agent-files-sync'),
+                  onPressed: () => showDialog<bool>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) =>
+                        const BackupDialog(action: BackupAction.syncAgentFiles),
+                  ),
+                  icon: const Icon(CrabforgeSymbols.settings),
+                  label: Text(strings.syncAgentFiles),
+                ),
+              ],
+            ),
             if (widget.models.isNotEmpty) ...[
               const SizedBox(height: 16),
               ModelPickerField(
@@ -379,7 +379,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
               ),
             ],
             const SizedBox(height: 12),
-            for (final client in localClients)
+            for (final client in _localClients)
               FutureBuilder<ClientLocation>(
                 key: ValueKey(client.id),
                 future: locations[client.id],
@@ -453,7 +453,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                   label: Text(strings.accountUsage),
                                 ),
                               if (!pending &&
-                                  _nativeCliClients.contains(client.id) &&
+                                  _installationGuides.contains(client.id) &&
                                   found?.executable == null)
                                 TextButton(
                                   onPressed: () async {
@@ -498,16 +498,13 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                 ),
                               if (widget.fixedPort &&
                                   model != null &&
-                                  client.launch != null &&
+                                  client.launch &&
                                   found?.executable != null)
                                 TextButton.icon(
+                                  key: ValueKey('launch-${client.id}'),
                                   onPressed: () => _copy(
                                     context,
-                                    _command(
-                                      found!.executable!,
-                                      client.launch!,
-                                      model,
-                                    ),
+                                    '${_gatewayCommand()} agent ${client.id} ${_quote(model)}',
                                     strings.clientCommandCopied,
                                   ),
                                   icon: const Icon(

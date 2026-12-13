@@ -4,8 +4,7 @@ use super::{
 };
 use crate::{agents::NativeAgent, config, gateway, sessions};
 use anyhow::{Context, Result, ensure};
-use http::{Request, header};
-use http_body_util::{BodyExt, Limited};
+
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -206,25 +205,24 @@ pub(super) async fn complete(
         "messages": [{"role": "system", "content": prompt},
                      {"role": "user", "content": input}]
     });
-    let request = Request::post("/v1/chat/completions")
-        .extension(crate::service::Connection::Local)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::USER_AGENT, "memory")
-        .body(ready(Ok(body.to_string().into())))?;
+    let request = crate::exchange::Parts::internal(
+        courierust::courierust_http::Method::POST,
+        "/v1/chat/completions",
+        crate::service::Connection::Local,
+    )?
+    .header("authorization", format!("Bearer {token}"))?
+    .header("content-type", "application/json")?
+    .header("user-agent", "memory")?;
+    let payload = ready(Ok(body.to_string().into()));
     // The gateway handles every HTTP endpoint. Keep its large future out of
     // the enclosing CLI, distillation and nightly maintenance futures.
-    let response = Box::pin(gateway::dispatch(router, request)).await;
+    let response = Box::pin(gateway::dispatch(router, (request, payload))).await;
     ensure!(
-        response.status().is_success(),
+        response.status.is_success(),
         "memory proposal request returned HTTP {}",
-        response.status().as_u16()
+        response.status.as_u16()
     );
-    let body = Limited::new(response.into_body(), 1024 * 1024)
-        .collect()
-        .await
-        .map_err(anyhow::Error::from_boxed)?
-        .to_bytes();
+    let body = response.into_wire().body.read(1024 * 1024).await?;
     let reply: Value = nextjson::from_slice(&body)
         .map_err(|_| anyhow::anyhow!("invalid memory proposal response"))?;
     reply

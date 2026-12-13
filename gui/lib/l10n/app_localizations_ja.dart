@@ -772,6 +772,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get syncSkills => 'スキルを同期';
 
   @override
+  String get syncPlugins => 'プラグインバンドルを同期';
+
+  @override
+  String get syncPluginsHelp =>
+      '暗号化バックアップ内のプラグインフォルダを丸ごとマージします。プロジェクトに割り当てる前に、ダウンロードしたファイルを確認してください。取得元、インストール状態、プロジェクトへの割り当てはこの端末にのみ保存されます。';
+
+  @override
   String get syncSkillsHelp =>
       'グループ、SKILL.md とスクリプトを含む関連ファイルを同期します。元のパスとクライアントへの割り当てはこの端末にのみ保存されます。ダウンロードしたファイルを確認してからスキルを割り当ててください。';
 
@@ -850,6 +857,19 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get instructionSets => '指示セット';
+
+  @override
+  String get linkInstructions => 'Markdown ファイルをリンク';
+
+  @override
+  String get linkedInstructionsHelp =>
+      '公開時に最新の内容を読み込みます。リンクしたセットはこの端末にのみ保存されます。本文は元のファイルで編集してください。';
+
+  @override
+  String get followInstructions => 'リンクしたファイルの変更時にこのクライアントを更新';
+
+  @override
+  String get stopFollowingInstructions => 'ファイルの自動更新を停止';
 
   @override
   String get instructionSetIdHelp =>
@@ -1652,6 +1672,16 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get syncAgentsSkipped => '選択内容が非公開または利用できないクライアントをスキップしました';
+
+  @override
+  String get syncAgentFiles => 'クライアント設定を同期';
+
+  @override
+  String get syncAgentFilesHelp =>
+      'Claude Code、Codex、Pi の既存の設定から対応する項目を統合します。権限とサンドボックスの変更は適用前に確認してください。定期同期ではこれらの変更をスキップします。アカウントとモデルは端末に残ります。';
+
+  @override
+  String get syncAgentFilesSkipped => 'スキップしたファイルと設定';
 
   @override
   String get agyGatewayHelp =>

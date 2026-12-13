@@ -1,16 +1,22 @@
 use super::{Backend, Document, Store, client, options, secret};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use http::{HeaderValue, Response, StatusCode, header};
+use courierust::{
+    courierust_body::Body,
+    courierust_client::{Client, ClientConfig},
+    courierust_http::{HeaderValue, Method, Request, Response, StatusCode},
+};
 use nextjson::{Value, json};
 use percent_encoding::percent_decode_str;
 use ring::digest;
-use std::io::{self, Read};
-use ureq::{Agent, Body, RequestBuilder, SendBody, typestate::WithBody};
+use std::{sync::mpsc, thread};
 use url::Url;
+
+const METADATA_LIMIT: usize = 256 * 1024;
 
 pub(super) struct Repository {
     api: Url,
+    client: Client,
     auth: HeaderValue,
     pub(super) id: u64,
     pub(super) branch: String,
@@ -26,25 +32,21 @@ pub(super) fn blob_id(bytes: &[u8]) -> String {
     hex::encode(hash.finish())
 }
 
-fn metadata(client: &Agent, api: &Url, auth: &HeaderValue) -> Result<(u64, String)> {
-    let mut response = client
-        .get(api.as_str())
-        .header(header::AUTHORIZATION, auth.clone())
-        .header(header::ACCEPT, "application/vnd.github+json")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .call()
+fn metadata(client: &Client, api: &Url, auth: &HeaderValue) -> Result<(u64, String)> {
+    let response = client
+        .request(api.as_str(), Method::GET)
+        .header("authorization", auth.clone())
+        .header("accept", "application/vnd.github+json")
+        .header("cache-control", "no-cache")
+        .send()
         .context("could not check GitHub repository visibility")?;
     super::check_limit(&response)?;
     ensure!(
-        response.status() == StatusCode::OK,
+        response.status == StatusCode::OK,
         "checking the private repository returned HTTP {}",
-        response.status().as_u16()
+        response.status.as_u16()
     );
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(256 * 1024)
-        .read_to_vec()?;
+    let bytes = response.body.collect_limited(METADATA_LIMIT)?;
     let repo = crate::json::unique_object(&bytes).context("invalid GitHub repository metadata")?;
     ensure!(
         repo.get("private").and_then(Value::as_bool) == Some(true)
@@ -101,7 +103,11 @@ impl Repository {
             );
         }
         ensure!(options.is_empty(), "unsupported GitHub backup option");
-        let client = client(&api)?;
+        let downloads = client(&api, true)?;
+        let client = Client::with_config(ClientConfig {
+            max_body: METADATA_LIMIT,
+            ..downloads.config().clone()
+        });
         api.set_path(&format!("/repos/{owner}/{name}"));
         let mut url = api.clone();
         {
@@ -131,20 +137,21 @@ impl Repository {
                 .push("branches")
                 .push(&branch);
             let response = client
-                .get(check.as_str())
-                .header(header::AUTHORIZATION, auth.clone())
-                .call()?;
+                .request(check.as_str(), Method::GET)
+                .header("authorization", auth.clone())
+                .send()?;
             super::check_limit(&response)?;
             ensure!(
-                response.status() == StatusCode::OK,
+                response.status == StatusCode::OK,
                 "the selected GitHub branch must already exist and be readable"
             );
         }
         Ok(Store {
             url,
-            client,
+            client: downloads,
             backend: Backend::Github(Self {
                 api,
+                client,
                 auth,
                 id,
                 branch,
@@ -153,19 +160,18 @@ impl Repository {
         })
     }
 
-    pub(super) fn authenticate<T>(&self, request: RequestBuilder<T>) -> RequestBuilder<T> {
-        request.header(header::AUTHORIZATION, self.auth.clone())
+    pub(super) fn authenticate(&self, request: Request<Body>) -> Request<Body> {
+        request.header("authorization", self.auth.clone())
     }
 
     pub(super) fn write(
         &self,
-        client: &Agent,
-        request: RequestBuilder<WithBody>,
+        url: &Url,
         previous: Option<&Document>,
         bytes: &[u8],
         active: Option<&dyn Fn() -> bool>,
     ) -> Result<Response<Body>> {
-        let (id, default_branch) = metadata(client, &self.api, &self.auth)?;
+        let (id, default_branch) = metadata(&self.client, &self.api, &self.auth)?;
         ensure!(
             id == self.id && default_branch == self.default_branch,
             "the repository changed, preview the sync again"
@@ -186,40 +192,36 @@ impl Repository {
         prefix.pop();
         prefix.push_str(",\"content\":\"");
         let length = prefix.len() + bytes.len().div_ceil(3) * 4 + 2;
-        let mut body = prefix
-            .as_bytes()
-            .chain(Encoded {
-                remaining: bytes,
-                buffer: String::new(),
-                offset: 0,
-            })
-            .chain(&b"\"}"[..]);
+        let request = self
+            .client
+            .request(url.as_str(), Method::PUT)
+            .header("authorization", self.auth.clone())
+            .header("content-type", "application/json")
+            .header("content-length", length.to_string());
         ensure!(active.is_none_or(|check| check()), "sync cancelled");
-        request
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::CONTENT_LENGTH, length)
-            .send(SendBody::from_reader(&mut body))
-            .context("could not commit the encrypted GitHub backup")
-    }
-}
-
-struct Encoded<'a> {
-    remaining: &'a [u8],
-    buffer: String,
-    offset: usize,
-}
-
-impl Read for Encoded<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.offset == self.buffer.len() && !self.remaining.is_empty() {
-            let (chunk, tail) = self.remaining.split_at(self.remaining.len().min(3 * 4096));
-            self.buffer.clear();
-            STANDARD.encode_string(chunk, &mut self.buffer);
-            self.offset = 0;
-            self.remaining = tail;
+        if self.client.config().http2 {
+            thread::scope(|scope| {
+                let (tx, rx) = mpsc::sync_channel(4);
+                scope.spawn(move || {
+                    if tx.send(Ok(prefix.into())).is_err() {
+                        return;
+                    }
+                    for chunk in bytes.chunks(3 * 4096) {
+                        if tx.send(Ok(STANDARD.encode(chunk).into())).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(Ok("\"}".into()));
+                });
+                request.body(Body::Channel(rx)).send()
+            })
+        } else {
+            // The loopback HTTP/1 transport requires a materialized body.
+            prefix.reserve(length - prefix.len());
+            STANDARD.encode_string(bytes, &mut prefix);
+            prefix.push_str("\"}");
+            request.body(prefix).send()
         }
-        let n = (&self.buffer.as_bytes()[self.offset..]).read(out)?;
-        self.offset += n;
-        Ok(n)
+        .context("could not commit the encrypted GitHub backup")
     }
 }

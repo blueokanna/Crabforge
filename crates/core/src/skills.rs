@@ -1,10 +1,10 @@
+use crate::agents::yaml;
 use crate::{
     agents::NativeAgent, config::read_limited, project_instructions::replace,
     rules::resolved_folder,
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
-use saphyr::{LoadableYamlNode, YamlOwned};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -203,11 +203,11 @@ fn document_details(text: &str) -> Result<(String, String)> {
     let mut header = String::new();
     for line in lines {
         if line == "---" {
-            let yaml = YamlOwned::load_from_str(&header)?;
-            let document = yaml.first().context("empty SKILL.md front matter")?;
+            let document = yaml::configuration(&header)?;
             let field = |key: &str| -> Result<&str> {
-                document[key]
-                    .as_str()
+                document
+                    .get(key)
+                    .and_then(nextjson::Value::as_str)
                     .with_context(|| format!("SKILL.md requires a {key} string"))
             };
             let name = field("name")?;

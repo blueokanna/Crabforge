@@ -21,6 +21,16 @@ void main() {
       )) {
         throw StateError('Use an isolated crabforge-gui-test-* data directory');
       }
+      for (final (key, folder) in [
+        ('CLAUDE_CONFIG_DIR', 'claude'),
+        ('CODEX_HOME', 'codex'),
+        ('PI_CODING_AGENT_DIR', 'pi'),
+      ]) {
+        if (Directory(Platform.environment[key] ?? '').uri !=
+            Directory('${home.path}/$folder').uri) {
+          throw StateError('Use an isolated $key');
+        }
+      }
       final note = File('${home.path}/memory/fixture.md');
       note.parent.createSync(recursive: true);
       const original = '# Fixture sync note\n';
@@ -397,6 +407,35 @@ void main() {
       await waitFor(find.text(strings.syncSave));
       expect(agentsPlan.existsSync(), isFalse);
       await tap(close);
+      final pi = File('${home.path}/pi/settings.json');
+      pi.parent.createSync(recursive: true);
+      const local = '{"theme":"dark","defaultModel":"private-fixture"}';
+      pi.writeAsStringSync(local);
+      await tap(find.byKey(const ValueKey('agent-files-sync')));
+      await waitFor(find.text(strings.syncAgentFilesHelp));
+      await enter(
+        strings.memorySyncUrl,
+        'http://127.0.0.1:${server.port}/dav/',
+      );
+      await enter(strings.memorySyncUser, 'user');
+      await enter(strings.memorySyncPassword, 'pass');
+      await enter(strings.memorySyncPassphrase, 'fixture backup key');
+      await tap(find.byKey(const ValueKey('sync-save')));
+      await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
+      await waitFor(find.text('Pi · theme'));
+      expect(find.textContaining('private-fixture'), findsNothing);
+      expect(writes, 5);
+      await tap(apply);
+      await waitFor(find.text(strings.memorySyncComplete));
+      expect(writes, 6);
+      expect(pi.readAsStringSync(), local);
+      expect(utf8.decode(encrypted!), isNot(contains('agentFiles')));
+      final filesPlan = File('${home.path}/backup-sync-agent-files.bin');
+      expect(filesPlan.existsSync(), isTrue);
+      await tap(find.byKey(const ValueKey('sync-off')));
+      await waitFor(find.text(strings.syncSave));
+      expect(filesPlan.existsSync(), isFalse);
+      await tap(close);
       await tap(close);
       final cfg = settings.existsSync()
           ? jsonDecode(settings.readAsStringSync()) as Map<String, dynamic>
@@ -424,10 +463,10 @@ void main() {
       await tap(find.byKey(const ValueKey('sync-save')));
       await tap(find.widgetWithText(TextButton, strings.memorySyncPreview));
       await waitFor(find.text(strings.classifyTimeoutSeconds));
-      expect(writes, 5);
+      expect(writes, 6);
       await tap(apply);
       await waitFor(find.text(strings.memorySyncComplete));
-      expect(writes, 6);
+      expect(writes, 7);
       expect(utf8.decode(encrypted!), isNot(contains('classifyTimeout')));
       expect(
         File('${home.path}/backup-sync-settings.bin').existsSync(),
@@ -437,7 +476,7 @@ void main() {
       settings.writeAsStringSync(jsonEncode(cfg));
       await tap(syncNow);
       await waitFor(find.text(strings.memorySyncComplete));
-      expect(writes, 7);
+      expect(writes, 8);
       expect(
         jsonDecode(settings.readAsStringSync())['redact_requests'],
         isTrue,
@@ -478,10 +517,10 @@ void main() {
               (w.data?.contains('https://api.example.org') ?? false),
         ),
       );
-      expect(writes, 7);
+      expect(writes, 8);
       await tap(apply);
       await waitFor(find.text(strings.memorySyncComplete));
-      expect(writes, 8);
+      expect(writes, 9);
       expect(utf8.decode(encrypted!), isNot(contains('api.example.org')));
       expect(
         File('${home.path}/backup-sync-providers.bin').existsSync(),
@@ -495,6 +534,7 @@ void main() {
         ('subagents', strings.agentSubagents, 1200.0),
         ('rules', strings.agentRules, 560.0),
         ('skills', strings.agentSkills, 560.0),
+        ('plugins', strings.pluginBundles, 560.0),
         ('hooks', strings.agentHooks, 560.0),
         ('environment', strings.agentEnvironment, 560.0),
         ('instructions', strings.agentInstructions, 1200.0),
@@ -502,9 +542,12 @@ void main() {
         tester.view.physicalSize = Size(width, 800);
         await tester.pumpAndSettle();
         final instructions = section == 'instructions';
+        final plugins = section == 'plugins';
         final path = File(
           instructions
               ? '${home.path}/project-instructions/sets.json'
+              : plugins
+              ? '${home.path}/plugin-bundles/index.json'
               : '${home.path}/$section/library.json',
         );
         path.parent.createSync(recursive: true);
@@ -527,6 +570,20 @@ void main() {
             enabled: true,
             agents: ['claude'],
             revision: initial['revision'],
+          );
+        } else if (plugins) {
+          final source = Directory('${home.path}/plugin-source');
+          final manifest = File('${source.path}/.claude-plugin/plugin.json');
+          manifest.parent.createSync(recursive: true);
+          manifest.writeAsStringSync(
+            jsonEncode({'name': name, 'description': 'Read the fixture.'}),
+          );
+          final preview = jsonDecode(
+            await api.previewPluginBundle(source: source.path),
+          );
+          await api.savePluginBundle(
+            source: source.path,
+            content: preview['content'],
           );
         } else if (skills) {
           final source = Directory('${home.path}/skill-source')..createSync();
@@ -590,6 +647,7 @@ void main() {
         await waitFor(
           find.text(switch (section) {
             'skills' => strings.syncSkillsHelp,
+            'plugins' => strings.syncPluginsHelp,
             'rules' => strings.syncRuleDefinitionsHelp,
             'hooks' => strings.syncHooksHelp,
             'environment' => strings.syncEnvironmentHelp,
@@ -640,6 +698,17 @@ void main() {
         await waitFor(find.text(strings.memorySyncComplete));
         expect(utf8.decode(encrypted!), isNot(contains(name)));
         final saved = jsonDecode(path.readAsStringSync());
+        if (plugins) {
+          expect(saved[r'$bundles'][name]['source'], endsWith('plugin-source'));
+          expect(saved['sync_baselines'], isNotEmpty);
+          expect(
+            Directory('${path.parent.path}/claude-projects').existsSync(),
+            isFalse,
+          );
+          await tap(close);
+          await tap(close);
+          continue;
+        }
         if (instructions) {
           expect(saved['sets'].single['agents'], ['claude']);
           expect(saved['baselines'], isNotEmpty);
@@ -666,7 +735,7 @@ void main() {
         await tap(close);
         await tap(close);
       }
-      expect(writes, 15);
+      expect(writes, 17);
       expect(tester.takeException(), isNull);
     },
   );

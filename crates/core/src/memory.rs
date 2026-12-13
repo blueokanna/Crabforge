@@ -1,6 +1,8 @@
+use crate::agents::yaml;
+use crate::timestamps;
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value, json};
 use nextjson::{NsonDeserialize, NsonSerialize};
-use saphyr::{LoadableYamlNode, YamlOwned};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Reverse,
@@ -9,8 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use yaml_edit::{Mapping, Sequence, YamlFile};
+use tzcraft::Ticks;
 
 mod backup;
 mod digest;
@@ -180,14 +181,9 @@ fn parse_document(
     body: &str,
     updated: &str,
     revision: String,
-) -> Result<(Entry, Option<YamlOwned>)> {
-    let mut documents = YamlOwned::load_from_str(front).map_err(anyhow::Error::msg)?;
-    let root = documents.first();
-    ensure!(
-        documents.len() <= 1 && root.is_none_or(YamlOwned::is_mapping),
-        "expected a memory settings mapping"
-    );
-    let field = |key: &str| root.and_then(|root| root.as_mapping_get(key));
+) -> Result<(Entry, Map)> {
+    let document = yaml::configuration(front).context("expected a memory settings mapping")?;
+    let field = |key: &str| document.get(key);
     let string = |key: &str, fallback: &str| -> Result<String> {
         Ok(field(key)
             .map(|node| {
@@ -203,7 +199,7 @@ fn parse_document(
     let list = field("tags")
         .map(|value| {
             value
-                .as_vec()
+                .as_array()
                 .context("memory tags must be a list")?
                 .iter()
                 .map(|tag| tag.as_str().context("memory tags must be strings"))
@@ -229,16 +225,16 @@ fn parse_document(
             .unwrap_or_default(),
         origin: string("origin", "user")?,
         source_quote: field("sources")
-            .and_then(YamlOwned::as_vec)
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .find_map(|item| item.as_mapping_get("quote").and_then(YamlOwned::as_str))
+            .find_map(|item| item.get("quote").and_then(Value::as_str))
             .map(|quote| quote.chars().take(300).collect()),
         updated: string("updated", updated)?,
         revision,
     };
     entry.validate()?;
-    Ok((entry, documents.pop()))
+    Ok((entry, document))
 }
 
 impl Entry {
@@ -324,7 +320,7 @@ fn read_stored(folder: &Path, id: &str) -> Result<StoredEntry> {
         parse(id, front, body, "", revision).with_context(|| format!("cannot read memory {id}"))?;
     let file_time = entry.updated.is_empty().then_some(modified);
     if let Some(time) = file_time {
-        entry.updated = OffsetDateTime::from(time).format(&Rfc3339)?;
+        entry.updated = timestamps::rfc3339(timestamps::from_system_time(time))?;
     }
     Ok(StoredEntry { entry, file_time })
 }
@@ -370,7 +366,7 @@ fn save_locked(
     origin: &str,
     evidence: Option<distill::Evidence<'_>>,
 ) -> Result<Entry> {
-    let now = OffsetDateTime::now_utc().format(&Rfc3339)?;
+    let now = timestamps::rfc3339(Ticks::now()?)?;
     let text = changes.text.as_deref().map(markdown_text);
     let new_id;
     let (id, expected) = match existing {
@@ -393,15 +389,18 @@ fn save_locked(
         "a new memory needs its text"
     );
     let (old, created) = match previous {
-        Some((text, modified, _)) => (text, OffsetDateTime::from(modified).format(&Rfc3339)?),
+        Some((text, modified, _)) => (
+            text,
+            timestamps::rfc3339(timestamps::from_system_time(modified))?,
+        ),
         None => (String::new(), now.clone()),
     };
     let (front, body) = split(&old)?;
-    if expected.is_some() {
-        parse(id, front, body, &created, String::new())?;
-    }
-    let file: YamlFile = front.parse()?;
-    let doc = file.ensure_document();
+    let mut doc = if expected.is_some() {
+        parse_document(id, front, body, &created, String::new())?.1
+    } else {
+        Map::new()
+    };
     for (key, value) in [
         ("kind", changes.kind),
         ("scope", changes.scope),
@@ -409,62 +408,39 @@ fn save_locked(
         ("why", changes.why),
     ] {
         if let Some(value) = value {
-            ensure!(
-                doc.set(key, value.trim()),
-                "cannot write memory field {key}"
-            );
+            doc.insert(key.into(), value.trim().into());
         }
     }
     if let Some(values) = changes.tags {
-        let list = Sequence::new();
-        for tag in tags(values) {
-            list.push(tag.as_str());
-        }
-        ensure!(doc.set("tags", list), "cannot write memory tags");
+        doc.insert(
+            "tags".into(),
+            Value::Array(tags(values).into_iter().map(Value::from).collect()),
+        );
     }
     if let Some(pinned) = changes.pinned {
-        ensure!(doc.set("pinned", pinned), "cannot write memory pinned flag");
+        doc.insert("pinned".into(), pinned.into());
     }
     if let Some(evidence) = evidence {
-        let source = Mapping::new();
-        for (key, value) in [
-            ("agent", evidence.agent),
-            ("session", evidence.session),
-            ("dir", evidence.folder),
-            ("quote", evidence.quote),
-        ] {
-            source.set(key, value);
-        }
-        let sources = Sequence::new();
-        sources.push(source);
-        ensure!(doc.set("sources", sources), "cannot write memory source");
-    }
-    if doc.get("created").is_none() {
-        ensure!(
-            doc.set("created", created.as_str()),
-            "cannot write memory creation time"
+        doc.insert(
+            "sources".into(),
+            json!([{
+                "agent": evidence.agent, "session": evidence.session,
+                "dir": evidence.folder, "quote": evidence.quote,
+            }]),
         );
+    }
+    if !doc.contains_key("created") {
+        doc.insert("created".into(), created.into());
     }
     if origin == "user" {
-        ensure!(
-            doc.set("edited", now.as_str()),
-            "cannot write memory edit time"
-        );
+        doc.insert("edited".into(), (&now).into());
     }
-    let origin = if existing.is_some() && origin != "user" {
-        None
-    } else {
-        Some(origin)
-    };
-    for (key, value) in [("origin", origin), ("updated", Some(now.as_str()))] {
-        let Some(value) = value else { continue };
-        ensure!(doc.set(key, value), "cannot write memory field {key}");
+    if existing.is_none() || origin == "user" {
+        doc.insert("origin".into(), origin.into());
     }
-    let front = file.to_string();
-    let front = front
-        .strip_prefix("---\n")
-        .unwrap_or(&front)
-        .trim_end_matches('\n');
+    doc.insert("updated".into(), (&now).into());
+    let yaml = yaml::edit(front, &Value::Object(doc))?;
+    let front = yaml.trim_end_matches('\n');
     let body = text.as_deref().unwrap_or(body).trim();
     let contents = format!("---\n{front}\n---\n\n{body}\n");
     ensure!(
@@ -515,7 +491,7 @@ impl Match {
         }
     }
 
-    fn resolve(self, folder: &Path, updated: Option<OffsetDateTime>) -> Result<Entry> {
+    fn resolve(self, folder: &Path, updated: Option<Ticks>) -> Result<Entry> {
         match self {
             Self::Loaded(entry) => Ok(*entry),
             Self::Indexed { id, revision } => {
@@ -524,7 +500,7 @@ impl Match {
                 // which can change the ordering even with identical content.
                 ensure!(
                     entry.revision == revision
-                        && OffsetDateTime::parse(&entry.updated, &Rfc3339).ok() == updated,
+                        && timestamps::parse_rfc3339(&entry.updated).ok() == updated,
                     "memory changed during search; refresh the results"
                 );
                 Ok(entry)
@@ -545,12 +521,7 @@ fn search_where(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let window = query.offset.saturating_add(limit);
     let mut total = 0;
-    type Hit = (
-        Reverse<usize>,
-        Reverse<bool>,
-        Reverse<Option<OffsetDateTime>>,
-        Match,
-    );
+    type Hit = (Reverse<usize>, Reverse<bool>, Reverse<Option<Ticks>>, Match);
     let compare =
         |a: &Hit, b: &Hit| (&a.0, &a.1, &a.2, a.3.id()).cmp(&(&b.0, &b.1, &b.2, b.3.id()));
     let mut entries = Vec::new();
@@ -590,7 +561,7 @@ fn search_where(
             }
             rank += usize::from(phrase) * terms.len();
         }
-        let updated = OffsetDateTime::parse(&entry.updated, &Rfc3339).ok();
+        let updated = timestamps::parse_rfc3339(&entry.updated).ok();
         total += 1;
         entries.push((
             Reverse(rank),

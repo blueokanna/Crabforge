@@ -60,9 +60,41 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all -- --check
-          $graph = cargo tree --locked --workspace --all-features --target all --edges normal,build,dev --prefix none --format '{p}'
-          $blocked = $graph | Where-Object { $_ -match '^\S*serde\S* v|^(hyper(?:-[\w-]+)?|reqwest(?:-[\w-]+)?) v' }
-          if ($blocked) { throw "Prohibited enabled dependencies: $($blocked -join ', ')" }
+          $blocked = '^(hyper(?:-.*)?|reqwest(?:-.*)?|http|http-body(?:-util)?|httparse|h2|attohttpc|axum(?:-core)?|trillium-http|ureq|multer|yaml-edit|saphyr(?:-parser)?|toml|toml_edit)$'
+          $workspace = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$workspace.packages) { throw 'Cannot inspect Cargo manifests' }
+          foreach ($package in $workspace.packages) {
+            foreach ($dep in $package.dependencies) {
+              if ($dep.name -match $blocked -or $dep.name -match 'serde|^(multiaddr|time)$') {
+                throw "Prohibited dependency in $($package.name): $($dep.name)"
+              }
+            }
+          }
+          $tracked = git ls-files
+          if ($LASTEXITCODE -ne 0 -or ($tracked -match '(^|/)vendor/')) { throw 'Check tracked sources for vendored libraries' }
+          $graph = cargo tree --locked --workspace --all-features --target all --edges normal,build,dev --prefix depth --format '{p}'
+          if ($LASTEXITCODE -ne 0 -or !$graph) { throw 'Cannot inspect enabled Cargo dependencies' }
+          $parents = @{}
+          $allowedParents = @{
+            multiaddr = @('libp2p', 'libp2p-core')
+            serde = @('multiaddr')
+            serde_core = @('serde')
+            serde_derive = @('serde_core')
+            time = @('asn1-rs', 'rcgen', 'x509-parser', 'yasna')
+          }
+          foreach ($line in $graph) {
+            if ($line -notmatch '^(\d+)(\S+) v') { continue }
+            $depth = [int]$Matches[1]
+            $name = $Matches[2]
+            $parent = $parents[($depth - 1)]
+            $parents[$depth] = $name
+            if ($name -match $blocked -or
+                ($name -match 'serde|^(multiaddr|time)$' -and $parent -notin $allowedParents[$name]) -or
+                (($allowedParents.ContainsKey($name) -or $name -in @('libp2p', 'libp2p-core', 'courierust', 'nextjson', 'tzcraft', 'rustbinary')) -and
+                    $line -match ' \((?!\*\)|proc-macro\))')) {
+              throw "Prohibited dependency edge: $parent -> $name"
+            }
+          }
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace --no-fail-fast
 
@@ -97,7 +129,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:NO_PROXY = 'localhost,127.0.0.1'
-          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agy_instructions') {
+          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agy_instructions', 'client_launchers') {
             $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP "crabforge-gui-test-$case"
             $env:CLAUDE_CONFIG_DIR = "$env:CRABFORGE_HOME/claude"
             $env:CODEX_HOME = "$env:CRABFORGE_HOME/codex"
@@ -106,7 +138,7 @@ jobs:
             $env:PI_CODING_AGENT_DIR = "$env:CRABFORGE_HOME/pi"
             $env:PI_CODING_AGENT_SESSION_DIR = $null
             $env:CRABFORGE_RESTART_CHECK = $null
-            if ($case -eq 'agy_instructions') {
+            if ($case -in 'agy_instructions', 'client_launchers') {
               if (!$env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
               if (!$env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
               if (!$env:PUB_CACHE) { $env:PUB_CACHE = Join-Path $env:LOCALAPPDATA 'Pub\Cache' }

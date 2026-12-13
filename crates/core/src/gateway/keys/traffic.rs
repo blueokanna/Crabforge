@@ -1,10 +1,10 @@
 //! Per-gateway admission and activity. One ticket spans all retries and the
 //! response body. Internal classification runs under the original ticket.
 use super::{Access, Entry, Gateway, MAX_KEYS};
+use crate::exchange::Response;
 use crate::gateway::{Api, Caller, decision, json_response, lanes};
 use crate::usage::BodyError;
-use axum_core::response::Response;
-use http::{HeaderMap, StatusCode};
+use courierust::courierust_http::{HeaderMap, StatusCode};
 use nextjson::{Decoder, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -503,9 +503,9 @@ impl Traffic {
         // This gateway does not park a Claude subscription turn between
         // a tool call and its result. There are no pending tool turns.
         let mut response = json_response(StatusCode::OK, &body);
-        response.headers_mut().insert(
-            http::header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+        response.headers.insert(
+            "cache-control".into(),
+            courierust::courierust_http::HeaderValue::from_static("no-store"),
         );
         response
     }
@@ -652,9 +652,10 @@ fn full(api: Api<'_>, max: u16) -> Response {
         _ => json!({"error":error}),
     };
     let mut response = json_response(StatusCode::TOO_MANY_REQUESTS, &body);
-    response
-        .headers_mut()
-        .insert("x-should-retry", http::HeaderValue::from_static("false"));
+    response.headers.insert(
+        "x-should-retry".into(),
+        courierust::courierust_http::HeaderValue::from_static("false"),
+    );
     response
 }
 
@@ -727,7 +728,7 @@ mod tests {
         );
         assert_eq!(opening(br#"{"input": "plain"}"#).unwrap(), br#""plain""#);
         let mut parent = HeaderMap::new();
-        parent.insert("x-codex-parent-thread-id", "parent".parse().unwrap());
+        parent.insert("x-codex-parent-thread-id".into(), "parent".into());
         let parent_id =
             |body| conversation(&caller, Api::Responses("responses"), &parent, body, false);
         assert_eq!(parent_id(b"first"), parent_id(b"other"));

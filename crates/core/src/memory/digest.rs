@@ -1,7 +1,8 @@
 use super::{Entry, KINDS, project_key, scan_while, scope_key};
+use crate::timestamps;
 use anyhow::{Result, ensure};
 use std::{cmp::Reverse, collections::BTreeMap, path::Path};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tzcraft::Ticks;
 
 const PROJECT_INTRO: &str =
     "## Project memory\n\nUse these notes with the project's instructions.\n";
@@ -98,12 +99,7 @@ fn active_entries(
 }
 
 struct Note {
-    rank: (
-        Reverse<bool>,
-        usize,
-        Reverse<Option<OffsetDateTime>>,
-        String,
-    ),
+    rank: (Reverse<bool>, usize, Reverse<Option<Ticks>>, String),
     line: String,
     cost: usize,
 }
@@ -111,7 +107,7 @@ struct Note {
 impl From<Entry> for Note {
     fn from(entry: Entry) -> Self {
         let kind = KINDS.iter().position(|kind| *kind == entry.kind).unwrap();
-        let updated = OffsetDateTime::parse(&entry.updated, &Rfc3339).ok();
+        let updated = timestamps::parse_rfc3339(&entry.updated).ok();
         let mut lines = entry.text.lines().map(str::trim_end);
         let mut line = String::with_capacity(entry.text.len() + entry.why.len() + 16);
         line.push_str("- ");

@@ -360,7 +360,7 @@ The gateway intersects the issuer and child permissions at authentication and re
 
 ### Encrypted sync
 
-The `provider sync`, `memory sync`, `gateway-key groups sync`, `profile sync`, `agents sync`, `settings sync` and `sync-definitions` commands can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
+The `provider sync`, `memory sync`, `gateway-key groups sync`, `profile sync`, `agents sync`, `agents sync-settings`, `settings sync` and `sync-definitions` commands can target the same encrypted file. A folder URL selects `crabforge.crabforge-backup` in that folder. A URL ending in `.crabforge-backup` or `.magpie-backup` addresses that file directly.
 
 **Providers → Sync providers** shares HTTPS API catalogs by provider ID. The preview identifies each endpoint by protocol and origin, shows up to 16 model names and includes a digest of the catalog. A new entry starts disabled. Review the full URL and add credentials on the receiving device before enabling it. A newly added local provider needs a reviewed merge before automatic upload.
 
@@ -374,6 +374,22 @@ In a Magpie backup, profile sync reads explicit, nonempty selections (`only`, `p
 
 Applying the preview updates existing managed client files. The preview lists skipped clients separately. A disconnected client, a private account route, an unavailable model or an incompatible pinned menu leaves both copies intact. Private routes include nested and mixed groups that reference personal ChatGPT accounts. Unknown client IDs, WSL entries, provider settings and unrelated Magpie fields are preserved. Credentials and project assignments stay local. For Antigravity CLI, the change takes effect on the next `crabforge-cli agent agy --saved` launch.
 
+#### Client preferences
+
+**Quick client setup → Sync client preferences** merges Magpie `agentFiles` by client and key path. `crabforge-cli agents sync-settings <url>` previews the same changes. Only existing files up to 1 MiB participate. The merge preserves comments and unrelated settings. Models, account data, environment variables, hooks, plugins and gateway configuration stay local.
+
+| Client | File | Supported preferences include |
+| --- | --- | --- |
+| Claude Code | `settings.json` | Theme, spinner tips, notification channel, cleanup period, notes directory and permission rules |
+| Codex | `config.toml` | Terminal theme, animations, verbosity, approval policy, restricted sandbox modes and writable roots |
+| Pi | `settings.json` | Theme, thinking display, startup messages, image display and follow-up mode |
+
+The first preview proposes the remote value for a shared key. Claude Code permission lists retain each side’s order and append missing items. Directory fields travel relative to the user’s home. Subsequent merges compare each key with its last agreed value at that destination and profile. Conflicting edits stop the merge. A missing key leaves its counterpart in place.
+
+Use `sync-schedule agent-files status` to inspect the schedule. New preferences, permissions, directories, cleanup periods and sandbox changes require a reviewed apply. Before updating a local file, Crabforge saves an encrypted recovery copy under `client-settings`. Run `crabforge-cli agents undo-settings <claude|codex|pi>` to restore the last local copy. Recovery checks the current path and file contents and stops if either has changed since the update.
+
+#### Server and library definitions
+
 **Project MCP → MCP library → Sync server definitions** merges `library.mcp` by server name. The preview shows the transport, executable name or URL origin and a short digest. Downloads are disabled and unassigned. Review the full command, arguments, endpoint and environment references in the local editor before enabling a server. Project assignments and OAuth sign-ins stay on this device. Run `project-mcp library sync` to retry local assignments.
 
 Sync skips OAuth-connected servers, unsupported transport fields, literal header or environment values, URLs with a query or fragment and detected credentials in arguments. Use references such as `${TOKEN}` or `Bearer ${TOKEN}`. Sync preserves enabled or assigned local entries and entries with pending or recorded project changes. Uploads create disabled definitions and preserve remote servers with notes, assignments or an enabled state. Newly added local servers require a reviewed merge before automatic upload. The local library, including comparison digests, is limited to 4 MiB.
@@ -385,6 +401,7 @@ Sync skips OAuth-connected servers, unsupported transport fields, literal header
 | `crabforge-cli subagents sync-definitions <url>` | `library.subagents` | Name, description, prompt, optional model and effort, skill names and MCP references |
 | `crabforge-cli rules sync-definitions <url>` | `library.rules` | Name, Markdown body and ordered file patterns |
 | `crabforge-cli skills sync-definitions <url>` | `library.skills`, `library.skillGroups` | Name, embedded files with relative paths, Unix executable flags and ordered groups |
+| `crabforge-cli plugin-bundles sync-definitions <url>` | `library.plugins` | Name, embedded files with relative paths and Unix executable flags |
 | `crabforge-cli hooks sync-definitions <url>` | `library.hooks` | Name, description, event, matcher, command and timeout in seconds |
 | `crabforge-cli environment sync-definitions <url>` | `library.env` | Variable names from the user library |
 | `crabforge-cli instruction-sets sync-definitions <url>` | `library.instructions.sets`, `library.texts` | Stable ID, display name and Markdown |
@@ -400,6 +417,10 @@ Use `crabforge-cli skills group <group> <skill>...` to move skills into one grou
 Skill sync previews group positions and member order alongside folder changes. A new local group requires a reviewed sync. Incompatible groups or unavailable members cause sync to skip the group layout and continue with eligible folders. A missing group list in an older backup preserves previously synced groups. An explicit empty array can remove groups. Concurrent moves of the same skill to different groups stop the merge before publication.
 
 Source paths and client assignments stay local. Windows preserves executable flags for later transfers to Unix. Sync skips incomplete or fetch-only entries, unsafe paths, common credential files and detected sensitive content. It never executes downloaded files or fetches a repository. An explicit `library.without` exclusion in Magpie stops the corresponding skills or MCP merge and preserves local definitions.
+
+Plugin sync reads saved snapshots. Each bundle has the same 16 MiB and 1,024-entry limits as a skill. The remote 32 MiB and 32,768-entry limits cover both collections together. The local plugin index has a separate 8 MiB limit. Sync skips incomplete bundles, removed components and ambiguous remote manifests. Magpie names have at most 40 ASCII letters, digits, hyphens or underscores and start and end with a letter or digit. Other names stay local. Names that differ only in case stop the merge.
+
+New uploads have `off: true` and no assignments. Existing project assignments and pending publications protect local bundles from replacement. Review the folder shown by `crabforge-cli plugin-bundles list` before assigning a project. Use `crabforge-cli sync-schedule plugins status` to inspect the independent schedule.
 
 Hook sync previews the event and a short digest. It skips plugin-owned hooks, unsupported fields or events, invalid matchers and detected credentials. Each definition is limited to 64 KiB and the local library to 4 MiB. Downloaded commands remain unassigned. Review the command, event, matcher and timeout before assigning a client or project. Sync never runs a hook or writes native settings. `hooks sync` retries local publication. Even a hook assigned to a single project is protected from remote edits and deletions.
 
@@ -438,7 +459,7 @@ WebDAV, S3 and Azure Blob use `If-None-Match: *` for creation and `If-Match` wit
 
 Each section has an independent schedule. The initial `--apply <revision> --every <minutes>` verifies the preview and completes the merge before saving the destination. Accepted intervals are 3, 15, 30 and 60 minutes. Zero saves the destination for manual use. A one-off preview or apply leaves any saved schedule in place. Only the local CLI and desktop app manage these settings.
 
-`crabforge-cli sync-schedule <providers|memory|groups|profiles|agents|mcp|commands|subagents|rules|skills|hooks|environment|instructions|settings|usage> status` reports the destination without URL options, the interval, the most recent attempt and successful sync, and the earliest next attempt. Times are Unix seconds. `now` merges the saved section immediately, `manual` pauses automatic runs, a numeric interval resumes them and `off` forgets the destination. The remote object and local comparison files remain available. If the device cannot decrypt a saved record, status reports `unavailable`. One-off sync remains available. Forget the damaged record before saving a replacement.
+`crabforge-cli sync-schedule <providers|memory|groups|profiles|agents|mcp|commands|subagents|rules|skills|plugins|hooks|environment|instructions|settings|usage> status` reports the destination without URL options, the interval, the most recent attempt and successful sync, and the earliest next attempt. Times are Unix seconds. `now` merges the saved section immediately, `manual` pauses automatic runs, a numeric interval resumes them and `off` forgets the destination. The remote object and local comparison files remain available. If the device cannot decrypt a saved record, status reports `unavailable`. One-off sync remains available. Forget the damaged record before saving a replacement.
 
 Saving a destination stores the storage credential and backup passphrase on this device. Windows protects the record with user-scoped DPAPI. Other platforms use AES-256-GCM with a separate private key file in the application data directory. Protect that directory as a unit. To rotate credentials, preview and apply the destination again with the new credentials and interval. GitHub schedules bind to the reviewed repository ID and branch.
 
@@ -819,6 +840,21 @@ Crabforge checks the session again after starting the model gateway or waiting f
 
 `crabforge-cli user-instructions <agent>` returns the file path, managed text, memory digest and revision. Use `claude` for `CLAUDE.md`, `codex` for `AGENTS.override.md` when present or `AGENTS.md` otherwise, and `agy` or `antigravity` for `~/.gemini/config/GEMINI.md`. Claude Code and Codex respect `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
 
+| Client ID | Default user file | Directory override |
+| --- | --- | --- |
+| `dsh` | `~/.dsh/AGENTS.md` | `DSH_HOME` |
+| `grok` | `~/.grok/AGENTS.md` | `GROK_HOME` |
+| `omp` | `~/.omp/agent/AGENTS.md` | `PI_CONFIG_DIR` replaces `.omp` |
+| `opencode` | `~/.config/opencode/AGENTS.md` | `OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode` |
+| `pi` | `~/.pi/agent/AGENTS.md` | `PI_CODING_AGENT_DIR` |
+| `qoder` | `~/.qoder/AGENTS.md` | `QODER_CONFIG_DIR` |
+| `qoder-cn` | `~/.qoder-cn/AGENTS.md` | `QODERCN_CONFIG_DIR` |
+| `qwen` | `~/.qwen/QWEN.md` | `QWEN_HOME` |
+
+Pi uses the first existing file in this order — `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. Creating a global OpenCode `AGENTS.md` takes precedence over the [Claude fallback](https://opencode.ai/docs/instructions/#claudemd-fallback). Crabforge edits OpenCode's own file.
+
+Qwen Code and Qoder use the first nonempty name in the user profile's `settings.json` under `context.fileName`, which accepts a string or a list. The editor accepts relative `.md`, `.markdown` and `.txt` paths within that profile. A change to the selected file invalidates the publication preview.
+
 Use `--from instructions.md` to replace the managed block, `--clear` to remove it or `--restore` to recover the previous matching version of the file. Pass `--revision <revision>` from a previous read to reject intervening edits. Crabforge retains up to 16 previous versions per file. User-written content and the memory digest have separate boundaries.
 
 Open **User instructions → Instruction sets** to save reusable Markdown. Choose the recipients for each set, turn it on and arrange the sets in reading order. The `default` set always comes first. **Client additions** appends private text for the current target. Choose **Preview → Publish instructions** to replace the managed instructions for that target. An empty preview keeps the current file intact.
@@ -832,6 +868,18 @@ crabforge-cli instruction-sets publish agy --apply --revision <preview-revision>
 ```
 
 Each library edit returns a fresh `revision`. `save` takes the complete recipient list and enabled state. Use `move <id> up|down` to reorder or `remove <id>` to delete a set, passing `--revision` from the latest library view. To clear the default set or a client addition, save an empty file. A publication preview covers both the library and the target file. If either changes, preview again. The complete native file must fit within 256 KiB.
+
+Choose **Link a Markdown file** or pass `--link` with the full path to a local UTF-8 file. Linked sources for one publication can total up to 256 KiB. Crabforge reads the source at preview and publication time. If the composed text changes between those steps, review a fresh preview. Definition sync skips linked sets, including their paths and contents.
+
+```sh
+crabforge-cli instruction-sets save team --name Team --link /home/me/team.md --enable --agent agy --revision <library-revision>
+crabforge-cli instruction-sets publish agy
+crabforge-cli instruction-sets publish agy --apply --follow --revision <preview-revision>
+crabforge-cli instruction-sets list
+crabforge-cli instruction-sets stop-following agy --revision <library-revision>
+```
+
+`--follow` enables updates for this client. The running gateway checks once a minute and leaves the published text in place if a source is missing or invalid. Changing the selected definitions, the target path or the managed text stops automatic updates. Handwritten text outside the block is preserved. `stop-following` uses the revision from `list` and keeps the last publication. Antigravity and `agy` share this setting.
 
 `crabforge-cli import-backup-instructions backup.bin --agent agy` previews instructions from an encrypted backup. For Magpie backups with individual switches, Crabforge places the enabled default set first, follows the saved order of the other sets enabled for this client and appends its own additions. A client with no applicable text and no assigned sets keeps its existing instructions. Older backups use the active set. Use `--set <id>` to choose a single set explicitly. Review `selected_sets` and `text` before adding `--apply`. Replacing an existing managed block requires its `--revision`.
 

@@ -35,11 +35,14 @@ fn run(root: &Path, args: &[&str]) -> Result<Value> {
         .env("USERPROFILE", root)
         .env("CODEX_HOME", root.join("codex"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("PI_CODING_AGENT_DIR", root.join("pi"))
         .env("OPENCODE_CONFIG", root.join("opencode.jsonc"))
         .env("GROK_HOME", root.join("grok"))
         .env("CRABFORGE_QWEN", root.join("uninstalled-qwen"))
         .env("QWEN_HOME", root.join("qwen"));
-    let sync = args.contains(&"sync") || args.contains(&"sync-definitions");
+    let sync = args.contains(&"sync")
+        || args.contains(&"sync-definitions")
+        || args.contains(&"sync-settings");
     if sync {
         command.env("BACKUP_STORAGE_SECRET", SECRET);
     } else {
@@ -63,6 +66,10 @@ fn run(root: &Path, args: &[&str]) -> Result<Value> {
         assert!(!out.contains(value) && !err.contains(value));
     }
     ensure!(output.status.success(), "{err}");
+    if args.starts_with(&["agents", "undo-settings"]) {
+        ensure!(out.is_empty(), "unexpected recovery output");
+        return Ok(Value::Null);
+    }
     if args.starts_with(&["client-setup"]) || args.starts_with(&["profile", "use"]) {
         ensure!(!out.trim().is_empty(), "missing client destination");
         for path in out.lines() {
@@ -101,12 +108,14 @@ fn storage_specific_flags_are_checked_before_using_credentials_or_opening_a_conn
         &["profile", "sync"],
         &["settings", "sync"],
         &["agents", "sync"],
+        &["agents", "sync-settings"],
         &["project-mcp", "library", "sync-definitions"],
         &["provider", "sync"],
         &["commands", "sync-definitions"],
         &["subagents", "sync-definitions"],
         &["rules", "sync-definitions"],
         &["skills", "sync-definitions"],
+        &["plugin-bundles", "sync-definitions"],
         &["hooks", "sync-definitions"],
         &["environment", "sync-definitions"],
         &["instruction-sets", "sync-definitions"],
@@ -203,7 +212,7 @@ async fn desktop_sync_resolves_an_implicit_effort_against_the_installed_menu() -
                 };
             }
             assert!(data.is_empty(), "a local implicit effort was uploaded");
-            assert_eq!(headers["if-none-match"], "*");
+            assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*");
             *data = body.to_vec();
             StatusCode::CREATED.into_response()
         }
@@ -263,7 +272,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         any(move |Incoming { headers, body, .. }| {
             let object = remote.clone();
             async move {
-                let auth = headers["authorization"].to_str().unwrap();
+                let auth = headers.get("authorization").unwrap().to_str().unwrap();
                 assert!(
                     auth.contains("Credential=client/") && auth.contains("/auto/s3/aws4_request")
                 );
@@ -278,8 +287,8 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
                     };
                 }
                 if state.0.is_empty() {
-                    assert_eq!(headers["if-none-match"], "*");
-                } else if headers["if-match"] != etag {
+                    assert_eq!(headers.get("if-none-match").unwrap().to_str().unwrap(), "*");
+                } else if headers.get("if-match").unwrap().to_str().unwrap() != etag {
                     return StatusCode::PRECONDITION_FAILED.into_response();
                 }
                 let text = std::str::from_utf8(&body).unwrap();
@@ -594,9 +603,11 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         );
         fs::write(&codex, profile)?;
         let grok = a.join("grok/config.toml");
-        let mut profile = fs::read_to_string(&grok)?.parse::<toml_edit::DocumentMut>()?;
-        profile["models"]["default_reasoning_effort"] = toml_edit::value("medium");
-        fs::write(&grok, profile.to_string())?;
+        let text = fs::read_to_string(&grok)?;
+        let mut profile = crabforge_core::toml_config::parse(&text)?;
+        crabforge_core::toml_config::table(&mut profile, "models")?
+            .insert("default_reasoning_effort".into(), "medium".into());
+        fs::write(&grok, crabforge_core::toml_config::render(&text, &profile)?)?;
         let file = a.join("claude/crabforge.settings.json");
         let mut profile = nextjson::from_slice::<Value>(&fs::read(&file)?).unwrap();
         profile
@@ -649,8 +660,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
                 && claude.contains("\"high\""),
             "{claude}"
         );
-        let grok =
-            fs::read_to_string(b.join("grok/config.toml"))?.parse::<toml_edit::DocumentMut>()?;
+        let grok = crabforge_core::toml_config::parse(&fs::read_to_string(b.join("grok/config.toml"))?)?;
         assert_eq!(
             grok["models"]["default_reasoning_effort"].as_str(),
             Some("medium")
@@ -667,8 +677,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
             read(&b.join("qwen/settings.json"))?["model"]["name"],
             json!("office/reason")
         );
-        let codex = fs::read_to_string(b.join("codex/crabforge.config.toml"))?
-            .parse::<toml_edit::DocumentMut>()?;
+        let codex = crabforge_core::toml_config::parse(&fs::read_to_string(b.join("codex/crabforge.config.toml"))?)?;
         assert_eq!(codex["model"].as_str(), Some("office/reason"));
         assert_eq!(codex["model_reasoning_effort"].as_str(), Some("low"));
         for path in [".gemini/config/config.json", ".antigravity/settings.json"] {
@@ -858,10 +867,16 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         assert_eq!(schedule("env", "now")?["report"]["upload"], json!([]));
         assert_eq!(schedule("environment", "off")?["configured"], json!(false));
         let library = run(a, &["instruction-sets", "list"])?;
-        run(a, &["instruction-sets", "save", "review-instructions", "--name", "Review", "--from", rule.to_str().unwrap(), "--agent", "agy", "--enable", "--revision", library["revision"].as_str().unwrap()])?;
+        let saved=run(a, &["instruction-sets", "save", "review-instructions", "--name", "Review", "--from", rule.to_str().unwrap(), "--agent", "agy", "--enable", "--revision", library["revision"].as_str().unwrap()])?;
+        let source = a.join("local-source.md");
+        fs::write(&source, "Local-only text")?;
+        run(a, &["instruction-sets", "save", "machine", "--name", "Local", "--link", source.to_str().unwrap(), "--agent", "agy", "--enable", "--revision", saved["revision"].as_str().unwrap()])?;
+        fs::remove_file(&source)?;
         let sets = &["instruction-sets", "sync-definitions"];
         let preview = sync(a, sets, None)?;
         assert_eq!(preview["upload"], json!(["review-instructions"]));
+        assert_eq!(preview["skipped"], json!(["machine"]));
+        assert!(!preview.to_string().contains("local-source.md"));
         sync(a, sets, Some(&preview))?;
         let incoming = sync(b, sets, None)?;
         assert_eq!(incoming["download"], json!(["review-instructions"]));
@@ -882,6 +897,34 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         assert_eq!(schedule("groups", "off")?["configured"], json!(false));
         assert_eq!(schedule("memory", "off")?["configured"], json!(false));
         assert_eq!(object.lock().unwrap().1, 28);
+        let command = &["agents", "sync-settings"];
+        for root in [a,b] { fs::create_dir_all(root.join("pi"))?; }
+        fs::write(a.join("pi/settings.json"),json!({"theme":"light","defaultModel":"private","env":{"PI_KEY":UPSTREAM}}).to_string())?;
+        let file = b.join("pi/settings.json");
+        let original = json!({"theme":"dark", "packages":["npm:keep"], "env":{"PI_KEY":UPSTREAM}}).to_string();
+        fs::write(&file,&original)?;
+        let preview = sync(a, command, None)?;
+        assert!(preview["upload"].as_array().unwrap().contains(&json!("pi.theme")));
+        sync(a,command,Some(&preview))?;
+        let stale=sync(b,command,None)?;
+        fs::write(&file,format!("{original}\n"))?;
+        assert!(sync(b,command,Some(&stale)).is_err());
+        let incoming=sync(b,command,None)?;
+        assert!(incoming["download"].as_array().unwrap().contains(&json!("pi.theme")));
+        sync(b,command,Some(&incoming))?;
+        let applied=fs::read_to_string(&file)?;
+        assert_eq!(read(&file)?["theme"],json!("light"));
+        assert!(applied.contains(UPSTREAM) && applied.contains("npm:keep"));
+        let recovery=fs::read(b.join("client-settings/pi.bin"))?;
+        assert!(!String::from_utf8_lossy(&recovery).contains(UPSTREAM));
+        let undo=&["agents","undo-settings","pi"];
+        fs::write(&file,format!("{applied}\n"))?;
+        assert!(run(b,undo).is_err());
+        fs::write(&file,applied)?;
+        run(b,undo)?;
+        assert_eq!(fs::read_to_string(&file)?,format!("{original}\n"));
+        assert!(run(b,undo).is_err());
+        assert_eq!(schedule("agent-files", "off")?["configured"], json!(false));
         Ok(())
     })
     .await??;
