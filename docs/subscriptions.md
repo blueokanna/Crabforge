@@ -197,7 +197,9 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 仅在平台条款或单独授权允许时，将对应账号用于网页反代。OpenAI 的个人用户条款明确禁止自动提取数据或输出。Perplexity、DeepSeek 和智谱清言也对自动访问或提取数据规定了限制。日常智能体调用应使用账号获准的接入方式。[OpenAI 使用条款](https://openai.com/policies/row-terms-of-use/) · [Perplexity 服务条款](https://www.perplexity.ai/hub/legal/terms-of-service) · [DeepSeek 使用条款](https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html?locale=en_US) · [智谱清言用户协议](https://chatglm.cn/legal/agreement)
 
-安装 Chrome 和匹配主版本的 ChromeDriver，并将驱动放在 `PATH` 或用 `CRABFORGE_CHROMEDRIVER` 指定其路径。在桌面端的「供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
+在 Chrome 的 `chrome://settings/help` 查看版本号，按 `主版本.次版本.构建号` 选择相应的 ChromeDriver。解压驱动后，放入 Crabforge 数据目录的 `tools` 文件夹。Windows 默认位置为 `%LOCALAPPDATA%\com.blue.crabforge\tools\chromedriver.exe`。驱动的查找顺序依次为 `CRABFORGE_CHROMEDRIVER`、程序所在目录、数据目录下的 `tools`、`PATH`。修改环境变量后须重启 Crabforge。Chrome 更新后若提示版本不兼容，按新构建号更新驱动。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+
+在桌面端的「供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
 
 豆包验证成功后，桌面端会保留登录标签页，并在后台处理客户端和本地 Harness 请求。Windows 会隐藏专用 Chrome 窗口，其他桌面系统会将它最小化。需要操作网页时，可使用「网页登录」或「切换账号」。关闭浏览器会话后可能需要重新登录。新的客户端会话从聊天入口开始，并使用客户端提供的历史重建上下文。
 

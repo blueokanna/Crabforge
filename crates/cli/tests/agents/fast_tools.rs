@@ -447,7 +447,6 @@ async fn fast_tools_cancel_running_process_tree_while_serving_other_requests() -
 const SHELL_TIMEOUT_SECS: u64 = 60;
 
 async fn shell_tool(root: &Path, name: &str, args: Value) -> Result<String> {
-    // Allow the tool to report its own timeout before the CLI watchdog fires.
     let limit = Duration::from_secs(SHELL_TIMEOUT_SECS + 10);
     let replies = invoke_with_timeout(root, "mcp", &rpc(1, name, args), limit)
         .await

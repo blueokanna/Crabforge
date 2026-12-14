@@ -270,7 +270,9 @@ The [Zig adapters](plugins/subscriptions/README.md) use WorkBuddy Code, Qoder, T
 
 Plugins can report a model directory and account-wide or model-specific allowances. The account dialog and `subscription-plugin configure` control the usage cap, excluded models and tie order for each account, plus routing and session affinity for the pool. A plugin may authorize failover before submitting a turn. A failure after submission ends that request. [Account policies](docs/subscription-plugins.md#account-policies) · [Subscription setup](docs/subscriptions.md) · [Antigravity](docs/antigravity.md)
 
-**Providers → Browser proxy** uses Chrome and a matching ChromeDriver on `PATH` or at `CRABFORGE_CHROMEDRIVER`. Supported sites include DeepSeek, ChatGLM, Perplexity, ChatGPT, Doubao, Qwen and Tencent Yuanbao. Browser routes require a qualified ID and accept one active turn per site. Automatic fallback excludes them. A site restriction or verification challenge pauses automation until sign-in is verified again.
+**Providers → Browser proxy** requires Chrome and a compatible ChromeDriver. Download the driver for your Chrome build and place the extracted executable in the `tools` folder under Crabforge's data directory (`%LOCALAPPDATA%\com.blue.crabforge` on Windows by default). The app also checks beside its executable and on `PATH`. To use a specific driver, set `CRABFORGE_CHROMEDRIVER` to its executable path and restart Crabforge. [ChromeDriver version selection](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+
+Supported sites include DeepSeek, ChatGLM, Perplexity, ChatGPT, Doubao, Qwen and Tencent Yuanbao. Browser routes require a qualified ID and accept one active turn per site. Automatic fallback excludes them. A site restriction or verification challenge pauses automation until sign-in is verified again.
 
 ## Client configuration
 

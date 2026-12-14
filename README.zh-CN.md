@@ -272,7 +272,9 @@ crabforge-cli quota-history --shared
 
 插件可以上报模型目录、账号额度和模型专属额度。账号窗口和 `subscription-plugin configure` 支持分别设置各账号的用量上限、排除模型和同分顺序，也可调整整个账号池的路由与会话策略。插件可在提交请求前明确允许故障转移。提交后发生错误时，网关结束本次请求。[账号策略](docs/subscription-plugins.md#账号策略) · [订阅配置](docs/subscriptions.md#订阅与客户端) · [Antigravity 指南](docs/antigravity.md#简体中文)
 
-「供应商 → 网页反代」使用 Chrome 和匹配版本的 ChromeDriver。将驱动加入 `PATH`，或设置 `CRABFORGE_CHROMEDRIVER`。支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。网页模型须通过完整 ID 调用，每个站点同时处理一轮请求，自动回退会跳过网页通道。检测到站点限制或验证要求后，自动请求暂停，重新验证登录后方可恢复。
+「供应商 → 网页反代」需要 Chrome 和兼容的 ChromeDriver。按 Chrome 构建号下载驱动，并将解压后的可执行文件放入 Crabforge 数据目录下的 `tools` 文件夹。Windows 默认数据目录为 `%LOCALAPPDATA%\com.blue.crabforge`。应用也会检查程序所在目录和 `PATH`。如需指定驱动，将 `CRABFORGE_CHROMEDRIVER` 设为驱动可执行文件的路径，然后重启 Crabforge。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+
+支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。网页模型须通过完整 ID 调用，每个站点同时处理一轮请求，自动回退会跳过网页通道。检测到站点限制或验证要求后，自动请求暂停，重新验证登录后方可恢复。
 
 ## 客户端配置
 

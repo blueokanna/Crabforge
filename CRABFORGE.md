@@ -639,7 +639,9 @@ Windows 数据目录默认为 `%LOCALAPPDATA%\com.blue.crabforge`。可通过绝
 
 ### 网页供应商
 
-安装 Chrome 和匹配版本的 ChromeDriver，将驱动加入 `PATH` 或设置 `CRABFORGE_CHROMEDRIVER`。在「供应商」页添加 DeepSeek 网页或 ChatGLM 网页，点击该供应商，在弹出的浏览器中登录，再关闭登录窗口。CLI 也支持 `carbforge-cli web deepseek --login` 和 `carbforge-cli web chatglm --login`。
+安装 Chrome 和匹配版本的 ChromeDriver，将驱动放入 Crabforge 数据目录的 `tools` 文件夹，或按部署需要设置 `CRABFORGE_CHROMEDRIVER`。[驱动安装与查找顺序](docs/subscriptions.md#验证网页登录)
+
+在「供应商」页添加 DeepSeek 网页或 ChatGLM 网页，点击该供应商，在弹出的浏览器中登录，再关闭登录窗口。CLI 也支持 `carbforge-cli web deepseek --login` 和 `carbforge-cli web chatglm --login`。
 
 配置保存后，向 `/v1/chat/completions` 发送文本消息，模型分别为 `deepseek-web` 和 `chatglm-web`。每次请求打开该站点的独立浏览器配置，提交对话文本并等待回复完成。每个配置同时处理一个会话。页面布局或登录流程变化可能导致超时；目前的自动化验收使用本地测试页，线上登录回合待验证。
 

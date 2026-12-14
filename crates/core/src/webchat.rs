@@ -7,8 +7,9 @@ use courierust::{
 use futures_util::{Stream, StreamExt, pin_mut};
 use nextjson::{NsonDeserialize, NsonSerialize, Value, json};
 use std::{
+    ffi::OsStr,
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -370,6 +371,33 @@ mod tests {
     }
 
     #[test]
+    fn chrome_driver_discovers_the_user_installation_without_path_changes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("data");
+        let tools = root.join("tools");
+        let app = temp.path().join("portable").join("crabforge");
+        let name = format!("chromedriver{}", std::env::consts::EXE_SUFFIX);
+        let installed = tools.join(&name);
+        let bundled = app.with_file_name(&name);
+        assert_eq!(chrome_driver(&root, Some(&app), None), Path::new(&name));
+
+        std::fs::create_dir_all(&tools)?;
+        std::fs::write(&installed, b"fixture")?;
+        assert_eq!(chrome_driver(&root, Some(&app), None), installed);
+
+        std::fs::create_dir_all(app.parent().unwrap())?;
+        std::fs::write(&bundled, b"fixture")?;
+        assert_eq!(chrome_driver(&root, Some(&app), None), bundled);
+
+        let configured = root.join("custom driver");
+        assert_eq!(
+            chrome_driver(&root, Some(&app), Some(configured.as_os_str())),
+            configured
+        );
+        Ok(())
+    }
+
+    #[test]
     fn chrome_driver_diagnostics_keep_network_codes_without_exposing_the_url() {
         for (code, label) in [
             ("ERR_SSL_PROTOCOL_ERROR", "could not establish TLS"),
@@ -710,6 +738,20 @@ mod tests {
     }
 }
 
+fn chrome_driver(root: &Path, app: Option<&Path>, configured: Option<&OsStr>) -> PathBuf {
+    if let Some(configured) = configured.filter(|value| !value.is_empty()) {
+        return PathBuf::from(configured);
+    }
+    let name = format!("chromedriver{}", std::env::consts::EXE_SUFFIX);
+    let bundled = app.and_then(Path::parent).map(|dir| dir.join(&name));
+    let installed = root.is_absolute().then(|| root.join("tools").join(&name));
+    bundled
+        .into_iter()
+        .chain(installed)
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| name.into())
+}
+
 // ChromeDriver listens locally and uses a site-specific profile.
 pub struct Browser {
     driver: Option<(Child, ProcessGroup, File)>,
@@ -815,16 +857,17 @@ impl Browser {
                 .context("the profile is in use by another browser session"),
             std::fs::TryLockError::Error(error) => error.into(),
         })?;
-        Self::start_locked(&profile, site, mode, lock).await
+        Self::start_locked(root, profile, site, mode, lock).await
     }
 
     async fn start_locked(
-        profile: &Path,
+        root: &Path,
+        profile: PathBuf,
         site: Site,
         mode: BrowserMode,
         lock: File,
     ) -> Result<Self> {
-        validate_profile(profile)?;
+        validate_profile(&profile)?;
         let proxy = std::env::var_os("CRABFORGE_WEB_PROXY")
             .filter(|value| !value.is_empty())
             .map(|value| {
@@ -836,15 +879,9 @@ impl Browser {
                 )
             })
             .transpose()?;
-        let executable = std::env::var_os("CRABFORGE_CHROMEDRIVER")
-            .or_else(|| {
-                let path = std::env::current_exe()
-                    .ok()?
-                    .with_file_name(format!("chromedriver{}", std::env::consts::EXE_SUFFIX));
-                path.is_file().then(|| path.into_os_string())
-            })
-            .unwrap_or_else(|| "chromedriver".into());
-        let mut command = Command::new(executable);
+        let configured = std::env::var_os("CRABFORGE_CHROMEDRIVER").filter(|p| !p.is_empty());
+        let app = std::env::current_exe().ok();
+        let mut command = Command::new(chrome_driver(root, app.as_deref(), configured.as_deref()));
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         command
@@ -853,8 +890,18 @@ impl Browser {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let (mut driver, group) = ProcessGroup::spawn(&mut command)
-            .context("start ChromeDriver (place it beside Crabforge, install it on PATH, or set CRABFORGE_CHROMEDRIVER)")?;
+        let (mut driver, group) = ProcessGroup::spawn(&mut command).map_err(|error| {
+            let message = match (error.kind(), configured.is_some()) {
+                (std::io::ErrorKind::NotFound, true) => {
+                    "ChromeDriver was not found at CRABFORGE_CHROMEDRIVER. Check the configured executable and restart Crabforge."
+                }
+                (std::io::ErrorKind::NotFound, false) => {
+                    "ChromeDriver was not found. Install the ChromeDriver matching your Chrome release in the Crabforge data folder under tools, beside the app, or on PATH. You can also set CRABFORGE_CHROMEDRIVER to its executable."
+                }
+                _ => "Could not start ChromeDriver",
+            };
+            anyhow::Error::new(error).context(message)
+        })?;
         let mut lines =
             BufReader::new(driver.stdout.take().context("missing driver output")?).lines();
         let port = timeout(Duration::from_secs(10), async {
@@ -998,7 +1045,7 @@ impl Browser {
         ))
         .await?;
         let profile = browser_profile(root, self.site);
-        Self::start_locked(&profile, self.site, BrowserMode::SignIn, lock).await
+        Self::start_locked(root, profile, self.site, BrowserMode::SignIn, lock).await
     }
 
     async fn clear_account(&self, url: &str) -> Result<()> {
