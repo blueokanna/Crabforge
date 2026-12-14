@@ -3,6 +3,15 @@ use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
 async fn invoke(root: &Path, action: &str, input: &str) -> Result<Vec<Value>> {
+    invoke_with_timeout(root, action, input, Duration::from_secs(30)).await
+}
+
+async fn invoke_with_timeout(
+    root: &Path,
+    action: &str,
+    input: &str,
+    limit: Duration,
+) -> Result<Vec<Value>> {
     let mut child = isolated_cli(root)
         .args(["fast-tools", action])
         .env("GEMINI_API_KEY", "private-gateway-fixture")
@@ -14,7 +23,9 @@ async fn invoke(root: &Path, action: &str, input: &str) -> Result<Vec<Value>> {
     let mut writer = child.stdin.take().unwrap();
     writer.write_all(input.as_bytes()).await?;
     drop(writer);
-    let out = timeout(Duration::from_secs(30), child.wait_with_output()).await??;
+    let out = timeout(limit, child.wait_with_output())
+        .await
+        .with_context(|| format!("fast-tools {action} did not finish within {limit:?}"))??;
     ensure!(
         out.status.success(),
         "{}",
@@ -433,8 +444,23 @@ async fn fast_tools_cancel_running_process_tree_while_serving_other_requests() -
     Ok(())
 }
 
+const SHELL_TIMEOUT_SECS: u64 = 60;
+
+async fn shell_tool(root: &Path, name: &str, args: Value) -> Result<String> {
+    // Allow the tool to report its own timeout before the CLI watchdog fires.
+    let limit = Duration::from_secs(SHELL_TIMEOUT_SECS + 10);
+    let replies = invoke_with_timeout(root, "mcp", &rpc(1, name, args), limit)
+        .await
+        .with_context(|| format!("running {name}"))?;
+    let [reply] = replies.as_slice() else {
+        anyhow::bail!("expected one {name} response, got {replies:?}");
+    };
+    assert_eq!(reply["result"]["isError"], json!(false), "{name}: {reply}");
+    Ok(text(reply).to_owned())
+}
+
 #[tokio::test]
-async fn fast_tools_edits_are_staged_and_checks_have_bounded_output() -> Result<()> {
+async fn fast_tools_edits_are_staged_before_verification() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let file = root.join("demo.txt");
@@ -456,9 +482,9 @@ async fn fast_tools_edits_are_staged_and_checks_have_bounded_output() -> Result<
     assert_eq!(failed[0]["result"]["isError"], json!(true));
     assert!(text(&failed[0]).contains("2 matches at lines 3, 4"));
     let verify = if cfg!(windows) {
-        "Set-Content verified.txt done"
+        "[IO.File]::Copy('demo.txt', 'verified.txt')"
     } else {
-        "echo done > verified.txt"
+        "cp demo.txt verified.txt"
     };
     let preview = invoke(
         root,
@@ -469,22 +495,36 @@ async fn fast_tools_edits_are_staged_and_checks_have_bounded_output() -> Result<
     assert!(text(&preview[0]).contains("first change at line 1, +1 lines"));
     assert!(!root.join("verified.txt").exists() && !root.join("child").exists());
     assert_eq!(fs::read_to_string(&file)?, original);
-    let result=invoke(root,"mcp",&edit(json!({"edits":[create,good,bad,{"path":"demo.txt","old":"second","new":"last"}],"bestEffort":true,"verify":verify}))).await?;
-    assert!(text(&result[0]).contains("ok  verify"), "{}", result[0]);
-    assert!(root.join("verified.txt").exists());
-    assert_eq!(
-        fs::read_to_string(&file)?,
-        "first\r\nlast\r\nsame\r\nsame\r\n"
-    );
+    let result = shell_tool(
+        root,
+        "apply_edits",
+        json!({
+            "edits": [create, good, bad, {"path":"demo.txt","old":"second","new":"last"}],
+            "bestEffort": true,
+            "verify": verify,
+            "verifyTimeout": SHELL_TIMEOUT_SECS
+        }),
+    )
+    .await?;
+    assert!(result.contains("ok  verify"), "{result}");
+    let updated = "first\r\nlast\r\nsame\r\nsame\r\n";
+    assert_eq!(fs::read_to_string(&file)?, updated);
+    assert_eq!(fs::read_to_string(root.join("verified.txt"))?, updated);
     assert_eq!(
         fs::read_to_string(root.join("child/created.txt"))?,
         "created"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn fast_tools_checks_have_bounded_output_and_deadlines() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
     let (secret, fail, sleep) = if cfg!(windows) {
         (
             "if ($env:GEMINI_API_KEY -or $env:UNRELATED_TOKEN) { exit 2 }",
-            "'x' * 80000; Write-Output 'failure-end'; exit 7",
-            "Start-Sleep -Seconds 15",
+            "[Console]::WriteLine(('x' * 80000) + 'failure-end'); exit 7",
+            "[Threading.Thread]::Sleep(15000)",
         )
     } else {
         (
@@ -493,14 +533,25 @@ async fn fast_tools_edits_are_staged_and_checks_have_bounded_output() -> Result<
             "sleep 15",
         )
     };
-    let out = invoke(root,"mcp",&rpc(1,"run_checks",json!({"commands":[{"name":"privacy","cmd":secret},{"name":"lint","cmd":fail},{"name":"deadline","cmd":sleep,"timeout":1}]}))).await?;
-    let checks = text(&out[0]);
+    let checks = shell_tool(
+        tmp.path(),
+        "run_checks",
+        json!({"commands": [
+            {"name":"privacy", "cmd":secret, "timeout":SHELL_TIMEOUT_SECS},
+            {"name":"lint", "cmd":fail, "timeout":SHELL_TIMEOUT_SECS},
+            {"name":"deadline", "cmd":sleep, "timeout":1}
+        ]}),
+    )
+    .await?;
+    assert!(checks.contains("1 of 3 passed"), "{checks}");
+    assert!(checks.contains("ok  privacy"), "{checks}");
+    assert!(checks.contains("FAIL lint (exit 7,"), "{checks}");
+    assert!(checks.contains("failure-end"), "{checks}");
+    assert!(checks.len() <= 8000, "{} bytes returned", checks.len());
     assert!(
-        checks.contains("1 of 3 passed")
-            && checks.contains("ok  privacy")
-            && checks.contains("failure-end")
-            && checks.contains("timed out")
-            && checks.len() <= 8000,
+        checks
+            .lines()
+            .any(|line| line.starts_with("FAIL deadline (") && line.ends_with("timed out")),
         "{checks}"
     );
     Ok(())
