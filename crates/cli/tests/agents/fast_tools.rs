@@ -335,30 +335,53 @@ async fn fast_tools_recover_from_malformed_and_oversize_rpc_without_edits() -> R
 
 #[tokio::test]
 async fn fast_tools_cancel_running_process_tree_while_serving_other_requests() -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use std::{
+        io::ErrorKind::{ConnectionAborted, ConnectionReset},
+        net::Ipv4Addr,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    // The shell's child echoes a liveness check and waits for cancellation.
+    const PORT: &str = "CRABFORGE_TEST_CHECK_PORT";
+    if let Ok(port) = env::var(PORT) {
+        let mut stream =
+            tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse::<u16>()?)).await?;
+        let (mut rx, mut tx) = stream.split();
+        timeout(Duration::from_secs(30), tokio::io::copy(&mut rx, &mut tx)).await??;
+        return Ok(());
+    }
+
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
+    fs::write(root.join("sample.txt"), "concurrent read")?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
     let mut child = isolated_cli(root)
         .args(["fast-tools", "mcp"])
-        .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut writer = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let exe = env::current_exe()?;
+    let exe = exe.to_str().context("non-UTF-8 test executable path")?;
+    let test = "fast_tools::fast_tools_cancel_running_process_tree_while_serving_other_requests";
     let command = if cfg!(windows) {
-        "powershell.exe -NoProfile -NonInteractive -Command 'Set-Content ready yes; Start-Sleep -Seconds 30; Set-Content escaped yes'"
+        let exe = exe.replace('\'', "''");
+        format!("$env:{PORT}='{port}'; & '{exe}' --exact {test}")
     } else {
-        "sh -c 'echo yes > ready; sleep 30; echo yes > escaped' & wait"
+        let exe = exe.replace('\'', "'\\''");
+        format!("{PORT}={port} '{exe}' --exact {test} & wait")
     };
     let write = rpc(1, "run_checks", json!({"commands":[{"cmd":command}]}));
     writer.write_all(write.as_bytes()).await?;
-    timeout(Duration::from_secs(15), async {
-        while !root.join("ready").is_file() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    // Cold shell startup has its own budget, independent of RPC and cancellation.
+    let mut probe = tokio::select! {
+        result = timeout(Duration::from_secs(60), listener.accept()) => {
+            result.context("run_checks child did not connect within 60s")??.0
         }
-    })
-    .await?;
+        reply = lines.next_line() => anyhow::bail!("run_checks ended before its child connected: {:?}", reply?),
+    };
     let duplicate = rpc(
         1,
         "apply_edits",
@@ -366,25 +389,47 @@ async fn fast_tools_cancel_running_process_tree_while_serving_other_requests() -
     );
     writer.write_all(duplicate.as_bytes()).await?;
     writer
-        .write_all(rpc(2, "read_slices", json!({"files":[{"path":"ready"}]})).as_bytes())
+        .write_all(rpc(2, "read_slices", json!({"files":[{"path":"sample.txt"}]})).as_bytes())
         .await?;
-    let mut read = async || -> Result<Value> {
+    let mut read = async |id: u64| -> Result<Value> {
         let line = timeout(Duration::from_secs(5), lines.next_line())
-            .await??
+            .await
+            .with_context(|| format!("timed out waiting for RPC {id}"))??
             .context("missing RPC reply")?;
-        nextjson::from_str(&line).map_err(anyhow::Error::msg)
+        let reply: Value = nextjson::from_str(&line).map_err(anyhow::Error::msg)?;
+        assert_eq!(reply["id"], json!(id));
+        Ok(reply)
     };
-    assert_eq!(read().await?["error"]["code"], json!(-32000));
-    assert!(text(&read().await?).contains("yes"));
-    writer.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n").await?;
+    assert_eq!(read(1).await?["error"]["code"], json!(-32000));
+    assert!(text(&read(2).await?).contains("concurrent read"));
+    probe.write_u16(port).await?;
+    let echo = timeout(Duration::from_secs(5), probe.read_u16())
+        .await
+        .context("run_checks descendant did not respond before cancellation")?
+        .context("run_checks descendant exited before cancellation")?;
+    assert_eq!(echo, port);
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+    writer.write_all(format!("{cancel}\n").as_bytes()).await?;
+    // Keep stdin open so server shutdown cannot masquerade as cancellation.
+    match timeout(Duration::from_secs(5), probe.read(&mut [0]))
+        .await
+        .context("run_checks descendant survived cancellation")?
+    {
+        Ok(0) => (),
+        Err(e) if matches!(e.kind(), ConnectionReset | ConnectionAborted) => (),
+        other => anyhow::bail!("unexpected check connection state: {other:?}"),
+    }
+    let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
+    writer.write_all(format!("{ping}\n").as_bytes()).await?;
+    assert_eq!(read(3).await?["result"], json!({}));
     drop(writer);
-    assert!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .context("MCP did not stop after stdin closed")??;
+    assert!(status.success());
     assert!(lines.next_line().await?.is_none());
-    assert!(!root.join("unexpected").exists() && !root.join("escaped").exists());
+    assert!(!root.join("unexpected").exists());
     Ok(())
 }
 
