@@ -140,7 +140,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agySignInRequired => '请先打开 Antigravity CLI 登录，再回到这里刷新用量。';
 
   @override
-  String get agyLaunchFailed => '无法打开终端。请在你的终端运行 agy，再输入 /usage。';
+  String get agyLaunchFailed => '无法打开 Antigravity CLI。请检查终端和 Antigravity 设置。';
+
+  @override
+  String get agySharedGateway =>
+      'Antigravity CLI 当前使用桌面端网关。如需使用 Google 账号，请关闭该网关或联系管理员。你仍可直接启动指定的 Crabforge 模型。';
 
   @override
   String get usageRefresh => '刷新用量';

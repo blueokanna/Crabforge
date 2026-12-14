@@ -138,6 +138,39 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
 }
 
 #[tokio::test]
+async fn antigravity_account_prompts_cannot_follow_a_desktop_gateway() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let user = root.join(".gemini/config/config.json");
+    fs::create_dir_all(user.parent().unwrap())?;
+    let settings = r#"{"gateway":{"url":"http://127.0.0.1:1/desktop","apiKey":"private-fixture"}}"#;
+    fs::write(&user, settings)?;
+    for args in [
+        &[][..],
+        &["--print", "usage"],
+        &["--model", "gemini-flash", "-p", "hello"],
+        &["acp"],
+    ] {
+        let out = isolated_cli(root)
+            .env("ProgramData", root)
+            .env("CRABFORGE_AGY", root.join("must-not-start.exe"))
+            .args(["agent", "agy", "--"])
+            .args(args)
+            .output()
+            .await?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && error.contains("shared desktop gateway"),
+            "{args:?} {error}"
+        );
+        assert!(!error.contains("private-fixture") && !error.contains("127.0.0.1"));
+    }
+    assert_eq!(fs::read_to_string(&user)?, settings);
+    assert!(!root.join("settings.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires Google's Antigravity CLI (agy) on PATH"]
 async fn antigravity_native_account_launch_needs_no_gateway_or_key() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -697,8 +730,12 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     let server = tokio::spawn(crabforge_test_support::server::serve(listener, app));
     let native_settings = root.join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(native_settings.parent().unwrap())?;
-    let original = "{\n  \"modelProvider\": \"antigravity\"\n}\n";
+    let original = "{\n  \"model\": \"gemini-3.8-flash\"\n}\n";
     fs::write(&native_settings, original)?;
+    let desktop = root.join(".gemini/config/config.json");
+    fs::create_dir_all(desktop.parent().unwrap())?;
+    let desktop_settings = r#"{"gateway":{"enabled":true,"url":"http://127.0.0.1:1/desktop","wireProtocol":"openai"},"models":{"list":[{"modelId":"desktop","displayName":"Other"}]}}"#;
+    fs::write(&desktop, desktop_settings)?;
     let user_instructions = root.join(".gemini/config/GEMINI.md");
     let source = root.join("user.md");
     fs::write(&source, "CRABFORGE_USER_INSTRUCTIONS\n")?;
@@ -824,6 +861,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     assert!(flags.1.load(Ordering::Relaxed));
     assert!(flags.2.load(Ordering::Relaxed));
     assert_eq!(fs::read_to_string(native_settings)?, original);
+    assert_eq!(fs::read_to_string(desktop)?, desktop_settings);
     assert_eq!(fs::read(&user_instructions)?, saved_instructions);
     let restored = isolated_cli(root)
         .args(["user-instructions", "antigravity", "--restore"])

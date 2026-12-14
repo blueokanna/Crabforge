@@ -273,6 +273,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   String? snapshot, error;
   JsonMap settings = {}, status = {};
   List<RouteAttempt> routeAttempts = const [];
+  Set<int> routePending = const {};
   Set<int> routeArrivals = const {};
   String? statusSnapshot;
   List<JsonMap> presets = [];
@@ -659,12 +660,15 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           else
             RouteAttempt(row),
     ];
-    routeArrivals = {
-      if (trackArrivals)
-        for (final attempt in routeAttempts)
-          if (!attempt.pending && (previous[attempt.id]?.pending ?? true))
-            attempt.id,
-    };
+    routePending = {};
+    routeArrivals = {};
+    for (final attempt in routeAttempts) {
+      if (attempt.pending) {
+        routePending.add(attempt.id);
+      } else if (trackArrivals && (previous[attempt.id]?.pending ?? true)) {
+        routeArrivals.add(attempt.id);
+      }
+    }
   }
 
   Future<void> copy(String s, String message) async {
@@ -2501,26 +2505,22 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               ],
               onChanged: (_) => setState(() {}),
             ),
-            if (paths.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: note(
-                  strings.noMatchingAttempts,
-                  CrabforgeSymbols.searchOff,
-                ),
-              )
-            else ...[
-              const SizedBox(height: 18),
-              RouteActivity(
-                attempts: paths.values.toList(growable: false),
-                arrivals: routeArrivals,
-                clients: Map.fromEntries(
-                  agents.map((agent) => MapEntry(agent.$1, agent.$2)),
-                ),
-                providers: routeProviders,
-                selected: selected?.id,
-                onSelected: select,
+            // Keep the graph mounted across searches with no matches.
+            SizedBox(height: paths.isEmpty ? 16 : 18),
+            RouteActivity(
+              attempts: paths.values.toList(growable: false),
+              arrivals: routeArrivals,
+              pendingIds: routePending,
+              clients: Map.fromEntries(
+                agents.map((agent) => MapEntry(agent.$1, agent.$2)),
               ),
+              providers: routeProviders,
+              selected: selected?.id,
+              onSelected: select,
+            ),
+            if (paths.isEmpty)
+              note(strings.noMatchingAttempts, CrabforgeSymbols.searchOff)
+            else ...[
               RouteUsageSummary(attempts: related),
               heading(strings.recentAttempts(visible.length)),
             ],

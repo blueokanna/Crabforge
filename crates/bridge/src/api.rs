@@ -2297,6 +2297,26 @@ pub async fn apply_client_profile(previous: String, name: String) -> Result<Vec<
     .await?
 }
 
+pub async fn agy_shared_gateway() -> Result<bool> {
+    tokio::task::spawn_blocking(crabforge_core::client_setup::agy::shared_gateway).await?
+}
+
+pub async fn agy_subagent(previous: String, selected: Option<String>) -> Result<String> {
+    let editing = selected.is_some();
+    let current = tokio::task::spawn_blocking(move || {
+        crabforge_core::client_setup::agy::subagent(
+            &config::data_dir()?,
+            Some(&previous),
+            selected.as_deref(),
+        )
+    })
+    .await??;
+    if editing {
+        reload_running_model_catalog().await?;
+    }
+    Ok(current)
+}
+
 pub async fn agy_fast_tools(enabled: Option<bool>) -> Result<bool> {
     tokio::task::spawn_blocking(move || {
         let status = crabforge_core::fast_tools::configure(&config::data_dir()?, enabled)?;

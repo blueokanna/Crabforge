@@ -2261,19 +2261,9 @@ async fn dispatch(args: Args) -> Result<()> {
         Command::Agents {
             command: Some(AgentsCommand::AgySubagent { model, clear }),
         } => {
-            let previous = config::snapshot(&dir)?;
-            let mut cfg = config::Config::parse(&previous)?;
-            if let Some(id) = model.or_else(|| clear.then(String::new)) {
-                ensure!(
-                    clear || crabforge_core::client_setup::available_models(&cfg)?.contains(&id),
-                    "choose a listed model or group for agy subagents"
-                );
-                if cfg.agy_subagent != id {
-                    cfg.agy_subagent = id;
-                    config::save(&dir, &previous, &cfg.to_json()?)?;
-                }
-            }
-            println!("{}", nextjson::json!({"agy.subagent":cfg.agy_subagent}));
+            let selected = model.as_deref().or(clear.then_some(""));
+            let id = crabforge_core::client_setup::agy::subagent(&dir, None, selected)?;
+            println!("{}", nextjson::json!({"agy.subagent":id}));
         }
         Command::Agents {
             command: Some(AgentsCommand::Sync(sync)),

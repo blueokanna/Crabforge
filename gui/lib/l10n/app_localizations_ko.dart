@@ -148,7 +148,11 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get agyLaunchFailed =>
-      '터미널을 열 수 없습니다. 터미널에서 agy를 실행한 다음 /usage를 입력하세요.';
+      'Antigravity CLI를 열 수 없습니다. 터미널과 Antigravity 설정을 확인하세요.';
+
+  @override
+  String get agySharedGateway =>
+      'Antigravity CLI가 데스크톱 앱의 게이트웨이를 사용하고 있습니다. Google 계정을 사용하려면 이 게이트웨이를 끄거나 관리자에게 문의하세요. Crabforge 모델은 계속 직접 실행할 수 있습니다.';
 
   @override
   String get usageRefresh => '사용량 새로고침';

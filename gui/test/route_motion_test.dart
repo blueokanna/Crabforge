@@ -291,6 +291,92 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
   });
 
+  testWidgets('Clearing an empty search does not replay the last response', (
+    tester,
+  ) async {
+    final paths = [_attempt(1, {})];
+    await tester.pumpWidget(_graph(paths, arrivals: {1}));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_graph([], arrivals: {1}));
+    expect(find.byType(CrabforgeMark), findsNothing);
+    await tester.pumpWidget(_graph(paths, arrivals: {1}));
+    await _advance(tester, 220);
+    expect(_icons(tester), isEmpty);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('A hidden completion stays idle while a new request departs', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _graph([
+        _attempt(1, {'finished': false}),
+      ]),
+    );
+    await tester.pump();
+    await _advance(tester, 200);
+    expect(_icons(tester).single.dx, isNegative);
+    await tester.pumpWidget(_graph([]));
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pumpWidget(_graph([], arrivals: {1}));
+    expect(tester.binding.transientCallbackCount, 0);
+
+    await tester.pumpWidget(
+      _graph(
+        [
+          _attempt(1, {}),
+          _attempt(2, {'status': 0, 'reason': '', 'provider': 'other'}),
+        ],
+        arrivals: {1},
+      ),
+    );
+    await tester.pump();
+    await _advance(tester, 220);
+    final dispatch = _icons(tester).single;
+    expect(dispatch.dx, isNegative);
+    expect(dispatch.dy, isPositive);
+    expect(find.byIcon(CrabforgeSymbols.checkCircle), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('Restoring a waiting route shows only its eventual reply', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final history = _attempt(1, {});
+    final waiting = _attempt(2, {'provider': 'other', 'finished': false});
+    final paths = [history, waiting];
+    await tester.pumpWidget(_graph(paths));
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(350, 600));
+    await tester.pumpAndSettle();
+    expect(find.text('other'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(880, 600));
+    await tester.pump();
+    await _advance(tester, 220);
+    expect(find.text('other'), findsOneWidget);
+    expect(_icons(tester), isEmpty);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    await tester.pumpWidget(
+      _graph(
+        [
+          history,
+          _attempt(2, {'provider': 'other'}),
+        ],
+        arrivals: {2},
+      ),
+    );
+    await tester.pump();
+    await _advance(tester, 300);
+    expect(_icons(tester).single.dx, isPositive);
+    await _advance(tester, 360);
+    expect(_icons(tester).single.dx, isNegative);
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('Resizing does not replay an old completion snapshot', (
     tester,
   ) async {

@@ -10,6 +10,7 @@ typedef _RouteLane = ({
 
 class _RouteFlight {
   _RouteFlight(this.start);
+  _RouteFlight.atProvider(Duration now) : start = now - travel;
 
   static const travel = Duration(milliseconds: 860);
   static const reply = Duration(milliseconds: 760);
@@ -46,6 +47,7 @@ class _RouteFlight {
 class _RoutePlayback extends ChangeNotifier {
   final _flights = <int, _RouteFlight>{};
   Set<int> _lastArrivals = const {};
+  Set<int> _lastPending = const {};
   MotionClock? _clock;
   bool _listening = false;
   bool enabled = false;
@@ -78,15 +80,18 @@ class _RoutePlayback extends ChangeNotifier {
     if (_clock == clock && this.enabled == enabled) return;
     _listen(false);
     _flights.clear();
+    _lastPending = const {};
     _clock = clock;
     this.enabled = enabled;
   }
 
-  void update(List<_RouteLane> lanes, Set<int> arrivals) {
-    // A status snapshot can outlive an intervening filter or layout change.
+  void update(List<_RouteLane> lanes, Set<int> arrivals, Set<int> pendingIds) {
+    // Keep only the latest unfiltered snapshot. Hidden paths need no ticker.
     final previous = _lastArrivals;
     _lastArrivals = arrivals;
     if (!enabled) return;
+    final wasPending = _lastPending;
+    _lastPending = pendingIds;
     _flights.removeWhere((id, _) => !lanes.any((lane) => lane.id == id));
     final now = time;
     // Polls can deliver a whole fallback chain at once, newest attempt first.
@@ -96,7 +101,9 @@ class _RoutePlayback extends ChangeNotifier {
     for (final lane in ordered) {
       final arrived = arrivals.contains(lane.id) && !previous.contains(lane.id);
       if (!_flights.containsKey(lane.id) && (lane.pending || arrived)) {
-        _flights[lane.id] = _RouteFlight(nextStart[lane.request] ?? now);
+        _flights[lane.id] = wasPending.contains(lane.id)
+            ? _RouteFlight.atProvider(now)
+            : _RouteFlight(nextStart[lane.request] ?? now);
       }
       final flight = _flights[lane.id];
       if (flight == null) continue;

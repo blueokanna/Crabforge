@@ -974,6 +974,8 @@ Successful uncompressed replies support restoration in recognized generated text
 
 Follow the dashed lines from the client and requested model through Crabforge to the provider, upstream model and account when available. A paper plane marks dispatch. The crab icon lifts and tilts as a request passes through the gateway, then tilts the other way when a reply returns. A check and a returning message mark a completed 2xx response with no body error. A stream can still fail after HTTP 200. Waiting, cancelled, incomplete and failed attempts receive no success mark. Flight durations are illustrative. With reduced motion enabled the graph keeps the same status and measurements without moving icons.
 
+Clearing a search or widening the window restores each path at its current status. A pending request waits for its reply without repeating the dispatch animation. A response received while the path was hidden appears with its final status and measurements, without replaying the animation.
+
 Provider cards show the attempt's reported elapsed time and available input and output token counts, time to first token and tokens per second. Final `elapsed_ms` includes response completion. Missing measurements are omitted. The usage summary below the graph covers the full filter or selected request.
 
 Each attempt shows its queue time, requested service tier, any change to the tier sent upstream, the reported tier and the upstream stop reason when available. Search accepts tier and stop codes. In a session route, `tier_asked` belongs to the request. Each entry in `tries` reports `tier`, `tier_served` and `upstream_stop`.

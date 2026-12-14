@@ -6,7 +6,7 @@ use crabforge_core::{
     client_setup::{agy, gateway_root},
     config::{self, Config},
 };
-use std::{env, ffi::OsString, process::Command};
+use std::{env, ffi::OsString, io::IsTerminal, process::Command};
 
 fn clear_auth(command: &mut Command) {
     for key in crabforge_core::client_setup::CLAUDE_AUTH_ENV {
@@ -160,12 +160,13 @@ fn agy_account_variable(name: &str) -> bool {
     )
 }
 
-fn check_agy(args: &[OsString], gateway: bool, saved: bool) -> Result<Option<&str>> {
+fn check_agy(args: &[OsString], gateway: bool, saved: bool) -> Result<(Option<&str>, bool)> {
     // The first positional argument can be an account subcommand. A prompt,
     // project or other option value with the same spelling is just data.
     let mut args = args.iter();
     let mut positional = false;
     let mut effort = None;
+    let mut interactive = std::io::stdin().is_terminal();
     while let Some(arg) = args.next() {
         let Some(arg) = arg.to_str() else {
             ensure!(!gateway, "invalid agy gateway argument");
@@ -186,6 +187,9 @@ fn check_agy(args: &[OsString], gateway: bool, saved: bool) -> Result<Option<&st
         }
         let flag = arg.split('=').next().unwrap_or_default();
         let name = flag.trim_start_matches('-');
+        if matches!(name, "print" | "p" | "prompt" | "version" | "help") {
+            interactive = false;
+        }
         ensure!(
             name != "settings",
             "--settings conflicts with an Antigravity launch. Run agy directly to supply custom settings."
@@ -240,7 +244,7 @@ fn check_agy(args: &[OsString], gateway: bool, saved: bool) -> Result<Option<&st
             args.next();
         }
     }
-    Ok(effort)
+    Ok((effort, interactive))
 }
 
 pub(super) fn gateway_environment(command: &mut Command, cfg: &Config, root: &str) -> Result<()> {
@@ -468,7 +472,34 @@ pub(super) fn agy(
     args: &[OsString],
 ) -> Result<()> {
     let gateway = saved || model.is_some();
-    let effort = check_agy(args, gateway, saved)?;
+    let (effort, interactive) = check_agy(args, gateway, saved)?;
+    if !gateway
+        && !matches!(
+            args.first().and_then(|arg| arg.to_str()),
+            Some(
+                "--version"
+                    | "--help"
+                    | "help"
+                    | "login"
+                    | "logout"
+                    | "usage"
+                    | "remote-control"
+                    | "plugin"
+                    | "plugins"
+                    | "mcp"
+                    | "agents"
+                    | "agent"
+                    | "install"
+                    | "update"
+                    | "changelog"
+            )
+        )
+    {
+        ensure!(
+            !agy::shared_gateway()?,
+            "Antigravity CLI would send this conversation to the shared desktop gateway. Disable that gateway to use Google account mode, or select a Crabforge model explicitly."
+        );
+    }
     let mut command = DesktopClient::Antigravity.command()?;
     crabforge_core::fast_tools::refresh(dir);
     if !gateway {
@@ -487,16 +518,20 @@ pub(super) fn agy(
     );
     let root = gateway_root(cfg.listen, "agy");
     gateway_environment(&mut command, &cfg, &root)?;
-    let (settings, selected) = agy::launch_with_effort(dir, &cfg, model, effort)?;
+    let session = agy::Session::open(dir, &cfg, model, effort, interactive)?;
+    drop(cfg);
     let status = command
         .env("GEMINI_API_KEY", config::token(dir)?)
         .env("GOOGLE_GEMINI_BASE_URL", root)
         .arg("--settings")
-        .arg(settings.path())
-        .args(["--model", &selected])
+        .arg(session.settings.path())
+        .args(["--model", &session.selected])
         .args(args)
         .status()
         .context("start agy")?;
+    session
+        .finish(dir)
+        .context("reconcile the agy /model selection")?;
     ensure!(status.success(), "agy exited with {status}");
     Ok(())
 }

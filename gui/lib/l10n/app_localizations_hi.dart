@@ -154,7 +154,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get agyLaunchFailed =>
-      'टर्मिनल नहीं खुला। अपने टर्मिनल में agy चलाएँ और फिर /usage लिखें।';
+      'Antigravity CLI नहीं खुला। टर्मिनल और Antigravity की सेटिंग जाँचें।';
+
+  @override
+  String get agySharedGateway =>
+      'Antigravity CLI डेस्कटॉप ऐप के गेटवे का इस्तेमाल कर रहा है। अपने Google खाते का इस्तेमाल करने के लिए यह गेटवे बंद करें या अपने एडमिन से संपर्क करें। आप अब भी सीधे Crabforge मॉडल चला सकते हैं।';
 
   @override
   String get usageRefresh => 'इस्तेमाल की जानकारी रीफ़्रेश करें';

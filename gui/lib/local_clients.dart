@@ -307,27 +307,15 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
       _routeError = null;
     });
     try {
-      final previous = await api.configuration();
+      final current = await api.agySubagent(
+        previous: _subagent,
+        selected: selection,
+      );
       if (!mounted) return;
-      final config = jsonDecode(previous) as Map<String, dynamic>;
-      final current = config['agy_subagent'] as String? ?? '';
-      if (selection != null && current == _subagent) {
-        if (selection.isEmpty) {
-          config.remove('agy_subagent');
-        } else {
-          config['agy_subagent'] = selection;
-        }
-        await api.saveConfiguration(
-          previous: previous,
-          text: jsonEncode(config),
-        );
-        _subagent = selection;
-      } else {
-        if (selection != null && current != selection) {
-          _routeError = context.strings.hookBackupChanged;
-        }
-        _subagent = current;
+      if (selection != null && current != selection) {
+        _routeError = context.strings.hookBackupChanged;
       }
+      _subagent = current;
       await widget.onConfigurationChanged?.call();
     } catch (error) {
       _routeError = backendError(error);
@@ -1064,6 +1052,7 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
   late final _executable = _nativeExecutable('agy');
   bool _launching = false;
   bool _failed = false;
+  bool _sharedGateway = false;
   AgyUsage? _reading;
   AgyReport? _usage;
 
@@ -1081,12 +1070,14 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
       _failed = false;
       _usage = null;
     });
-    final result = await reading.read(executable, Platform.environment);
-    if (mounted) {
-      setState(() {
-        _reading = null;
-        _usage = result;
-      });
+    try {
+      _sharedGateway = await api.agySharedGateway();
+      if (!mounted || _sharedGateway) return;
+      _usage = await reading.read(executable, Platform.environment);
+    } catch (_) {
+      _failed = true;
+    } finally {
+      if (mounted) setState(() => _reading = null);
     }
   }
 
@@ -1097,6 +1088,8 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
       _usage = null;
     });
     try {
+      _sharedGateway = await api.agySharedGateway();
+      if (!mounted || _sharedGateway) return;
       final system = Platform.environment['SystemRoot'];
       if (Platform.isWindows && system != null) {
         final outcome = await Process.run(
@@ -1145,7 +1138,7 @@ end run
         ).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       }
-    } on Exception {
+    } catch (_) {
       _failed = true;
     } finally {
       if (mounted) setState(() => _launching = false);
@@ -1197,7 +1190,10 @@ end run
                 !snapshot.hasData)
               Text(context.strings.clientNotDetected),
             Text(context.strings.agyUsageHelp),
-            if (_failed) Text(context.strings.agyLaunchFailed),
+            if (_failed)
+              Text(context.strings.agyLaunchFailed)
+            else if (_sharedGateway)
+              Text(context.strings.agySharedGateway),
             if (_usage case final result?)
               Card.filled(
                 color: Theme.of(context).colorScheme.secondaryContainer,

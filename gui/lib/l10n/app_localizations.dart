@@ -361,8 +361,14 @@ abstract class AppLocalizations {
   /// No description provided for @agyLaunchFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not open a terminal. Run agy in your terminal, then enter /usage.'**
+  /// **'Could not open Antigravity CLI. Check your terminal and Antigravity settings.'**
   String get agyLaunchFailed;
+
+  /// No description provided for @agySharedGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity CLI uses the desktop gateway. To use your Google account, turn off that gateway or contact your administrator. You can still launch a Crabforge model directly.'**
+  String get agySharedGateway;
 
   /// No description provided for @usageRefresh.
   ///

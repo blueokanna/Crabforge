@@ -177,6 +177,31 @@ fn main() {
       }
     }
     final labels = AppLocalizations.of(tester.element(subagent));
+    final shared = File('${home.path}/.gemini/config/config.json');
+    shared.parent.createSync(recursive: true);
+    shared.createSync(exclusive: true);
+    const gateway = '{"gateway":{"url":"http://127.0.0.1:1/shared"}}';
+    shared.writeAsStringSync(gateway);
+    final accounts = find.text(labels.accountUsage);
+    await tester.ensureVisible(accounts);
+    await tester.pumpAndSettle();
+    await tester.tap(accounts.hitTestable());
+    final refresh = find.text(labels.usageRefresh);
+    final until = DateTime.now().add(const Duration(seconds: 15));
+    while (refresh.evaluate().isEmpty && DateTime.now().isBefore(until)) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(refresh.hitTestable());
+    final notice = find.text(labels.agySharedGateway);
+    while (notice.evaluate().isEmpty && DateTime.now().isBefore(until)) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(notice, findsOneWidget);
+    expect(shared.readAsStringSync(), gateway);
+    shared.deleteSync();
+    Navigator.pop(tester.element(notice));
+    await tester.pumpAndSettle();
     for (final id in ["work/team's model", '']) {
       tester.view.physicalSize = id.isEmpty
           ? const Size(1280, 800)
@@ -203,6 +228,25 @@ fn main() {
       expect(config['providers'].single['id'], 'work');
       expect(File('${home.path}/agy-gateway.json').existsSync(), isFalse);
     }
+    // An edit in another instance takes precedence over the dialog's old value.
+    final elsewhere = jsonDecode(settings.readAsStringSync());
+    elsewhere['agy_subagent'] = 'work/external';
+    elsewhere['providers'].single['models'].add('external');
+    final newer = jsonEncode(elsewhere);
+    settings.writeAsStringSync(newer);
+    await tester.ensureVisible(subagent);
+    await tester.pumpAndSettle();
+    await tester.tap(subagent.hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, "work/team's model").last);
+    final changed = find.text(labels.hookBackupChanged);
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    while (changed.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(changed, findsOneWidget);
+    expect(settings.readAsStringSync(), newer);
+    await tester.pumpAndSettle();
     final original = FileSelectorPlatform.instance;
     addTearDown(() => FileSelectorPlatform.instance = original);
     for (final (id, custom) in const [

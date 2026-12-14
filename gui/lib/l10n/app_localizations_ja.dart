@@ -148,7 +148,11 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get agyLaunchFailed =>
-      'ターミナルを開けませんでした。ターミナルで agy を実行し、/usage と入力してください。';
+      'Antigravity CLI を開けませんでした。ターミナルと Antigravity の設定を確認してください。';
+
+  @override
+  String get agySharedGateway =>
+      'Antigravity CLI はデスクトップ版のゲートウェイを使用しています。Google アカウントを使用するには、このゲートウェイを無効にするか、管理者にお問い合わせください。Crabforge のモデルは引き続き直接起動できます。';
 
   @override
   String get usageRefresh => '使用量を更新';

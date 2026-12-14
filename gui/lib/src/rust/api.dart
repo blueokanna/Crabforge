@@ -1192,6 +1192,15 @@ Future<List<String>> applyClientProfile({
   name: name,
 );
 
+Future<bool> agySharedGateway() =>
+    RustLib.instance.api.crateApiAgySharedGateway();
+
+Future<String> agySubagent({required String previous, String? selected}) =>
+    RustLib.instance.api.crateApiAgySubagent(
+      previous: previous,
+      selected: selected,
+    );
+
 Future<bool> agyFastTools({bool? enabled}) =>
     RustLib.instance.api.crateApiAgyFastTools(enabled: enabled);
 

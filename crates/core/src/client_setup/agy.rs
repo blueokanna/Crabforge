@@ -11,6 +11,31 @@ use std::{
     path::Path,
 };
 
+mod account;
+mod selection;
+pub use account::shared_gateway;
+use selection::Selection;
+
+/// Compare the displayed choice and update just this field under the settings
+/// lock. Return the actual selection if another editor changed it first.
+pub fn subagent(data: &Path, expected: Option<&str>, selected: Option<&str>) -> Result<String> {
+    let _lock = config::settings_lock(data)?;
+    let mut cfg = config::load(data)?;
+    if let Some(id) = selected
+        && id != cfg.agy_subagent
+        && expected.is_none_or(|prior| prior == cfg.agy_subagent)
+    {
+        ensure!(
+            id.is_empty() || super::available_models(&cfg)?.iter().any(|m| m == id),
+            "choose a listed model or group for agy subagents"
+        );
+        cfg.agy_subagent = id.to_owned();
+        cfg.validate()?;
+        config::write_settings(data, &cfg)?;
+    }
+    Ok(cfg.agy_subagent)
+}
+
 fn supported(level: &str) -> bool {
     matches!(level, "low" | "medium" | "high" | "xhigh" | "max")
 }
@@ -90,25 +115,61 @@ pub fn launch_with_effort(
     requested: Option<&str>,
     native_effort: Option<&str>,
 ) -> Result<(tempfile::NamedTempFile, String)> {
+    let session = prepare(data, cfg, requested, native_effort, None)?;
+    Ok((session.settings, session.selected))
+}
+
+pub struct Session {
+    pub settings: tempfile::NamedTempFile,
+    pub selected: String,
+    selection: Option<Selection>,
+}
+
+impl Session {
+    pub fn open(
+        data: &Path,
+        cfg: &config::Config,
+        requested: Option<&str>,
+        native_effort: Option<&str>,
+        interactive: bool,
+    ) -> Result<Self> {
+        let home = interactive.then(std::env::home_dir).flatten();
+        prepare(data, cfg, requested, native_effort, home.as_deref())
+    }
+
+    pub fn finish(self, data: &Path) -> Result<()> {
+        if let Some(selection) = self.selection {
+            selection.finish(data, &self.selected)?;
+        }
+        Ok(())
+    }
+}
+
+fn prepare(
+    data: &Path,
+    cfg: &config::Config,
+    requested: Option<&str>,
+    native_effort: Option<&str>,
+    home: Option<&Path>,
+) -> Result<Session> {
     ensure!(
         requested.is_some() || native_effort.is_none(),
         "--effort conflicts with --saved"
     );
-    let mut saved = if requested.is_none() {
+    let source = if requested.is_none() {
         let _lock = native_settings::lock(data)?;
         let file = native_settings::path(&Client::Agy.default_path(data)?)?;
-        Some(Profile::parse(
-            &native_settings::read(&file)?.context("run client-setup agy --model <id> first")?,
-            Client::Agy,
-        )?)
+        Some(native_settings::read(&file)?.context("run client-setup agy --model <id> first")?)
     } else {
         None
     };
+    let mut saved = source
+        .as_deref()
+        .map(|s| Profile::parse(s, Client::Agy))
+        .transpose()?;
     let id = requested
         .or_else(|| saved.as_ref().map(|v| v.model.as_str()))
         .context("missing agy model")?;
-    // Saved model and effort are separate fields. Never reinterpret a missing
-    // saved ID as a different model with an effort suffix.
     let suffix = requested
         .and_then(|s| s.rsplit_once(':'))
         .filter(|(_, level)| !level.is_empty());
@@ -147,12 +208,29 @@ pub fn launch_with_effort(
             })
             .cloned()
             .collect();
+    } else {
+        let listed = super::choices(cfg, &cfg.resolved_groups(), &catalog.protocols);
+        let listed: HashSet<_> = listed.iter().map(String::as_str).collect();
+        catalog
+            .ids
+            .retain(|id| id == &model || listed.contains(id.as_str()));
     }
+    ensure!(
+        cfg.agy_subagent.is_empty()
+            || model.contains('/')
+            || !model
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("gemini-")),
+        "use the provider-qualified agy model ID when built-in Gemini requests have a subagent route"
+    );
     ensure!(
         catalog.ids.contains(&model)
             && (effort.is_empty() || levels(cfg, &catalog.protocols, &model).any(|l| l == effort)),
         "agy model or reasoning effort is unavailable"
     );
+    let mut selection = home
+        .map(|home| Selection::capture(home, source))
+        .transpose()?;
     let mut file = tempfile::Builder::new()
         .prefix("crabforge-agy-")
         .suffix(".json")
@@ -161,18 +239,20 @@ pub fn launch_with_effort(
         let mut out = BufWriter::new(file.as_file_mut());
         out.write_all(br#"{"modelProvider":"gemini","customModelsConfig":{"customModels":{"#)?;
         let mut first = true;
-        for id in catalog.ids.iter().filter(|id| addressable(id)) {
-            let info = catalog.protocols[id];
-            let address = model_name(id);
-            for level in std::iter::once("").chain(levels(cfg, &catalog.protocols, id)) {
+        for id in catalog.ids.into_iter().filter(|id| addressable(id)) {
+            let info = catalog.protocols[&id];
+            let address = model_name(&id);
+            let mut offered = 0u8;
+            for level in std::iter::once("").chain(levels(cfg, &catalog.protocols, &id)) {
                 if !first {
                     out.write_all(b",")?;
                 }
                 first = false;
-                let name = key(id, level);
-                let mut entry = json!({"modelName":address,"label":&name["crabforge/".len()..]});
+                let name = key(&id, level);
+                let mut entry = json!({"modelName":address});
                 let fields = entry.as_object_mut().unwrap();
-                if !level.is_empty() {
+                if let Some(rank) = config::effort::rank(level) {
+                    offered |= 1 << rank;
                     fields.insert("thinkingLevel".into(), json!(level));
                 }
                 if let Some(window) = info.context_window() {
@@ -186,9 +266,16 @@ pub fn launch_with_effort(
                 }
                 write!(out, "{}:{}", json!(name), entry)?;
             }
+            if let Some(selection) = &mut selection {
+                selection.offer(id, offered);
+            }
         }
         out.write_all(b"}}}")?;
         out.flush()?;
     }
-    Ok((file, key(&model, effort)))
+    Ok(Session {
+        settings: file,
+        selected: key(&model, effort),
+        selection,
+    })
 }

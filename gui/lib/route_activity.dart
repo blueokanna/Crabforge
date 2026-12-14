@@ -406,6 +406,7 @@ class RouteActivity extends StatefulWidget {
     required this.clients,
     this.providers = const {},
     this.arrivals = const {},
+    this.pendingIds,
     required this.onSelected,
     required this.selected,
   });
@@ -414,6 +415,9 @@ class RouteActivity extends StatefulWidget {
   final Map<String, String> clients;
   final Map<String, Map<String, dynamic>> providers;
   final Set<int> arrivals;
+
+  /// Pending attempts before search, selection and layout limit the visible paths.
+  final Set<int>? pendingIds;
   final ValueChanged<int> onSelected;
   final int? selected;
 
@@ -442,8 +446,10 @@ class _RouteActivityState extends State<RouteActivity> {
 
   @override
   Widget build(BuildContext context) {
+    final pendingIds = widget.pendingIds ??
+        {for (final a in widget.attempts) if (a.pending) a.id};
     if (widget.attempts.isEmpty) {
-      _playback.update(const [], const {});
+      _playback.update(const [], widget.arrivals, pendingIds);
       _geometry = null;
       return const SizedBox.shrink();
     }
@@ -494,7 +500,7 @@ class _RouteActivityState extends State<RouteActivity> {
                   color: attempt.color(colors),
                 ),
             ];
-            _playback.update(lanes, widget.arrivals);
+            _playback.update(lanes, widget.arrivals, pendingIds);
             const inset = _RouteGeometry.inset;
             const verticalGap = 156.0;
             final gap = ((bounds.maxWidth - 650) * .42 + 210).clamp(

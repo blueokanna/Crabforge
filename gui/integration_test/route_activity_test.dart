@@ -498,6 +498,7 @@ void main() {
 
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures();
     final routed = send(client, 'group/review');
     routed.ignore();
     await tester.tap(
@@ -522,6 +523,26 @@ void main() {
       ),
     );
     expect(antigravityIcons, findsOneWidget);
+
+    await tester.pumpAndSettle();
+    final search = find.byType(SearchBar);
+    await tester.enterText(search, 'no-matching-route');
+    await tester.pumpAndSettle();
+    expect(find.text(strings.noMatchingAttempts), findsOneWidget);
+    expect(inGraph('deepseek'), findsNothing);
+    await tester.enterText(search, '');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(inGraph(strings.routeAwaiting), findsOneWidget);
+    expect(inGraph('503 Service Unavailable'), findsOneWidget);
+    final flights = find.byKey(const ValueKey('route-flights'));
+    final canvas = TestRecordingCanvas();
+    tester
+        .widget<CustomPaint>(flights)
+        .painter!
+        .paint(canvas, tester.getSize(flights));
+    expect(canvas.invocations, isEmpty);
+    FocusManager.instance.primaryFocus?.unfocus();
 
     dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
       disableAnimations: true,

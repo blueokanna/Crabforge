@@ -153,7 +153,11 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get agyLaunchFailed =>
-      'Impossible d’ouvrir un terminal. Lancez agy dans votre terminal, puis saisissez /usage.';
+      'Impossible d’ouvrir Antigravity CLI. Vérifiez le terminal et les paramètres d’Antigravity.';
+
+  @override
+  String get agySharedGateway =>
+      'Antigravity CLI utilise la passerelle de l’application de bureau. Pour utiliser votre compte Google, désactivez cette passerelle ou contactez votre administrateur. Vous pouvez toujours lancer directement un modèle Crabforge.';
 
   @override
   String get usageRefresh => 'Actualiser la consommation';
