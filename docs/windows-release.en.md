@@ -2,7 +2,7 @@
 
 [简体中文](windows-release.md)
 
-The release workflow builds the release commit and requires native checks on Windows, Linux, macOS, and Android. Windows stages the desktop, CLI, and app-local Visual C++ runtime for the portable EXE, MSI, and setup EXE. The publish job verifies SHA-256 sidecars and GitHub build provenance, then checks uploaded asset digests before publishing. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
+The release workflow builds and tests the release commit on Windows x64 and Linux x64. Windows stages the desktop, CLI, and app-local Visual C++ runtime for the portable EXE, MSI, and setup EXE. The publish job verifies SHA-256 sidecars and GitHub build provenance, then checks uploaded asset digests before publishing. [Build workflow](../.github/workflows/windows-build.yml) · [Release workflow](../.github/workflows/windows-release.yml)
 
 Windows staging checks the required binaries and Flutter's `data/flutter_assets/NativeAssetsManifest.json`. It copies the files listed in CMake's Release install manifest, including any native libraries supplied by Flutter packages. [Staging script](../.github/scripts/stage-windows.ps1)
 
@@ -48,7 +48,7 @@ The CLI binaries are in the package root. The new packages include the Visual C+
 
 Keep the versions in `Cargo.toml`, `gui/pubspec.yaml`, and `assets/pubspec.yaml` aligned. Run **Crabforge release** from `main` or push the matching version tag. Flutter `0.1.1+1` maps to `v0.1.1`. Higher build numbers are included in the tag, such as `v0.1.1+2`. Select a new version or build number for subsequent releases.
 
-Configure the `android-release` GitHub environment with `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` as secrets. Use the same publisher key for subsequent APK updates. The release job aligns the dual-ABI APK, signs it, and verifies the signature and alignment before attestation. The environment variable `ANDROID_SIGNING_CERT_SHA256` pins the publisher certificate when set.
+To build macOS arm64 separately, run [Linux and macOS builds](../.github/workflows/platform-build.yml) manually and select `macos` for `platform`. Download `crabforge-macos-arm64-ci` from the workflow run. Automatic builds and releases skip macOS.
 
 To enable Authenticode, configure these settings in the `windows-release` GitHub environment. The package job signs the packaged EXEs and DLLs, portable launcher, both installers, and setup EXE uninstaller with SHA-256 and RFC 3161 timestamps. If any signing setting is supplied, the full certificate configuration is required.
 

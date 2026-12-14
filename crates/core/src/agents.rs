@@ -115,7 +115,7 @@ mod command;
 mod pi;
 mod probe;
 pub use pi::check_pi_provider;
-pub(crate) use probe::client_probe;
+pub(crate) use probe::{client_probe, client_version, parse_version};
 pub mod omp_catalog;
 pub mod omp_profiles;
 

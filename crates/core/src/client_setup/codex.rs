@@ -1,13 +1,83 @@
 //! Standalone web.run keeps the regular Responses wire format. Codex checks
 //! the presence of its actor header before offering this client tool. Use a
 //! local capability marker, never an account token or the gateway key.
-use crate::toml_config::table;
+use super::{GATEWAY_KEY_ENV, codex_home};
+use crate::{
+    native_settings,
+    toml_config::{self, table},
+};
 use anyhow::{Context, Result, bail, ensure};
-use nextjson::Map;
+use nextjson::{Map, Value};
 
 const ACTOR: &str = "x-openai-actor-authorization";
 const MARKER: &str = "crabforge-web-run";
 pub(super) const EFFORT: &str = "model_reasoning_effort";
+
+// Codex merges nested provider tables across config.toml, -p and -c. Even an
+// inline replacement table inherits extra request headers from the base file.
+fn check_base(root: &str) -> Result<()> {
+    let file = native_settings::path(&codex_home()?.join("config.toml"))?;
+    let Some(source) = native_settings::read(&file)? else {
+        return Ok(());
+    };
+    let doc = toml_config::parse(&source)
+        .map_err(|_| anyhow::anyhow!("cannot validate Codex config.toml"))?;
+    let Some(provider) = doc.get("model_providers").and_then(|p| p.get("crabforge")) else {
+        return Ok(());
+    };
+    // The portal's optional model catalog is safe only on this same gateway.
+    let catalog = format!("{}/v1/codex/models", root.trim_end_matches("/agent/codex"));
+    ensure!(
+        provider
+            .as_object()
+            .is_some_and(|fields| fields.iter().all(|(key, value)| match key {
+                "auth" | "experimental_bearer_token" => false,
+                "requires_openai_auth" => value.as_bool() == Some(false),
+                "env_key" => value.as_str() == Some(GATEWAY_KEY_ENV),
+                "model_catalog_url" => value.as_str() == Some(catalog.as_str()),
+                "http_headers" | "env_http_headers" | "query_params" =>
+                    value.as_object().is_some_and(|table| table.is_empty()),
+                _ => true,
+            })),
+        "model_providers.crabforge in Codex config.toml conflicts with gateway authentication"
+    );
+    Ok(())
+}
+
+// A failed response may already have consumed a turn. Only the gateway has
+// enough information to decide whether another upstream attempt is safe.
+fn transport(root: &str) -> [(&'static str, Value); 5] {
+    [
+        ("base_url", format!("{root}/v1").into()),
+        ("requires_openai_auth", false.into()),
+        ("supports_websockets", false.into()),
+        ("request_max_retries", 0.into()),
+        ("stream_max_retries", 0.into()),
+    ]
+}
+
+pub(super) fn configure_profile(doc: &mut Map, root: &str) -> Result<()> {
+    check_base(root)?;
+    let provider = table(table(doc, "model_providers")?, "crabforge")?;
+    for (name, value) in transport(root) {
+        provider.insert(name.into(), value);
+    }
+    Ok(())
+}
+
+pub fn configure_codex_gateway(command: &mut std::process::Command, root: &str) -> Result<()> {
+    check_base(root)?;
+    command.args(["-c", "model_provider=\"crabforge\""]);
+    let identity = [
+        ("name", Value::from("Crabforge")),
+        ("wire_api", "responses".into()),
+        ("env_key", GATEWAY_KEY_ENV.into()),
+    ];
+    for (name, value) in identity.into_iter().chain(transport(root)) {
+        command.args(["-c", &format!("model_providers.crabforge.{name}={value}")]);
+    }
+    Ok(())
+}
 
 pub(super) fn gateway_endpoint(doc: &Map) -> Result<&str> {
     let provider = doc
@@ -22,9 +92,14 @@ pub(super) fn gateway_endpoint(doc: &Map) -> Result<&str> {
             && provider
                 .get("requires_openai_auth")
                 .is_none_or(|v| v.as_bool() == Some(false))
-            && ["experimental_bearer_token", "auth", "model_catalog_url"]
-                .iter()
-                .all(|field| provider.get(field).is_none()),
+            && [
+                "experimental_bearer_token",
+                "auth",
+                "model_catalog_url",
+                "query_params"
+            ]
+            .iter()
+            .all(|field| provider.get(field).is_none()),
         "this Codex profile uses custom provider settings"
     );
     for table in ["http_headers", "env_http_headers"] {
@@ -36,6 +111,7 @@ pub(super) fn gateway_endpoint(doc: &Map) -> Result<&str> {
                         "proxy-authorization",
                         "x-api-key",
                         "x-goog-api-key",
+                        "host",
                         "cookie"
                     ]
                     .iter()

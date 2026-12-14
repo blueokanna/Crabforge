@@ -15,8 +15,8 @@ void main() {
   testWidgets(
     'the installed runner loads Rust and serves an authenticated catalog',
     (tester) async {
-      if (!Platform.isAndroid &&
-          Platform.environment['CRABFORGE_HOME'] == null) {
+      final home = Platform.environment['CRABFORGE_HOME'];
+      if (home == null || home.isEmpty) {
         throw StateError('Set CRABFORGE_HOME to a temporary test directory');
       }
       await tester.pumpWidget(const app.CrabforgeApp());
@@ -43,8 +43,6 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
-        // CI gives each desktop run a temporary data directory and each emulator
-        // starts with an empty application sandbox.
         final original = await native.configuration();
         final config = Map<String, dynamic>.from(jsonDecode(original));
         final test = jsonEncode({
@@ -160,13 +158,7 @@ void main() {
         );
         expect(limited['active_tier_limit'], 'ultrafast-only');
         expect(limited['offer_apis'], ['auto']);
-        if (Platform.isWindows || Platform.isAndroid) {
-          final home = Platform.isAndroid
-              ? jsonDecode(await native.status())['data_directory'] as String
-              : Platform.environment['CRABFORGE_HOME']!;
-          if (Platform.isAndroid) {
-            expect(home, endsWith('/no_backup/crabforge'));
-          }
+        if (Platform.isWindows) {
           final registry = File('$home/routing-plugins.json');
           await registry.create(exclusive: true);
           addTearDown(registry.delete);
@@ -292,32 +284,28 @@ void main() {
           await keyAction('group-add', '', accounts: [pin]);
           final groups = await keyAction('group-set', '', accounts: [pin]);
           expect(groups.single['accounts'], [pin]);
-          if (!Platform.isAndroid) {
-            final backup = File(
-              '${Platform.environment['CRABFORGE_HOME']}/groups.crabforge-backup',
-            );
-            Future<dynamic> transfer(
-              String operation, [
-              String? revision,
-            ]) async => jsonDecode(
-              await native.transferAccountGroups(
-                operation: operation,
-                location: backup.path,
-                passphrase: 'local-test-only',
-                revision: revision,
-              ),
-            );
-            expect((await transfer('export'))['exported'], 1);
-            await keyAction('group-remove', '');
-            final preview = await transfer('import');
-            expect(preview['localChanges'].single['after'], [pin]);
-            expect(await keyAction('groups', ''), isEmpty);
-            expect(
-              (await transfer('import', preview['revision']))['applied'],
-              true,
-            );
-            await backup.delete();
-          }
+          final backup = File('$home/groups.crabforge-backup');
+          Future<dynamic> transfer(
+            String operation, [
+            String? revision,
+          ]) async => jsonDecode(
+            await native.transferAccountGroups(
+              operation: operation,
+              location: backup.path,
+              passphrase: 'local-test-only',
+              revision: revision,
+            ),
+          );
+          expect((await transfer('export'))['exported'], 1);
+          await keyAction('group-remove', '');
+          final preview = await transfer('import');
+          expect(preview['localChanges'].single['after'], [pin]);
+          expect(await keyAction('groups', ''), isEmpty);
+          expect(
+            (await transfer('import', preview['revision']))['applied'],
+            true,
+          );
+          await backup.delete();
           const custom = 'local-client-integration';
           final limited = await keyAction(
             'add',
@@ -448,10 +436,8 @@ void main() {
             (models['data'] as List).map((model) => model['id']),
             contains('smoke-test/fixture-model'),
           );
-          if (Platform.isAndroid || Platform.isWindows) {
-            await _verifyRoutingPlugin(client, token);
-          }
           if (Platform.isWindows) {
+            await _verifyRoutingPlugin(client, token);
             final upstream = await HttpServer.bind(
               InternetAddress.loopbackIPv4,
               0,
@@ -725,8 +711,7 @@ void main() {
         }
       });
       final codexHome = Platform.environment['CODEX_HOME'];
-      if (Platform.isWindows &&
-          codexHome == '${Platform.environment['CRABFORGE_HOME']}/codex') {
+      if (Platform.isWindows && codexHome == '$home/codex') {
         await _codexSetup(tester, codexHome!);
       }
     },
@@ -734,7 +719,7 @@ void main() {
 }
 
 // Loading the registry alone does not start QuickJS. A real group request
-// must reach the second model first, even on a cross-compiled Android build.
+// must reach the second model first.
 Future<void> _verifyRoutingPlugin(HttpClient client, String token) async {
   await native.setRunning(on_: false);
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

@@ -1320,6 +1320,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get nativePluginRuntime => '选择本机运行时';
 
   @override
+  String get pluginLocalProfile => '允许插件使用本机 CLI 的现有登录';
+
+  @override
+  String get pluginVerifiedBundle => '我已核验发行包，使用随附的 SHA-256';
+
+  @override
+  String get pluginStandardBilling =>
+      '仅使用智谱或 Z.ai 标准 API，按量计费。不可使用 Coding Plan 订阅密钥。';
+
+  @override
+  String get pluginFreeModels => '通过 OpenCode CLI 仅接入 Zen 零价格对话模型';
+
+  @override
   String get nativePluginTrust => '插件会以当前用户权限运行。请在安装前核实发布方。';
 
   @override
@@ -2190,6 +2203,28 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatgptConnect => '连接 ChatGPT';
+
+  @override
+  String get codexLocalFound => '已检测到本机 ChatGPT 登录';
+
+  @override
+  String get codexLocalAdd => '添加已有订阅';
+
+  @override
+  String get codexLocalLinked => '已连接本机 Codex';
+
+  @override
+  String get codexLocalHelp =>
+      '使用本机 Codex 的 ChatGPT 额度，仅限本机所有者。断开连接会保留 Codex 登录。';
+
+  @override
+  String get codexLocalUnavailable => '原账号已退出或变更。请在 Codex 中重新登录，或断开后添加当前账号。';
+
+  @override
+  String get codexLocalMissing => '未检测到 ChatGPT 登录。可在 Codex 中登录后重新加载，或在此单独登录。';
+
+  @override
+  String get codexLocalCheckFailed => '无法核对本机 Codex 登录。请重新加载，或在此单独登录。';
 
   @override
   String get chatgptConnected => '已配置本机 Codex 账号。点击「读取模型」可核对当前权限。';

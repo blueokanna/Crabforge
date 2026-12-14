@@ -1,4 +1,8 @@
-//! Managed ChatGPT authorization and thread execution over Codex App Server stdio.
+//! Managed and linked ChatGPT accounts over Codex App Server stdio.
+
+mod profile;
+use profile::Profile;
+pub use profile::{LocalStatus, link_local, local_status};
 
 use crate::exchange::{Body, IntoResponse, Response};
 use crate::{
@@ -46,6 +50,17 @@ impl std::fmt::Display for TurnFailure {
 }
 
 impl std::error::Error for TurnFailure {}
+
+#[derive(Debug)]
+struct QuotaTransportError;
+
+impl std::fmt::Display for QuotaTransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Codex could not reach the ChatGPT usage service")
+    }
+}
+
+impl std::error::Error for QuotaTransportError {}
 
 #[derive(Debug)]
 pub(crate) struct Busy;
@@ -167,19 +182,24 @@ struct Server {
     output: FramedRead<ChildStdout, LinesCodec>,
     next_id: u64,
     early: VecDeque<Value>,
+    linked_account: Option<[u8; 32]>,
 }
 
 impl Server {
-    async fn start(root: &Path) -> Result<Self> {
-        ensure!(
-            !cfg!(target_os = "android"),
-            "Codex subscription requires a desktop gateway"
-        );
+    async fn start_with_home(root: &Path, local: Option<&Path>) -> Result<Self> {
         let home = std::path::absolute(crate::config::private_subdirectories(
             root,
             &["codex-subscription"],
         )?)?;
         let workspace = crate::config::private_subdirectories(&home, &["workspace"])?;
+        let mut command = Self::command()?;
+        Self::configure(&mut command);
+        Self::set_profile(&mut command, local, &home)?;
+        command.current_dir(workspace);
+        Self::initialize(&mut command).await
+    }
+
+    fn command() -> Result<Command> {
         let mut command = Command::from(DesktopClient::Codex.command()?);
         // The App Server handles personal authorization. Do not inherit
         // gateway credentials, model endpoints, shell hooks or developer keys.
@@ -227,22 +247,38 @@ impl Server {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
             apply_windows_proxy(&mut command);
         }
-        Self::configure(&mut command);
-        command
-            .args([
+        Ok(command)
+    }
+
+    fn set_profile(command: &mut Command, local: Option<&Path>, home: &Path) -> Result<()> {
+        command.args(["--config", "model_provider=\"openai\""]);
+        if let Some(local) = local {
+            ensure!(local.is_dir(), "the linked Codex profile is unavailable");
+            // Respect the CLI's credential store. Forcing a login method can sign
+            // out an existing API-key user. Desktop settings can also be newer than the CLI.
+            command.args([
                 "--config",
-                "model_provider=\"openai\"",
+                "chatgpt_base_url=\"https://chatgpt.com/backend-api/\"",
+                "--config",
+                "notify=[]",
+                "--config",
+                "project_doc_max_bytes=0",
+            ]);
+        } else {
+            command.args([
+                "--strict-config",
                 "--config",
                 "forced_login_method=\"chatgpt\"",
-            ])
-            .args(["--config", "cli_auth_credentials_store=\"auto\""])
-            .env("CODEX_HOME", home)
-            .current_dir(workspace);
-        Self::initialize(&mut command).await
+                "--config",
+                "cli_auth_credentials_store=\"auto\"",
+            ]);
+        }
+        command.env("CODEX_HOME", local.unwrap_or(home));
+        Ok(())
     }
 
     fn configure(command: &mut Command) {
-        command.args(["app-server", "--stdio", "--strict-config"]);
+        command.args(["app-server", "--stdio"]);
         for feature in [
             "shell_tool",
             "unified_exec",
@@ -309,6 +345,7 @@ impl Server {
             output: FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_FRAME)),
             next_id: 0,
             early: VecDeque::new(),
+            linked_account: None,
         })
     }
 
@@ -359,6 +396,17 @@ impl Server {
         params: Value,
         early_method: Option<&str>,
     ) -> Result<Value> {
+        self.call_if_supported(method, params, early_method)
+            .await?
+            .with_context(|| format!("Codex does not support {method}"))
+    }
+
+    async fn call_if_supported(
+        &mut self,
+        method: &str,
+        params: Value,
+        early_method: Option<&str>,
+    ) -> Result<Option<Value>> {
         self.early.clear();
         timeout(RPC_TIMEOUT, async {
             let id = self.request(method, params).await?;
@@ -371,11 +419,31 @@ impl Server {
                             .get("code")
                             .and_then(Value::as_i64)
                             .unwrap_or_default();
+                        let message = error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        // Older servers may reject an unknown method during deserialization.
+                        if code == -32601
+                            || (code == -32600
+                                && (message.contains(&format!("unknown variant `{method}`"))
+                                    || message.eq_ignore_ascii_case("unknown method")))
+                        {
+                            return Ok(None);
+                        }
+                        if method == "account/rateLimits/read"
+                            && code == -32603
+                            && message.contains("error sending request")
+                            && error.get("data").is_none_or(Value::is_null)
+                        {
+                            return Err(QuotaTransportError.into());
+                        }
                         bail!("Codex {method} failed (RPC {code})");
                     }
                     return frame
                         .as_object_mut()
                         .and_then(|fields| fields.remove("result"))
+                        .map(Some)
                         .context("Codex RPC result missing");
                 }
                 if let Some(wanted) = early_method
@@ -412,11 +480,26 @@ impl Server {
         self.read().await.map(|(frame, _)| frame)
     }
 
-    async fn signed_in(&mut self) -> Result<bool> {
-        let result = self
+    async fn account(&mut self) -> Result<Value> {
+        let mut result = self
             .call("account/read", json!({"refreshToken":false}), None)
             .await?;
-        Ok(result.pointer("/account/type").and_then(Value::as_str) == Some("chatgpt"))
+        result
+            .as_object_mut()
+            .and_then(|fields| fields.remove("account"))
+            .context("missing Codex account status")
+    }
+
+    async fn signed_in(&mut self) -> Result<bool> {
+        if let Some(expected) = self.linked_account {
+            ensure!(
+                self.local_key().await? == Some(expected),
+                "the linked Codex account changed or signed out; reconnect it in Crabforge"
+            );
+            return Ok(true);
+        }
+        let account = self.account().await?;
+        Ok(account.get("type").and_then(Value::as_str) == Some("chatgpt"))
     }
 
     async fn models(&mut self) -> Result<ModelCatalog> {
@@ -502,14 +585,35 @@ pub async fn models(root: &Path) -> Result<ModelCatalog> {
 
 pub(crate) async fn rate_limits(root: &Path) -> Result<Value> {
     timeout(Duration::from_secs(60), async {
+        let revision = identity(root)?;
         let mut server = Server::start(root).await?;
-        ensure!(
-            server.signed_in().await?,
-            "sign in to ChatGPT in Crabforge's subscription panel"
-        );
-        server
-            .call("account/rateLimits/read", Value::Null, None)
-            .await
+        let mut retried = false;
+        loop {
+            ensure!(
+                identity(root)? == revision && server.signed_in().await?,
+                "sign in to ChatGPT in Crabforge's subscription panel"
+            );
+            let result = server
+                .call("account/rateLimits/read", Value::Null, None)
+                .await;
+            // Only retry a transport failure on this read-only RPC, never a turn.
+            if !retried
+                && result
+                    .as_ref()
+                    .is_err_and(|e| e.is::<QuotaTransportError>())
+            {
+                retried = true;
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                continue;
+            }
+            let report = result?;
+            ensure!(
+                (server.linked_account.is_none() || server.signed_in().await?)
+                    && identity(root)? == revision,
+                "the Codex account changed while reading usage"
+            );
+            return Ok(report);
+        }
     })
     .await
     .context("Codex account usage timed out")?
@@ -570,22 +674,11 @@ impl Drop for LoginChange {
 // Kept separate from Codex's credentials. Refreshing an access token does
 // not change the identity, signing out or starting a new login does.
 pub(crate) fn identity(root: &Path) -> Result<Option<[u8; 16]>> {
-    match crate::config::read_limited(&root.join("codex-authorization.id"), 16) {
-        Ok(bytes) => {
-            Ok(Some(bytes.try_into().map_err(|_| {
-                anyhow::anyhow!("invalid Codex authorization revision")
-            })?))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    Ok(Profile::load(root)?.0)
 }
 
 fn invalidate(root: &Path) -> Result<()> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("could not create Codex authorization revision"))?;
-    crate::config::replace_contents(&root.join("codex-authorization.id"), &bytes, None)
+    Profile::Managed.save(root)
 }
 
 fn authorization_lock(root: &Path) -> Result<std::fs::File> {
@@ -603,9 +696,17 @@ fn authorization_lock(root: &Path) -> Result<std::fs::File> {
 
 pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
     let guard = authorization_lock(root)?;
-    let mut server = Server::start(root).await?;
+    let (_, profile) = Profile::load(root)?;
+    if matches!(profile, Profile::Linked(_)) {
+        return models(root).await.map(Connection::Ready);
+    }
+    let mut server = Server::start_with_home(root, None).await?;
     if server.signed_in().await? {
-        return server.models().await.map(Connection::Ready);
+        let catalog = server.models().await?;
+        if profile == Profile::Disconnected {
+            Profile::Managed.save(root)?;
+        }
+        return Ok(Connection::Ready(catalog));
     }
     let change = LoginChange::begin(root)?;
     let (kind, url_field, context) = if device_code {
@@ -714,17 +815,7 @@ impl Login {
 }
 
 pub async fn logout(root: &Path) -> Result<()> {
-    let _guard = authorization_lock(root)?;
-    invalidate(root)?;
-    logout_new_server(root).await
-}
-
-async fn logout_new_server(root: &Path) -> Result<()> {
-    Server::start(root)
-        .await?
-        .call("account/logout", json!({}), None)
-        .await?;
-    Ok(())
+    Threads::default().logout(root).await
 }
 
 #[derive(Default)]
@@ -821,20 +912,30 @@ impl Threads {
     pub(crate) async fn logout(&self, root: &Path) -> Result<()> {
         let mut state = self.runtime.lock().await;
         let _guard = authorization_lock(root)?;
-        let previous = identity(root)?;
-        invalidate(root)?;
+        let (previous, profile) = Profile::load(root)?;
+        let runtime = state.take();
         *self.last_answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(mut runtime) = state.take()
-            && runtime.identity == previous
-            && runtime
-                .server
-                .call("account/logout", json!({}), None)
-                .await
-                .is_ok()
-        {
-            return Ok(());
+        if profile == Profile::Managed {
+            invalidate(root)?;
+            let signed_out = if let Some(mut runtime) =
+                runtime.filter(|r| r.identity == previous && r.server.linked_account.is_none())
+            {
+                runtime
+                    .server
+                    .call("account/logout", json!({}), None)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            if !signed_out {
+                Server::start_with_home(root, None)
+                    .await?
+                    .call("account/logout", json!({}), None)
+                    .await?;
+            }
         }
-        logout_new_server(root).await
+        Profile::Disconnected.save(root)
     }
 
     pub(crate) async fn answer(
@@ -1046,7 +1147,10 @@ impl Runtime {
         {
             self.close_thread(&old.id).await?;
         }
-        let config = search.config();
+        let mut config = search.config();
+        if self.server.linked_account.is_some() {
+            self.server.isolate_thread(&mut config).await?;
+        }
         let instructions = if config["web_search"].as_str() == Some("disabled") {
             "Respond to the API client's messages. The API client performs its own tools. Do not use local or hosted tools."
         } else {
@@ -1059,7 +1163,8 @@ impl Runtime {
                 json!({
                     "model":model, "allowProviderModelFallback":false, "approvalPolicy":"never",
                     "sandbox":"read-only", "environments":[], "ephemeral":true,
-                    "config":config, "baseInstructions":instructions
+                    "config":config, "baseInstructions":instructions, "developerInstructions":"",
+                    "selectedCapabilityRoots":[], "useSearchMcp":false
                 }),
                 None,
             )

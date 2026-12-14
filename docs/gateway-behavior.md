@@ -198,6 +198,12 @@ Fast selects `priority` and preserves a supported `ultrafast` request. A group r
 
 Encrypted imports recognize `modelIDs`, `modelAPIs`, `modelFastOffered`, `modelTiers`, `fastPicks` and `ultraPicks` in `settings`. The import report lists skipped entries for unavailable models or unsupported choices.
 
+## Desktop CLI discovery
+
+Desktop detection and `crabforge-cli agent` share a launcher. Automatic discovery checks the version of Antigravity CLI, Claude Code, GitHub Copilot CLI and OpenCode. It skips known editor launchers and the VS Code Copilot installation shim. On Windows, it checks the per-user GitHub Copilot CLI installation and can use the OpenCode 2 desktop app’s `resources\opencode-cli.exe`. Claude Code can also use an installed native version or the native CLI bundled with a matching Claude Code editor extension.
+
+Use `CRABFORGE_AGY`, `CRABFORGE_CLAUDE`, `CRABFORGE_COPILOT`, `CRABFORGE_OPENCODE`, `CRABFORGE_GROK` or `CRABFORGE_QWEN` to select a trusted CLI explicitly. Restart Crabforge after changing the environment. The OpenCode launcher needs version 2 or later for `--standalone`. Discovery does not check sign-in or import credentials. Claude and Copilot gateway sessions use the gateway’s model and key. Native account sign-in stays with each official client.
+
 ## Client catalogs and compaction
 
 `model context` and `model output` accept a qualified model or a quoted `provider/*`. A missing size inherits the exact provider catalog value, then bundled models.dev metadata, after checking both manual levels. `--reset` removes just the selected override. Discovery clamps the advertised reply limit to the known context. Translation to Anthropic Messages preserves explicit output requests. When the client omits the limit, the gateway supplies the selected upstream’s effective reply limit, falling back to 16,384 within the known context.
@@ -228,7 +234,7 @@ Codex, Claude Code and Grok Build use the group’s `--compact` value, then the 
 
 Grok Build reads `[model."crabforge/<id>"]` in `$GROK_HOME/config.toml` (default `~/.grok/config.toml`). Without an explicit Grok policy or numeric threshold, the client retains its native 85% default. For a 1,000,000-token window and a 300,000-token threshold at 65%, the generated `auto_compact_threshold_percent` is 19. Values round down with a minimum of 1. A full 100% leaves the field unset. Manual values in a model or `[session]` take priority.
 
-Qwen Code reads `$QWEN_HOME/settings.json` (default `~/.qwen/settings.json`). Crabforge checks `qwen --version` and falls back to the presence of a `providers` object. Version 0.x reads `modelProviders.openai` and one `context.autoCompactThreshold` fraction for all models. Version 1.x reads `contextWindow` and `maxOutputTokens` from each `providers.crabforge.models` entry. Generated output limits respect the effective context window, including manual window changes. Each field retains its own manual overrides. Migration removes the previously generated fraction. `agent grok` and `agent qwen` use isolated client homes and set `CRABFORGE_GATEWAY_KEY` for the launched process. When launching native profiles directly, supply this variable in the client environment.
+Qwen Code reads `$QWEN_HOME/settings.json` (default `~/.qwen/settings.json`). Crabforge runs `--version` on the selected Qwen launcher and falls back to the presence of a `providers` object if the version is unavailable. Version 0.x reads `modelProviders.openai` and one `context.autoCompactThreshold` fraction for all models. Version 1.x reads `contextWindow` and `maxOutputTokens` from each `providers.crabforge.models` entry. Generated output limits respect the effective context window, including manual window changes. Each field retains its own manual overrides. Migration removes the previously generated fraction. `agent grok` and `agent qwen` use isolated client homes and set `CRABFORGE_GATEWAY_KEY` for the launched process. When launching native profiles directly, supply this variable in the client environment.
 
 Reapplying a profile updates the selected files. Codex reads `context_window` and `auto_compact_token_limit` from the generated catalog or `/v1/codex/models`. OpenCode uses `limit.context` and `limit.output` with its own compaction policy. Pi, Oh My Pi and DeepSeek Harness use `contextWindow` and `maxTokens`. Crush uses `context_window` and `default_max_tokens`. Restart clients that cache catalogs at startup.
 
@@ -936,7 +942,11 @@ Successful uncompressed replies support restoration in recognized generated text
 
 ## Usage and prices
 
-**Routes** holds active attempts and up to 128 completed attempts in memory. Each attempt has its own `id`. Fallback attempts share the first attempt's `request_id`. Search for `#` followed by that number, or select an attempt to inspect its request. The graph shows up to four distinct client and provider paths on wide layouts and one on narrow layouts. The list retains repeated attempts. HTTP status can appear while a body is still arriving. Final `elapsed_ms` includes response completion. Session route attempts include `first_token_ms` and `tokens_per_second` when measurable. An HTTP 200 stream can still end with a body error.
+**Routes** holds active attempts and up to 128 completed attempts in memory. Each attempt has its own `id`. Fallback attempts share the first attempt's `request_id`. Search for `#` followed by that number, or select an attempt to inspect its request. The graph shows up to four distinct client and provider paths on wide layouts and one on narrow layouts. The list retains repeated attempts, including retries with the same provider.
+
+Follow the dashed lines from the client and requested model through Crabforge to the provider, upstream model and account when available. A paper plane marks dispatch. A check and a returning message mark a completed 2xx response with no body error. A stream can still fail after HTTP 200. Waiting, cancelled, incomplete and failed attempts receive no success mark. Flight durations are illustrative. With reduced motion enabled the graph keeps the same status and measurements without moving icons.
+
+Provider cards show the attempt's reported elapsed time and available input and output token counts, time to first token and tokens per second. Final `elapsed_ms` includes response completion. Missing measurements are omitted. The usage summary below the graph covers the full filter or selected request.
 
 Each attempt shows its queue time, requested service tier, any change to the tier sent upstream, the reported tier and the upstream stop reason when available. Search accepts tier and stop codes. In a session route, `tier_asked` belongs to the request. Each entry in `tries` reports `tier`, `tier_served` and `upstream_stop`.
 

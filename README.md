@@ -14,9 +14,9 @@ Crabforge exposes a single authenticated HTTP endpoint on the local machine. Cli
 
 The gateway accepts OpenAI Chat Completions and Responses, Anthropic Messages, and Gemini Developer API requests. It forwards native calls and translates supported generation requests between protocols. Tool calls, reasoning controls, media generation and usage data depend on the upstream model and endpoint.
 
-![Windows Routes view showing a request from Antigravity CLI and two upstream attempts](docs/screenshots/windows-0.1.5/routes-en.png)
+![Windows Routes view showing one request and two upstream attempts](docs/screenshots/windows-0.1.8/routes-en.png)
 
-*Windows integration test with local upstreams. The first returned HTTP 503 and the second returned HTTP 200.*
+*Windows integration test with local upstreams. The first attempt returned HTTP 503. The second streamed a successful response. Select a path to inspect the attempts for that request.*
 
 ## Installation
 
@@ -26,8 +26,15 @@ Download the package and its `.sha256` file from the [same release](https://gith
 | --- | --- |
 | Windows x64 | Portable EXE, MSI or setup EXE. Packages include `crabforge-cli.exe` and the legacy `carbforge-cli.exe` alias. |
 | Linux x64 | Extract the archive and run `crabforge/crabforge`. |
-| macOS arm64 | Open `crabforge/Crabforge.app` from the extracted archive. |
-| Android 7.0 and later | APK for `arm64-v8a` or `x86_64`. Desktop executables and local browser sessions require a desktop host. |
+| macOS arm64 | Build from source or select the macOS workflow manually. Open `crabforge/Crabforge.app` in the extracted archive. |
+
+## Connect an existing ChatGPT subscription
+
+Sign in to Codex with ChatGPT. Open **Providers → ChatGPT subscription · Codex** and select **Add existing subscription**. Crabforge asks the official App Server for the account and visible models. **Subscription usage** shows the quota windows supplied by OpenAI. **Disconnect** removes the link and keeps Codex signed in.
+
+This route accepts the local owner key only. An API key login does not qualify. If detection fails, set `CRABFORGE_CODEX` to the official CLI executable and restart Crabforge. [Discovery and authorization](docs/subscriptions.md#connect-a-chatgpt-subscription)
+
+[View the detected Codex login](docs/screenshots/windows-0.1.8/subscriptions-en.png) · [Browse the six Zig adapters](docs/screenshots/windows-0.1.8/plugins-en.png)
 
 ## Connect a client
 
@@ -46,7 +53,7 @@ Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
   Select-Object -ExpandProperty id
 ```
 
-HTTP listens on loopback by default. Browser clients need an allowed origin for cross-origin access. Windows stores settings and the gateway key in `%LOCALAPPDATA%\com.blue.crabforge` by default. Set `CRABFORGE_HOME` to an absolute path to change the directory for both applications, or pass `--data-dir` to the CLI. Android uses app-private storage.
+The gateway listens on loopback by default. Browser clients need an allowed origin for cross-origin access. Windows stores settings and the gateway key in `%LOCALAPPDATA%\com.blue.crabforge`. Set `CRABFORGE_HOME` to an absolute path to change the directory for both applications, or pass `--data-dir` to the CLI.
 
 ### Import providers from Magpie
 
@@ -252,12 +259,14 @@ If a relay requires a different submission name, set **Model sent upstream** or 
 
 | Integration | Requirements |
 | --- | --- |
-| ChatGPT subscription | Install the official Codex CLI on `PATH` or set `CRABFORGE_CODEX`. **Connect ChatGPT** supports browser and device authorization for the local owner. |
+| ChatGPT subscription | Detect a local Codex sign-in or use **Connect ChatGPT** for independent browser or device authorization. Local owner only. |
 | GitHub Copilot | Rust adapter, official Copilot runtime and browser authorization through **Connect GitHub Copilot**. |
 | Antigravity CLI | [Install the official CLI](https://antigravity.google/docs/install/) and run `crabforge-cli agent agy` to sign in with Google. Personal entitlements stay in the CLI. |
 | OpenAI, Anthropic and Gemini APIs | A key for the corresponding API. A subscription login in a client does not issue an API key. |
 | Kimi Code and GLM Coding Plan | A plan key and a preset matching the service and region. |
-| Native subscription plugins | A registered executable and account manifest. See the [plugin protocol](docs/subscription-plugins.md). |
+| Native subscription plugins | **Providers → Native plugin registry** detects supported CLI runtimes. Profile sharing requires explicit consent. [Installation and protocol](docs/subscription-plugins.md#native-registry) |
+
+The [Zig adapters](plugins/subscriptions/README.md) use WorkBuddy Code, Qoder, TraeCode and Kiro through their official CLIs. OpenCode Zen Free lists only zero-price chat models available to the CLI. ZCode uses the standard Z.ai or BigModel API with separate billing. It cannot import a Coding Plan subscription.
 
 Plugins can report a model directory and account-wide or model-specific allowances. The account dialog and `subscription-plugin configure` control the usage cap, excluded models and tie order for each account, plus routing and session affinity for the pool. A plugin may authorize failover before submitting a turn. A failure after submission ends that request. [Account policies](docs/subscription-plugins.md#account-policies) · [Subscription setup](docs/subscriptions.md) · [Antigravity](docs/antigravity.md)
 
@@ -412,7 +421,7 @@ Peer identity records use RustBinary. The published libp2p stack requires `multi
 
 CI checks the manifests and the enabled dependency graph across all targets. [Cargo.lock](./Cargo.lock) also records dependencies of optional features. These include `http` and `http-body` for libp2p’s UPnP support and `toml_edit` for rquickjs macros. Crabforge enables neither feature. Run `cargo tree --locked --workspace --all-features --target all` to inspect the graph, or append `-i serde` to trace Serde to its callers.
 
-CI uses Rust `1.99.1`, Flutter `3.47.9` and Zig `0.17.1` for the Antigravity adapter. Windows builds require Visual Studio with **Desktop development with C++** and a Windows SDK. Run from the repository root.
+CI uses Rust `1.99.1`, Flutter `3.47.9` and Zig `0.17.1`. Windows builds require Visual Studio with **Desktop development with C++** and a Windows SDK. Run from the repository root.
 
 ```powershell
 cargo fmt --all -- --check
@@ -424,23 +433,15 @@ flutter pub get --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub
 flutter build windows --release --no-pub
+Set-Location ..
+.\.github\scripts\stage-subscriptions.ps1 -Platform windows -Destination gui\build\windows\x64\runner\Release
 ```
 
-### Android
+### Linux and macOS
 
-Install JDK 17, Android SDK platform 36, Build Tools `36.0.0`, NDK `28.2.13676358` and LLVM with the host `libclang` shared library (`libclang-dev` on Ubuntu). If LLVM is outside the default search path, set `LIBCLANG_PATH` to the directory containing `libclang.dll`, `libclang.so` or `libclang.dylib`. Gradle uses the NDK headers for each Android ABI to generate the QuickJS bindings.
+On Linux, install Clang, CMake, Ninja, pkg-config and the GTK 3 development headers, then run `flutter build linux --release` from `gui`. On macOS, install Xcode and run `flutter build macos --release` from the same directory. The default workflows build Windows and Linux. The macOS build requires manual selection.
 
-Run these commands from `gui` with the Flutter dependencies installed.
-
-```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo install cargo-ndk --version 4.1.2 --locked
-flutter build apk --release --target-platform=android-arm64,android-x64
-```
-
-The release APK is unsigned unless a signing keystore is configured.
-
-[Windows CI](.github/workflows/windows-build.yml) · [Linux, macOS and Android builds](.github/workflows/platform-build.yml) · [Release packaging](.github/workflows/windows-release.yml)
+[Windows CI](.github/workflows/windows-build.yml) · [Linux and optional macOS builds](.github/workflows/platform-build.yml) · [Release packaging](.github/workflows/windows-release.yml)
 
 The Windows route animation profile records frame timing, idle frames and process RSS. The measurement guide includes the workload, build command and comparison against `c659b44`. [Desktop measurements](docs/gateway-behavior.md#desktop-measurements)
 

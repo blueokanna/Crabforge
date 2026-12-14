@@ -146,6 +146,25 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
     }
   }
 
+  Future<void> refreshCatalog() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await api.refreshProviderCatalog(id: widget.provider);
+      await widget.onChanged();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = backendError(e);
+        });
+      }
+    }
+  }
+
   Future<void> authorize(String id, bool signIn) async {
     setState(() {
       busy = true;
@@ -234,6 +253,7 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                       final connected = status?['connected'] == true;
                       final legacy = widget.plugin == 'antigravity-plugin';
                       final disabled = row['disabled'] == true;
+                      final models = status?['models'] as List? ?? [];
                       final quotas = status?['quotas'] as List? ?? [];
                       final quotaText = quotas
                           .map((quota) {
@@ -278,9 +298,14 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
                           disabled
                               ? strings.disabled
                               : connected
-                              ? (quotaText.isEmpty
-                                    ? strings.subscriptionQuotaUnknown
-                                    : quotaText)
+                              ? [
+                                  if (!legacy && models.isNotEmpty)
+                                    '${strings.models} · ${models.length}',
+                                  if (quotaText.isNotEmpty)
+                                    quotaText
+                                  else if (widget.plugin != 'opencode-zen-free')
+                                    strings.subscriptionQuotaUnknown,
+                                ].join('\n')
                               : status == null
                               ? (row['error'] as String? ??
                                     strings.subscriptionAccountUnavailable)
@@ -311,6 +336,13 @@ class _PluginAccountsState extends State<SubscriptionPluginAccounts> {
           ),
         ),
         actions: [
+          if (widget.plugin != 'antigravity-plugin' &&
+              accounts.any((row) => row['status']?['connected'] == true))
+            FilledButton.tonalIcon(
+              onPressed: busy ? null : refreshCatalog,
+              icon: const Icon(CrabforgeSymbols.sync),
+              label: Text(strings.readModels),
+            ),
           TextButton(
             onPressed: busy
                 ? null

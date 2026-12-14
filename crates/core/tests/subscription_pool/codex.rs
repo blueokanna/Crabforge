@@ -15,13 +15,104 @@ pub(super) fn app_server() -> Result<()> {
         let result = match frame["method"].as_str().unwrap() {
             "initialize" => json!({}),
             "initialized" => continue,
-            "account/read" => json!({"account":{"type":"chatgpt"}}),
+            "accountSession/list" => {
+                assert_eq!(params["refreshWorkspaceMetadata"], json!(false));
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                let account = fs::read_to_string(home.join("fixture-account"))?;
+                if matches!(account.as_str(), "key" | "legacy@example.org") {
+                    println!(
+                        "{}",
+                        json!({"id":frame["id"],"error":{"code":-32601,"message":"unknown method"}})
+                    );
+                    continue;
+                }
+                let failure = match account.as_str() {
+                    "session-error" => Some((-32603, "lookup failed")),
+                    "invalid-request" => Some((-32600, "invalid request")),
+                    "old-cli@example.org" => {
+                        Some((-32600, "unknown variant `accountSession/list`"))
+                    }
+                    _ => None,
+                };
+                if let Some((code, message)) = failure {
+                    println!(
+                        "{}",
+                        json!({"id":frame["id"],"error":{"code":code,"message":message}})
+                    );
+                    continue;
+                }
+                let workspace = fs::read_to_string(home.join("fixture-workspace"))
+                    .unwrap_or_else(|_| "personal".into());
+                let active = json!({"isActive":true,"sessionId":"current","userId":account,"selectedWorkspaceAccountId":workspace});
+                match account.as_str() {
+                    "null-response" => Value::Null,
+                    "two-active" => json!({"activeSessionId":"current","sessions":[active,active]}),
+                    "mismatched-id" => json!({"activeSessionId":"stale","sessions":[active]}),
+                    _ => json!({"activeSessionId":"current","sessions":[active]}),
+                }
+            }
+            "account/read" => {
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                match fs::read_to_string(home.join("fixture-account")).as_deref() {
+                    Ok("key") => json!({"account":{"type":"apiKey"}}),
+                    Ok(email) => json!({"account":{"type":"chatgpt","email":email}}),
+                    Err(_) => json!({"account":{"type":"chatgpt"}}),
+                }
+            }
+            "account/rateLimits/read" => {
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                let attempts = home.join("fixture-quota-reads");
+                let first = !attempts.exists();
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(attempts)?
+                    .write_all(b"r")?;
+                let mode = fs::read_to_string(home.join("fixture-quota"))?;
+                if matches!(mode.as_str(), "switch" | "switch-after-read") {
+                    fs::write(home.join("fixture-workspace"), "switched")?;
+                }
+                if mode == "null" {
+                    println!("{}", json!({"id":frame["id"],"result":null}));
+                    continue;
+                }
+                if (first && mode != "switch-after-read") || mode == "offline" {
+                    let message = match mode.as_str() {
+                        "denied" => "failed to fetch rate limits: HTTP 403",
+                        "expired" => "failed to fetch rate limits: HTTP 401",
+                        "limited" => "failed to fetch rate limits: HTTP 429",
+                        "unknown" => "backend error",
+                        _ => "failed to fetch rate limits: error sending request for url",
+                    };
+                    let error = if mode == "structured" {
+                        json!({"code":-32603,"message":message,"data":{"httpStatusCode":429}})
+                    } else {
+                        json!({"code":-32603,"message":message})
+                    };
+                    println!("{}", json!({"id":frame["id"],"error":error}));
+                    continue;
+                }
+                json!({"rateLimits":{"primary":{"usedPercent":17,"windowDurationMins":300}}})
+            }
+            "model/list" => json!({"data":[{"model":"gpt-5.4"}]}),
+            "config/read" => json!({"config":{"mcp_servers":{"local":{"command":"fixture"}}}}),
             "thread/start" => {
                 assert_eq!(params["sandbox"], json!("read-only"));
                 assert_eq!(params["approvalPolicy"], json!("never"));
                 assert_eq!(params["ephemeral"], json!(true));
                 assert_eq!(params["model"], json!("gpt-5.4"));
-                let config = &params["config"];
+                let mut scoped = params["config"].clone();
+                if std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap())
+                    .join("fixture-account")
+                    .exists()
+                {
+                    assert_eq!(
+                        scoped.as_object_mut().unwrap().remove("mcp_servers"),
+                        Some(json!({"local":{"enabled":false}}))
+                    );
+                    assert_eq!(params["developerInstructions"], json!(""));
+                }
+                let config = &scoped;
                 let mode = config["web_search"].as_str().unwrap();
                 assert!(
                     config
@@ -85,9 +176,9 @@ pub(super) fn app_server() -> Result<()> {
 pub(super) async fn exercise() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut models = catalog::ModelCatalog::default();
-    models.models.push("gpt-5.4".into());
-    catalog::sync_subscription_models(root, config::AccountSubscription::Codex, models)?;
+    let mut initial = catalog::ModelCatalog::default();
+    initial.models.push("gpt-5.4".into());
+    catalog::sync_subscription_models(root, config::AccountSubscription::Codex, initial)?;
     let mut cfg = config::load(root)?;
     cfg.listen = "127.0.0.1:0".parse()?;
     cfg.search_all = true;
@@ -219,6 +310,74 @@ pub(super) async fn exercise() -> Result<()> {
     for config in &turns[12..] {
         assert_eq!(config, &json!({"web_search":"disabled"}));
     }
+    use crabforge_core::codex_subscription::{link_local, local_status, logout, models};
+    let account =
+        std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap()).join("fixture-account");
+    for invalid in [
+        "key",
+        "session-error",
+        "null-response",
+        "invalid-request",
+        "two-active",
+        "mismatched-id",
+        " ",
+    ] {
+        fs::write(&account, invalid)?;
+        assert!(link_local(root).await.is_err(), "linked {invalid:?}");
+    }
+    for legacy in ["legacy@example.org", "old-cli@example.org"] {
+        fs::write(&account, legacy)?;
+        link_local(root).await?;
+        assert!(local_status(root).await?.available);
+        logout(root).await?;
+    }
+    fs::write(&account, "owner@example.org")?;
+    assert!(local_status(root).await?.available);
+    link_local(root).await?;
+    let body = json!({"model":model,"input":"linked"}).to_string();
+    assert_eq!(
+        send("v1/responses", body.clone()).await?.status().as_u16(),
+        200
+    );
+    let workspace = account.with_file_name("fixture-workspace");
+    let reads = account.with_file_name("fixture-quota-reads");
+    for (mode, count) in [
+        ("recover", 2),
+        ("offline", 2),
+        ("denied", 1),
+        ("expired", 1),
+        ("limited", 1),
+        ("unknown", 1),
+        ("structured", 1),
+        ("null", 1),
+        ("switch-after-read", 1),
+        ("switch", 1),
+    ] {
+        fs::write(account.with_file_name("fixture-quota"), mode)?;
+        let result = crabforge_core::usage::provider(root, "chatgpt-subscription").await;
+        if mode == "recover" {
+            assert_eq!(result?.windows[0].used_percent, Some(17.0));
+        } else {
+            assert!(result.is_err(), "unexpected quota for {mode}");
+        }
+        assert_eq!(fs::read(&reads)?.len(), count, "quota calls for {mode}");
+        fs::remove_file(&reads)?;
+        if workspace.exists() {
+            fs::remove_file(&workspace)?;
+        }
+    }
+    fs::write(&workspace, "different-workspace")?;
+    assert!(!local_status(root).await?.available);
+    assert!(link_local(root).await.is_err());
+    fs::remove_file(workspace)?;
+    fs::write(&account, "other@example.org")?;
+    assert!(!local_status(root).await?.available);
+    assert!(models(root).await.is_err());
+    assert_ne!(send("v1/responses", body).await?.status().as_u16(), 200);
+    logout(root).await?;
+    let status = local_status(root).await?;
+    assert!(status.disconnected && !status.linked && status.available);
+    assert!(models(root).await.is_err());
     server.stop().await;
     Ok(())
 }

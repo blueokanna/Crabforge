@@ -1345,6 +1345,19 @@ class AppLocalizationsJa extends AppLocalizations {
   String get nativePluginRuntime => 'ローカルランタイムを選択';
 
   @override
+  String get pluginLocalProfile => '既存の CLI ログインをプラグインで使用することを許可';
+
+  @override
+  String get pluginVerifiedBundle => '配布パッケージを検証しました。同梱の SHA-256 を使用します。';
+
+  @override
+  String get pluginStandardBilling =>
+      'Z.ai または BigModel の標準 API は別途課金されます。Coding Plan のキーは使用できません。';
+
+  @override
+  String get pluginFreeModels => 'OpenCode CLI · 無料の Zen チャットモデルのみ';
+
+  @override
   String get nativePluginTrust =>
       'このファイルは現在のユーザー権限で実行されます。インストール前に配布元を確認してください。';
 
@@ -2233,6 +2246,31 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get chatgptConnect => 'ChatGPT に接続';
+
+  @override
+  String get codexLocalFound => 'Codex の ChatGPT ログインを検出しました';
+
+  @override
+  String get codexLocalAdd => '既存のサブスクリプションを追加';
+
+  @override
+  String get codexLocalLinked => 'ローカルの Codex に接続済み';
+
+  @override
+  String get codexLocalHelp =>
+      'Codex の ChatGPT 利用枠を使えるのは端末の所有者のみです。切断しても Codex のログインは維持されます。';
+
+  @override
+  String get codexLocalUnavailable =>
+      '連携したアカウントが変わったか、ログアウトしています。Codex に再ログインするか、切断して現在のアカウントを追加してください。';
+
+  @override
+  String get codexLocalMissing =>
+      'ChatGPT ログインが見つかりません。Codex にログインして再読み込みするか、ここで個別にログインしてください。';
+
+  @override
+  String get codexLocalCheckFailed =>
+      'Codex のログインを確認できませんでした。再読み込みするか、ここで個別にログインしてください。';
 
   @override
   String get chatgptConnected =>

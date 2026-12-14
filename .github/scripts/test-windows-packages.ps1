@@ -65,7 +65,7 @@ function Test-Payload([string] $Folder) {
     }
     $registryPath = Join-Path $Folder 'desktop/native-plugins.json'
     $registry = & (Join-Path $Folder 'crabforge-cli.exe') subscription-plugin browse $registryPath | ConvertFrom-Json
-    foreach ($id in 'antigravity-plugin', 'copilot-subscription') {
+    foreach ($id in 'antigravity-plugin', 'copilot-subscription', 'workbuddy', 'zcode', 'qoder', 'trae', 'kiro', 'opencode-zen-free') {
         $package = $registry.packages | Where-Object id -EQ $id
         $artifact = $package.artifacts | Where-Object { $_.os -eq 'windows' -and $_.arch -eq 'x86_64' }
         if (!$artifact) { throw "Missing native plugin for $id" }

@@ -539,7 +539,6 @@ pub fn library(dir: &Path, edit: Edit) -> Result<String> {
     library_in(dir, &homes(dir)?, edit)
 }
 
-#[cfg(not(target_os = "android"))]
 pub(crate) fn local_agent_skill(dir: &Path, name: &str) -> Result<String> {
     let library = dir.join("skills");
     let store = Store::load(&library.join("library.json"))?;

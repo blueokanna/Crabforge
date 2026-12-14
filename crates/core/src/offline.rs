@@ -5,10 +5,6 @@ use std::{fs::File, io::Read, path::Path};
 /// Register an instruction model already downloaded to disk. The model file
 /// stays in place so importing large or sharded models consumes no extra space.
 pub fn import(root: &Path, provider: &str, model: &str, file: &Path) -> Result<()> {
-    ensure!(
-        !cfg!(target_os = "android"),
-        "local llama-server requires a desktop host"
-    );
     let file = std::path::absolute(file)?;
     check_gguf(&file)?;
     let path = file.to_str().context("model path must be Unicode")?;
@@ -42,7 +38,6 @@ fn check_gguf(path: &Path) -> Result<()> {
 
 /// Convert a local Transformers checkpoint with an installed llama.cpp converter.
 /// The converter and its dependencies are supplied by the caller.
-#[cfg(not(target_os = "android"))]
 pub async fn convert_hugging_face(
     source: &Path,
     output: &Path,
@@ -115,18 +110,6 @@ pub async fn convert_hugging_face(
     Ok(())
 }
 
-#[cfg(target_os = "android")]
-#[derive(Default)]
-pub(crate) struct Backends;
-
-#[cfg(target_os = "android")]
-impl Backends {
-    pub(crate) async fn connect(&self, _: &str, _: &str, _: &Path) -> Result<(url::Url, String)> {
-        anyhow::bail!("run this offline model on a connected desktop gateway")
-    }
-}
-
-#[cfg(not(target_os = "android"))]
 mod desktop {
     use super::check_gguf;
     use anyhow::{Context, Result, ensure};
@@ -296,5 +279,4 @@ mod desktop {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 pub(crate) use desktop::Backends;

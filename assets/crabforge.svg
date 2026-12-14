@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <title>Crabforge</title>
+  <desc>A copper crab with an anvil visor, a pair of glowing eyes and a flame between its pincers.</desc>
+  <defs>
+    <linearGradient id="copper" x1="0" y1="0" x2="0.22" y2="1">
+      <stop stop-color="#ffb047"/>
+      <stop offset="0.42" stop-color="#ff692e"/>
+      <stop offset="1" stop-color="#de2e25"/>
+    </linearGradient>
+    <linearGradient id="shell" x2="0" y2="1">
+      <stop stop-color="#ff9f39"/>
+      <stop offset="0.36" stop-color="#ff6027"/>
+      <stop offset="1" stop-color="#e12d25"/>
+    </linearGradient>
+    <linearGradient id="steel" x2="0.32" y2="1">
+      <stop stop-color="#303650"/>
+      <stop offset="0.6" stop-color="#171c34"/>
+      <stop offset="1" stop-color="#28223d"/>
+    </linearGradient>
+    <linearGradient id="flame" x2="0" y2="1">
+      <stop stop-color="#ff581f"/>
+      <stop offset="0.6" stop-color="#ff9120"/>
+      <stop offset="1" stop-color="#ffb323"/>
+    </linearGradient>
+    <linearGradient id="ember" x2="0" y2="1">
+      <stop stop-color="#fff9d4"/>
+      <stop offset="1" stop-color="#ffbd48"/>
+    </linearGradient>
+    <g id="pincer">
+      <path fill="url(#copper)" d="M100 256C50 244 19 206 19 158 19 96 78 47 166 51Q177 52 168 60C137 83 114 107 102 143Q143 133 171 103Q178 96 179 107C185 158 154 195 109 205L125 224Z"/>
+      <path fill="#ffc85a" d="M24 130C40 82 93 48 166 51Q177 52 168 60L143 66Q67 75 24 130Z"/>
+      <path fill="#ff9040" d="M102 143Q143 133 171 103Q178 96 179 107C157 144 124 157 88 161Z"/>
+      <path fill="#be2525" d="M109 205L125 224 100 256C76 250 56 238 42 220Q70 231 109 205Z"/>
+      <path fill="#e44023" d="M109 205Q70 231 42 220L76 217Z"/>
+      <path fill="#ffb356" d="M33 158Q42 104 100 89 56 111 33 158Z"/>
+    </g>
+    <g id="legs">
+      <path fill="url(#copper)" d="M133 269H80Q59 269 48 286L18 334Q12 344 13 356L17 384Q18 391 24 384L72 325Q77 319 86 319H130Z"/>
+      <path fill="#c52d26" d="M48 286L72 325 24 384Q18 391 17 384L13 356Q12 344 18 334Z"/>
+      <path fill="url(#copper)" d="M151 324L92 341Q80 345 76 357L58 408Q55 417 61 426L77 448Q82 454 85 445L111 390 169 373Z"/>
+      <path fill="#c52d26" d="M76 357L111 390 85 445Q82 454 77 448L61 426Q55 417 58 408Z"/>
+      <path fill="url(#copper)" d="M182 381L138 403Q128 408 126 421L121 450Q120 459 127 464L147 478Q153 482 155 474L165 441 209 416Z"/>
+      <path fill="#c52d26" d="M126 421L165 441 155 474Q153 482 147 478L127 464Q120 459 121 450Z"/>
+    </g>
+  </defs>
+  <use xlink:href="#pincer"/>
+  <use xlink:href="#pincer" transform="translate(512 0) scale(-1 1)"/>
+  <use xlink:href="#legs"/>
+  <use xlink:href="#legs" transform="translate(512 0) scale(-1 1)"/>
+  <!-- A single flame breaks the symmetry of the cast metal. -->
+  <path fill="url(#flame)" d="M223 172C175 110 246 86 260 25Q262 17 268 24C291 53 290 77 280 101Q297 98 305 79Q308 73 311 80C331 116 321 148 299 172Z"/>
+  <path fill="#ffe774" d="M238 172C225 145 248 134 255 110 278 131 289 149 276 172Z"/>
+  <!-- Carapace -->
+  <path fill="#af2327" d="M88 285L424 285 395 362Q389 375 375 384L299 432Q287 439 273 439H239Q225 439 213 432L137 384Q123 375 117 362Z"/>
+  <path fill="url(#shell)" d="M90 276L146 209Q162 190 190 190H322Q350 190 366 209L422 276Q428 284 423 296L391 356Q386 366 374 373L297 418Q288 423 275 423H237Q224 423 215 418L138 373Q126 366 121 356L89 296Q84 284 90 276Z"/>
+  <path fill="#ffc75a" d="M124 235L146 209Q162 190 190 190H322Q350 190 366 209L388 235 350 211Q338 203 321 203H191Q174 203 162 211Z"/>
+  <path fill="#ff8031" d="M89 296L125 254 168 336 138 373Q126 366 121 356Z"/>
+  <path fill="#ff8031" d="M423 296L387 254 344 336 374 373Q386 366 391 356Z"/>
+  <!-- Anvil -->
+  <path fill="url(#steel)" d="M138 240Q130 240 133 249C143 292 169 317 204 329Q211 332 211 339V346Q211 355 202 359L181 370Q174 374 181 379L212 396H300L331 379Q338 374 331 370L310 359Q301 355 301 346V339Q301 332 308 329C343 317 369 292 379 249Q382 240 374 240Z"/>
+  <path fill="#48516b" d="M138 240H374Q382 240 379 249L374 262 347 254H165L138 262 133 249Q130 240 138 240Z"/>
+  <path fill="#393854" d="M181 370L202 359Q211 355 211 346L226 370H286L301 346Q301 355 310 359L331 370Q338 374 331 379H181Q174 374 181 370Z"/>
+  <path fill="#ffb456" d="M181 379L212 396H300L331 379 304 400Q301 402 296 402H216Q211 402 208 400Z"/>
+  <g fill="url(#ember)">
+    <rect x="193" y="267" width="32" height="46" rx="16"/>
+    <rect x="287" y="267" width="32" height="46" rx="16"/>
+  </g>
+</svg>

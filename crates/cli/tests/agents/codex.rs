@@ -12,6 +12,141 @@ fn events(frames: &[Value]) -> Response {
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
+#[tokio::test]
+async fn inherited_provider_credentials_stop_setup_and_launch_without_editing_files() -> Result<()>
+{
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let cfg = json!({"listen":"127.0.0.1:3330","providers":[{"id":"local","models":["m"],"endpoints":{"responses":"http://127.0.0.1:1/v1"}}]});
+    config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+    let base = root.join("config.toml");
+    let profile = root.join("crabforge.config.toml");
+    let cli = || {
+        let mut cmd = isolated_cli(root);
+        cmd.env("CODEX_HOME", root)
+            .env("CRABFORGE_CODEX", env::current_exe().unwrap());
+        cmd
+    };
+    let setup = ["client-setup", "codex", "--model", "local/m"];
+    let other = "[model_providers.other]\nexperimental_bearer_token='personal-fixture'\n";
+    fs::write(
+        &base,
+        format!(
+            "{other}[model_providers.crabforge]\nmodel_catalog_url='http://127.0.0.1:3330/v1/codex/models'\n"
+        ),
+    )?;
+    let result = cli().args(setup).output().await?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved = fs::read(&profile)?;
+    for conflict in [
+        "env_key = 'personal-fixture'",
+        "experimental_bearer_token = 'personal-fixture'",
+        "auth = { command = 'personal-fixture' }",
+        "requires_openai_auth = true",
+        "http_headers = { X-Private = 'personal-fixture' }",
+        "env_http_headers = { X-Private = 'personal-fixture' }",
+        "query_params = { key = 'personal-fixture' }",
+        "model_catalog_url = 'http://127.0.0.1:3331/v1/codex/models'",
+        "name = 'personal-fixture",
+    ] {
+        let source = format!("{other}[model_providers.crabforge]\n{conflict}\n");
+        fs::write(&base, &source)?;
+        for args in [
+            &setup[..],
+            &["agent", "codex", "--saved"],
+            &["agent", "codex", "local/m"],
+        ] {
+            let out = cli().args(args).output().await?;
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && error.contains("config.toml"));
+            assert!(!error.contains("personal-fixture"));
+            assert_eq!(fs::read_to_string(&base)?, source);
+            assert_eq!(fs::read(&profile)?, saved);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the Codex CLI on PATH"]
+async fn interrupted_streams_and_unavailable_responses_are_submitted_once() -> Result<()> {
+    use crabforge_test_support::server::StatusCode;
+    for partial in [true, false] {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cfg = json!({"listen":listener.local_addr()?.to_string(),"providers":[{"id":"local","models":["m"],"endpoints":{"responses":"http://127.0.0.1:1/v1"}}]});
+        config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
+        let key = config::token(root)?;
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route("/agent/codex/v1/responses", post(move |req: Incoming| {
+            let tx = tx.clone();
+            async move {
+                tx.send(req).unwrap();
+                if !partial {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":{"type":"server_error","message":"temporarily unavailable"}}))).into_response();
+                }
+                events(&[
+                    json!({"type":"response.created","response":{"id":"resp_1","status":"in_progress","output":[]}}),
+                    json!({"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}),
+                    json!({"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"partial"}),
+                ])
+            }
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let setup = isolated_cli(root)
+            .env("CODEX_HOME", root)
+            .args(["client-setup", "codex", "--model", "local/m"])
+            .output()
+            .await?;
+        ensure!(
+            setup.status.success(),
+            "{}",
+            String::from_utf8_lossy(&setup.stderr)
+        );
+        for selection in ["local/m", "--saved"] {
+            let mut cmd = isolated_cli(root);
+            cmd.env("CODEX_HOME", root).args([
+                "agent",
+                "codex",
+                selection,
+                "--",
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--strict-config",
+                "--sandbox",
+                "read-only",
+                "fixture",
+            ]);
+            let out = timeout(Duration::from_secs(35), cmd.output()).await??;
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && !error.contains(&key));
+            assert!(
+                error.contains(if partial { "stream" } else { "503" }),
+                "{error}"
+            );
+            let request = requests.try_recv()?;
+            assert!(
+                request
+                    .headers
+                    .get("authorization")
+                    .is_some_and(|v| v.to_str().ok() == Some(&format!("Bearer {key}")))
+            );
+            assert!(
+                requests.try_recv().is_err(),
+                "Codex resubmitted {selection}"
+            );
+        }
+        server.abort();
+    }
+    Ok(())
+}
+
 fn responses(item: Value, turn: usize) -> Response {
     let id = format!("resp_{turn}");
     events(&[

@@ -131,7 +131,12 @@ pub(super) fn adapter() -> Result<()> {
         let result = match req["method"].as_str().unwrap() {
             "initialize" => {
                 assert_eq!(req.pointer("/params/clientCapabilities"), Some(&json!({})));
-                json!({"protocolVersion":1,"agentInfo":{"version":"1.5.30"},"agentCapabilities":{"auth":{"logout":{}}},"authMethods":[{"id":"oauth-personal"}]})
+                let version = if fs::exists("legacy-acp")? {
+                    "v1.5.30+win64"
+                } else {
+                    "1.5.30"
+                };
+                json!({"protocolVersion":1,"agentInfo":{"version":version},"agentCapabilities":{"auth":{"logout":{}}},"authMethods":[{"id":"oauth-personal"}]})
             }
             "session/new" if fs::exists("signed-out")? => {
                 writeln!(
@@ -146,7 +151,7 @@ pub(super) fn adapter() -> Result<()> {
                 json!({"sessionId":"s1","configOptions":[{"category":"model","id":"selector","type":"select","options":[{"group":"Models","options":[
                 {"value":"flash-extra-low","name":"Flash (Low)"},{"value":"flash-low","name":"Flash (Medium)"},{"value":"other"}]}]}]})
             }
-            "session/close" => json!({}),
+            "session/close" if !fs::exists("legacy-acp")? => json!({}),
             "logout" => {
                 assert_eq!(req.get("params"), Some(&json!({})));
                 fs::write("signed-out", "")?;
@@ -170,6 +175,9 @@ pub(super) fn adapter() -> Result<()> {
 pub(super) async fn exercise() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    let workspace = root.join("antigravity-subscription/workspace");
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("legacy-acp"), "")?;
     let models = antigravity_subscription::models(root, false).await?;
     catalog::sync_subscription_models(root, config::AccountSubscription::Antigravity, models)?;
     check_routes(root, "antigravity-subscription").await?;

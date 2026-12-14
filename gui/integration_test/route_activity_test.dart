@@ -751,9 +751,10 @@ void main() {
     expect(find.text(strings.recentAttempts(4)), findsOneWidget);
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('google'), findsOneWidget);
-    expect(antigravityIcons, findsOneWidget);
+    expect(antigravityIcons, findsNWidgets(2));
     await tester.tap(inGraph('deepseek'));
     await tester.pumpAndSettle();
+    expect(antigravityIcons, findsOneWidget);
     expect(inGraph('openai'), findsOneWidget);
     expect(inGraph('google'), findsNothing);
     await tester.tap(inGraph('deepseek'));

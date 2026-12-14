@@ -65,12 +65,70 @@ fn clear_auth(command: &mut Command) {
         if let Some(name) = key.to_str() {
             let name = name.to_ascii_uppercase();
             if name.starts_with("AGY_LLM_GATEWAY_")
+                || name.starts_with("CRABFORGE_KEY_")
                 || (name.starts_with("CRABFORGE_") && name.ends_with("_API_KEY"))
             {
                 command.env_remove(key);
             }
         }
     }
+}
+
+// Account mode works without opening the gateway configuration. An allowlist
+// also excludes provider keys whose environment names are user-defined.
+fn agy_account_variable(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "PATH"
+            | "PATHEXT"
+            | "SYSTEMROOT"
+            | "SYSTEMDRIVE"
+            | "WINDIR"
+            | "COMSPEC"
+            | "TEMP"
+            | "TMP"
+            | "TMPDIR"
+            | "USERPROFILE"
+            | "HOME"
+            | "HOMEDRIVE"
+            | "HOMEPATH"
+            | "USERNAME"
+            | "USER"
+            | "LOGNAME"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PROGRAMDATA"
+            | "PROGRAMFILES"
+            | "PROGRAMFILES(X86)"
+            | "LANG"
+            | "LC_ALL"
+            | "LC_CTYPE"
+            | "TZ"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+            | "XDG_CACHE_HOME"
+            | "XDG_RUNTIME_DIR"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "NO_PROXY"
+            | "ALL_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "GEMINI_HOME"
+            | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+            | "AGY_CLI_DISABLE_AUTO_UPDATE"
+            | "TERM"
+            | "COLORTERM"
+            | "TERM_PROGRAM"
+            | "SHELL"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+            | "XAUTHORITY"
+            | "XDG_CURRENT_DESKTOP"
+            | "XDG_SESSION_TYPE"
+            | "XDG_DATA_DIRS"
+    )
 }
 
 fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
@@ -175,9 +233,20 @@ pub(super) fn check_gemini(args: &[OsString]) -> Result<()> {
     for arg in args.iter().take_while(|arg| *arg != "--") {
         let arg = arg.to_string_lossy();
         let name = arg.split('=').next().unwrap_or_default();
+        // yargs accepts camelCase aliases and grouped boolean short options.
+        // ACP authenticate can replace the endpoint, headers and API key.
+        let short_model = name.strip_prefix('-').is_some_and(|flags| {
+            flags
+                .trim_start_matches(['d', 's', 'y', 'l', 'v', 'h'])
+                .starts_with('m')
+        });
         ensure!(
-            name != "--model" && !name.starts_with("-m"),
-            "model option conflicts with the Gemini CLI gateway launch"
+            !short_model
+                && !matches!(
+                    name,
+                    "--model" | "--m" | "--acp" | "--experimental-acp" | "--experimentalAcp"
+                ),
+            "model or ACP option conflicts with the Gemini CLI gateway launch"
         );
     }
     Ok(())
@@ -306,7 +375,9 @@ pub(super) fn agy(
     check_agy(args, gateway)?;
     let mut command = DesktopClient::Antigravity.command()?;
     if !gateway {
-        clear_auth(&mut command);
+        command.env_clear().envs(
+            env::vars_os().filter(|(name, _)| name.to_str().is_some_and(agy_account_variable)),
+        );
         command.args(["--settings", r#"{"modelProvider":""}"#]);
         let status = command.args(args).status().context("start agy")?;
         ensure!(status.success(), "agy exited with {status}");

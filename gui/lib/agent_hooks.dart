@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -324,10 +323,7 @@ class _AgentHooksState extends State<AgentHooks> {
                       icon: const Icon(CrabforgeSymbols.add),
                       label: Text(strings.addHook),
                     ),
-                  if (project == null &&
-                      (Platform.isWindows ||
-                          Platform.isLinux ||
-                          Platform.isMacOS))
+                  if (project == null)
                     TextButton.icon(
                       onPressed:
                           _busy || names.contains('crabforge-privacy-guard')

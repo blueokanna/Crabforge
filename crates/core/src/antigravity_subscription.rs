@@ -41,6 +41,7 @@ struct Client {
     next: u64,
     login: bool,
     logout: bool,
+    can_close: bool,
 }
 
 #[derive(Debug)]
@@ -123,10 +124,6 @@ impl std::error::Error for Rejection {}
 
 impl Client {
     async fn start(root: &Path) -> Result<Self> {
-        ensure!(
-            !cfg!(target_os = "android"),
-            "Antigravity subscription requires a desktop gateway"
-        );
         let home = std::path::absolute(crate::config::private_subdirectories(
             root,
             &["antigravity-subscription"],
@@ -226,6 +223,7 @@ impl Client {
             next: 0,
             login: false,
             logout: false,
+            can_close: false,
         };
         let result = client
             .call(
@@ -247,12 +245,9 @@ impl Client {
             .pointer("/agentInfo/version")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let mut version = version
-            .split('.')
-            .map_while(|part| part.parse::<u32>().ok());
         ensure!(
-            matches!((version.next(), version.next(), version.next()),
-            (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= (1, 5, 18)),
+            crate::agents::parse_version(version)
+                .is_some_and(|v| v >= semver::Version::new(1, 5, 18)),
             "Antigravity CLI 1.5.18 or later is required for an isolated account profile"
         );
         client.login = result
@@ -265,6 +260,9 @@ impl Client {
             });
         client.logout = result
             .pointer("/agentCapabilities/auth/logout")
+            .is_some_and(Value::is_object);
+        client.can_close = result
+            .pointer("/agentCapabilities/sessionCapabilities/close")
             .is_some_and(Value::is_object);
         Ok(client)
     }
@@ -466,7 +464,10 @@ pub async fn models(root: &Path, login: bool) -> Result<ModelCatalog> {
     let option =
         model_option(&session).context("Antigravity did not expose its account model selector")?;
     let catalog = account_catalog(option)?;
-    client.close(session_id(&session)?).await?;
+    let id = session_id(&session)?;
+    if client.can_close {
+        client.close(id).await?;
+    }
     Ok(catalog)
 }
 

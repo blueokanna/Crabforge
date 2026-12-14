@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show PathMetric;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -292,13 +293,14 @@ class RouteAttempt {
       tokensPerSecond = (data['tokens_per_second'] as num?)?.toDouble(),
       bodyError = data['body_error'],
       reason = data['reason'] ?? '',
-      elapsed = data['elapsed_ms'] ?? 0,
+      reportedElapsed = data['elapsed_ms'],
       usage = routeUsage(data['tokens']),
       time = DateTime.fromMillisecondsSinceEpoch(data['at'] * 1000);
 
-  final int id, requestId, status, elapsed, queued;
+  final int id, requestId, status, queued;
   final bool finished;
-  final int? firstToken;
+  final int? reportedElapsed, firstToken;
+  int get elapsed => reportedElapsed ?? 0;
   final double? tokensPerSecond;
   final RouteUsage? usage;
   final String? agent, session, account, bodyError;
@@ -313,9 +315,11 @@ class RouteAttempt {
   final List<String> groups;
   final DateTime time;
 
+  bool get _successfulStatus => status >= 200 && status < 300;
   bool get pending =>
-      (status == 0 && reason.isEmpty) ||
-      (status >= 200 && status < 300 && !finished && bodyError == null);
+      bodyError == null &&
+      ((status == 0 && reason.isEmpty) || (_successfulStatus && !finished));
+  bool get answered => _successfulStatus && finished && bodyError == null;
   bool get cancelled => (status == 0 && !pending) || bodyError == 'cancelled';
 
   String clientId(Map<String, String> clients) =>
@@ -333,9 +337,8 @@ class RouteAttempt {
   Color color(ColorScheme scheme) => switch (status) {
     _ when pending => scheme.primary,
     _ when cancelled => scheme.onSurfaceVariant,
-    _ when bodyError != null => scheme.error,
-    >= 400 => scheme.error,
-    _ => scheme.tertiary,
+    _ when answered => scheme.tertiary,
+    _ => scheme.error,
   };
 
   bool matches(String query) => query.startsWith('#')
@@ -444,102 +447,101 @@ class _RouteActivityState extends State<RouteActivity> {
       _geometry = null;
       return const SizedBox.shrink();
     }
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final textScaler = MediaQuery.textScalerOf(context);
+    final colors = Theme.of(context).colorScheme;
+    final scale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(12) / 12,
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: MaterialShape.extraLarge,
         border: Border.all(color: colors.outlineVariant),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.surfaceContainerLow, colors.surfaceContainerHigh],
+        gradient: RadialGradient(
+          radius: 1.05,
+          colors: [
+            Color.alphaBlend(
+              colors.primary.withValues(alpha: .10),
+              colors.surfaceContainerLow,
+            ),
+            colors.surfaceContainerLow,
+          ],
         ),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: LayoutBuilder(
           builder: (context, bounds) {
-            final horizontal =
-                bounds.maxWidth >= 650 && textScaler.scale(16) < 21;
+            final horizontal = bounds.maxWidth >= 650 && scale < 1.32;
             final attempts = widget.attempts
                 .take(horizontal ? 4 : 1)
                 .toList(growable: false);
-            final callers = <String, RouteAttempt>{};
-            final providers = <String, RouteAttempt>{};
+            final callers = <int, RouteAttempt>{};
             for (final attempt in attempts) {
-              callers.putIfAbsent(
-                attempt.clientId(widget.clients),
-                () => attempt,
-              );
-              providers.putIfAbsent(attempt.provider, () => attempt);
+              callers.putIfAbsent(attempt.requestId, () => attempt);
             }
-            final callerIds = callers.keys.toList(growable: false);
-            final providerIds = providers.keys.toList(growable: false);
+            final requests = callers.keys.toList(growable: false);
             final slots = [
               for (final attempt in attempts)
-                (
-                  callerIds.indexOf(attempt.clientId(widget.clients)),
-                  providerIds.indexOf(attempt.provider),
-                ),
+                requests.indexOf(attempt.requestId),
             ];
-            final counts = (callers.length, providers.length);
-            final rowHeight = math.max(92.0, textScaler.scale(52) + 32);
-            const gap = 54.0;
-            const hubWidth = 150.0;
-            const verticalGap = 30.0;
-            final height = horizontal
-                ? rowHeight * math.max(counts.$1, counts.$2)
-                : rowHeight * 3 + verticalGap * 2;
-            final size = Size(bounds.maxWidth, height);
-            final geometry =
-                _geometry?.matches(
-                      size,
-                      horizontal,
-                      rowHeight,
-                      counts,
-                      slots,
-                    ) ==
-                    true
-                ? _geometry!
-                : _geometry = _RouteGeometry(
-                    size,
-                    horizontal,
-                    rowHeight,
-                    counts,
-                    slots,
-                    gap,
-                    hubWidth,
-                    verticalGap,
-                  );
             final lanes = [
               for (final attempt in attempts)
                 (
                   id: attempt.id,
                   request: attempt.requestId,
                   pending: attempt.pending,
+                  answered: attempt.answered,
                   color: attempt.color(colors),
                 ),
             ];
             _playback.update(lanes, widget.arrivals);
-            // Keep the animated layer within the rails plus room for the arrival rings.
-            final inset = horizontal
-                ? math.max(0.0, (size.width - hubWidth) / 2 - gap - 28)
-                : math.max(0.0, size.width - 54);
-            final nodeWidth = horizontal
-                ? (size.width - hubWidth) / 2 - gap
-                : size.width - 38;
-            final showMetrics =
-                nodeWidth >= textScaler.scale(300) && textScaler.scale(16) < 21;
+            const inset = _RouteGeometry.inset;
+            const verticalGap = 156.0;
+            final gap = ((bounds.maxWidth - 650) * .42 + 210).clamp(
+              210.0,
+              520.0,
+            );
+            final heights = [
+              for (final attempt in attempts)
+                (attempts.length == 1 ? 164.0 : _RouteNode.height(attempt)) *
+                    scale,
+            ];
+            final height = heights.reduce((a, b) => a + b);
+            final size = horizontal
+                ? Size(gap + 2 * inset, height)
+                : const Size(80, verticalGap + 2 * inset);
+            if (_geometry?.matches(size, horizontal, heights, slots) != true) {
+              _geometry = _RouteGeometry(size, horizontal, heights, slots);
+            }
+            final geometry = _geometry!;
+            final links = IgnorePointer(
+              child: CustomPaint(
+                painter: _RouteRail(geometry, lanes, colors),
+                child: _playback.enabled
+                    ? RepaintBoundary(
+                        child: CustomPaint(
+                          key: const ValueKey('route-flights'),
+                          willChange: true,
+                          painter: _RouteFlights(
+                            geometry,
+                            lanes,
+                            colors,
+                            _playback,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+            );
             Widget node(RouteAttempt attempt, {required bool caller}) {
               final client = attempt.agent;
               return _RouteNode(
-                key: ValueKey(
-                  caller ? attempt.clientId(widget.clients) : attempt.provider,
-                ),
+                key: ValueKey((caller, attempt.id)),
+                attempt: attempt,
+                caller: caller,
+                horizontal: horizontal,
+                showRequest: caller || callers.length > 1,
                 selected: widget.selected == attempt.id,
-                color: attempt.color(colors),
                 icon: caller
                     ? IntegrationIcon.client(attempt.clientId(widget.clients))
                     : attempt.providerIcon(widget.providers),
@@ -548,35 +550,37 @@ class _RouteActivityState extends State<RouteActivity> {
                           client ??
                           context.strings.routeUnknownClient
                     : attempt.provider,
-                detail: caller
-                    ? attempt.model
-                    : [attempt.upstream, ?attempt.account].join(' · '),
-                indicator: caller ? null : attempt.outcome(context),
-                metrics: caller || attempt.pending || !showMetrics
-                    ? const []
-                    : [
-                        context.strings.routeElapsed(attempt.elapsed),
-                        ...attempt.performance(context),
-                      ],
-                pending: attempt.pending,
-                trackSpace: horizontal || caller
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.only(right: 38),
                 onTap: () => widget.onSelected(attempt.id),
               );
             }
 
-            final hub = _RouteNode(
-              color: colors.primary,
-              icon: const CrabforgeMark(size: 29),
-              title: 'Crabforge',
-              detail: context.strings.gateway,
-              hub: true,
-              trackSpace: horizontal
-                  ? const EdgeInsets.only(bottom: 25)
-                  : const EdgeInsets.only(right: 50),
-            );
-
+            if (!horizontal) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  node(attempts.single, caller: true),
+                  SizedBox(
+                    height: verticalGap,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      fit: StackFit.expand,
+                      children: [
+                        const _RouteHub(horizontal: false),
+                        Positioned(
+                          left: 0,
+                          top: -inset,
+                          width: size.width,
+                          height: size.height,
+                          child: links,
+                        ),
+                      ],
+                    ),
+                  ),
+                  node(attempts.single, caller: false),
+                ],
+              );
+            }
             Widget column(
               Iterable<RouteAttempt> nodes, {
               required bool caller,
@@ -584,18 +588,11 @@ class _RouteActivityState extends State<RouteActivity> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  for (final attempt in nodes)
+                  for (final (i, attempt) in nodes.indexed)
                     SizedBox(
-                      key: ValueKey(
-                        caller
-                            ? attempt.clientId(widget.clients)
-                            : attempt.provider,
-                      ),
-                      height: rowHeight,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: node(attempt, caller: caller),
-                      ),
+                      key: ValueKey(attempt.id),
+                      height: caller ? height / callers.length : heights[i],
+                      child: Center(child: node(attempt, caller: caller)),
                     ),
                 ],
               ),
@@ -605,64 +602,20 @@ class _RouteActivityState extends State<RouteActivity> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (horizontal)
-                    Row(
-                      textDirection: TextDirection.ltr,
-                      children: [
-                        column(callers.values, caller: true),
-                        const SizedBox(width: gap),
-                        SizedBox(
-                          width: hubWidth,
-                          height: rowHeight,
-                          child: hub,
-                        ),
-                        const SizedBox(width: gap),
-                        column(providers.values, caller: false),
-                      ],
-                    )
-                  else
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(
-                          height: rowHeight,
-                          child: node(attempts.single, caller: true),
-                        ),
-                        const SizedBox(height: verticalGap),
-                        SizedBox(height: rowHeight, child: hub),
-                        const SizedBox(height: verticalGap),
-                        SizedBox(
-                          height: rowHeight,
-                          child: node(attempts.single, caller: false),
-                        ),
-                      ],
-                    ),
-                  IgnorePointer(
-                    child: CustomPaint(
-                      painter: _RouteRail(geometry, lanes, colors),
-                    ),
-                  ),
-                  if (_playback.enabled)
-                    Positioned(
-                      left: inset,
-                      right: horizontal ? inset : 0,
-                      top: 0,
-                      bottom: 0,
-                      child: IgnorePointer(
-                        child: RepaintBoundary(
-                          child: CustomPaint(
-                            willChange: true,
-                            painter: _RouteCrabs(
-                              geometry,
-                              lanes,
-                              colors,
-                              _playback,
-                              inset,
-                            ),
-                          ),
-                        ),
+                  Row(
+                    textDirection: TextDirection.ltr,
+                    children: [
+                      column(callers.values, caller: true),
+                      SizedBox(
+                        width: gap,
+                        child: const _RouteHub(horizontal: true),
                       ),
-                    ),
+                      column(attempts, caller: false),
+                    ],
+                  ),
+                  Center(
+                    child: SizedBox.fromSize(size: size, child: links),
+                  ),
                 ],
               ),
             );
@@ -673,47 +626,173 @@ class _RouteActivityState extends State<RouteActivity> {
   }
 }
 
-class _RouteNode extends StatelessWidget {
-  const _RouteNode({
-    super.key,
-    required this.color,
-    required this.icon,
-    required this.title,
-    required this.detail,
-    this.indicator,
-    this.metrics = const [],
-    this.selected = false,
-    this.pending = false,
-    this.hub = false,
-    this.trackSpace = EdgeInsets.zero,
-    this.onTap,
-  });
-
-  final Color color;
-  final Widget icon;
-  final String title, detail;
-  final String? indicator;
-  final List<String> metrics;
-  final bool selected, pending, hub;
-  final EdgeInsets trackSpace;
-  final VoidCallback? onTap;
+class _RouteHub extends StatelessWidget {
+  const _RouteHub({required this.horizontal});
+  final bool horizontal;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final radius = hub
-        ? MaterialShape.extraLarge
-        : selected
+    final mark = Container(
+      width: _RouteGeometry.radius * 2,
+      height: _RouteGeometry.radius * 2,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: colors.primaryContainer,
+        border: Border.all(color: colors.primary, width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: colors.primary.withValues(alpha: .10),
+            spreadRadius: 6,
+          ),
+        ],
+      ),
+      child: const Center(child: CrabforgeMark(size: 46)),
+    );
+    final name = Text(
+      'Crabforge',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+    );
+    if (horizontal) {
+      return Tooltip(
+        message: context.strings.gateway,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            mark,
+            Transform.translate(offset: const Offset(0, 54), child: name),
+          ],
+        ),
+      );
+    }
+    return Row(
+      textDirection: TextDirection.ltr,
+      children: [
+        const SizedBox(width: 8),
+        mark,
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              name,
+              Text(
+                context.strings.gateway,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RouteNode extends StatelessWidget {
+  const _RouteNode({
+    super.key,
+    required this.attempt,
+    required this.caller,
+    required this.horizontal,
+    required this.showRequest,
+    required this.icon,
+    required this.title,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final RouteAttempt attempt;
+  final Widget icon;
+  final String title;
+  final bool caller, horizontal, showRequest, selected;
+  final VoidCallback onTap;
+
+  static double height(RouteAttempt attempt) {
+    final tokens =
+        attempt.usage?.input != null || attempt.usage?.output != null;
+    final timing =
+        attempt.firstToken != null || attempt.tokensPerSecond != null;
+    return 102 +
+        (tokens ? 23.0 : 0) +
+        (timing ? 23.0 : 0) +
+        (attempt.account == null ? 0 : 16);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final strings = context.strings;
+    final color = attempt.color(colors);
+    final answered = !caller && attempt.answered;
+    final radius = selected
         ? MaterialShape.largeIncreased
         : MaterialShape.large;
+    final detail = caller
+        ? attempt.model
+        : [attempt.upstream, ?attempt.account].join(' · ');
+    final metric = theme.textTheme.labelSmall?.copyWith(
+      color: colors.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final tokens = [
+      if (attempt.usage?.input case final n?) '${strings.tokenInput} $n tok',
+      if (attempt.usage?.output case final n?) '${strings.tokenOutput} $n tok',
+    ];
+    final timing = attempt.performance(context);
+    Widget line(String value, TextStyle? style, {int lines = 1}) => Tooltip(
+      message: value,
+      excludeFromSemantics: true,
+      child: Text(
+        value,
+        maxLines: lines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      ),
+    );
+    Widget pair(List<Widget> children, {bool split = false}) {
+      if (children.length == 1) return children.single;
+      if (!horizontal) {
+        return Wrap(
+          spacing: 16,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: children,
+        );
+      }
+      return LayoutBuilder(
+        builder: (_, bounds) => Row(
+          spacing: 8,
+          children: [
+            Expanded(child: children.first),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: bounds.maxWidth * (split ? .50 : .40),
+              ),
+              child: children.last,
+            ),
+          ],
+        ),
+      );
+    }
+
     return Semantics(
-      selected: onTap == null ? null : selected,
+      selected: selected,
+      button: true,
       child: Material(
-        color: hub
-            ? colors.primaryContainer
-            : selected
+        color: selected
             ? colors.secondaryContainer
+            : answered
+            ? Color.alphaBlend(
+                color.withValues(alpha: .10),
+                colors.surfaceContainerLowest,
+              )
             : colors.surfaceContainerLowest,
         animationDuration: WorkspaceMotion.enabled(context)
             ? WorkspaceMotion.pageDuration
@@ -721,115 +800,118 @@ class _RouteNode extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: radius,
           side: BorderSide(
-            color: selected || pending ? color : colors.outlineVariant,
+            width: selected
+                ? 2.5
+                : answered
+                ? 1.5
+                : 1,
+            color: selected || answered || attempt.pending
+                ? color
+                : MediaQuery.highContrastOf(context)
+                ? colors.outline
+                : colors.outlineVariant,
           ),
         ),
         child: InkWell(
           onTap: onTap,
           borderRadius: radius,
           child: Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 11, vertical: 8) +
-                trackSpace,
-            child: Row(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (hub)
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.onPrimaryContainer,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: icon,
-                    ),
-                  )
-                else
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHigh,
-                      borderRadius: MaterialShape.medium,
-                    ),
-                    child: SizedBox.square(
-                      dimension: 36,
-                      child: Center(child: icon),
-                    ),
-                  ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: hub ? colors.onPrimaryContainer : null,
-                        ),
+                Row(
+                  spacing: 10,
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: answered
+                            ? colors.tertiaryContainer
+                            : colors.surfaceContainerHigh,
+                        borderRadius: MaterialShape.medium,
                       ),
-                      Text(
-                        detail,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: hub
-                              ? colors.onPrimaryContainer
-                              : colors.onSurfaceVariant,
-                        ),
+                      child: SizedBox.square(
+                        dimension: 38,
+                        child: Center(child: icon),
                       ),
-                      if (indicator case final value?)
-                        Row(
-                          children: [
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: color,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const SizedBox.square(dimension: 6),
-                            ),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                value,
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: color,
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            spacing: 6,
+                            children: [
+                              Expanded(
+                                child: line(
+                                  title,
+                                  theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
+                              if (showRequest)
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 56,
+                                  ),
+                                  child: line('#${attempt.requestId}', metric),
+                                ),
+                            ],
+                          ),
+                          line(
+                            detail,
+                            theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
                             ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-                if (metrics.isNotEmpty)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 150),
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          for (final line in metrics)
-                            Text(
-                              line,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: colors.onSurfaceVariant,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
+                            lines: caller || attempt.account != null ? 2 : 1,
+                          ),
                         ],
                       ),
                     ),
-                  ),
+                  ],
+                ),
+                if (!caller) ...[
+                  const SizedBox(height: 8),
+                  pair([
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 4,
+                      children: [
+                        Icon(
+                          answered
+                              ? CrabforgeSymbols.checkCircle
+                              : attempt.pending
+                              ? CrabforgeSymbols.sync
+                              : attempt.cancelled
+                              ? CrabforgeSymbols.stop
+                              : CrabforgeSymbols.error,
+                          color: color,
+                          size: 15,
+                        ),
+                        Flexible(
+                          child: line(
+                            attempt.outcome(context),
+                            metric?.copyWith(
+                              color: color,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (attempt.reportedElapsed case final ms?)
+                      line(strings.routeElapsed(ms), metric),
+                  ]),
+                  if (tokens.isNotEmpty || timing.isNotEmpty)
+                    const Divider(height: 10),
+                  for (final values in [tokens, timing])
+                    if (values.isNotEmpty)
+                      pair([
+                        for (final value in values) line(value, metric),
+                      ], split: values == tokens),
+                ],
               ],
             ),
           ),

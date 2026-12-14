@@ -194,7 +194,8 @@ jobs:
           }
           tar.exe -xf $archive -C $env:RUNNER_TEMP
           $env:Path = "$zig;$env:Path"
-          zig fmt --check plugins/antigravity/src
+          zig fmt --check plugins/antigravity/src plugins/subscriptions
+          zig test plugins/subscriptions/tests.zig
           zig test plugins/antigravity/src/main.zig
           zig test plugins/antigravity/src/usage.zig
           zig test plugins/antigravity/src/windows_proxy.zig
@@ -202,6 +203,20 @@ jobs:
           ./.github/scripts/stage-windows.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64')
           $adapter = Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64/desktop/crabforge-antigravity.exe'
           cargo test --locked -p crabforge-core --test subscription_pool -- --zig-acp-check $adapter
+          cargo test --locked -p crabforge-core --test subscription_pool -- --zig-subscriptions-check (Split-Path -Parent $adapter)
+
+      - name: Verify the packaged plugin catalog in the desktop UI
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-gui-test-plugin-registry'
+          $env:CODEX_HOME = Join-Path $env:CRABFORGE_HOME 'codex'
+          $env:CRABFORGE_TEST_PLUGINS = '1'
+          $catalog = Join-Path $env:RUNNER_TEMP 'crabforge-windows-x64/desktop/native-plugins.json'
+          Copy-Item -LiteralPath $catalog -Destination 'build/windows/x64/runner/Debug/native-plugins.json'
+          flutter test -d windows integration_test/subscription_connection_test.dart --no-pub
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

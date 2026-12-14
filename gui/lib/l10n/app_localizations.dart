@@ -2499,6 +2499,30 @@ abstract class AppLocalizations {
   /// **'Select the local runtime'**
   String get nativePluginRuntime;
 
+  /// No description provided for @pluginLocalProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow the plugin to use my existing CLI sign-in'**
+  String get pluginLocalProfile;
+
+  /// No description provided for @pluginVerifiedBundle.
+  ///
+  /// In en, this message translates to:
+  /// **'I verified the release package. Use the bundled SHA-256.'**
+  String get pluginVerifiedBundle;
+
+  /// No description provided for @pluginStandardBilling.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard Z.ai or BigModel API usage is billed separately. Do not use a Coding Plan key.'**
+  String get pluginStandardBilling;
+
+  /// No description provided for @pluginFreeModels.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenCode CLI · zero-price Zen chat models only'**
+  String get pluginFreeModels;
+
   /// No description provided for @nativePluginTrust.
   ///
   /// In en, this message translates to:
@@ -4166,6 +4190,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Connect ChatGPT'**
   String get chatgptConnect;
+
+  /// No description provided for @codexLocalFound.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT sign-in detected in Codex'**
+  String get codexLocalFound;
+
+  /// No description provided for @codexLocalAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add existing subscription'**
+  String get codexLocalAdd;
+
+  /// No description provided for @codexLocalLinked.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to local Codex'**
+  String get codexLocalLinked;
+
+  /// No description provided for @codexLocalHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use your Codex ChatGPT quota on this device as the local owner. Disconnecting keeps Codex signed in.'**
+  String get codexLocalHelp;
+
+  /// No description provided for @codexLocalUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The linked account changed or signed out. Sign back in to Codex or disconnect to add the current account.'**
+  String get codexLocalUnavailable;
+
+  /// No description provided for @codexLocalMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'No ChatGPT sign-in detected. Sign in to Codex and reload, or sign in separately here.'**
+  String get codexLocalMissing;
+
+  /// No description provided for @codexLocalCheckFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t check your Codex sign-in. Reload or sign in separately here.'**
+  String get codexLocalCheckFailed;
 
   /// No description provided for @chatgptConnected.
   ///

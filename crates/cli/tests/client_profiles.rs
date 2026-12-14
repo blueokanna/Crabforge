@@ -973,6 +973,9 @@ fn codex_web_run_preserves_profile_edits_and_rejects_conflicting_headers() -> Re
     assert!(!default.contains("actor-authorization"));
     let live = setup(&["--web-run", "live"])?;
     let mut custom = toml_config::parse(&live)?;
+    let provider = &custom["model_providers"]["crabforge"];
+    assert_eq!(provider["request_max_retries"], json!(0));
+    assert_eq!(provider["stream_max_retries"], json!(0));
     assert_eq!(custom["web_search"].as_str(), Some("live"));
     assert_eq!(
         custom["features"]["standalone_web_search"].as_bool(),

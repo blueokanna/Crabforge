@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'material_symbols.dart';
@@ -64,25 +63,78 @@ Color? decodeSystemAccent(ByteData? bytes) {
   return argb >> 24 == 0xff ? Color(argb) : null;
 }
 
+bool get desktopWorkspace => switch (defaultTargetPlatform) {
+  TargetPlatform.linux ||
+  TargetPlatform.macOS ||
+  TargetPlatform.windows => true,
+  _ => false,
+};
+
+ColorScheme _workspaceColors(
+  Brightness brightness,
+  Color? accent,
+  bool highContrast,
+) {
+  final contrast = highContrast ? 1.0 : 0.0;
+  if (accent != null || !desktopWorkspace) {
+    return ColorScheme.fromSeed(
+      seedColor: accent ?? const Color(0xffb45032),
+      brightness: brightness,
+      dynamicSchemeVariant: DynamicSchemeVariant.expressive,
+      contrastLevel: contrast,
+    );
+  }
+  // Keep the heat of the copper shell in actions, with steel neutrals behind it.
+  final copper = ColorScheme.fromSeed(
+    seedColor: const Color(0xffbd4015),
+    brightness: brightness,
+    dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+    contrastLevel: contrast,
+  );
+  return ColorScheme.fromSeed(
+    seedColor: const Color(0xff38466c),
+    brightness: brightness,
+    contrastLevel: contrast,
+    primary: copper.primary,
+    onPrimary: copper.onPrimary,
+    primaryContainer: copper.primaryContainer,
+    onPrimaryContainer: copper.onPrimaryContainer,
+    primaryFixed: copper.primaryFixed,
+    primaryFixedDim: copper.primaryFixedDim,
+    onPrimaryFixed: copper.onPrimaryFixed,
+    onPrimaryFixedVariant: copper.onPrimaryFixedVariant,
+    inversePrimary: copper.inversePrimary,
+    surfaceTint: copper.surfaceTint,
+  );
+}
+
 ThemeData workspaceTheme(
   Brightness brightness,
   WorkspaceFont font, {
   Color? accent,
   bool highContrast = false,
+  bool reduceMotion = false,
 }) {
-  final colors = ColorScheme.fromSeed(
-    seedColor: accent ?? const Color(0xffb45032),
-    brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.expressive,
-    contrastLevel: highContrast ? 1 : 0,
-  );
+  final colors = _workspaceColors(brightness, accent, highContrast);
+  final desktop = desktopWorkspace;
+  final line = highContrast ? colors.outline : colors.outlineVariant;
+  final focus = BorderSide(color: colors.primary, width: highContrast ? 3 : 2);
+  final focusSide = desktop
+      ? WidgetStateProperty.resolveWith<BorderSide?>((states) {
+          if (states.contains(WidgetState.disabled)) return null;
+          return states.contains(WidgetState.focused)
+              ? focus.copyWith(strokeAlign: BorderSide.strokeAlignOutside)
+              : null;
+        })
+      : null;
+  final motion = reduceMotion ? Duration.zero : MaterialMotion.fast;
   const cardShape = RoundedRectangleBorder(borderRadius: MaterialShape.medium);
   const menuShape = RoundedRectangleBorder(borderRadius: MaterialShape.large);
   const menuItemShape = RoundedRectangleBorder(
     borderRadius: MaterialShape.extraSmall,
   );
-  const fieldBorder = OutlineInputBorder(
-    borderRadius: MaterialShape.extraSmall,
+  final fieldBorder = OutlineInputBorder(
+    borderRadius: desktop ? MaterialShape.medium : MaterialShape.extraSmall,
   );
   final buttonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
     (states) => states.contains(WidgetState.pressed)
@@ -103,18 +155,46 @@ ThemeData workspaceTheme(
     typography: Typography.material2021(colorScheme: colors),
     fontFamily: font.family,
     fontFamilyFallback: font.fallback,
-    splashFactory: InkRipple.splashFactory,
+    splashFactory: reduceMotion
+        ? NoSplash.splashFactory
+        : InkRipple.splashFactory,
+    hoverColor: desktop ? colors.onSurface.withValues(alpha: .07) : null,
+    focusColor: desktop
+        ? colors.primary.withValues(alpha: highContrast ? .24 : .14)
+        : null,
     actionIconTheme: ActionIconThemeData(
       backButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.arrowBack),
       closeButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.close),
       drawerButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.menu),
       endDrawerButtonIconBuilder: (_) => const Icon(CrabforgeSymbols.menu),
     ),
-    cardTheme: const CardThemeData(margin: EdgeInsets.zero, shape: cardShape),
-    dividerTheme: DividerThemeData(
-      color: highContrast ? colors.outline : colors.outlineVariant,
-      thickness: 1,
+    cardTheme: CardThemeData(
+      margin: EdgeInsets.zero,
+      shape: desktop && highContrast
+          ? cardShape.copyWith(side: BorderSide(color: line))
+          : cardShape,
+      color: desktop ? colors.surfaceContainer : null,
+      elevation: desktop ? 0 : null,
     ),
+    dividerTheme: DividerThemeData(color: line, thickness: 1),
+    scrollbarTheme: desktop
+        ? ScrollbarThemeData(
+            thickness: WidgetStateProperty.resolveWith(
+              (states) =>
+                  states.contains(WidgetState.hovered) ||
+                      states.contains(WidgetState.dragged)
+                  ? 10
+                  : 6,
+            ),
+            thumbColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.dragged)) return colors.primary;
+              if (states.contains(WidgetState.hovered) || highContrast) {
+                return colors.outline;
+              }
+              return colors.outline.withValues(alpha: .60);
+            }),
+          )
+        : null,
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: colors.surfaceContainerLow,
       modalBackgroundColor: colors.surfaceContainerLow,
@@ -133,34 +213,40 @@ ThemeData workspaceTheme(
       elevation: 0,
       tileHeight: 52,
       indicatorSize: const Size(double.infinity, 48),
-      indicatorShape: MaterialShape.full,
+      indicatorShape: desktop ? cardShape : MaterialShape.full,
+      indicatorColor: desktop ? colors.primaryContainer : null,
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: colors.surfaceContainerLow,
       elevation: 0,
+      indicatorColor: desktop ? colors.primaryContainer : null,
       indicatorShape: MaterialShape.full,
     ),
     searchBarTheme: SearchBarThemeData(
       elevation: const WidgetStatePropertyAll(0),
-      backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerHigh),
+      backgroundColor: WidgetStatePropertyAll(
+        desktop ? colors.surfaceContainerLow : colors.surfaceContainerHigh,
+      ),
       constraints: const BoxConstraints(minHeight: 48),
-      shape: const WidgetStatePropertyAll(MaterialShape.full),
+      shape: WidgetStatePropertyAll(desktop ? cardShape : MaterialShape.full),
+      side: desktop
+          ? WidgetStateProperty.resolveWith(
+              (states) =>
+                  focusSide!.resolve(states) ??
+                  BorderSide(
+                    color: states.contains(WidgetState.hovered)
+                        ? colors.outline
+                        : line,
+                  ),
+            )
+          : null,
     ),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
       fillColor: colors.surfaceContainerLowest,
       border: fieldBorder,
-      enabledBorder: fieldBorder.copyWith(
-        borderSide: BorderSide(
-          color: highContrast ? colors.outline : colors.outlineVariant,
-        ),
-      ),
-      focusedBorder: fieldBorder.copyWith(
-        borderSide: BorderSide(
-          color: colors.primary,
-          width: highContrast ? 3 : 2,
-        ),
-      ),
+      enabledBorder: fieldBorder.copyWith(borderSide: BorderSide(color: line)),
+      focusedBorder: fieldBorder.copyWith(borderSide: focus),
     ),
     dropdownMenuTheme: const DropdownMenuThemeData(
       menuStyle: MenuStyle(shape: WidgetStatePropertyAll(menuShape)),
@@ -198,8 +284,14 @@ ThemeData workspaceTheme(
   );
   final button = ButtonStyle(
     shape: buttonShape,
-    animationDuration: MaterialMotion.fast,
+    side: focusSide,
+    animationDuration: motion,
     minimumSize: const WidgetStatePropertyAll(Size(64, 40)),
+  );
+  final roundButton = ButtonStyle(
+    shape: roundButtonShape,
+    side: focusSide,
+    animationDuration: motion,
   );
   final emphasized = theme.textTheme.copyWith(
     titleMedium: theme.textTheme.titleMedium?.copyWith(
@@ -209,24 +301,58 @@ ThemeData workspaceTheme(
       fontWeight: FontWeight.w600,
     ),
   );
+  final navigationIcons = WidgetStateProperty.resolveWith<IconThemeData>(
+    (states) => IconThemeData(
+      size: 22,
+      color: states.contains(WidgetState.selected)
+          ? colors.onPrimaryContainer
+          : colors.onSurfaceVariant,
+    ),
+  );
+  WidgetStateProperty<TextStyle> labels(
+    TextStyle style, {
+    required bool drawer,
+  }) => WidgetStateProperty.resolveWith((states) {
+    final selected = states.contains(WidgetState.selected);
+    return style.copyWith(
+      color: selected
+          ? (drawer ? colors.onPrimaryContainer : colors.primary)
+          : colors.onSurfaceVariant,
+      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+    );
+  });
   return theme.copyWith(
     textTheme: emphasized,
+    navigationDrawerTheme: desktop
+        ? theme.navigationDrawerTheme.copyWith(
+            iconTheme: navigationIcons,
+            labelTextStyle: labels(emphasized.labelLarge!, drawer: true),
+          )
+        : null,
+    navigationBarTheme: desktop
+        ? theme.navigationBarTheme.copyWith(
+            iconTheme: navigationIcons,
+            labelTextStyle: labels(emphasized.labelMedium!, drawer: false),
+          )
+        : null,
     elevatedButtonTheme: ElevatedButtonThemeData(style: button),
-    filledButtonTheme: FilledButtonThemeData(style: button),
+    filledButtonTheme: FilledButtonThemeData(
+      style: desktop
+          ? button.copyWith(
+              side: WidgetStateProperty.resolveWith(
+                (states) => focusSide!
+                    .resolve(states)
+                    ?.copyWith(color: colors.onSurface),
+              ),
+            )
+          : button,
+    ),
     outlinedButtonTheme: OutlinedButtonThemeData(style: button),
-    textButtonTheme: TextButtonThemeData(
-      style: ButtonStyle(
-        shape: roundButtonShape,
-        animationDuration: MaterialMotion.fast,
-      ),
-    ),
-    iconButtonTheme: IconButtonThemeData(
-      style: ButtonStyle(
-        shape: roundButtonShape,
-        animationDuration: MaterialMotion.fast,
-      ),
-    ),
+    textButtonTheme: TextButtonThemeData(style: roundButton),
+    iconButtonTheme: IconButtonThemeData(style: roundButton),
     appBarTheme: theme.appBarTheme.copyWith(
+      centerTitle: desktop ? false : null,
+      foregroundColor: desktop ? colors.onSurfaceVariant : null,
       backgroundColor: colors.surfaceContainerLow,
       scrolledUnderElevation: 0,
       titleTextStyle: theme.textTheme.titleLarge?.copyWith(

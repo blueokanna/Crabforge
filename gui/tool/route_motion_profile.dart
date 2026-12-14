@@ -18,7 +18,7 @@ Future<void> main() async {
     exit(2);
   }
   final binding = WidgetsFlutterBinding.ensureInitialized();
-  final attempts = [
+  List<RouteAttempt> attempts(int status) => [
     for (final (index, provider) in [
       'openai',
       'deepseek',
@@ -29,12 +29,14 @@ Future<void> main() async {
         'id': index + 1,
         'agent': 'codex',
         'at': 0,
-        'status': 0,
+        'status': status,
         'model': 'profile-model',
         'provider': provider,
       }),
   ];
-  final active = ValueNotifier(false);
+  final pending = attempts(0);
+  final answered = attempts(200);
+  final active = ValueNotifier<List<RouteAttempt>>(const []);
   final capture = GlobalKey();
   runApp(
     MaterialApp(
@@ -45,13 +47,13 @@ Future<void> main() async {
         child: Scaffold(
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: ValueListenableBuilder<bool>(
+            child: ValueListenableBuilder<List<RouteAttempt>>(
               valueListenable: active,
-              builder: (context, value, _) => value
+              builder: (context, value, _) => value.isNotEmpty
                   ? RepaintBoundary(
                       key: capture,
                       child: RouteActivity(
-                        attempts: attempts,
+                        attempts: value,
                         clients: const {'codex': 'Codex'},
                         selected: null,
                         onSelected: (_) {},
@@ -73,16 +75,23 @@ Future<void> main() async {
   final before = ProcessInfo.currentRss;
   binding.addTimingsCallback(collect);
   for (var pass = 0; pass < 5; pass++) {
-    active.value = false;
+    active.value = const [];
     await Future<void>.delayed(const Duration(milliseconds: 200));
     final start = frameCount;
-    active.value = true;
-    await Future<void>.delayed(const Duration(milliseconds: 1650));
+    active.value = pending;
+    await Future<void>.delayed(const Duration(milliseconds: 1250));
     final travelEnd = frameCount;
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final replyStart = frameCount;
+    active.value = answered;
+    await Future<void>.delayed(const Duration(milliseconds: 1450));
+    final replyEnd = frameCount;
     await Future<void>.delayed(const Duration(milliseconds: 600));
     passes.add({
       'travel_frames': travelEnd - start,
-      'waiting_frames': frameCount - travelEnd,
+      'waiting_frames': replyStart - travelEnd,
+      'reply_frames': replyEnd - replyStart,
+      'settled_frames': frameCount - replyEnd,
       'rss_bytes': ProcessInfo.currentRss,
     });
   }
@@ -107,9 +116,9 @@ Future<void> main() async {
       ],
     }),
   );
-  active.value = false;
+  active.value = const [];
   await binding.endOfFrame;
-  active.value = true;
+  active.value = pending;
   await binding.endOfFrame;
   await Future<void>.delayed(const Duration(milliseconds: 600));
   final boundary =

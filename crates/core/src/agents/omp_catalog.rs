@@ -14,12 +14,7 @@ use super::omp_profiles as profiles;
 mod protocol;
 
 pub fn installed_version(command: &Command) -> Option<semver::Version> {
-    super::client_probe(command, &["--version"], Some(""))
-        .ok()?
-        .split_ascii_whitespace()
-        .find_map(|s| {
-            semver::Version::parse(s.trim_start_matches("omp/").trim_start_matches('v')).ok()
-        })
+    super::client_version(command, Some(""))
 }
 
 fn sync_user_agent(provider: &mut Map, version: Option<&semver::Version>) -> Result<()> {

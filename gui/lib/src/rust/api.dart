@@ -31,6 +31,12 @@ Future<String?> finishWebLogin({required bool verify}) =>
 Future<String> connectChatgpt({required bool deviceCode}) =>
     RustLib.instance.api.crateApiConnectChatgpt(deviceCode: deviceCode);
 
+Future<String> localChatgptStatus() =>
+    RustLib.instance.api.crateApiLocalChatgptStatus();
+
+Future<void> useLocalChatgpt() =>
+    RustLib.instance.api.crateApiUseLocalChatgpt();
+
 Future<String?> desktopClientExecutable({required String client}) =>
     RustLib.instance.api.crateApiDesktopClientExecutable(client: client);
 
@@ -1032,16 +1038,21 @@ Future<void> registerSubscriptionPlugin({
 Future<String> nativePluginRegistry({required String index}) =>
     RustLib.instance.api.crateApiNativePluginRegistry(index: index);
 
+Future<String?> nativePluginRuntime({required String id}) =>
+    RustLib.instance.api.crateApiNativePluginRuntime(id: id);
+
 Future<void> installNativePlugin({
   required String index,
   required String id,
   required String sha256,
   String? runtime,
+  required List<String> environment,
 }) => RustLib.instance.api.crateApiInstallNativePlugin(
   index: index,
   id: id,
   sha256: sha256,
   runtime: runtime,
+  environment: environment,
 );
 
 Future<String> subscriptionPluginAccounts({required String plugin}) =>

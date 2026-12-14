@@ -1,10 +1,16 @@
-name: Linux, macOS and Android builds
+name: Linux and macOS builds
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop platform
+        type: choice
+        options: [linux, macos]
+        default: linux
   workflow_call:
     inputs:
       revision:
@@ -25,18 +31,11 @@ env:
 
 jobs:
   desktop:
-    name: ${{ matrix.asset }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            device: linux
-            asset: linux-x64
-          - os: macos-15
-            device: macos
-            asset: macos-arm64
-    runs-on: ${{ matrix.os }}
+    name: ${{ inputs.platform || 'linux' }}
+    runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    env:
+      DEVICE: ${{ inputs.platform || 'linux' }}
+      ASSET: ${{ inputs.platform == 'macos' && 'macos-arm64' || 'linux-x64' }}
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -48,8 +47,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang cmake ninja-build pkg-config libgtk-3-dev xvfb xauth
       - name: Install Flutter and Rust
-        env:
-          DEVICE: ${{ matrix.device }}
         run: |
           bash .github/scripts/flutter-unix.sh "$DEVICE"
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
@@ -59,6 +56,15 @@ jobs:
             linux) rustup target add x86_64-unknown-linux-gnu ;;
             macos) rustup target add aarch64-apple-darwin x86_64-apple-darwin ;;
           esac
+      - name: Install pinned Zig and test subscription adapters
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          echo 'ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54 --hash=sha256:09953b6af7f64168b915180a42774f520f92d86ef6331b28e33915c7e1f0bb23' > "$RUNNER_TEMP/zig-requirements.txt"
+          "$RUNNER_TEMP/zig/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/zig-requirements.txt"
+          zig_dir=$("$RUNNER_TEMP/zig/bin/python" -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).parent)')
+          echo "$zig_dir" >> "$GITHUB_PATH"
+          "$zig_dir/zig" fmt --check plugins/subscriptions
+          "$zig_dir/zig" test plugins/subscriptions/tests.zig
       - name: Verify the Rust workspace and build the CLI
         run: |
           cargo clippy --workspace --locked --all-targets -- -D warnings
@@ -68,7 +74,6 @@ jobs:
       - name: Verify the Flutter console and build the distribution
         working-directory: gui
         env:
-          DEVICE: ${{ matrix.device }}
           CRABFORGE_HOME: ${{ runner.temp }}/crabforge-smoke
         run: |
           flutter config --no-analytics
@@ -83,8 +88,6 @@ jobs:
           flutter build "$DEVICE" --release --no-pub
       - name: Package the console and CLI
         env:
-          DEVICE: ${{ matrix.device }}
-          ASSET: ${{ matrix.asset }}
           RELEASE_VERSION: ${{ inputs.version || 'ci' }}
         run: |
           stage="$RUNNER_TEMP/crabforge"
@@ -106,6 +109,9 @@ jobs:
               ditto "$bundle" "$stage/Crabforge.app"
               ;;
           esac
+          pwsh -NoProfile -File .github/scripts/stage-subscriptions.ps1 -Destination "$stage" -Platform "$DEVICE"
+          target/release/crabforge-cli subscription-plugin browse "$stage/native-plugins.json" > /dev/null
+          cargo test --locked -p crabforge-core --test subscription_pool -- --zig-subscriptions-check "$stage"
           cp target/release/crabforge-cli README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES "$stage/"
           cp -r licenses "$stage/"
           cd "$RUNNER_TEMP/artifacts"
@@ -114,93 +120,8 @@ jobs:
           shasum -a 256 "$archive" > "$archive.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: crabforge-${{ matrix.asset }}-ci
+          name: crabforge-${{ env.ASSET }}-ci
           path: ${{ runner.temp }}/artifacts
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  android:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-          persist-credentials: false
-      - name: Install Flutter and Android build tools
-        run: |
-          # bindgen loads host libclang while cargo-ndk supplies Android headers.
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libclang-dev
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          bash .github/scripts/flutter-unix.sh linux
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
-          printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android x86_64-linux-android
-          cargo install cargo-ndk --version 4.1.2 --locked
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-crabforge-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-      - name: Verify the native gateway on the Android emulator
-        working-directory: gui
-        timeout-minutes: 40
-        run: |
-          flutter config --no-analytics
-          flutter pub get --enforce-lockfile
-          bash ../.github/scripts/android-smoke.sh
-      - name: Build and inspect the release APK
-        working-directory: gui
-        run: |
-          # Regenerate the release plugin registrant after the integration test.
-          flutter build apk --release --target-platform=android-arm64,android-x64
-          git diff --exit-code -- pubspec.lock
-          shopt -s nullglob
-          candidates=(build/app/outputs/flutter-apk/*release*.apk)
-          test "${#candidates[@]}" -eq 1
-          apk="${candidates[0]}"
-          unzip -tq "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
-          entries=$(unzip -Z1 "$apk")
-          test "$(awk -F/ '/^lib\// {print $2}' <<<"$entries" | LC_ALL=C sort -u)" = $'arm64-v8a\nx86_64'
-          for abi in arm64-v8a x86_64; do
-            libraries=$(awk -F/ -v abi="$abi" '$1 == "lib" && $2 == abi && /\.so$/ {print $3}' <<<"$entries" | LC_ALL=C sort)
-            test "$libraries" = $'libapp.so\nlibcrabforge_bridge.so\nlibflutter.so'
-            case "$abi" in
-              arm64-v8a) machine='AArch64' ;;
-              x86_64) machine='Advanced Micro Devices X86-64' ;;
-            esac
-            for library in libapp.so libflutter.so libcrabforge_bridge.so; do
-              so="$RUNNER_TEMP/$library"
-              unzip -p "$apk" "lib/$abi/$library" > "$so"
-              header=$(readelf -h "$so")
-              grep -Eq 'Class:[[:space:]]+ELF64' <<<"$header"
-              grep -Eq 'Type:[[:space:]]+DYN' <<<"$header"
-              grep -Eq "Machine:[[:space:]]+$machine$" <<<"$header"
-              segments=$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }')
-              test -n "$segments"
-              while IFS= read -r alignment; do
-                [[ "$alignment" =~ ^0x[[:xdigit:]]+$ ]]
-                (( alignment >= 16384 ))
-              done <<<"$segments"
-            done
-            symbols=$(readelf --dyn-syms --wide "$RUNNER_TEMP/libcrabforge_bridge.so")
-            grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +Java_io_github_blueokanna_crabforge_MainActivity_initVerifier$' <<<"$symbols"
-            if grep -Eq 'UND +(JS_|js_)' <<<"$symbols"; then
-              echo "Unresolved QuickJS symbols for $abi" >&2
-              exit 1
-            fi
-          done
-          mkdir -p "$RUNNER_TEMP/artifacts"
-          cp "$apk" "$RUNNER_TEMP/artifacts/crabforge-android-unsigned.apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: crabforge-android-ci
-          path: ${{ runner.temp }}/artifacts/crabforge-android-unsigned.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

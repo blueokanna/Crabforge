@@ -22,7 +22,7 @@ use std::{
 pub mod agy;
 mod antigravity;
 mod codex;
-pub use codex::CodexWebRun;
+pub use codex::{CodexWebRun, configure_codex_gateway};
 mod dsh;
 mod grok;
 mod limits;
@@ -397,6 +397,7 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
                 ..Default::default()
             },
             &models,
+            None,
         )?
     };
     profiles::commit(&edits)?;
@@ -411,6 +412,19 @@ pub fn launch_profile(
     models: &[String],
     model: &str,
     catalog: &Catalog,
+) -> Result<(PathBuf, String)> {
+    launch_profile_for_command(data, config, client, models, model, catalog, None)
+}
+
+/// Probe the selected launcher before writing version-dependent Qwen settings.
+pub fn launch_profile_for_command(
+    data: &Path,
+    config: &config::Config,
+    client: Client,
+    models: &[String],
+    model: &str,
+    catalog: &Catalog,
+    launcher: Option<&std::process::Command>,
 ) -> Result<(PathBuf, String)> {
     let name = match client {
         Client::Grok => "config.toml",
@@ -441,6 +455,7 @@ pub fn launch_profile(
             ..Default::default()
         },
         models,
+        launcher,
     )?;
     let selected = if client == Client::Qwen {
         let profile = edits
@@ -549,6 +564,7 @@ fn prepare(
     client: Client,
     options: Options<'_>,
     models: &[String],
+    launcher: Option<&std::process::Command>,
 ) -> Result<(PathBuf, Vec<Edit>)> {
     let Options {
         model,
@@ -619,7 +635,7 @@ fn prepare(
                     before.as_deref().unwrap_or("{}\n"),
                     &list,
                     &mut limits,
-                    qwen::installed_major(),
+                    qwen::installed_major(launcher),
                 )?
             }
         }
@@ -1047,11 +1063,7 @@ fn edit_codex(
             "this Codex profile uses custom provider settings"
         );
     }
-    toml_config::table(
-        toml_config::table(&mut doc, "model_providers")?,
-        "crabforge",
-    )?
-    .insert("base_url".into(), format!("{root}/v1").into());
+    codex::configure_profile(&mut doc, root)?;
     if let Some(mode) = web_run {
         mode.apply(&mut doc)?;
     }
@@ -1281,6 +1293,36 @@ mod tests {
                     Some("custom")
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn qwen_launcher_uses_the_selected_command_to_choose_its_profile_format() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let cfg = config::Config::parse(
+            r#"{"listen":"127.0.0.1:4312","providers":[{"id":"local","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+        )?;
+        let (catalog, model) = crate::gateway::AgentCatalog::for_launch(&cfg, "qwen", "local/m")?;
+        for (banner, expected) in [("v1.0.0-rc.2", "crabforge/local/m"), ("0.30.0", "local/m")] {
+            #[cfg(windows)]
+            let mut command = std::process::Command::new("cmd.exe");
+            #[cfg(windows)]
+            command.args(["/d", "/c", "echo", banner]);
+            #[cfg(unix)]
+            let mut command = std::process::Command::new("sh");
+            #[cfg(unix)]
+            command.args(["-c", "echo \"$1\" >&2", "qwen", banner]);
+            let (_, selected) = launch_profile_for_command(
+                root.path(),
+                &cfg,
+                Client::Qwen,
+                &catalog.ids,
+                &model,
+                &catalog.protocols,
+                Some(&command),
+            )?;
+            assert_eq!(selected, expected);
         }
         Ok(())
     }

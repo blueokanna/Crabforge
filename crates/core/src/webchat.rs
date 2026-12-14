@@ -802,10 +802,6 @@ impl Browser {
     }
 
     async fn start(root: &Path, site: Site, mode: BrowserMode) -> Result<Self> {
-        ensure!(
-            !cfg!(target_os = "android"),
-            "browser profiles require a desktop gateway"
-        );
         let profile = browser_profile(root, site);
         prepare_browser_profile(&profile)?;
         let lock = File::options()

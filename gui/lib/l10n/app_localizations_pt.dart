@@ -1375,6 +1375,22 @@ class AppLocalizationsPt extends AppLocalizations {
   String get nativePluginRuntime => 'Selecionar o ambiente de execução local';
 
   @override
+  String get pluginLocalProfile =>
+      'Permitir que o plugin use minha sessão atual da CLI';
+
+  @override
+  String get pluginVerifiedBundle =>
+      'Verifiquei o pacote de lançamento. Usar o SHA-256 incluído.';
+
+  @override
+  String get pluginStandardBilling =>
+      'A API padrão da Z.ai ou BigModel é cobrada à parte. Não use uma chave do Coding Plan.';
+
+  @override
+  String get pluginFreeModels =>
+      'OpenCode CLI · apenas modelos de chat Zen gratuitos';
+
+  @override
   String get nativePluginTrust =>
       'Este executável usará suas permissões de usuário. Verifique o desenvolvedor antes de instalar.';
 
@@ -2286,6 +2302,31 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get chatgptConnect => 'Conectar o ChatGPT';
+
+  @override
+  String get codexLocalFound => 'Sessão do ChatGPT detetada no Codex';
+
+  @override
+  String get codexLocalAdd => 'Adicionar subscrição existente';
+
+  @override
+  String get codexLocalLinked => 'Ligado ao Codex local';
+
+  @override
+  String get codexLocalHelp =>
+      'Só o proprietário local pode usar a quota do ChatGPT do Codex. Desligar mantém a sessão do Codex aberta.';
+
+  @override
+  String get codexLocalUnavailable =>
+      'A conta associada mudou ou a sessão terminou. Volte a iniciar sessão no Codex ou desligue para adicionar a conta atual.';
+
+  @override
+  String get codexLocalMissing =>
+      'Nenhuma sessão do ChatGPT detetada. Inicie sessão no Codex e atualize ou inicie sessão aqui em separado.';
+
+  @override
+  String get codexLocalCheckFailed =>
+      'Não foi possível verificar a sessão do Codex. Atualize ou inicie sessão aqui em separado.';
 
   @override
   String get chatgptConnected =>

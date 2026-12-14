@@ -36,7 +36,10 @@ class CrabforgeMark extends StatelessWidget {
     package: 'crabforge_assets',
     width: size,
     height: size,
-    cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+    cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil().clamp(
+      32,
+      512,
+    ),
     excludeFromSemantics: true,
   );
 }
@@ -47,33 +50,114 @@ class WorkspaceBrand extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors.primaryContainer,
-            borderRadius: MaterialShape.medium,
-          ),
-          child: const SizedBox.square(
-            dimension: 36,
-            child: Center(child: CrabforgeMark(size: 29)),
-          ),
+    final about = MaterialLocalizations.of(context)
+        .aboutListTileTitle('Crabforge');
+    return Tooltip(
+      message: about,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: about,
+        excludeSemantics: true,
+        child: LayoutBuilder(
+          builder: (context, bounds) {
+            const mark = CrabforgeMark(size: 40);
+            final title = theme.textTheme.titleLarge!;
+            final size = MediaQuery.textScalerOf(context).scale(title.fontSize!);
+            if (bounds.maxWidth < 50 + size * 5 || size > 34) return mark;
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                mark,
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    'Crabforge',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: title.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -.6,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
-        const SizedBox(width: 12),
-        Flexible(
-          child: Text(
-            'Crabforge',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.4,
-            ),
-          ),
+      ),
+    );
+  }
+}
+
+RoundedRectangleBorder workspacePanelShape(BuildContext context) {
+  final theme = Theme.of(context);
+  final contrast = MediaQuery.highContrastOf(context);
+  return RoundedRectangleBorder(
+    borderRadius: MaterialShape.largeIncreased,
+    side: BorderSide(
+      color: contrast
+          ? theme.colorScheme.outline
+          : theme.colorScheme.outlineVariant.withValues(alpha: .55),
+      width: contrast ? 2 : 1,
+    ),
+  );
+}
+
+class WorkspaceSidebar extends StatelessWidget {
+  const WorkspaceSidebar({
+    super.key,
+    required this.pages,
+    required this.primaryCount,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final List<(String, IconData)> pages;
+  final int primaryCount;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = NavigationDrawerTheme.of(context);
+    final textSize = MediaQuery.textScalerOf(context).scale(14);
+    final width = (224 + (textSize - 14) * 4).clamp(224.0, 280.0);
+    final height = (textSize * 3 + 6).clamp(48.0, double.infinity);
+    return SizedBox(
+      width: width,
+      child: NavigationDrawerTheme(
+        data: theme.copyWith(
+          tileHeight: height + 4,
+          indicatorSize: Size(double.infinity, height),
         ),
-      ],
+        child: NavigationDrawer(
+          selectedIndex: selectedIndex,
+          onDestinationSelected: onSelected,
+          children: [
+            const SizedBox(height: 12),
+            for (final (index, (label, icon)) in pages.indexed) ...[
+              if (index == primaryCount)
+                const Divider(height: 32, indent: 28, endIndent: 28),
+              NavigationDrawerDestination(
+                icon: Icon(icon),
+                selectedIcon: Icon(icon, fill: 1),
+                label: SizedBox(
+                  width: width - 88,
+                  child: Tooltip(
+                    message: label,
+                    excludeFromSemantics: true,
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -107,9 +191,12 @@ class WorkspaceHeader extends StatelessWidget {
                   title,
                   style:
                       (bounds.maxWidth >= 600
-                              ? typography.displaySmall
-                              : typography.headlineLarge)
-                          ?.copyWith(fontWeight: FontWeight.w600),
+                              ? typography.headlineLarge
+                              : typography.headlineMedium)
+                          ?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -.5,
+                          ),
                 ),
               ),
               if (detail case final String detail)
@@ -132,7 +219,7 @@ class WorkspaceHeader extends StatelessWidget {
             children: actions,
           );
           if (actions.length > 1 &&
-              (bounds.maxWidth < 540 ||
+              (bounds.maxWidth < 600 ||
                   MediaQuery.textScalerOf(context).scale(16) >= 22)) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -143,7 +230,10 @@ class WorkspaceHeader extends StatelessWidget {
             children: [
               Expanded(child: heading),
               const SizedBox(width: 24),
-              controls,
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: bounds.maxWidth * .62),
+                child: controls,
+              ),
             ],
           );
         },
@@ -251,6 +341,7 @@ class WorkspaceStatus extends StatelessWidget {
   const WorkspaceStatus({
     super.key,
     required this.running,
+    required this.expanded,
     required this.label,
     required this.tooltip,
     required this.compact,
@@ -258,6 +349,7 @@ class WorkspaceStatus extends StatelessWidget {
   });
 
   final bool running;
+  final bool expanded;
   final String label;
   final String tooltip;
   final bool compact;
@@ -273,29 +365,46 @@ class WorkspaceStatus extends StatelessWidget {
     final foreground = running
         ? colors.onTertiaryContainer
         : colors.onSurfaceVariant;
-    final icon = Icon(CrabforgeSymbols.dns, fill: running ? 1 : 0);
-    if (compact) {
-      return IconButton.filledTonal(
-        tooltip: '$tooltip · $label',
-        style: IconButton.styleFrom(
-          backgroundColor: background,
-          foregroundColor: foreground,
-        ),
-        onPressed: onPressed,
-        icon: icon,
-      );
-    }
-    return Tooltip(
-      message: tooltip,
-      child: TextButton.icon(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(
-          backgroundColor: background,
-          foregroundColor: foreground,
-        ),
-        icon: icon,
-        label: Text(label),
-      ),
+    final icon = Icon(CrabforgeSymbols.dns, fill: running ? 1 : 0, size: 20);
+    final style = TextButton.styleFrom(
+      backgroundColor: background,
+      foregroundColor: foreground,
+    );
+    return Semantics(
+      expanded: expanded,
+      child: compact
+          ? IconButton.filledTonal(
+              tooltip: '$tooltip · $label',
+              style: style,
+              onPressed: onPressed,
+              icon: icon,
+            )
+          : Tooltip(
+              message: tooltip,
+              child: TextButton.icon(
+                onPressed: onPressed,
+                style: style,
+                icon: icon,
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label),
+                    const SizedBox(width: 4),
+                    AnimatedRotation(
+                      turns: expanded ? .5 : 0,
+                      duration: MaterialMotion.duration(
+                        context,
+                        MaterialMotion.fast,
+                      ),
+                      child: const Icon(
+                        CrabforgeSymbols.arrowDropDown,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 }

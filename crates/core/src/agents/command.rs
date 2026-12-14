@@ -2,17 +2,20 @@ use anyhow::{Context, Result};
 use std::{
     env,
     ffi::OsStr,
-    io,
     path::{Path, PathBuf},
     process::Command,
 };
+
+mod desktop;
 
 #[derive(Clone, Copy)]
 pub enum DesktopClient {
     Codex,
     Antigravity,
     Claude,
+    Copilot,
     Grok,
+    OpenCode,
     Qwen,
 }
 
@@ -22,7 +25,9 @@ impl DesktopClient {
             "codex" => Some(Self::Codex),
             "agy" => Some(Self::Antigravity),
             "claude" => Some(Self::Claude),
+            "copilot" => Some(Self::Copilot),
             "grok" => Some(Self::Grok),
+            "opencode" => Some(Self::OpenCode),
             "qwen" => Some(Self::Qwen),
             _ => None,
         }
@@ -35,7 +40,11 @@ impl DesktopClient {
                 "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install"
             }
             Self::Claude => "https://code.claude.com/docs/en/setup",
+            Self::Copilot => {
+                "https://docs.github.com/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"
+            }
             Self::Grok => "https://docs.grok.com/build/overview",
+            Self::OpenCode => "https://opencode.ai/docs/",
             Self::Qwen => "https://github.com/QwenLM/qwen-code#installation",
         };
         open::that_detached(url).context("open the official CLI installation guide")
@@ -46,7 +55,9 @@ impl DesktopClient {
             Self::Codex => ("codex", "@openai/codex", "CRABFORGE_CODEX"),
             Self::Antigravity => ("agy", "", "CRABFORGE_AGY"),
             Self::Claude => ("claude", "@anthropic-ai/claude-code", "CRABFORGE_CLAUDE"),
+            Self::Copilot => ("copilot", "@github/copilot", "CRABFORGE_COPILOT"),
             Self::Grok => ("grok", "", "CRABFORGE_GROK"),
+            Self::OpenCode => ("opencode", "@opencode/cli", "CRABFORGE_OPENCODE"),
             Self::Qwen => ("qwen", "@qwen-code/qwen-code", "CRABFORGE_QWEN"),
         };
         if let Some(value) = env::var_os(setting).filter(|value| !value.is_empty()) {
@@ -60,66 +71,125 @@ impl DesktopClient {
                 }
                 _ => None,
             };
-            return command.with_context(|| format!("{setting} does not point to a usable CLI"));
+            return command
+                .filter(|cmd| desktop::is_cli_path(binary, cmd))
+                .with_context(|| format!("{setting} does not point to a usable CLI"));
         }
 
-        let mut paths = search_path();
-        // The official installer can skip PATH registration. Prefer its native
-        // location over old desktop launchers with the same name.
-        #[cfg(windows)]
-        if matches!(self, Self::Antigravity)
-            && let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        {
-            paths.push(local.join("agy/bin"));
+        desktop::installed(binary, package, "node")
+            .with_context(|| format!("install {binary} or set {setting} to its executable path"))
+    }
+}
+
+fn bundled_codex(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(home) = home {
+        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf"] {
+            paths.extend(codex_extension_bins(&home.join(editor).join("extensions")));
         }
-        if matches!(self, Self::Qwen) {
-            for (variable, suffix) in [
-                ("QWEN_INSTALL_BIN_DIR", ""),
-                ("QWEN_INSTALL_LIB_DIR", "bin"),
-                ("QWEN_INSTALL_ROOT", "bin"),
-            ] {
-                if let Some(path) = env::var_os(variable)
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                {
-                    paths.push(path.join(suffix));
+        #[cfg(target_os = "macos")]
+        paths.push(home.join("Applications/Codex.app/Contents/Resources"));
+    }
+    #[cfg(target_os = "macos")]
+    paths.push(PathBuf::from("/Applications/Codex.app/Contents/Resources"));
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            paths.push(local.join("Programs/Codex/resources"));
+        }
+        paths.extend(store_codex_resources());
+    }
+    paths.into_iter().map(|dir| dir.join("codex")).collect()
+}
+
+fn codex_extension_bins(extensions: &Path) -> Vec<PathBuf> {
+    let arch = env::consts::ARCH;
+    let os = match env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let platform = if cfg!(windows) { "win32" } else { os };
+    let vs_arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    let suffix = format!("-{platform}-{vs_arch}");
+    let mut versions = Vec::new();
+    if let Ok(entries) = extensions.read_dir() {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(version) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("openai.chatgpt-"))
+            else {
+                continue;
+            };
+            let Ok(version) =
+                semver::Version::parse(version.strip_suffix(&suffix).unwrap_or(version))
+            else {
+                continue;
+            };
+            if version.pre.is_empty() && version.build.is_empty() {
+                versions.push((
+                    version,
+                    entry.path().join("bin").join(format!("{os}-{arch}")),
+                ));
+            }
+        }
+    }
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.into_iter().map(|(_, path)| path).collect()
+}
+
+#[cfg(windows)]
+fn store_codex_resources() -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+        Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily},
+    };
+    // The Store application entry point launches the GUI. Only its bundled CLI speaks stdio.
+    let family = windows_sys::core::w!("OpenAI.Codex_2p2nqsd0c76g0");
+    let (mut count, mut len) = (0, 0);
+    // SAFETY: Query lengths first. The returned name pointers refer to `buffer`,
+    // which stays alive until the last GetPackagePathByFullName call.
+    unsafe {
+        if GetPackagesByPackageFamily(family, &mut count, null_mut(), &mut len, null_mut())
+            != ERROR_INSUFFICIENT_BUFFER
+        {
+            return None;
+        }
+        let mut names = vec![null_mut(); count as usize];
+        let mut buffer = vec![0u16; len as usize];
+        if GetPackagesByPackageFamily(
+            family,
+            &mut count,
+            names.as_mut_ptr(),
+            &mut len,
+            buffer.as_mut_ptr(),
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        for name in names.into_iter().take(count as usize) {
+            let mut size = 0;
+            if GetPackagePathByFullName(name, &mut size, null_mut()) != ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            let mut path = vec![0u16; size as usize];
+            if GetPackagePathByFullName(name, &mut size, path.as_mut_ptr()) == ERROR_SUCCESS
+                && size > 0
+            {
+                let dir = PathBuf::from(OsString::from_wide(&path[..size as usize - 1]))
+                    .join("app/resources");
+                if dir.join("codex.exe").is_file() {
+                    return Some(dir);
                 }
             }
         }
-        if let Some(home) = env::home_dir() {
-            paths.push(home.join(".local/bin"));
-            if matches!(self, Self::Grok) {
-                paths.push(home.join(".grok/bin"));
-            }
-            if matches!(self, Self::Qwen) {
-                paths.push(home.join(".qwen/bin"));
-            }
-            if matches!(self, Self::Antigravity) {
-                paths.extend([
-                    home.join(".antigravity/bin"),
-                    home.join(".gemini/antigravity/bin"),
-                ]);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            if matches!(self, Self::Qwen) {
-                paths.push(local.join("qwen-code/bin"));
-            }
-            paths.push(local.join("Microsoft/WinGet/Links"));
-        }
-        #[cfg(windows)]
-        if let Some(app_data) = env::var_os("APPDATA").map(PathBuf::from) {
-            paths.push(app_data.join("npm"));
-        }
-        find_command(OsStr::new(binary), package, "node", &paths)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("install {binary} or set {setting} to its executable path"),
-            )
-            .into()
-        })
     }
+    None
 }
 
 fn search_path() -> Vec<PathBuf> {
@@ -149,7 +219,6 @@ pub fn gateway_command(id: &str) -> Result<Command> {
         return client.command();
     }
     let package = match id {
-        "copilot" => "@github/copilot",
         "deveco" => "@deveco/deveco-code",
         "gemini" => "@google/gemini-cli",
         "mimocode" => return installed_command("mimo", "@mimo-ai/cli", "node"),
@@ -158,7 +227,6 @@ pub fn gateway_command(id: &str) -> Result<Command> {
         "mu" => "mu-agent",
         "omo" => "omo-ai",
         "omp" => return super::omp_profiles::installed(),
-        "opencode" => "@opencode/cli",
         "goose" | "vibe" | "crush" | "nanobot" | "prime-agent" => "",
         _ => anyhow::bail!("unknown gateway launcher"),
     };
@@ -167,18 +235,7 @@ pub fn gateway_command(id: &str) -> Result<Command> {
 
 /// Resolve npm launchers without a command shell, preserving the client's argument boundaries.
 pub fn installed_command(binary: &str, package: &str, runtime: &str) -> Result<Command> {
-    let mut paths = search_path();
-    if let Some(home) = env::home_dir() {
-        paths.extend([home.join(".local/bin"), home.join(".cargo/bin")]);
-    }
-    #[cfg(windows)]
-    if let Some(app_data) = env::var_os("APPDATA").map(PathBuf::from) {
-        paths.push(app_data.join("npm"));
-    }
-    paths.retain(|path| path.is_absolute());
-    find_command(OsStr::new(binary), package, runtime, &paths)?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, format!("install {binary} on PATH")).into()
-    })
+    desktop::installed(binary, package, runtime)
 }
 
 // The standalone Windows installer writes a forwarding shim in <root>/bin
@@ -266,6 +323,17 @@ fn find_command(
                 }
             }
         }
+        if package == "@github/copilot"
+            && let Some((arch, _)) = windows_target
+        {
+            let native = format!("@github/copilot-win32-{arch}/copilot.exe");
+            for base in [package_dir.join("node_modules"), modules.clone()] {
+                let candidate = base.join(&native);
+                if candidate.is_file() {
+                    return Ok(Some(Command::new(candidate)));
+                }
+            }
+        }
         let bytes = crate::config::read_limited(&manifest, 1024 * 1024)?;
         let meta = crate::json::bounded_value(&bytes).context("invalid npm client manifest")?;
         let bin = meta.get("bin").context("missing npm client entry point")?;
@@ -317,6 +385,30 @@ fn find_command(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn bundled_codex_prefers_newest_usable_matching_extension() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let bin = |name: &str| root.path().join(name).join("bin/windows-x86_64");
+        for name in [
+            "openai.chatgpt-26.9.1-win32-x64",
+            "openai.chatgpt-26.10.2-win32-x64",
+            "openai.chatgpt-27.10.1-win32-arm64",
+            "other.chatgpt-99.0.0-win32-x64",
+        ] {
+            fs::create_dir_all(bin(name))?;
+            fs::write(bin(name).join("codex.exe"), "")?;
+        }
+        fs::create_dir_all(bin("openai.chatgpt-26.12.1-win32-x64"))?;
+        let paths = codex_extension_bins(root.path());
+        let cmd = find_command(OsStr::new("codex"), "", "", &paths)?.unwrap();
+        assert_eq!(
+            Path::new(cmd.get_program()),
+            bin("openai.chatgpt-26.10.2-win32-x64").join("codex.exe")
+        );
+        Ok(())
+    }
 
     #[test]
     fn standalone_qwen_uses_the_bundled_runtime_and_entry_without_a_shell() -> Result<()> {

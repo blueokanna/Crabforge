@@ -1710,31 +1710,7 @@ impl Config {
     }
 }
 
-// Native translation can give Android's JVM and the Rust library different
-// process environments. Pin the app-private directory before starting Dart.
-#[cfg(target_os = "android")]
-static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-#[cfg(target_os = "android")]
-pub fn init_android_data_dir(path: PathBuf) -> Result<()> {
-    ensure!(
-        path.is_absolute(),
-        "expected an absolute Android data directory"
-    );
-    if let Err(next) = ANDROID_DATA_DIR.set(path) {
-        ensure!(
-            ANDROID_DATA_DIR.get() == Some(&next),
-            "Android data directory changed"
-        );
-    }
-    Ok(())
-}
-
 pub fn data_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "android")]
-    if let Some(path) = ANDROID_DATA_DIR.get() {
-        return Ok(path.clone());
-    }
     if let Some(path) = env::var_os("CRABFORGE_HOME") {
         let path = PathBuf::from(path);
         ensure!(path.is_absolute(), "CRABFORGE_HOME must be absolute");

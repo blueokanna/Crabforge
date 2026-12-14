@@ -2,7 +2,7 @@
 
 [English](windows-release.en.md)
 
-发行工作流从发行提交构建，要求 Windows、Linux、macOS 和 Android 的原生检查全部通过。Windows 构建暂存桌面应用、命令行工具及随应用提供的 Visual C++ 运行库，再打包为便携 EXE、MSI 和安装 EXE。发布任务验证 SHA-256 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
+发行工作流在 Windows x64 和 Linux x64 上构建并测试发行提交。Windows 构建暂存桌面应用、命令行工具及随应用提供的 Visual C++ 运行库，再打包为便携 EXE、MSI 和安装 EXE。发布任务验证 SHA-256 文件与 GitHub 构建来源证明，核对上传后的摘要，再公开发行版。[构建工作流](../.github/workflows/windows-build.yml) · [发行工作流](../.github/workflows/windows-release.yml)
 
 Windows 暂存步骤会检查必需的二进制文件及 Flutter 的 `data/flutter_assets/NativeAssetsManifest.json`，并按 CMake 的 Release 安装清单复制文件，包括 Flutter 依赖提供的原生库。[暂存脚本](../.github/scripts/stage-windows.ps1)
 
@@ -48,7 +48,7 @@ CLI 位于软件包根目录。新版软件包自带 Visual C++ 运行库。旧�
 
 保持 `Cargo.toml`、`gui/pubspec.yaml` 和 `assets/pubspec.yaml` 中的产品版本一致。从 `main` 手动运行 **Crabforge release**，或推送匹配的版本标签。Flutter `0.1.1+1` 对应 `v0.1.1`。更高的构建号会写入标签，例如 `v0.1.1+2`。后续发行请使用新的版本号或构建号。
 
-在 GitHub 的 `android-release` 环境中设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 四项密钥。后续 APK 更新须使用同一发布者密钥。发布任务对双 ABI APK 进行对齐和签名，并在生成构建来源证明前验证对齐与签名。可用环境变量 `ANDROID_SIGNING_CERT_SHA256` 固定发布者证书指纹。
+如需单独构建 macOS arm64，手动运行 [Linux and macOS builds](../.github/workflows/platform-build.yml)，将 `platform` 设为 `macos`，然后从运行页面下载 `crabforge-macos-arm64-ci`。自动构建和发行流程均跳过 macOS。
 
 如需启用 Authenticode，在 GitHub 的 `windows-release` 环境中配置以下项目。打包任务为包内 EXE 和 DLL、便携启动器、两种安装程序及安装 EXE 的卸载程序应用 SHA-256 签名和 RFC 3161 时间戳。提供任一签名项后，必须一并提供完整的证书配置。
 

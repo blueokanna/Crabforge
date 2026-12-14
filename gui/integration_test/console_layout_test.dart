@@ -315,30 +315,26 @@ void main() {
       find.descendant(of: cards, matching: find.byType(AnimatedSize)),
       findsNothing,
     );
-    final firstAction = find.descendant(
-      of: cards.first,
-      matching: find.byType(FilledButton),
-    );
-    final secondAction = find.descendant(
-      of: cards.first,
-      matching: find.byType(TextButton),
-    );
-    Focus.of(
-      tester.element(
-        find.descendant(of: firstAction, matching: find.byType(Text)),
-      ),
-    ).requestFocus();
+    Finder accountAction(String label) =>
+        find.descendant(of: cards.first, matching: find.text(label));
+    final actions = [
+      if (accountAction(strings.codexLocalAdd).evaluate().isNotEmpty)
+        strings.codexLocalAdd,
+      if (accountAction(strings.chatgptConnect).evaluate().isNotEmpty) ...[
+        strings.chatgptConnect,
+        strings.chatgptUseDeviceCode,
+      ] else ...[
+        strings.clientInstallGuide,
+        strings.reload,
+      ],
+    ];
+    Focus.of(tester.element(accountAction(actions.first))).requestFocus();
     await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pumpAndSettle();
-    expect(
-      Focus.of(
-        tester.element(
-          find.descendant(of: secondAction, matching: find.byType(Text)),
-        ),
-      ).hasFocus,
-      isTrue,
-    );
+    for (final label in actions.skip(1)) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(accountAction(label))).hasFocus, isTrue);
+    }
     if (output != null) await saveCapture('$output/accounts-high-contrast.png');
     FocusManager.instance.primaryFocus?.unfocus();
     accessibility.clearTextScaleFactorTestValue();

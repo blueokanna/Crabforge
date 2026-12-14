@@ -288,7 +288,6 @@ void main() {
       expect(brave.hitTestable(), findsOneWidget);
       expect(tavily.hitTestable(), findsOneWidget);
       final drag = await tester.startGesture(tester.getCenter(brave));
-      await tester.pump(const Duration(milliseconds: 600));
       await drag.moveBy(const Offset(24, 0));
       await tester.pump();
       await drag.moveTo(tester.getCenter(tavily));
@@ -361,10 +360,7 @@ void main() {
       expect(saved!['search_count'], 9);
       expect(saved!['mcp_session_agents'], ['codex', 'pi']);
     },
-    variant: const TargetPlatformVariant({
-      TargetPlatform.android,
-      TargetPlatform.windows,
-    }),
+    variant: TargetPlatformVariant.desktop(),
   );
 
   testWidgets('Codex search alternatives stay editable with MCP off', (

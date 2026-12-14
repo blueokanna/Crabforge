@@ -5,6 +5,30 @@ use crate::translate::Format;
 use crabforge_test_support::server::{Incoming, IntoResponse, Router, post, serve};
 
 #[tokio::test]
+#[ignore = "requires a local Codex ChatGPT login and online usage access"]
+async fn official_codex_links_and_unlinks_without_signing_out() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let status = local_status(root).await?;
+    assert!(status.available && !status.linked);
+    assert!(crate::config::load(root)?.providers.is_empty());
+    link_local(root).await?;
+    let provider = crate::config::load(root)?.providers.remove(0);
+    assert!(provider.codex_subscription && !provider.models.is_empty());
+    let usage = crate::usage::provider(root, &provider.id).await?;
+    assert!(!usage.windows.is_empty());
+    println!(
+        "Verified {} models and a quota response",
+        provider.models.len()
+    );
+    logout(root).await?;
+    let status = local_status(root).await?;
+    assert!(status.available && !status.linked && status.disconnected);
+    assert!(models(root).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires the official Codex App Server on PATH or CRABFORGE_CODEX"]
 async fn official_codex_scopes_search_to_the_requested_thread() -> Result<()> {
     let root = tempfile::tempdir()?;

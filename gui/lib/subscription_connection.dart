@@ -18,8 +18,10 @@ class SubscriptionConnection extends StatefulWidget {
     this.antigravity = false,
     required this.configured,
     required this.onConnected,
+    this.onUsage,
   });
 
+  final VoidCallback? onUsage;
   final bool configured;
   final bool antigravity;
   final Future<void> Function() onConnected;
@@ -36,6 +38,12 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
   bool? connected;
   String? url, code, error;
   bool? cliAvailable;
+  String? executable;
+  bool linked = false;
+  bool localAvailable = false;
+  bool checkFailed = false;
+  bool checkingAccount = false;
+  String? plan;
 
   bool get waiting => browser || code != null;
   String get client => widget.antigravity ? 'agy' : 'codex';
@@ -53,16 +61,44 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
   }
 
   Future<void> checkCli() async {
+    final expected = revision;
+    String? path;
     try {
-      final executable = await api.desktopClientExecutable(client: client);
-      if (mounted) setState(() => cliAvailable = executable != null);
-    } catch (failure) {
-      if (mounted) {
+      path = await api.desktopClientExecutable(client: client);
+      if (!mounted || expected != revision) return;
+      final checkProfile =
+          !widget.antigravity && (path != null || widget.configured || linked);
+      if (checkProfile) {
         setState(() {
-          cliAvailable = false;
-          error = backendError(failure);
+          executable = path;
+          cliAvailable = path != null;
+          checkingAccount = true;
         });
       }
+      final local = checkProfile
+          ? jsonDecode(await api.localChatgptStatus()) as Map<String, dynamic>
+          : null;
+      if (!mounted || expected != revision) return;
+      setState(() {
+        executable = path;
+        cliAvailable = path != null;
+        checkingAccount = false;
+        checkFailed = local?['failed'] == true;
+        localAvailable = local?['available'] == true;
+        plan = local?['plan'] as String?;
+        linked = local?['linked'] == true;
+        if (local?['disconnected'] == true) connected = false;
+      });
+    } catch (failure) {
+      if (!mounted || expected != revision) return;
+      setState(() {
+        executable = path;
+        cliAvailable = path != null;
+        localAvailable = false;
+        checkingAccount = false;
+        checkFailed = true;
+        error = backendError(failure);
+      });
     }
   }
 
@@ -125,6 +161,13 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
     if (mounted && browser) await api.openChatgptLogin();
   });
 
+  Future<void> addExisting() => action(() async {
+    await api.useLocalChatgpt();
+    if (!mounted) return;
+    linked = true;
+    await finish();
+  });
+
   Future<void> retryDetection() => action(checkCli);
 
   Widget _resize({required Widget child}) {
@@ -165,6 +208,29 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
     final strings = context.strings;
     final theme = Theme.of(context);
     final configured = connected ?? widget.configured;
+    final offerLocal = localAvailable && (!configured || !linked);
+    final showLocal = offerLocal || linked;
+    final status = switch (cliAvailable) {
+      false => strings.clientNotDetected,
+      true when showLocal && localAvailable => [
+        linked && configured
+            ? strings.codexLocalLinked
+            : strings.codexLocalFound,
+        ?plan,
+      ].join(' · '),
+      _ => strings.clientCliReady,
+    };
+    final help = switch (cliAvailable) {
+      _ when widget.antigravity => strings.antigravitySubscriptionHelp,
+      _ when checkingAccount => strings.chatgptSubscriptionHelp,
+      true when checkFailed && (linked || !configured) =>
+        strings.codexLocalCheckFailed,
+      true when linked && !localAvailable => strings.codexLocalUnavailable,
+      true when showLocal => strings.codexLocalHelp,
+      true when configured => strings.chatgptConnected,
+      true when !waiting => strings.codexLocalMissing,
+      _ => strings.chatgptSubscriptionHelp,
+    };
     final colors = theme.colorScheme;
     return Card.filled(
       color: colors.surfaceContainerLowest,
@@ -204,28 +270,31 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                           ),
                         ),
                         if (cliAvailable != null)
-                          Text(
-                            cliAvailable!
-                                ? strings.clientCliReady
-                                : strings.clientNotDetected,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: cliAvailable!
-                                  ? colors.primary
-                                  : colors.onSurfaceVariant,
+                          Tooltip(
+                            message: executable ?? '',
+                            child: Text(
+                              status,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: cliAvailable!
+                                    ? colors.primary
+                                    : colors.onSurfaceVariant,
+                              ),
                             ),
                           ),
                       ],
                     ),
                   ),
+                  if (cliAvailable == true && !waiting && !checkingAccount)
+                    IconButton(
+                      tooltip: strings.reload,
+                      onPressed: busy ? null : retryDetection,
+                      icon: const Icon(CrabforgeSymbols.refresh),
+                    ),
                 ],
               ),
               const SizedBox(height: MaterialSpacing.medium),
               Text(
-                widget.antigravity
-                    ? strings.antigravitySubscriptionHelp
-                    : configured
-                    ? strings.chatgptConnected
-                    : strings.chatgptSubscriptionHelp,
+                help,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -286,7 +355,9 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                     ),
                   ),
                 ),
-              if (busy || (cliAvailable == null && error == null))
+              if (busy ||
+                  checkingAccount ||
+                  (cliAvailable == null && error == null))
                 const Padding(
                   padding: EdgeInsets.only(top: MaterialSpacing.medium),
                   child: LinearProgressIndicator(),
@@ -296,7 +367,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                 spacing: MaterialSpacing.small,
                 runSpacing: MaterialSpacing.compact,
                 children: [
-                  if (!waiting) ...[
+                  if (!waiting && !checkingAccount) ...[
                     if (cliAvailable == false) ...[
                       FilledButton.tonal(
                         onPressed: busy
@@ -323,21 +394,41 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                         label: Text(strings.accountUsage),
                       )
                     else if (cliAvailable == true) ...[
-                      FilledButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () => connect(deviceCode: false),
-                        icon: Icon(
-                          configured
-                              ? CrabforgeSymbols.sync
-                              : CrabforgeSymbols.login,
+                      if (offerLocal)
+                        FilledButton.icon(
+                          onPressed: busy ? null : addExisting,
+                          icon: const Icon(CrabforgeSymbols.add),
+                          label: Text(strings.codexLocalAdd),
                         ),
-                        label: Text(
-                          configured
-                              ? strings.readModels
-                              : strings.chatgptConnect,
+                      if (configured && widget.onUsage != null)
+                        FilledButton.tonalIcon(
+                          onPressed: busy ? null : widget.onUsage,
+                          icon: const Icon(CrabforgeSymbols.timeline),
+                          label: Text(strings.subscriptionUsage),
                         ),
-                      ),
+                      if (offerLocal && !configured)
+                        FilledButton.tonal(
+                          onPressed: busy
+                              ? null
+                              : () => connect(deviceCode: false),
+                          child: Text(strings.chatgptConnect),
+                        )
+                      else
+                        FilledButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () => connect(deviceCode: false),
+                          icon: Icon(
+                            configured
+                                ? CrabforgeSymbols.sync
+                                : CrabforgeSymbols.login,
+                          ),
+                          label: Text(
+                            configured
+                                ? strings.readModels
+                                : strings.chatgptConnect,
+                          ),
+                        ),
                       if (!configured)
                         TextButton(
                           onPressed: busy
@@ -346,7 +437,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                           child: Text(strings.chatgptUseDeviceCode),
                         ),
                     ],
-                  ] else ...[
+                  ] else if (waiting) ...[
                     FilledButton.tonal(
                       onPressed: busy
                           ? null
@@ -363,7 +454,9 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                       child: Text(strings.cancel),
                     ),
                   ],
-                  if (!waiting && cliAvailable == true && configured)
+                  if (!waiting &&
+                      !checkingAccount &&
+                      (linked || (cliAvailable == true && configured)))
                     TextButton(
                       onPressed: busy
                           ? null
@@ -373,11 +466,18 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                               } else {
                                 await api.disconnectChatgpt();
                               }
-                              if (mounted) setState(() => connected = false);
+                              if (!mounted) return;
+                              setState(() {
+                                connected = false;
+                                linked = false;
+                              });
+                              await checkCli();
                             }),
                       child: Text(
                         widget.antigravity
                             ? strings.agyDisconnectProfile
+                            : linked
+                            ? strings.disconnect
                             : strings.chatgptDisconnect,
                       ),
                     ),

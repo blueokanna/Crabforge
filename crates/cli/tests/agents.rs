@@ -30,6 +30,11 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
     for (client, args, expected) in [
         ("gemini", vec!["-m", "other"], "conflicts"),
         ("gemini", vec!["--model=other"], "conflicts"),
+        ("gemini", vec!["--m=other"], "conflicts"),
+        ("gemini", vec!["-dm", "other"], "conflicts"),
+        ("gemini", vec!["--acp"], "conflicts"),
+        ("gemini", vec!["--experimental-acp=true"], "conflicts"),
+        ("gemini", vec!["--experimentalAcp"], "conflicts"),
         ("pi", vec!["--api-key=not-for-output"], "conflicts"),
         ("prime-agent", vec!["--provider", "other"], "conflicts"),
         ("agy", vec!["--settings={}"], "conflicts"),
@@ -1426,7 +1431,13 @@ async fn omp_provider_rename_updates_profiles_and_keeps_old_gateway_addresses() 
     fs::write(&models, "providers: [\n")?;
     let failed = rename().output().await?;
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("retry the profile migration"));
+    let error = String::from_utf8_lossy(&failed.stderr);
+    ensure!(
+        error.contains("crabforge-cli provider rename local lab"),
+        "{error}"
+    );
+    assert_eq!(config::load(root)?.former_providers["local"], "lab");
+    assert_eq!(fs::read_to_string(&models)?, "providers: [\n");
     fs::write(&models, initial)?;
     let result = rename().output().await?;
     ensure!(
@@ -2042,6 +2053,9 @@ max_context_size = 32768
                 }
                 "anthropic" => {
                     command.env("OMP_PROFILE", omp_profile);
+                }
+                "gemini" => {
+                    command.env("PI_PROFILE", omp_profile);
                 }
                 _ => {
                     command.env("OMP_PROFILE", "");

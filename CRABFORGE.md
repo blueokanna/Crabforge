@@ -540,6 +540,10 @@ carbforge-cli omp-roles --profile work --role default --reset
 
 「路由」页在每次尝试旁显示客户端提供的会话 ID。网关优先读取 `X-Crabforge-Session`，也支持部分客户端的原生会话头。带 ID 的已认证请求会在响应中收到 `X-Crabforge-Session`。Pi 和 Oh My Pi 16.0.6 起支持用 `x-session-affinity` 上报会话。路由页保留本网关进程最近 128 次尝试，重启会清空记录。
 
+路由图用虚线连接客户端及请求模型、Crabforge 和供应商。宽窗最多显示四条不同的客户端与供应商路径，窄窗纵向显示一条。点击卡片或在列表中选择一次尝试，可以查看同一请求的回退路径。搜索 `#` 加请求编号可定位该请求，同一供应商的重复尝试保留在列表中。
+
+纸飞机表示请求发出。只有完整结束且响应体无错误的 2xx 响应才会高亮供应商并显示返回的消息气泡。流式响应收到 HTTP 200 后仍可能中断。供应商卡片按上报情况显示账号、上游模型、耗时、输入和输出词元数、首个词元耗时及生成速度。动画时长仅作示意，开启系统的减少动态效果后仍可查看状态和实测数据。
+
 每次尝试还会显示排队耗时、服务等级和上游停止原因，可按等级或停止原因搜索。用量历史和 CSV 中的 `tier_asked`、`tier_sent`、`tier_served` 分别记录客户端请求、网关提交和上游报告的等级。Claude 的 `speed` 为 `fast` 时优先记录 `fast`。ChatGPT 返回的 `auto` 和 `default` 无法确认实际等级，报告栏留空。`upstream_stop` 保留 `tool_calls`、`end_turn`、`completed` 和 `MAX_TOKENS` 等协议值。未知值留空。费用按配置的价目表估算。
 
 会话路由查询结果中的 `tier_asked` 属于整个请求，`tries` 中每次尝试的 `tier`、`tier_served` 和 `upstream_stop` 分别表示提交等级、报告等级和停止原因。启用 OTLP 后，初次排队时间计入尝试跨度，`crabforge.queued_ms` 汇总该次尝试的所有等待时间，未排队时省略。

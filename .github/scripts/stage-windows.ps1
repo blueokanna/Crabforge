@@ -77,7 +77,7 @@ try {
         }
     }
     $registry = Join-Path $Destination 'desktop/native-plugins.json'
-    @{ version = 1; packages = @($packages) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $registry -Encoding utf8NoBOM
+    & "$PSScriptRoot/stage-subscriptions.ps1" -Destination (Split-Path -Parent $registry) -Platform windows -AdditionalPackages $packages
     & (Join-Path $Destination 'crabforge-cli.exe') subscription-plugin browse $registry | Out-Null
     $graph = cargo tree --locked --target $target --edges normal,build --prefix none --format '{p}' `
         --package crabforge-cli --package crabforge-runner --package crabforge-bridge --package crabforge-copilot

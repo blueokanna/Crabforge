@@ -14,9 +14,9 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 网关支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini Developer API，优先转发原生协议请求，并为支持的生成请求提供协议转换。工具调用、推理控制、媒体生成和用量统计的可用性取决于上游模型与接口。
 
-![Windows 路由页显示来自 Antigravity CLI 的请求及两次上游尝试](docs/screenshots/windows-0.1.5/routes-zh.png)
+![Windows 路由页中的一次请求与两次上游尝试](docs/screenshots/windows-0.1.8/routes-zh.png)
 
-*Windows 集成测试使用本地模拟上游。第一个上游返回 HTTP 503，第二个上游返回 HTTP 200。*
+*Windows 集成测试使用本地模拟上游。首个上游返回 HTTP 503，第二个上游成功返回流式响应。选择路径可查看同一请求的各次尝试。*
 
 ## 安装
 
@@ -26,8 +26,15 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 | --- | --- |
 | Windows x64 | 便携 EXE、MSI 或安装 EXE。软件包包含 `crabforge-cli.exe` 及旧名称 `carbforge-cli.exe`。 |
 | Linux x64 | 解压后运行 `crabforge/crabforge`。 |
-| macOS arm64 | 解压后打开 `crabforge/Crabforge.app`。 |
-| Android 7.0 及以上 | 支持 `arm64-v8a` 和 `x86_64` 的 APK。桌面可执行程序及本地浏览器会话需在桌面主机上运行。 |
+| macOS arm64 | 从源码构建，或手动启用 macOS 工作流。解压后打开 `crabforge/Crabforge.app`。 |
+
+## 接入已有的 ChatGPT 订阅
+
+使用 ChatGPT 账号登录 Codex。在「供应商 → ChatGPT 订阅 · Codex」中选择「添加已有订阅」。Crabforge 通过官方 App Server 核验账号并加载可用模型。「订阅用量」显示 OpenAI 返回的额度窗口。「断开」只解除关联，Codex 保持登录。
+
+该路由仅允许本机所有者密钥访问。使用 API 密钥登录的 Codex 账号无法接入个人订阅。若自动识别失败，将 `CRABFORGE_CODEX` 指向官方 CLI 可执行文件并重启 Crabforge。[识别路径与授权机制](docs/subscriptions.md#连接-chatgpt-订阅)
+
+[查看本机 Codex 登录识别界面](docs/screenshots/windows-0.1.8/subscriptions-zh.png) · [查看六个 Zig 插件](docs/screenshots/windows-0.1.8/plugins-zh.png)
 
 ## 连接客户端
 
@@ -46,7 +53,7 @@ Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
   Select-Object -ExpandProperty id
 ```
 
-HTTP 服务默认监听回环地址。浏览器客户端跨源访问时，需将来源加入允许列表。Windows 默认将配置和网关密钥保存在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端与 CLI 均可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 还支持 `--data-dir`。Android 使用应用私有目录。
+网关默认监听回环地址。浏览器客户端跨源访问时，需将来源加入允许列表。Windows 默认将配置和网关密钥保存在 `%LOCALAPPDATA%\com.blue.crabforge`。桌面端与 CLI 均可通过 `CRABFORGE_HOME` 指定绝对路径，CLI 还支持 `--data-dir`。
 
 ### 从 Magpie 导入供应商
 
@@ -254,12 +261,14 @@ crabforge-cli quota-history --shared
 
 | 接入方式 | 依赖与配置 |
 | --- | --- |
-| ChatGPT 订阅 | 将官方 Codex CLI 加入 `PATH` 或设置 `CRABFORGE_CODEX`，通过「连接 ChatGPT」完成网页或设备授权，仅供本机所有者使用。 |
+| ChatGPT 订阅 | 自动识别本机 Codex 登录，也可通过「连接 ChatGPT」单独完成网页或设备授权。仅供本机所有者使用。 |
 | GitHub Copilot | 选择「连接 GitHub Copilot」，指定 Rust 适配器和官方运行时，再完成浏览器授权。 |
 | Antigravity CLI | [安装官方 CLI](https://antigravity.google/docs/install/)，运行 `crabforge-cli agent agy` 登录 Google。个人权益仅在官方客户端中使用。 |
 | OpenAI、Anthropic 与 Gemini API | 使用对应平台签发的 API 密钥。客户端的订阅登录不会签发 API 密钥。 |
 | Kimi Code 与 GLM Coding Plan | 使用套餐密钥及与服务、地区匹配的预设。 |
-| 原生订阅插件 | 注册本地可执行程序及账号清单。详见[插件协议](docs/subscription-plugins.md#订阅插件)。 |
+| 原生订阅插件 | 「供应商 → 原生插件目录」自动查找支持的 CLI。复用本机登录需明确授权。[安装与协议](docs/subscription-plugins.md#原生插件目录) |
+
+[Zig 适配器](plugins/subscriptions/README.md)通过官方 CLI 接入 WorkBuddy Code、Qoder、TraeCode 和 Kiro。OpenCode Zen Free 仅列出当前 CLI 可用的零价格对话模型。ZCode 使用 Z.ai 或智谱标准 API，单独计费，无法导入 Coding Plan 订阅权益。
 
 插件可以上报模型目录、账号额度和模型专属额度。账号窗口和 `subscription-plugin configure` 支持分别设置各账号的用量上限、排除模型和同分顺序，也可调整整个账号池的路由与会话策略。插件可在提交请求前明确允许故障转移。提交后发生错误时，网关结束本次请求。[账号策略](docs/subscription-plugins.md#账号策略) · [订阅配置](docs/subscriptions.md#订阅与客户端) · [Antigravity 指南](docs/antigravity.md#简体中文)
 
@@ -414,7 +423,7 @@ Crabforge 沿用各客户端的原生配置格式。修改 YAML 或 TOML 配置�
 
 CI 会检查各包的依赖声明和所有目标平台实际启用的依赖树。[Cargo.lock](./Cargo.lock) 还会记录可选功能的依赖，包括 libp2p 的 UPnP 功能所需的 `http`、`http-body`，以及 rquickjs 宏所需的 `toml_edit`。Crabforge 未启用这两项功能。运行 `cargo tree --locked --workspace --all-features --target all` 可查看实际依赖树，追加 `-i serde` 可追溯 Serde 的来源。
 
-CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和用于 Antigravity 适配器的 Zig `0.17.1`。Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
+CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和 Zig `0.17.1`。Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
 
 ```powershell
 cargo fmt --all -- --check
@@ -426,23 +435,15 @@ flutter pub get --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub
 flutter build windows --release --no-pub
+Set-Location ..
+.\.github\scripts\stage-subscriptions.ps1 -Platform windows -Destination gui\build\windows\x64\runner\Release
 ```
 
-### Android
+### Linux 与 macOS
 
-安装 JDK 17、Android SDK 平台 36、Build Tools `36.0.0`、NDK `28.2.13676358`，以及包含构建主机所用 `libclang` 动态库的 LLVM。Ubuntu 可安装 `libclang-dev`。如果 LLVM 位于默认搜索路径之外，请将 `LIBCLANG_PATH` 指向 `libclang.dll`、`libclang.so` 或 `libclang.dylib` 所在的目录。Gradle 构建时会使用各个 Android 架构对应的 NDK 头文件生成 QuickJS 绑定。
+Linux 需要 Clang、CMake、Ninja、pkg-config 和 GTK 3 开发库。在 `gui` 目录运行 `flutter build linux --release`。macOS 需要 Xcode，在同一目录运行 `flutter build macos --release`。默认工作流构建 Windows 与 Linux，macOS 构建需手动启用。
 
-安装 Flutter 依赖后，在 `gui` 目录执行以下命令。
-
-```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo install cargo-ndk --version 4.1.2 --locked
-flutter build apk --release --target-platform=android-arm64,android-x64
-```
-
-未配置签名密钥库时，构建产物为未签名的发布版 APK。
-
-[Windows 构建](.github/workflows/windows-build.yml) · [Linux、macOS 和 Android 构建](.github/workflows/platform-build.yml) · [发行打包](.github/workflows/windows-release.yml)
+[Windows 构建](.github/workflows/windows-build.yml) · [Linux 与可选的 macOS 构建](.github/workflows/platform-build.yml) · [发行打包](.github/workflows/windows-release.yml)
 
 Windows 路由动画测量记录帧耗时、空闲帧数和进程常驻内存。测量说明包含测试负载、构建命令和与 `c659b44` 的对照结果。[桌面端测量](docs/gateway-behavior.md#desktop-measurements)
 

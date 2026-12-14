@@ -1,45 +1,56 @@
 part of 'route_activity.dart';
 
-typedef _RouteLane = ({int id, int request, bool pending, Color color});
+typedef _RouteLane = ({
+  int id,
+  int request,
+  bool pending,
+  bool answered,
+  Color color,
+});
 
 class _RouteFlight {
-  _RouteFlight(this.start, {required bool pending})
-    : resolved = pending ? null : start;
+  _RouteFlight(this.start);
 
-  static const travel = Duration(milliseconds: 1060);
-  static const settle = Duration(milliseconds: 420);
+  static const travel = Duration(milliseconds: 860);
+  static const reply = Duration(milliseconds: 760);
+  static const settle = Duration(milliseconds: 320);
 
   final Duration start;
-  Duration? resolved;
+  Duration? returning, arrival;
 
   Duration get reachesProvider => start + travel;
 
-  Duration? get settlesAt {
-    final result = resolved;
-    if (result == null) return null;
-    return (result > reachesProvider ? result : reachesProvider) + settle;
+  void resolve(Duration now, {required bool answered}) {
+    if (arrival != null) return;
+    final ready = now > reachesProvider ? now : reachesProvider;
+    if (answered) {
+      returning = ready + const Duration(milliseconds: 100);
+      arrival = returning! + reply;
+    } else {
+      arrival = ready;
+    }
   }
 
-  double position(Duration time) =>
-      ((time - start).inMicroseconds / travel.inMicroseconds).clamp(0, 1);
+  bool moving(Duration time) =>
+      time < (arrival == null ? reachesProvider : arrival! + settle);
 
-  double arrival(Duration time) {
-    final end = settlesAt;
-    return end == null
-        ? 0
-        : (1 + (time - end).inMicroseconds / settle.inMicroseconds).clamp(0, 1);
+  double progress(Duration time, bool inbound) {
+    final elapsed = time - (inbound ? returning! : start);
+    return (elapsed.inMicroseconds / (inbound ? reply : travel).inMicroseconds)
+        .clamp(0, 1);
   }
-
-  bool moving(Duration time) => time < (settlesAt ?? reachesProvider);
 }
 
 class _RoutePlayback extends ChangeNotifier {
   final _flights = <int, _RouteFlight>{};
+  Set<int> _lastArrivals = const {};
   MotionClock? _clock;
   bool _listening = false;
   bool enabled = false;
 
-  Duration get time => _clock!.time;
+  Duration _previousTick = Duration.zero;
+  Duration _recovery = Duration.zero;
+  Duration time = Duration.zero;
   _RouteFlight? operator [](int id) => _flights[id];
 
   void bind(MotionClock clock, bool enabled) {
@@ -51,6 +62,9 @@ class _RoutePlayback extends ChangeNotifier {
   }
 
   void update(List<_RouteLane> lanes, Set<int> arrivals) {
+    // A status snapshot can outlive an intervening filter or layout change.
+    final previous = _lastArrivals;
+    _lastArrivals = arrivals;
     if (!enabled) return;
     _flights.removeWhere((id, _) => !lanes.any((lane) => lane.id == id));
     final now = time;
@@ -59,19 +73,15 @@ class _RoutePlayback extends ChangeNotifier {
     final ordered = lanes.toList()..sort((a, b) => a.id.compareTo(b.id));
     final nextStart = <int, Duration>{};
     for (final lane in ordered) {
+      final arrived = arrivals.contains(lane.id) && !previous.contains(lane.id);
+      if (!_flights.containsKey(lane.id) && (lane.pending || arrived)) {
+        _flights[lane.id] = _RouteFlight(nextStart[lane.request] ?? now);
+      }
       final flight = _flights[lane.id];
-      if (flight == null) {
-        if (lane.pending || arrivals.contains(lane.id)) {
-          final start = nextStart[lane.request] ?? now;
-          _flights[lane.id] = _RouteFlight(start, pending: lane.pending);
-        }
-      } else if (!lane.pending) {
-        flight.resolved ??= now;
-      }
-      if (_flights[lane.id] case final active?) {
-        final following = active.start + const Duration(milliseconds: 140);
-        if (following > now) nextStart[lane.request] = following;
-      }
+      if (flight == null) continue;
+      if (!lane.pending) flight.resolve(now, answered: lane.answered);
+      final following = flight.start + const Duration(milliseconds: 140);
+      if (following > now) nextStart[lane.request] = following;
     }
     _listen(_flights.values.any((flight) => flight.moving(now)));
   }
@@ -80,6 +90,8 @@ class _RoutePlayback extends ChangeNotifier {
     if (_listening == listen) return;
     _listening = listen;
     if (listen) {
+      _previousTick = _clock!.time;
+      _recovery = const Duration(milliseconds: 350);
       _clock!.addListener(_tick);
     } else {
       _clock!.removeListener(_tick);
@@ -87,9 +99,18 @@ class _RoutePlayback extends ChangeNotifier {
   }
 
   void _tick() {
+    final now = _clock!.time;
+    final delta = now - _previousTick;
+    _previousTick = now;
+    // Preserve the beginning of the flight on slow first paints. Bound the
+    // total delay so a stalled renderer cannot queue a replay of old traffic.
+    const step = Duration(milliseconds: 50);
+    final excess = delta > step ? delta - step : Duration.zero;
+    final skipped = excess < _recovery ? excess : _recovery;
+    _recovery -= skipped;
+    time += delta - skipped;
     notifyListeners();
-    final now = time;
-    _listen(_flights.values.any((flight) => flight.moving(now)));
+    _listen(_flights.values.any((flight) => flight.moving(time)));
   }
 
   @override
@@ -99,121 +120,71 @@ class _RoutePlayback extends ChangeNotifier {
   }
 }
 
-// Both branches use a cubic with evenly spaced x control points and horizontal
-// tangents at the ends. Its x position is linear and y follows smoothstep.
-class _RouteTrack {
-  const _RouteTrack(this.start, this.end, this.left, this.right, this.center);
-
-  final Offset start, end;
-  final double left, right, center;
-
-  void branch(Path rail, {required bool incoming}) {
-    final from = incoming ? start : Offset(right, center);
-    final to = incoming ? Offset(left, center) : end;
-    final third = (to.dx - from.dx) / 3;
-    rail
-      ..moveTo(from.dx, from.dy)
-      ..cubicTo(from.dx + third, from.dy, to.dx - third, to.dy, to.dx, to.dy);
-  }
-
-  // Align concurrent flights on shared rails, even for very different row heights.
-  Offset point(double fraction) {
-    if (start.dx == end.dx) {
-      return Offset(start.dx, start.dy + (end.dy - start.dy - 6) * fraction);
-    }
-    if (fraction < .3) {
-      final t = fraction / .3;
-      return Offset(
-        start.dx + (left - start.dx) * t,
-        start.dy + (center - start.dy) * t * t * (3 - 2 * t),
+// Store each branch from its card towards the hub. Both travel directions
+// share the dashed path's arc length, even on steep curves.
+class _RouteBranch {
+  _RouteBranch(this.port, Offset hub) {
+    final path = Path()..moveTo(port.dx, port.dy);
+    final mid = (port.dx + hub.dx) / 2;
+    path.cubicTo(mid, port.dy, mid, hub.dy, hub.dx, hub.dy);
+    metric = path.computeMetrics().single;
+    final count = math.max(1, (metric.length / 11).round());
+    final stride = metric.length / count;
+    for (var i = 0; i < count; i++) {
+      dashes.addPath(
+        metric.extractPath(i * stride, (i + .52) * stride),
+        Offset.zero,
       );
     }
-    if (fraction <= .7) {
-      return Offset(left + (right - left) * (fraction - .3) / .4, center);
-    }
-    final t = (fraction - .7) / .3;
-    return Offset(
-      right + (end.dx - right) * t,
-      center + (end.dy - center) * t * t * (3 - 2 * t),
-    );
   }
+
+  final Offset port;
+  final dashes = Path();
+  late final PathMetric metric;
 }
 
 class _RouteGeometry {
-  _RouteGeometry(
-    this.size,
-    this.horizontal,
-    this.rowHeight,
-    this.counts,
-    this.slots,
-    double gap,
-    double hub,
-    double verticalGap,
-  ) {
-    if (horizontal) {
-      final left = (size.width - hub) / 2;
-      final right = left + hub;
-      final center = size.height / 2 + 27;
-      final drawnCallers = <int>{};
-      final drawnProviders = <int>{};
-      for (final (caller, provider) in slots) {
-        final start =
-            size.height / 2 + (caller + .5 - counts.$1 / 2) * rowHeight;
-        final end =
-            size.height / 2 + (provider + .5 - counts.$2 / 2) * rowHeight;
-        final track = _RouteTrack(
-          Offset(left - gap + 2, start),
-          Offset(right + gap - 2, end),
-          left,
-          right,
-          center,
-        );
-        tracks.add(track);
-        final rail = Path();
-        if (drawnCallers.add(caller)) {
-          track.branch(rail, incoming: true);
-        }
-        if (drawnProviders.add(provider)) {
-          track.branch(rail, incoming: false);
-        }
-        rails.add(rail);
-      }
-      trunk = Path()
-        ..moveTo(left, center)
-        ..lineTo(right, center);
-    } else {
-      final x = size.width - 26;
-      final start = Offset(x, rowHeight - 2);
-      final end = Offset(x, rowHeight * 2 + verticalGap * 2 + 2);
-      rails.add(
-        Path()
-          ..moveTo(x, start.dy)
-          ..lineTo(x, end.dy),
-      );
-      tracks.add(_RouteTrack(start, end, x, x, 0));
+  _RouteGeometry(this.size, this.horizontal, this.heights, this.slots) {
+    final center = size.center(Offset.zero);
+    if (!horizontal) {
+      const hub = Offset(0, radius);
+      final edge = Offset(0, size.height / 2 - inset);
+      clients.add(_RouteBranch(center - edge, center - hub));
+      providers.add(_RouteBranch(center + edge, center + hub));
+      return;
+    }
+    const hub = Offset(radius, 0);
+    final count = slots.reduce(math.max) + 1;
+    for (var i = 0; i < count; i++) {
+      final port = Offset(inset, (i + .5) * size.height / count);
+      clients.add(_RouteBranch(port, center - hub));
+    }
+    var top = 0.0;
+    for (final height in heights) {
+      final port = Offset(size.width - inset, top + height / 2);
+      providers.add(_RouteBranch(port, center + hub));
+      top += height;
     }
   }
 
+  static const radius = 32.0;
+  static const inset = 22.0;
   final Size size;
   final bool horizontal;
-  final double rowHeight;
-  final (int, int) counts;
-  final List<(int, int)> slots;
-  final rails = <Path>[];
-  final tracks = <_RouteTrack>[];
-  Path? trunk;
+  final List<double> heights;
+  final List<int> slots;
+  final clients = <_RouteBranch>[];
+  final providers = <_RouteBranch>[];
 
   bool matches(
     Size size,
     bool horizontal,
-    double rowHeight,
-    (int, int) counts,
-    List<(int, int)> slots,
+    List<double> heights,
+    List<int> slots,
   ) =>
       this.size == size &&
       this.horizontal == horizontal &&
-      this.rowHeight == rowHeight &&
-      this.counts == counts &&
+      listEquals(this.heights, heights) &&
       listEquals(this.slots, slots);
 }
 
@@ -226,41 +197,33 @@ class _RouteRail extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final ink = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    if (geometry.trunk case final trunk?) {
+    final ink = Paint()..strokeCap = StrokeCap.round;
+    void draw(_RouteBranch branch, _RouteLane lane) {
+      final active = lane.pending || lane.answered;
       ink
-        ..strokeWidth = 10
-        ..color = colors.onPrimaryContainer.withValues(alpha: .08);
-      canvas.drawPath(trunk, ink);
-      ink
-        ..strokeWidth = 1.5
-        ..color = colors.onPrimaryContainer.withValues(alpha: .32);
-      canvas.drawPath(trunk, ink);
-    }
-    final providers = <int>{};
-    for (var i = 0; i < lanes.length; i++) {
-      final lane = lanes[i];
-      final rail = geometry.rails[i];
-      ink
-        ..strokeWidth = 8
-        ..color = lane.color.withValues(alpha: .10);
-      canvas.drawPath(rail, ink);
-      ink
-        ..strokeWidth = lane.pending ? 2.5 : 1.5
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = active ? 2 : 1.5
         ..color = Color.alphaBlend(
-          lane.color.withValues(alpha: lane.pending ? .84 : .48),
+          lane.color.withValues(alpha: active ? .76 : .42),
           colors.outlineVariant,
         );
-      canvas.drawPath(rail, ink);
-      if (!providers.add(geometry.slots[i].$2)) continue;
-      canvas.drawCircle(
-        geometry.tracks[i].end,
-        lane.pending ? 3 : 2.5,
-        ink..style = PaintingStyle.fill,
-      );
-      ink.style = PaintingStyle.stroke;
+      canvas.drawPath(branch.dashes, ink);
+      ink
+        ..style = PaintingStyle.fill
+        ..color = colors.surface;
+      canvas.drawCircle(branch.port, 5, ink);
+      canvas.drawCircle(branch.port, 3.5, ink..color = lane.color);
+    }
+
+    for (var i = 0; i < geometry.clients.length; i++) {
+      final first = lanes[geometry.slots.indexOf(i)];
+      final answer = lanes
+          .where((lane) => lane.request == first.request && lane.answered)
+          .firstOrNull;
+      draw(geometry.clients[i], answer ?? first);
+    }
+    for (var i = 0; i < lanes.length; i++) {
+      draw(geometry.providers[i], lanes[i]);
     }
   }
 
@@ -271,135 +234,135 @@ class _RouteRail extends CustomPainter {
       !listEquals(lanes, oldDelegate.lanes);
 }
 
-class _RouteCrabs extends CustomPainter {
-  _RouteCrabs(this.geometry, this.lanes, this.colors, this.playback, this.inset)
+class _RouteFlights extends CustomPainter {
+  _RouteFlights(this.geometry, this.lanes, this.colors, this.playback)
     : super(repaint: playback);
 
   final _RouteGeometry geometry;
   final List<_RouteLane> lanes;
   final ColorScheme colors;
   final _RoutePlayback playback;
-  final double inset;
   final _ink = Paint()..strokeCap = StrokeCap.round;
   late final _drawn = List<Offset>.filled(lanes.length, Offset.zero);
 
-  static final _shell = RRect.fromRectAndRadius(
-    const Rect.fromLTRB(-7.5, -4.5, 7.5, 5),
-    const Radius.elliptical(6, 4),
-  );
-  static final _claw = Path()
-    ..moveTo(0, 0)
-    ..cubicTo(1, -5, 6, -7, 8, -5.6)
-    ..quadraticBezierTo(7.3, -3.8, 5, -2.7)
-    ..quadraticBezierTo(7, -2.8, 8.5, -3.9)
-    ..cubicTo(9.2, -.6, 5.8, 2.8, 2, 2.4)
+  static final _plane = Path()
+    ..moveTo(-11, -9)
+    ..lineTo(13, 0)
+    ..lineTo(-11, 9)
+    ..lineTo(-7, 1.5)
+    ..lineTo(6, 0)
+    ..lineTo(-7, -1.5)
+    ..close();
+  static final _message = Path()
+    ..addRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(-11, -9, 11, 7),
+        const Radius.circular(6),
+      ),
+    )
+    ..moveTo(-7, 6)
+    ..lineTo(-8, 11)
+    ..lineTo(0, 6)
     ..close();
 
   @override
   void paint(Canvas canvas, Size size) {
     final now = playback.time;
-    canvas.save();
-    canvas.translate(-inset, 0);
     var count = 0;
+    var pulse = 0.0;
     for (var i = 0; i < lanes.length; i++) {
       final lane = lanes[i];
       final flight = playback[lane.id];
-      if (flight == null || now < flight.start) continue;
-      final arrival = flight.arrival(now);
-      if (arrival == 1) continue;
-      final track = geometry.tracks[i];
-      final progress = flight.position(now);
-      final fraction = progress * progress * (3 - 2 * progress);
-      final position = track.point(fraction);
+      if (flight == null || now < flight.start || !flight.moving(now)) continue;
+      final client = geometry.clients[geometry.slots[i]];
+      final provider = geometry.providers[i];
+      final inbound = flight.returning != null && now >= flight.returning!;
+      if (flight.arrival case final end? when now >= end) {
+        final t =
+            (now - end).inMicroseconds / _RouteFlight.settle.inMicroseconds;
+        _ring(
+          canvas,
+          (inbound ? client : provider).port,
+          lane.color,
+          4 + 15 * WorkspaceMotion.spatial.transform(t),
+          1 - t,
+        );
+        continue;
+      }
+      final progress = flight.progress(now, inbound);
+      if (progress >= 1) continue;
+      final towardHub = progress < .5;
+      final branch = towardHub != inbound ? client : provider;
+      final leg = towardHub ? progress * 2 : (1 - progress) * 2;
+      final t = leg * leg * (3 - 2 * leg);
+      final distance = t * branch.metric.length;
+      final head = branch.metric.getTangentForOffset(distance)!;
+      final scale = math.min(1.0, math.min(leg * 4, (1 - leg) * 5));
+      pulse = math.max(pulse, math.max(0.0, (leg - .68) / .32));
       var shared = false;
       for (var j = 0; j < count; j++) {
-        if ((_drawn[j] - position).distanceSquared < 24 * 24) {
+        if ((_drawn[j] - head.position).distanceSquared < 24 * 24) {
           shared = true;
           break;
         }
       }
-      if (shared && arrival == 0) continue;
-      if (!shared) _drawn[count++] = position;
-      final blend = arrival == 0
-          ? 0.0
-          : WorkspaceMotion.effects.transform(arrival);
-      final color = blend == 0
-          ? colors.primary
-          : Color.lerp(colors.primary, lane.color, blend)!;
-      final remaining = 1 - blend;
-      if (arrival > 0) {
-        final end = track.end;
-        _ink
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..color = color.withValues(alpha: .7 * remaining);
-        final expansion = WorkspaceMotion.spatial.transform(arrival);
-        canvas.drawCircle(end, 4 + 14 * expansion, _ink);
-        _ink.color = color.withValues(alpha: .26 * remaining);
-        canvas.drawCircle(end, 4 + 22 * expansion, _ink);
-        _ink.style = PaintingStyle.fill;
-        if (shared) continue;
-      } else if (progress < 1 && fraction > 0) {
-        final strength = math.sin(math.pi * progress);
-        for (var step = 1; step <= 3; step++) {
-          final tail = fraction - (.045 + step * .026) * strength;
-          if (tail <= 0) break;
-          _ink.color = color.withValues(alpha: (.68 - .16 * step) * strength);
-          canvas.drawCircle(track.point(tail), 3.5 - .6 * step, _ink);
-        }
-      }
-      final swing =
-          math.sin(progress * math.pi * 12) * (1 - progress * progress);
-      canvas.save();
-      canvas.translate(position.dx, position.dy - swing * 1.5);
-      if (!geometry.horizontal) {
-        canvas.rotate(math.pi / 2);
-      } else if (fraction > 0 && fraction < 1) {
-        final last = track.point(math.max(0, fraction - .005));
-        canvas.rotate(
-          math.atan2(position.dy - last.dy, position.dx - last.dx) * .33,
-        );
-      }
-      canvas.scale(.74 + remaining * .26);
-      _drawCrab(canvas, color, swing, remaining);
-      canvas.restore();
-    }
-    canvas.restore();
-  }
-
-  void _drawCrab(Canvas canvas, Color color, double swing, double alpha) {
-    _ink.color = colors.surface.withValues(alpha: alpha);
-    canvas.drawOval(const Rect.fromLTRB(-17, -11, 17, 11), _ink);
-    _ink
-      ..color = color.withValues(alpha: alpha)
-      ..strokeWidth = 1.55;
-    for (final side in const [-1.0, 1.0]) {
-      canvas.save();
-      canvas.scale(side, 1);
+      if (shared || scale == 0) continue;
+      _drawn[count++] = head.position;
+      final color = inbound ? lane.color : colors.primary;
       for (var step = 0; step < 3; step++) {
-        final y = step * 2.25;
-        canvas.drawLine(
-          Offset(5, y),
-          Offset(10.8 - step, y + 3 + side * swing * (1 - step)),
+        final tail = distance + (towardHub ? -1 : 1) * (18 + step * 7) * scale;
+        if (tail < 0 || tail > branch.metric.length) break;
+        _ink.color = color.withValues(alpha: (.62 - step * .17) * scale);
+        canvas.drawCircle(
+          branch.metric.getTangentForOffset(tail)!.position,
+          (3 - step * .75) * scale,
           _ink,
         );
       }
-      canvas.translate(6.5, -1.6);
-      canvas.rotate(-.15 + swing * .24 * side);
-      canvas.drawPath(_claw, _ink);
+      canvas.save();
+      canvas.translate(head.position.dx, head.position.dy);
+      canvas.scale(scale);
+      canvas.drawCircle(Offset.zero, 14, _ink..color = colors.surface);
+      if (inbound) {
+        canvas.drawPath(_message, _ink..color = color);
+        _ink.color = colors.onTertiary;
+        for (final x in const [-5.0, 0.0, 5.0]) {
+          canvas.drawCircle(Offset(x, -1), 1.4, _ink);
+        }
+      } else {
+        canvas.rotate(-head.angle + (towardHub ? 0 : math.pi));
+        canvas.drawPath(_plane, _ink..color = color);
+      }
       canvas.restore();
     }
-    canvas.drawRRect(_shell, _ink);
-    canvas.drawCircle(const Offset(-3.8, -4.4), 2, _ink);
-    canvas.drawCircle(const Offset(3.8, -4.4), 2, _ink);
-    _ink.color = colors.surface.withValues(alpha: alpha);
-    canvas.drawCircle(const Offset(-3.8, -4.4), .85, _ink);
-    canvas.drawCircle(const Offset(3.8, -4.4), .85, _ink);
+    if (pulse > 0) {
+      _ring(
+        canvas,
+        size.center(Offset.zero),
+        colors.primary,
+        _RouteGeometry.radius + pulse * 7,
+        pulse,
+      );
+    }
+  }
+
+  void _ring(
+    Canvas canvas,
+    Offset center,
+    Color color,
+    double radius,
+    double opacity,
+  ) {
+    _ink
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = color.withValues(alpha: .72 * opacity);
+    canvas.drawCircle(center, radius, _ink);
+    _ink.style = PaintingStyle.fill;
   }
 
   @override
-  bool shouldRepaint(_RouteCrabs oldDelegate) =>
-      inset != oldDelegate.inset ||
+  bool shouldRepaint(_RouteFlights oldDelegate) =>
       geometry != oldDelegate.geometry ||
       colors != oldDelegate.colors ||
       !listEquals(lanes, oldDelegate.lanes) ||

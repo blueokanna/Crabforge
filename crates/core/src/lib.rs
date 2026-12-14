@@ -1,3 +1,6 @@
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+compile_error!("Crabforge supports Windows, Linux, and macOS only");
+
 // These config values are plain JSON strings. Keep the wire names and legacy
 // aliases in one place for settings, relay discovery and existing CLI callers.
 macro_rules! string_enum {
@@ -60,7 +63,6 @@ pub mod memory;
 mod model_name;
 mod native_settings;
 pub mod offline;
-#[cfg(not(target_os = "android"))]
 pub mod offline_agent;
 mod opencode;
 pub mod peer;

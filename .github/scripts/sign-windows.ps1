@@ -14,6 +14,8 @@ $requiredFiles = @(
     'carbforge-cli.exe', 'crabforge-cli.exe', 'LICENSE', 'THIRD_PARTY_NOTICES',
     'desktop/crabforge.exe', 'desktop/crabforge-antigravity.exe', 'desktop/crabforge_bridge.dll', 'desktop/flutter_windows.dll',
     'desktop/crabforge-copilot.exe', 'desktop/native-plugins.json',
+    'desktop/crabforge-workbuddy.exe', 'desktop/crabforge-zcode.exe', 'desktop/crabforge-qoder.exe',
+    'desktop/crabforge-trae.exe', 'desktop/crabforge-kiro.exe', 'desktop/crabforge-opencode-zen-free.exe',
     'desktop/file_selector_windows_plugin.dll', 'desktop/vcruntime140_1.dll', 'desktop/msvcp140.dll', 'desktop/data/app.so',
     'desktop/data/icudtl.dat', 'desktop/data/flutter_assets/AssetManifest.bin'
 )

@@ -8,6 +8,7 @@ import 'backend_error.dart';
 import 'collection_view.dart';
 import 'editors.dart' show JsonMap;
 import 'language.dart';
+import 'material_symbols.dart';
 
 class SubscriptionUsageDialog extends StatefulWidget {
   const SubscriptionUsageDialog({
@@ -30,12 +31,46 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
   Future<JsonMap> _read() async => jsonDecode(await widget.read()) as JsonMap;
 
   Widget _content(BuildContext context, AsyncSnapshot<JsonMap> snapshot) {
-    if (snapshot.connectionState != ConnectionState.done) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (snapshot.hasError) {
-      return SingleChildScrollView(
-        child: SelectableText(backendError(snapshot.error!)),
+    if (snapshot.connectionState != ConnectionState.done || snapshot.hasError) {
+      final theme = Theme.of(context);
+      final failure = snapshot.connectionState == ConnectionState.done
+          ? snapshot.error
+          : null;
+      return Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (failure == null)
+                const CircularProgressIndicator()
+              else
+                Icon(CrabforgeSymbols.error, color: theme.colorScheme.error),
+              const SizedBox(height: MaterialSpacing.medium),
+              Text(
+                widget.provider,
+                style: theme.textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              if (failure != null) ...[
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    context.strings.subscriptionQuotaUnknown,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+                const SizedBox(height: MaterialSpacing.small),
+                SelectableText(
+                  backendError(failure),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       );
     }
     final data = snapshot.requireData;
@@ -86,11 +121,12 @@ class _SubscriptionUsageDialogState extends State<SubscriptionUsageDialog> {
                 alignment: WrapAlignment.end,
                 spacing: MaterialSpacing.small,
                 children: [
-                  TextButton(
+                  FilledButton.tonalIcon(
                     onPressed: snapshot.connectionState == ConnectionState.done
                         ? () => setState(() => report = null)
                         : null,
-                    child: Text(context.strings.usageRefresh),
+                    icon: const Icon(CrabforgeSymbols.refresh),
+                    label: Text(context.strings.usageRefresh),
                   ),
                   TextButton(
                     onPressed: () => Navigator.pop(context),

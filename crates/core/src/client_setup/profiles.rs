@@ -124,6 +124,7 @@ pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
                 ..Default::default()
             },
             &models,
+            None,
         )
         .with_context(|| format!("cannot configure {id}"))?;
         paths.push(path);

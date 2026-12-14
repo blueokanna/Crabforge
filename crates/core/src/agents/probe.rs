@@ -64,15 +64,24 @@ pub(crate) fn client_probe(
     // A descendant may keep stdout open after the CLI exits. A private file
     // avoids waiting indefinitely for EOF on a pipe.
     let mut output = tempfile::tempfile()?;
+    let version = args == ["--version"];
+    let stderr = if version {
+        probe
+            .env("NO_COLOR", "1")
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        Stdio::from(output.try_clone()?)
+    } else {
+        Stdio::null()
+    };
     let mut child = probe
         .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .stdout(output.try_clone()?)
         .spawn()?;
     // Bun loads the full Oh My Pi bundle even for `config path`. On a cold
     // Windows install that alone can take longer than the Qwen version check.
-    let timeout = Duration::from_secs(if profile.is_some() { 15 } else { 3 });
+    let timeout = Duration::from_secs(if profile.is_some() { 15 } else { 6 });
     let deadline = Instant::now() + timeout;
     const LIMIT: u64 = 32 * 1024;
     let status = (|| loop {
@@ -100,4 +109,53 @@ pub(crate) fn client_probe(
     output.take(LIMIT + 1).read_to_string(&mut text)?;
     ensure!(text.len() as u64 <= LIMIT, "client lookup output too large");
     Ok(text)
+}
+
+pub(crate) fn client_version(command: &Command, profile: Option<&str>) -> Option<semver::Version> {
+    parse_version(&client_probe(command, &["--version"], profile).ok()?)
+}
+
+pub(crate) fn parse_version(output: &str) -> Option<semver::Version> {
+    use std::sync::LazyLock;
+    static COLOR: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+    let clean = COLOR.replace_all(output, "");
+    // VS Code and derivatives print the editor version, commit and architecture.
+    if clean
+        .lines()
+        .any(|line| line.trim().len() == 40 && line.trim().bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    static LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?ix)^(?:(?:(?:github\s+)?copilot|(?:google\s+)?antigravity|agy|claude\s+code|qwen(?:[\s-]+code)?|opencode|oh\s+my\s+pi|omp)(?:\s+cli)?[\s:/]+)?(?:version[\s:]+)?v?([0-9]\S*)").unwrap()
+    });
+    clean.lines().find_map(|line| {
+        let captures = LABEL.captures(line.trim().trim_start_matches('\u{feff}'))?;
+        semver::Version::parse(&captures[1]).ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_versions_ignore_runtime_warnings_and_editor_builds() {
+        for (text, version) in [
+            (
+                "Node.js v22.1.0\r\n\x1b[33mQwen Code v1.0.0-rc.2\x1b[0m",
+                "1.0.0-rc.2",
+            ),
+            ("2.1.33 (Claude Code)", "2.1.33"),
+            ("Antigravity CLI version: v1.5.30+win64", "1.5.30+win64"),
+            ("GitHub Copilot CLI 1.0.125\nCommit: abc", "1.0.125"),
+            ("opencode v2.5.1", "2.5.1"),
+            ("omp/v18.1.6", "18.1.6"),
+        ] {
+            assert_eq!(parse_version(text).unwrap().to_string(), version);
+        }
+        assert!(parse_version("1.107.0\n0123456789012345678901234567890123456789\nx64").is_none());
+        assert!(parse_version("update available 1.1.0").is_none());
+    }
 }

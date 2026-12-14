@@ -121,6 +121,17 @@ pub async fn connect_chatgpt(device_code: bool) -> Result<String> {
     }
 }
 
+pub async fn local_chatgpt_status() -> Result<String> {
+    encode(&crabforge_core::codex_subscription::local_status(&config::data_dir()?).await?)
+}
+
+pub async fn use_local_chatgpt() -> Result<()> {
+    let login = SUBSCRIPTION_LOGIN.lock().await;
+    ensure!(login.is_none(), "a ChatGPT sign-in is in progress");
+    crabforge_core::codex_subscription::link_local(&config::data_dir()?).await?;
+    reload_running_model_catalog().await
+}
+
 pub async fn desktop_client_executable(client: String) -> Result<Option<String>> {
     // PATH and npm launcher checks can touch slow or disconnected drives.
     // Keep the async workers available for the running gateway.
@@ -297,7 +308,7 @@ pub async fn disconnect_peer() {
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     // FRB's default console logger enables Trace even in release builds.
-    // Keep HTTP headers and bodies out of Android logcat and Apple OSLog.
+    // Keep HTTP headers and bodies out of system logs.
     flutter_rust_bridge::setup_backtrace();
 }
 
@@ -324,7 +335,6 @@ pub async fn import_offline_model(provider: String, model: String, file: String)
 
 #[flutter_rust_bridge::frb(opaque)]
 pub struct LocalAgentSession {
-    #[cfg(not(target_os = "android"))]
     session: Mutex<crabforge_core::offline_agent::Session>,
     cancel: std::sync::Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -335,54 +345,38 @@ pub async fn open_local_agent(
     skills: Vec<String>,
     web_model: Option<String>,
 ) -> Result<LocalAgentSession> {
-    #[cfg(target_os = "android")]
-    {
-        let _ = (model, workspace, skills, web_model);
-        anyhow::bail!("the local agent requires a desktop host");
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let session = tokio::task::spawn_blocking(move || {
-            crabforge_core::offline_agent::Session::open_configured(
-                &config::data_dir()?,
-                &model,
-                workspace.as_deref().map(std::path::Path::new),
-                &skills,
-                web_model.as_deref(),
-                WEB_BROWSERS.clone(),
-            )
-        })
-        .await??;
-        Ok(LocalAgentSession {
-            session: Mutex::new(session),
-            cancel: Default::default(),
-        })
-    }
+    let session = tokio::task::spawn_blocking(move || {
+        crabforge_core::offline_agent::Session::open_configured(
+            &config::data_dir()?,
+            &model,
+            workspace.as_deref().map(std::path::Path::new),
+            &skills,
+            web_model.as_deref(),
+            WEB_BROWSERS.clone(),
+        )
+    })
+    .await??;
+    Ok(LocalAgentSession {
+        session: Mutex::new(session),
+        cancel: Default::default(),
+    })
 }
 
 impl LocalAgentSession {
     pub async fn ask(&self, prompt: String) -> Result<Option<String>> {
-        #[cfg(target_os = "android")]
-        {
-            let _ = prompt;
-            anyhow::bail!("the local agent requires a desktop host");
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            let mut session = self
-                .session
-                .try_lock()
-                .context("a turn is already running")?;
-            let (stop, stopped) = oneshot::channel();
-            *self.cancel.lock().unwrap() = Some(stop);
-            let reply = tokio::select! {
-                biased;
-                _ = stopped => Ok(None),
-                reply = session.ask(&prompt) => reply.and_then(|reply| encode(&reply)).map(Some),
-            };
-            self.cancel.lock().unwrap().take();
-            reply
-        }
+        let mut session = self
+            .session
+            .try_lock()
+            .context("a turn is already running")?;
+        let (stop, stopped) = oneshot::channel();
+        *self.cancel.lock().unwrap() = Some(stop);
+        let reply = tokio::select! {
+            biased;
+            _ = stopped => Ok(None),
+            reply = session.ask(&prompt) => reply.and_then(|reply| encode(&reply)).map(Some),
+        };
+        self.cancel.lock().unwrap().take();
+        reply
     }
 
     pub fn cancel(&self) {
@@ -572,10 +566,7 @@ pub fn changed_model_settings(
 pub fn route_groups(configuration: String) -> Result<String> {
     let cfg = config::Config::parse(&configuration)?;
     let groups = cfg.resolved_groups();
-    #[cfg(not(target_os = "android"))]
     let harness_groups = crabforge_core::offline_agent::primary_group_ids(&cfg, &groups);
-    #[cfg(target_os = "android")]
-    let harness_groups: Vec<String> = Vec::new();
     let strategies: Vec<_> = config::data_dir()
         .and_then(|root| crabforge_core::routing_plugins::list(&root))
         .unwrap_or_default()
@@ -1952,11 +1943,36 @@ pub async fn native_plugin_registry(index: String) -> Result<String> {
     .await?
 }
 
+pub async fn native_plugin_runtime(id: String) -> Result<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        use crabforge_core::agents::installed_command;
+        let command = match id.as_str() {
+            "workbuddy" => installed_command("codebuddy", "", "node"),
+            "qoder" => installed_command("qoder", "", "node"),
+            "trae" => installed_command("traecli", "", "node"),
+            "kiro" => installed_command("kiro-cli", "", "node"),
+            "opencode-zen-free" => DesktopClient::OpenCode.command(),
+            "copilot-subscription" => installed_command("copilot-runtime", "", ""),
+            "antigravity-plugin" => DesktopClient::Antigravity.command(),
+            _ => return None,
+        }
+        .ok()?;
+        // The adapter takes one native path. An npm interpreter without its script is unusable.
+        if command.get_args().next().is_some() {
+            return None;
+        }
+        command.get_program().to_str().map(str::to_owned)
+    })
+    .await
+    .map_err(Into::into)
+}
+
 pub async fn install_native_plugin(
     index: String,
     id: String,
     sha256: String,
     runtime: Option<String>,
+    environment: Vec<String>,
 ) -> Result<()> {
     let root = config::data_dir()?;
     tokio::task::spawn_blocking(move || {
@@ -1966,10 +1982,11 @@ pub async fn install_native_plugin(
             &id,
             &sha256,
             runtime.as_deref().map(std::path::Path::new),
-            &[],
+            &environment,
         )
     })
-    .await?
+    .await??;
+    reload_running_model_catalog().await
 }
 
 pub async fn subscription_plugin_accounts(plugin: String) -> Result<String> {
@@ -2404,14 +2421,5 @@ pub async fn status() -> Result<String> {
         .filter(|t| !t.task.is_finished())
         .map(|t| t.address);
     let status = json!({"running":running,"address":address,"peer":peer,"attempts":attempts,"pending":pending,"usage_failures":usage_failures,"otel_failures":otel_failures,"version":crabforge_core::VERSION,"tunnel":tunnel});
-    #[cfg(target_os = "android")]
-    let status = {
-        let mut status = status;
-        status.as_object_mut().unwrap().insert(
-            "data_directory".into(),
-            json!(config::data_dir()?.to_string_lossy().as_ref()),
-        );
-        status
-    };
     encode(&status)
 }

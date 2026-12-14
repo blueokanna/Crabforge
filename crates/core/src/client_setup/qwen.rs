@@ -9,14 +9,16 @@ pub(super) const KEY: &str = "${CRABFORGE_GATEWAY_KEY}";
 const SHARE: &str = "autoCompactThreshold";
 
 // A missing or broken CLI must still allow an existing profile to be edited.
-pub(super) fn installed_major() -> Option<u64> {
-    let command = crate::agents::DesktopClient::Qwen.command().ok()?;
-    let version = crate::agents::client_probe(&command, &["--version"], None).ok()?;
-    version.split_ascii_whitespace().find_map(|token| {
-        semver::Version::parse(token.trim_start_matches('v'))
-            .ok()
-            .map(|v| v.major)
-    })
+pub(super) fn installed_major(launcher: Option<&std::process::Command>) -> Option<u64> {
+    let installed;
+    let command = match launcher {
+        Some(command) => command,
+        None => {
+            installed = crate::agents::DesktopClient::Qwen.command().ok()?;
+            &installed
+        }
+    };
+    crate::agents::client_version(command, None).map(|v| v.major)
 }
 
 fn section<'a>(object: &'a mut Map, key: &str) -> Result<&'a mut Map> {

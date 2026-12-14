@@ -526,12 +526,7 @@ class _ProviderEditorState extends State<ProviderEditor> {
                     ),
                   ),
                 ),
-              if (const {
-                    TargetPlatform.windows,
-                    TargetPlatform.macOS,
-                    TargetPlatform.linux,
-                  }.contains(defaultTargetPlatform) &&
-                  planPresets.contains(selectedPreset?['id'] ?? id.text))
+              if (planPresets.contains(selectedPreset?['id'] ?? id.text))
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton(
@@ -1797,15 +1792,6 @@ class _SearchApiPlan extends StatelessWidget {
             type: MaterialType.transparency,
             child: Chip(label: Text(label)),
           );
-          if (defaultTargetPlatform == TargetPlatform.android ||
-              defaultTargetPlatform == TargetPlatform.iOS) {
-            return LongPressDraggable<String>(
-              data: api,
-              feedback: feedback,
-              maxSimultaneousDrags: 1,
-              child: child,
-            );
-          }
           return Draggable<String>(
             data: api,
             feedback: feedback,

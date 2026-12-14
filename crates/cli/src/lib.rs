@@ -13,7 +13,6 @@ mod groups;
 mod hooks;
 mod instructions;
 mod memory;
-#[cfg(not(target_os = "android"))]
 mod offline_agent;
 mod plugin_bundles;
 mod prices;
@@ -290,7 +289,6 @@ enum Command {
         command: ProfileCommand,
     },
     /// Run the Crabforge agent with a configured model or route group.
-    #[cfg(not(target_os = "android"))]
     LocalAgent {
         /// Configured provider/model or group/name.
         model: String,
@@ -628,7 +626,6 @@ enum ModelCommand {
         file: PathBuf,
     },
     /// Convert a downloaded Hugging Face Safetensors checkpoint and register its GGUF.
-    #[cfg(not(target_os = "android"))]
     ImportHf {
         provider: String,
         model: String,
@@ -1763,7 +1760,6 @@ async fn dispatch(args: Args) -> Result<()> {
             )?;
             println!("{}", path.display());
         }
-        #[cfg(not(target_os = "android"))]
         Command::LocalAgent {
             model,
             prompt,
@@ -1833,7 +1829,6 @@ async fn dispatch(args: Args) -> Result<()> {
             crabforge_core::offline::import(&dir, &provider, &model, &file)?;
             println!("{provider}/{model}");
         }
-        #[cfg(not(target_os = "android"))]
         Command::Model {
             command:
                 ModelCommand::ImportHf {

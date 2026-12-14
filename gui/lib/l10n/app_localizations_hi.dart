@@ -1372,6 +1372,21 @@ class AppLocalizationsHi extends AppLocalizations {
   String get nativePluginRuntime => 'स्थानीय रनटाइम चुनें';
 
   @override
+  String get pluginLocalProfile =>
+      'प्लगइन को मेरे मौजूदा CLI साइन-इन का उपयोग करने दें';
+
+  @override
+  String get pluginVerifiedBundle =>
+      'मैंने रिलीज़ पैकेज सत्यापित किया है। साथ दिया गया SHA-256 उपयोग करें।';
+
+  @override
+  String get pluginStandardBilling =>
+      'Z.ai या BigModel के मानक API का शुल्क अलग से लगता है। Coding Plan कुंजी का उपयोग न करें।';
+
+  @override
+  String get pluginFreeModels => 'OpenCode CLI · केवल निःशुल्क Zen चैट मॉडल';
+
+  @override
   String get nativePluginTrust =>
       'यह प्रोग्राम आपकी उपयोगकर्ता अनुमतियों के साथ चलेगा। इंस्टॉल करने से पहले प्रकाशक की पुष्टि करें।';
 
@@ -2280,6 +2295,31 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get chatgptConnect => 'ChatGPT कनेक्ट करें';
+
+  @override
+  String get codexLocalFound => 'Codex में ChatGPT साइन-इन मिला';
+
+  @override
+  String get codexLocalAdd => 'मौजूदा सदस्यता जोड़ें';
+
+  @override
+  String get codexLocalLinked => 'स्थानीय Codex से कनेक्ट है';
+
+  @override
+  String get codexLocalHelp =>
+      'सिर्फ़ स्थानीय स्वामी Codex का ChatGPT कोटा इस्तेमाल कर सकता है। डिस्कनेक्ट करने पर भी Codex में साइन-इन बना रहेगा।';
+
+  @override
+  String get codexLocalUnavailable =>
+      'लिंक किया हुआ खाता बदल गया है या साइन आउट हो गया है। Codex में दोबारा साइन इन करें या मौजूदा खाता जोड़ने के लिए डिस्कनेक्ट करें।';
+
+  @override
+  String get codexLocalMissing =>
+      'ChatGPT साइन-इन नहीं मिला। Codex में साइन इन करके फिर लोड करें या यहाँ अलग से साइन इन करें।';
+
+  @override
+  String get codexLocalCheckFailed =>
+      'Codex साइन-इन जाँचा नहीं जा सका। फिर लोड करें या यहाँ अलग से साइन इन करें।';
 
   @override
   String get chatgptConnected =>

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -646,16 +645,14 @@ class _GatewayKeysState extends State<GatewayKeys> {
               icon: const Icon(CrabforgeSymbols.sync),
               onSelected: transfer,
               itemBuilder: (_) => [
-                if (!Platform.isAndroid && !Platform.isIOS) ...[
-                  PopupMenuItem(
-                    value: BackupAction.exportGroups,
-                    child: Text(s.keyGroupExport),
-                  ),
-                  PopupMenuItem(
-                    value: BackupAction.importGroups,
-                    child: Text(s.keyGroupImport),
-                  ),
-                ],
+                PopupMenuItem(
+                  value: BackupAction.exportGroups,
+                  child: Text(s.keyGroupExport),
+                ),
+                PopupMenuItem(
+                  value: BackupAction.importGroups,
+                  child: Text(s.keyGroupImport),
+                ),
                 PopupMenuItem(
                   value: BackupAction.syncGroups,
                   child: Text(s.keyGroupSync),

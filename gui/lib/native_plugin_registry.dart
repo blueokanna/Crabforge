@@ -4,8 +4,11 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
 import 'backend_error.dart';
+import 'integration_icon.dart';
 import 'language.dart';
+import 'material_symbols.dart';
 import 'src/rust/api.dart' as api;
 
 class NativePluginRegistry extends StatefulWidget {
@@ -13,8 +16,10 @@ class NativePluginRegistry extends StatefulWidget {
     super.key,
     required this.initialDirectory,
     this.initialIndex,
+    this.registered = const {},
   });
 
+  final Set<String> registered;
   final String initialDirectory;
   final String? initialIndex;
 
@@ -54,14 +59,121 @@ class _NativePluginRegistryState extends State<NativePluginRegistry> {
     }
   }
 
-  Future<void> _install(Map<String, dynamic> entry) async {
+  Future<void> _install(Map<String, dynamic> entry, String digest) async {
     final index = _index!;
     final installed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _InstallAdapter(index: index, entry: entry),
+      builder: (_) => _InstallAdapter(
+        index: index,
+        entry: entry,
+        bundledDigest: index == widget.initialIndex ? digest : null,
+      ),
     );
-    if (mounted && installed == true) Navigator.pop(context, true);
+    if (mounted && installed == true) {
+      Navigator.pop(context, entry['id'] as String);
+    }
+  }
+
+  Widget _card(Map<String, dynamic> entry, Map<String, dynamic> catalog) {
+    final strings = context.strings;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final id = entry['id'] as String;
+    final registered = widget.registered.contains(id);
+    final artifacts = (entry['artifacts'] as List).cast<Map<String, dynamic>>();
+    final artifact =
+        artifacts
+            .where(
+              (a) => a['os'] == catalog['os'] && a['arch'] == catalog['arch'],
+            )
+            .firstOrNull ??
+        artifacts
+            .where((a) => a['os'] == 'any' && a['arch'] == 'any')
+            .firstOrNull;
+    final available = artifact != null;
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: MaterialShape.largeIncreased,
+        side: BorderSide(
+          color: registered ? colors.primary : colors.outlineVariant,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(MaterialSpacing.large),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IntegrationEmblem(
+                  active: registered,
+                  child: IntegrationIcon.provider(id, size: 26),
+                ),
+                const SizedBox(width: MaterialSpacing.medium),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        entry['name'] as String,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      Text(
+                        "${(entry['language'] as String).toUpperCase()}  ·  v${entry['version']}",
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (registered)
+                  Icon(CrabforgeSymbols.checkCircle, color: colors.primary),
+              ],
+            ),
+            const SizedBox(height: MaterialSpacing.small),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: MediaQuery.textScalerOf(context).scale(40),
+              ),
+              child: Text(
+                switch (id) {
+                  'zcode' when _index == widget.initialIndex =>
+                    strings.pluginStandardBilling,
+                  'opencode-zen-free' when _index == widget.initialIndex =>
+                    strings.pluginFreeModels,
+                  _ => entry['description'] as String,
+                },
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(height: MaterialSpacing.small),
+            if (registered)
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context, id),
+                icon: const Icon(CrabforgeSymbols.manageAccounts),
+                label: Text(strings.accountUsage),
+              )
+            else if (available)
+              FilledButton.tonalIcon(
+                onPressed: () => _install(entry, artifact['sha256'] as String),
+                icon: const Icon(CrabforgeSymbols.download),
+                label: Text(strings.installPlugin),
+              )
+            else
+              Text(
+                strings.nativePluginUnavailable,
+                style: theme.textTheme.labelMedium,
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -74,8 +186,8 @@ class _NativePluginRegistryState extends State<NativePluginRegistry> {
           : _catalog == null
           ? null
           : SizedBox(
-              width: 570,
-              height: 420,
+              width: 840,
+              height: 600,
               child: FutureBuilder(
                 future: _catalog,
                 builder: (context, snapshot) {
@@ -104,6 +216,8 @@ class _NativePluginRegistryState extends State<NativePluginRegistry> {
                         key: ValueKey(_catalog),
                         decoration: InputDecoration(
                           labelText: strings.nativePluginSearch,
+                          prefixIcon: const Icon(CrabforgeSymbols.search),
+                          suffixText: "${catalog['os']} · ${catalog['arch']}",
                         ),
                         onChanged: (query) =>
                             setState(() => _query = query.trim().toLowerCase()),
@@ -112,40 +226,43 @@ class _NativePluginRegistryState extends State<NativePluginRegistry> {
                       Expanded(
                         child: entries.isEmpty
                             ? Center(child: Text(strings.nativePluginNoResults))
-                            : ListView.separated(
-                                itemCount: entries.length,
-                                separatorBuilder: (_, _) =>
-                                    const Divider(height: 1),
-                                itemBuilder: (context, index) {
-                                  final entry = entries[index];
-                                  final compatible =
-                                      (entry['artifacts'] as List).any(
-                                        (artifact) =>
-                                            (artifact['os'] == catalog['os'] &&
-                                                artifact['arch'] ==
-                                                    catalog['arch']) ||
-                                            (artifact['os'] == 'any' &&
-                                                artifact['arch'] == 'any'),
-                                      );
-                                  final version =
-                                      "${entry['language']} · ${entry['version']}";
-                                  return ListTile(
-                                    title: Text(entry['name'] as String),
-                                    subtitle: Text(
-                                      [
-                                        version,
-                                        if ((entry['description'] as String)
-                                            .isNotEmpty)
-                                          entry['description'] as String,
-                                        if (!compatible)
-                                          strings.nativePluginUnavailable,
-                                      ].join('\n'),
+                            : LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final columns =
+                                      constraints.maxWidth >= 680 &&
+                                          MediaQuery.textScalerOf(context)
+                                                  .scale(16) <=
+                                              20
+                                      ? 2
+                                      : 1;
+                                  return ListView.separated(
+                                    key: ValueKey(_query),
+                                    itemCount: (entries.length / columns)
+                                        .ceil(),
+                                    separatorBuilder: (_, _) => const SizedBox(
+                                      height: MaterialSpacing.medium,
                                     ),
-                                    trailing: TextButton(
-                                      onPressed: compatible
-                                          ? () => _install(entry)
-                                          : null,
-                                      child: Text(strings.installPlugin),
+                                    itemBuilder: (context, row) => Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        for (var i = 0; i < columns; i++) ...[
+                                          if (i > 0)
+                                            const SizedBox(
+                                              width: MaterialSpacing.medium,
+                                            ),
+                                          Expanded(
+                                            child:
+                                                row * columns + i <
+                                                    entries.length
+                                                ? _card(
+                                                    entries[row * columns + i],
+                                                    catalog,
+                                                  )
+                                                : const SizedBox.shrink(),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   );
                                 },
@@ -171,8 +288,13 @@ class _NativePluginRegistryState extends State<NativePluginRegistry> {
 }
 
 class _InstallAdapter extends StatefulWidget {
-  const _InstallAdapter({required this.index, required this.entry});
+  const _InstallAdapter({
+    required this.index,
+    required this.entry,
+    this.bundledDigest,
+  });
 
+  final String? bundledDigest;
   final String index;
   final Map<String, dynamic> entry;
 
@@ -186,6 +308,40 @@ class _InstallAdapterState extends State<_InstallAdapter> {
   String? _runtime;
   Object? _error;
   bool _busy = false;
+  bool _verified = false;
+  bool _shareProfile = false;
+  final _selected = <String>{};
+  String get _id => widget.entry['id'] as String;
+  List<String> get _profile => Platform.isWindows
+      ? const ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA']
+      : const ['HOME'];
+  List<String> get _variables => switch (_id) {
+    'workbuddy' => const [
+      'CODEBUDDY_API_KEY',
+      'CODEBUDDY_INTERNET_ENVIRONMENT',
+    ],
+    'trae' => const ['TRAECLI_PERSONAL_ACCESS_TOKEN'],
+    'qoder' => const ['QODER_PERSONAL_ACCESS_TOKEN'],
+    'zcode' => const ['ZAI_API_KEY', 'ZHIPU_API_KEY'],
+    _ => const [],
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.entry['requires_runtime'] == true) _detectRuntime();
+  }
+
+  Future<void> _detectRuntime() async {
+    try {
+      final detected = await api.nativePluginRuntime(id: _id);
+      if (mounted && _runtime == null && detected != null) {
+        setState(() => _runtime = detected);
+      }
+    } catch (error) {
+      if (mounted && _runtime == null) setState(() => _error = error);
+    }
+  }
 
   @override
   void dispose() {
@@ -194,12 +350,20 @@ class _InstallAdapterState extends State<_InstallAdapter> {
   }
 
   Future<void> _selectRuntime() async {
-    final file = await openFile(
-      acceptedTypeGroups: [
-        if (Platform.isWindows) const XTypeGroup(extensions: ['exe']),
-      ],
-    );
-    if (mounted && file != null) setState(() => _runtime = file.path);
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: [
+          if (Platform.isWindows) const XTypeGroup(extensions: ['exe']),
+        ],
+      );
+      if (!mounted || file == null) return;
+      setState(() {
+        _runtime = file.path;
+        _error = null;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
   }
 
   Future<void> _install() async {
@@ -211,8 +375,13 @@ class _InstallAdapterState extends State<_InstallAdapter> {
       await api.installNativePlugin(
         index: widget.index,
         id: widget.entry['id'] as String,
-        sha256: _pin.text.trim(),
+        sha256: _verified ? widget.bundledDigest! : _pin.text.trim(),
         runtime: _runtime,
+        environment: [
+          if (_shareProfile) ..._profile,
+          if (_id == 'zcode') 'ZCODE_MODEL',
+          ..._selected,
+        ],
       );
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
@@ -228,29 +397,46 @@ class _InstallAdapterState extends State<_InstallAdapter> {
     final needsRuntime = widget.entry['requires_runtime'] == true;
     final canInstall =
         !_busy &&
-        _digest.hasMatch(_pin.text.trim()) &&
+        (_verified || _digest.hasMatch(_pin.text.trim())) &&
+        (_id != 'zcode' || _selected.length == 1) &&
         (!needsRuntime || _runtime != null);
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
         title: Text(widget.entry['name'] as String),
+        scrollable: true,
         content: SizedBox(
-          width: 430,
+          width: 480,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(strings.nativePluginTrust),
               const SizedBox(height: 12),
-              TextField(
-                controller: _pin,
-                enabled: !_busy,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: strings.nativePluginDigest,
+              if (widget.bundledDigest case final digest?) ...[
+                SelectableText(
+                  digest,
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
-                onChanged: (_) => setState(() {}),
-              ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(strings.pluginVerifiedBundle),
+                  value: _verified,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _verified = value == true),
+                ),
+              ],
+              if (!_verified)
+                TextField(
+                  controller: _pin,
+                  enabled: !_busy,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: strings.nativePluginDigest,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
               if (needsRuntime) ...[
                 const SizedBox(height: 12),
                 OutlinedButton(
@@ -260,6 +446,55 @@ class _InstallAdapterState extends State<_InstallAdapter> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+              ],
+              if (needsRuntime &&
+                  const {
+                    'workbuddy',
+                    'trae',
+                    'kiro',
+                    'opencode-zen-free',
+                    'qoder',
+                  }.contains(_id))
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(strings.pluginLocalProfile),
+                  subtitle: Text(_profile.join(' · ')),
+                  value: _shareProfile,
+                  onChanged: _busy
+                      ? null
+                      : (value) =>
+                            setState(() => _shareProfile = value == true),
+                ),
+              if (_variables.isNotEmpty) ...[
+                const SizedBox(height: MaterialSpacing.medium),
+                if (_id == 'zcode') ...[
+                  Text(strings.pluginStandardBilling),
+                  const SizedBox(height: MaterialSpacing.small),
+                ],
+                Text(
+                  [
+                    strings.agentEnvironment,
+                    if (_id == 'zcode') 'ZCODE_MODEL',
+                  ].join(' · '),
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                for (final variable in _variables)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(variable),
+                    value: _selected.contains(variable),
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() {
+                            if (_id == 'zcode') _selected.clear();
+                            if (value == true) {
+                              _selected.add(variable);
+                            } else {
+                              _selected.remove(variable);
+                            }
+                          }),
+                  ),
               ],
               if (_error case final error?) ...[
                 const SizedBox(height: 12),

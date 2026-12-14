@@ -107,12 +107,24 @@ class _CrabforgeAppState extends State<CrabforgeApp> {
   BinaryMessenger get platformMessenger =>
       ServicesBinding.instance.defaultBinaryMessenger;
 
-  late ThemeData lightTheme, darkTheme, highContrastLight, highContrastDark;
+  late ThemeData lightTheme, darkTheme;
+  (bool, bool)? accessibility;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = (
+      MediaQuery.highContrastOf(context),
+      desktopWorkspace && MediaQuery.disableAnimationsOf(context),
+    );
+    if (accessibility == next) return;
+    accessibility = next;
+    refreshThemes();
+  }
 
   @override
   void initState() {
     super.initState();
-    refreshThemes();
     if (hasSystemAccent) {
       platformMessenger.setMessageHandler(systemAccentChannel, (message) async {
         restoreAccent(message);
@@ -165,20 +177,16 @@ class _CrabforgeAppState extends State<CrabforgeApp> {
   }
 
   void refreshThemes() {
-    lightTheme = workspaceTheme(Brightness.light, font, accent: accent);
-    darkTheme = workspaceTheme(Brightness.dark, font, accent: accent);
-    highContrastLight = workspaceTheme(
-      Brightness.light,
+    final (highContrast, reduceMotion) = accessibility!;
+    ThemeData buildTheme(Brightness brightness) => workspaceTheme(
+      brightness,
       font,
       accent: accent,
-      highContrast: true,
+      highContrast: highContrast,
+      reduceMotion: reduceMotion,
     );
-    highContrastDark = workspaceTheme(
-      Brightness.dark,
-      font,
-      accent: accent,
-      highContrast: true,
-    );
+    lightTheme = buildTheme(Brightness.light);
+    darkTheme = buildTheme(Brightness.dark);
   }
 
   void restoreLayout(bool value) {
@@ -218,8 +226,6 @@ class _CrabforgeAppState extends State<CrabforgeApp> {
     ),
     theme: lightTheme,
     darkTheme: darkTheme,
-    highContrastTheme: highContrastLight,
-    highContrastDarkTheme: highContrastDark,
     themeAnimationDuration: Duration.zero,
     locale: language.isEmpty ? null : Locale(language),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -277,8 +283,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   int? selectedAttempt;
   bool busy = false, reading = false, initialized = false;
   bool get grid => CollectionLayout.of(context).grid;
-  bool get desktop =>
-      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
   Timer? timer;
   late String peerId;
   bool get running => status['running'] == true;
@@ -449,7 +453,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         ];
         projectAgents = instructionAgents.toSet();
       });
-      if (desktop) unawaited(readWebLoginStates());
+      unawaited(readWebLoginStates());
       schedule();
     } catch (e) {
       if (mounted) {
@@ -496,7 +500,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final details = await configurationDetails(s);
     if (mounted) {
       setState(() => applyConfiguration(s, details));
-      if (desktop) unawaited(readWebLoginStates());
+      unawaited(readWebLoginStates());
     }
   }
 
@@ -516,18 +520,30 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   Future<void> browseNativePlugins() async {
-    final directory = File(Platform.resolvedExecutable).parent.path;
+    final executable = File(Platform.resolvedExecutable).parent;
+    final directory = Platform.isMacOS
+        ? executable.parent.parent.parent.path
+        : executable.path;
     final bundled = File('$directory/native-plugins.json');
     final index = await bundled.exists() ? bundled.path : null;
     if (!mounted) return;
-    final installed = await showDialog<bool>(
+    final selected = await showDialog<String>(
       context: context,
       builder: (_) => NativePluginRegistry(
         initialDirectory: directory,
         initialIndex: index,
+        registered: providers
+            .map((p) => p['subscription_plugin'])
+            .whereType<String>()
+            .toSet(),
       ),
     );
-    if (installed == true && mounted) await act(reloadConfiguration);
+    if (selected == null || !mounted) return;
+    await act(reloadConfiguration);
+    final provider = providers
+        .where((p) => p['subscription_plugin'] == selected)
+        .firstOrNull;
+    if (mounted && provider != null) await openSubscriptionAccounts(provider);
   }
 
   Future<void> connectCopilot() async {
@@ -688,7 +704,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       routeArrivals = const {};
     });
     schedule();
-    if (index == 0 && desktop) unawaited(readWebLoginStates());
+    if (index == 0) unawaited(readWebLoginStates());
     if (running) refresh();
   }
 
@@ -1402,6 +1418,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       ],
       builder: (context, controller, _) => WorkspaceStatus(
         key: const ValueKey('gateway-menu'),
+        expanded: controller.isOpen,
         running: running,
         label: running ? strings.running : strings.stopped,
         tooltip: strings.gateway,
@@ -1586,7 +1603,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
             context: context,
             applicationName: 'Crabforge',
             applicationVersion: status['version'] as String?,
-            applicationIcon: const CrabforgeMark(size: 36),
+            applicationIcon: const CrabforgeMark(size: 48),
             children: const [
               Text('Google Sans · HarmonyOS Sans SC · Noto Sans KR'),
             ],
@@ -1627,7 +1644,10 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               icon: const Icon(CrabforgeSymbols.refresh),
             ),
           if (ready) ...[
-            const SizedBox(width: 4),
+            if (wide)
+              const VerticalDivider(width: 24, indent: 20, endIndent: 20)
+            else
+              const SizedBox(width: 4),
             gatewayMenu(
               MediaQuery.sizeOf(context).width < 640 ||
                   MediaQuery.textScalerOf(context).scale(16) >= 22,
@@ -1639,6 +1659,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
+              animationDuration: MaterialMotion.duration(context),
               selectedIndex: primaryPages.indexOf(primaryPage),
               onDestinationSelected: (index) => navigate(primaryPages[index]),
               destinations: [
@@ -1658,39 +1679,19 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           child: Row(
             children: [
               if (wide)
-                SizedBox(
-                  width: 224,
-                  child: NavigationDrawer(
-                    selectedIndex: primaryPages.contains(page)
-                        ? primaryPages.indexOf(page)
-                        : null,
-                    onDestinationSelected: (index) =>
-                        navigate(primaryPages[index]),
-                    children: [
-                      const SizedBox(height: 16),
-                      for (final index in primaryPages)
-                        NavigationDrawerDestination(
-                          icon: Icon(pages[index].$2),
-                          selectedIcon: Icon(pages[index].$2, fill: 1),
-                          label: SizedBox(
-                            width: 136,
-                            child: Text(
-                              pages[index].$1,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                WorkspaceSidebar(
+                  pages: pages,
+                  primaryCount: primaryPages.length,
+                  selectedIndex: page,
+                  onSelected: navigate,
                 ),
               Expanded(
                 child: Material(
-                  color: colors.surface,
-                  borderRadius: wide
-                      ? MaterialShape.extraLarge
-                      : MaterialShape.none,
-                  clipBehavior: Clip.antiAlias,
+                  color: colors.brightness == Brightness.light
+                      ? colors.surfaceContainerLowest
+                      : colors.surface,
+                  shape: wide ? workspacePanelShape(context) : null,
+                  clipBehavior: wide ? Clip.antiAlias : Clip.hardEdge,
                   child: Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 1360),
@@ -1755,78 +1756,84 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   }
 
   List<Widget> providerPage() => [
-    if (desktop)
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              const gap = MaterialSpacing.medium;
-              final together =
-                  width >= 760 &&
-                  MediaQuery.textScalerOf(context).scale(16) <= 20;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (final agy in [false, true])
-                    SizedBox(
-                      width: together ? (width - gap) / 2 : width,
-                      child: SubscriptionConnection(
-                        antigravity: agy,
-                        configured: providers.any(
-                          (p) =>
-                              p[agy
-                                  ? 'antigravity_subscription'
-                                  : 'codex_subscription'] ==
-                              true,
-                        ),
-                        onConnected: reloadConfiguration,
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    if (desktop)
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
+    SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            const gap = MaterialSpacing.medium;
+            final together =
+                width >= 760 &&
+                MediaQuery.textScalerOf(context).scale(16) <= 20;
+            final codexId =
+                providers
+                        .where((p) => p['codex_subscription'] == true)
+                        .firstOrNull?['id']
+                    as String?;
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
               children: [
-                OutlinedButton.icon(
-                  onPressed: busy ? null : quickClientSetup,
-                  icon: const Icon(CrabforgeSymbols.devices),
-                  label: Text(context.strings.quickClientSetup),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : connectCopilot,
-                  icon: const IntegrationIcon.client('copilot', size: 18),
-                  label: Text(context.strings.connectCopilot),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : browseNativePlugins,
-                  icon: const Icon(CrabforgeSymbols.extension),
-                  label: Text(context.strings.nativePluginRegistry),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : registerSubscriptionPlugin,
-                  icon: const Icon(CrabforgeSymbols.add),
-                  label: Text(context.strings.registerSubscriptionPlugin),
-                ),
+                for (final agy in [false, true])
+                  SizedBox(
+                    width: together ? (width - gap) / 2 : width,
+                    child: SubscriptionConnection(
+                      antigravity: agy,
+                      onUsage: !agy && codexId != null
+                          ? () => showUsage(codexId)
+                          : null,
+                      configured: providers.any(
+                        (p) =>
+                            p[agy
+                                ? 'antigravity_subscription'
+                                : 'codex_subscription'] ==
+                            true,
+                      ),
+                      onConnected: reloadConfiguration,
+                    ),
+                  ),
               ],
-            ),
+            );
+          },
+        ),
+      ),
+    ),
+    SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: MaterialSpacing.large),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busy ? null : quickClientSetup,
+                icon: const Icon(CrabforgeSymbols.devices),
+                label: Text(context.strings.quickClientSetup),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : connectCopilot,
+                icon: const IntegrationIcon.client('copilot', size: 18),
+                label: Text(context.strings.connectCopilot),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : browseNativePlugins,
+                icon: const Icon(CrabforgeSymbols.extension),
+                label: Text(context.strings.nativePluginRegistry),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : registerSubscriptionPlugin,
+                icon: const Icon(CrabforgeSymbols.add),
+                label: Text(context.strings.registerSubscriptionPlugin),
+              ),
+            ],
           ),
         ),
       ),
-    if (desktop) SliverToBoxAdapter(child: webProvidersPanel()),
+    ),
+    SliverToBoxAdapter(child: webProvidersPanel()),
     if (webSignInSite case final String site)
       SliverToBoxAdapter(child: webSignInPanel(site)),
     if (providers.isEmpty)
@@ -1856,19 +1863,16 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
           leading: IntegrationIcon.configuredProvider(p),
           onTap: busy || p['offline_gguf'] != null
               ? null
-              : p['subscription_plugin'] is String && desktop
+              : p['subscription_plugin'] is String
               ? () => openSubscriptionAccounts(p)
               : switch (p['web_site']) {
-                  final String site
-                      when desktop && webConnected[site] != true =>
+                  final String site when webConnected[site] != true =>
                     () => login(site),
                   null when !accountSubscription(p) => () => provider(p),
                   _ => null,
                 },
           actions: [
-            if (desktop &&
-                webSite != null &&
-                webConnected[webSite] == true) ...[
+            if (webSite != null && webConnected[webSite] == true) ...[
               IconButton(
                 tooltip: context.strings.webSignOut,
                 icon: const Icon(CrabforgeSymbols.logout),
@@ -1886,7 +1890,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                         openWebSignIn(switchAccount: true);
                       },
               ),
-            ] else if (desktop && webSite != null)
+            ] else if (webSite != null)
               IconButton(
                 tooltip: context.strings.webLogin,
                 icon: const Icon(CrabforgeSymbols.login),
@@ -1898,10 +1902,9 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 icon: const Icon(CrabforgeSymbols.timeline),
                 onPressed: busy ? null : () => showUsage(p['id']),
               ),
-            if (p['web_site'] != null
-                ? desktop && p['web_site'] == 'perplexity'
-                : managesModelDirectory(p) &&
-                      (desktop || !accountSubscription(p)))
+            if (webSite != null
+                ? webSite == 'perplexity'
+                : managesModelDirectory(p))
               IconButton(
                 tooltip: context.strings.readModels,
                 icon: const Icon(CrabforgeSymbols.sync),
@@ -1941,65 +1944,62 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         );
       },
     ),
-    if (desktop)
-      SliverList.list(
-        children: [
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: busy || running ? null : importOfflineModel,
-                icon: const Icon(CrabforgeSymbols.fileDownload),
-                label: Text(context.strings.importOfflineModel),
-              ),
-              OutlinedButton.icon(
-                onPressed:
-                    busy ||
-                        !providers.any(
-                          (p) =>
-                              (p['web_site'] == null ||
-                                  webConnected[p['web_site']] == true) &&
-                              availableModels(p).isNotEmpty,
-                        )
-                    ? null
-                    : openLocalAgent,
-                icon: const Icon(CrabforgeSymbols.terminal),
-                label: Text(context.strings.localAgent),
-              ),
-            ],
-          ),
-        ],
-      ),
-    if (desktop || subscriptionProviders.isNotEmpty)
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.only(top: 16),
-          child: clientActionGroup(context.strings.accountUsage, [
-            if (desktop)
-              OutlinedButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => const AntigravityQuota(),
-                ),
-                icon: const IntegrationIcon.client('agy', size: 18),
-                label: const Text('Antigravity CLI'),
-              ),
-            for (final id in subscriptionProviders)
-              OutlinedButton.icon(
-                onPressed: busy ? null : () => showUsage(id),
-                icon: id == 'search:tavily'
-                    ? const Icon(CrabforgeSymbols.search)
-                    : IntegrationIcon.configuredProvider(
-                        providers.firstWhere((p) => p['id'] == id),
-                        size: 18,
-                      ),
-                label: Text(usageLabel(id)),
-              ),
-          ]),
+    SliverList.list(
+      children: [
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: busy || running ? null : importOfflineModel,
+              icon: const Icon(CrabforgeSymbols.fileDownload),
+              label: Text(context.strings.importOfflineModel),
+            ),
+            OutlinedButton.icon(
+              onPressed:
+                  busy ||
+                      !providers.any(
+                        (p) =>
+                            (p['web_site'] == null ||
+                                webConnected[p['web_site']] == true) &&
+                            availableModels(p).isNotEmpty,
+                      )
+                  ? null
+                  : openLocalAgent,
+              icon: const Icon(CrabforgeSymbols.terminal),
+              label: Text(context.strings.localAgent),
+            ),
+          ],
         ),
+      ],
+    ),
+    SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 16),
+        child: clientActionGroup(context.strings.accountUsage, [
+          OutlinedButton.icon(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => const AntigravityQuota(),
+            ),
+            icon: const IntegrationIcon.client('agy', size: 18),
+            label: const Text('Antigravity CLI'),
+          ),
+          for (final id in subscriptionProviders)
+            OutlinedButton.icon(
+              onPressed: busy ? null : () => showUsage(id),
+              icon: id == 'search:tavily'
+                  ? const Icon(CrabforgeSymbols.search)
+                  : IntegrationIcon.configuredProvider(
+                      providers.firstWhere((p) => p['id'] == id),
+                      size: 18,
+                    ),
+              label: Text(usageLabel(id)),
+            ),
+        ]),
       ),
+    ),
   ];
 
   Widget webProvidersPanel() => Card.filled(
@@ -2621,7 +2621,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
-                  if (desktop && webBase != null)
+                  if (webBase != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(context.strings.webApiBase),
@@ -2909,40 +2909,39 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     );
     final selectedActions = selectedClientActions();
     return [
-      if (desktop)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: clientActionGroup(strings.extensions, [
-              OutlinedButton.icon(
-                onPressed: quickClientSetup,
-                icon: const Icon(CrabforgeSymbols.devices),
-                label: Text(strings.quickClientSetup),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: clientActionGroup(strings.extensions, [
+            OutlinedButton.icon(
+              onPressed: quickClientSetup,
+              icon: const Icon(CrabforgeSymbols.devices),
+              label: Text(strings.quickClientSetup),
+            ),
+            OutlinedButton.icon(
+              onPressed: busy ? null : longConversations,
+              icon: const Icon(CrabforgeSymbols.tune),
+              label: Text(strings.longConversations),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const AgentHooks(),
               ),
-              OutlinedButton.icon(
-                onPressed: busy ? null : longConversations,
-                icon: const Icon(CrabforgeSymbols.tune),
-                label: Text(strings.longConversations),
+              icon: const Icon(CrabforgeSymbols.bolt),
+              label: Text(strings.agentHooks),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const PluginBundles(),
               ),
-              OutlinedButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => const AgentHooks(),
-                ),
-                icon: const Icon(CrabforgeSymbols.bolt),
-                label: Text(strings.agentHooks),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => const PluginBundles(),
-                ),
-                icon: const Icon(CrabforgeSymbols.inventory2),
-                label: Text(strings.pluginBundles),
-              ),
-            ]),
-          ),
+              icon: const Icon(CrabforgeSymbols.inventory2),
+              label: Text(strings.pluginBundles),
+            ),
+          ]),
         ),
+      ),
       SliverToBoxAdapter(
         child: LayoutBuilder(
           builder: (context, bounds) {
@@ -3007,15 +3006,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               icon: const Icon(CrabforgeSymbols.terminal),
               label: Text(context.strings.agentEnvironment),
             ),
-            if (!desktop)
-              TextButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => const AgentHooks(),
-                ),
-                icon: const Icon(CrabforgeSymbols.bolt),
-                label: Text(context.strings.agentHooks),
-              ),
             TextButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,
@@ -3024,15 +3014,6 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
               icon: const IntegrationIcon.client('claude', size: 18),
               label: Text(context.strings.claudePlugins),
             ),
-            if (!desktop)
-              TextButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => const PluginBundles(),
-                ),
-                icon: const Icon(CrabforgeSymbols.inventory2),
-                label: Text(context.strings.pluginBundles),
-              ),
             TextButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,

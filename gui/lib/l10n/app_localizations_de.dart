@@ -1376,6 +1376,22 @@ class AppLocalizationsDe extends AppLocalizations {
   String get nativePluginRuntime => 'Lokale Laufzeit auswählen';
 
   @override
+  String get pluginLocalProfile =>
+      'Dem Plugin die Verwendung meiner CLI-Anmeldung erlauben';
+
+  @override
+  String get pluginVerifiedBundle =>
+      'Ich habe das Release-Paket geprüft. Mitgelieferten SHA-256 verwenden.';
+
+  @override
+  String get pluginStandardBilling =>
+      'Die Standard-API von Z.ai oder BigModel wird separat abgerechnet. Keinen Coding-Plan-Schlüssel verwenden.';
+
+  @override
+  String get pluginFreeModels =>
+      'OpenCode CLI · nur kostenlose Zen-Chatmodelle';
+
+  @override
   String get nativePluginTrust =>
       'Dieses Programm läuft mit deinen Benutzerrechten. Prüfe den Herausgeber vor der Installation.';
 
@@ -2291,6 +2307,31 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get chatgptConnect => 'ChatGPT verbinden';
+
+  @override
+  String get codexLocalFound => 'ChatGPT-Anmeldung in Codex erkannt';
+
+  @override
+  String get codexLocalAdd => 'Vorhandenes Abo hinzufügen';
+
+  @override
+  String get codexLocalLinked => 'Mit lokalem Codex verbunden';
+
+  @override
+  String get codexLocalHelp =>
+      'Nur der lokale Besitzer kann das ChatGPT-Kontingent von Codex nutzen. Beim Trennen bleibst du in Codex angemeldet.';
+
+  @override
+  String get codexLocalUnavailable =>
+      'Das verbundene Konto wurde gewechselt oder abgemeldet. Melde dich erneut in Codex an oder trenne die Verbindung, um das aktuelle Konto hinzuzufügen.';
+
+  @override
+  String get codexLocalMissing =>
+      'Keine ChatGPT-Anmeldung erkannt. Melde dich in Codex an und lade neu oder melde dich hier separat an.';
+
+  @override
+  String get codexLocalCheckFailed =>
+      'Die Codex-Anmeldung konnte nicht geprüft werden. Lade neu oder melde dich hier separat an.';
 
   @override
   String get chatgptConnected =>

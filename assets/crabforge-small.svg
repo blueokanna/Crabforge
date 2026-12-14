@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Crabforge · small sizes</title>
+  <!-- Pixel-aligned eyes, open claws and two pairs of legs at 16–24 px. -->
+  <defs>
+    <linearGradient id="metal" x2="0" y2="1">
+      <stop stop-color="#ff962c"/>
+      <stop offset="1" stop-color="#e52e21"/>
+    </linearGradient>
+  </defs>
+  <path fill="#ff8e13" d="M7 5C5 3 8 2 8 0Q9.2 1 9 2.7L10 2Q10.5 4 9 5Z"/>
+  <path fill="url(#metal)" d="M3 8C-1 7-1 1 5 1L3 4.5 5.6 3Q6 5.5 3 8ZM13 8C17 7 17 1 11 1L13 4.5 10.4 3Q10 5.5 13 8Z"/>
+  <path fill="#e63e21" d="M5 9H1L0 10V13L2 11H5ZM11 9H15L16 10V13L14 11H11ZM6 11L3 12 2 14 3 15.5 4.5 13.5 7 13ZM10 11L13 12 14 14 13 15.5 11.5 13.5 9 13Z"/>
+  <path fill="url(#metal)" d="M3 9L5.5 6H10.5L13 9 12 12 9 14H7L4 12Z"/>
+  <path fill="#1b1d34" d="M4 7H12Q12 10 9 11L10 12.5H6L7 11Q4 10 4 7Z"/>
+  <path fill="#fff4be" d="M6 8H7V10H6ZM9 8H10V10H9Z"/>
+</svg>

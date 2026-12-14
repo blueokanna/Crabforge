@@ -12,10 +12,16 @@ use std::{
 mod antigravity;
 #[path = "subscription_pool/codex.rs"]
 mod codex;
+#[path = "subscription_pool/zig.rs"]
+mod zig;
 
 fn main() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("app-server") => return codex::app_server(),
+        Some("login") if env::args().nth(2).as_deref() == Some("status") => {
+            eprintln!("Logged in using ChatGPT");
+            return Ok(());
+        }
         Some("--codex-check")
             if env::var_os("CRABFORGE_CODEX").as_deref()
                 == Some(env::current_exe()?.as_os_str()) =>
@@ -27,6 +33,14 @@ fn main() -> Result<()> {
         }
         Some("--adapter") => return adapter(),
         Some("--selectors") => return antigravity::plugin(),
+        Some("--zig-subscriptions-check") => {
+            let dir = env::args_os()
+                .nth(2)
+                .expect("provide the staged plugin directory");
+            return zig::check(std::path::Path::new(&dir));
+        }
+        Some("--acp" | "--permission-mode") => return zig::runtime(),
+        Some("acp") if env::args().any(|s| s == "--agent-engine=v3") => return zig::runtime(),
         Some("acp") => return antigravity::adapter(),
         Some("usage") if env::args().nth(2).as_deref() == Some("--json") => {
             println!(
@@ -59,9 +73,11 @@ fn main() -> Result<()> {
     }
     let exe = env::current_exe()?;
     if env::args().nth(1).as_deref() != Some("--acp-check") {
+        let local_codex = tempfile::tempdir()?;
         ensure!(
             std::process::Command::new(&exe)
                 .arg("--codex-check")
+                .env("CODEX_HOME", local_codex.path())
                 .env("CRABFORGE_CODEX", &exe)
                 .env("OPENAI_API_KEY", "fixture-key-must-stay-in-parent")
                 .env("OPENAI_BASE_URL", "http://127.0.0.1:1/")

@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [Official CLI](https://github.com/google-antigravity/antigravity-cli) · [Installation](https://antigravity.google/docs/install/)
 
-Install `agy` using [Google’s instructions](https://antigravity.google/docs/getting-started/). Run `agy --version` to check the installation. Crabforge searches `PATH` and the standard Windows installation directory `%LOCALAPPDATA%\agy\bin`. Set `CRABFORGE_AGY` to the full executable path for a custom installation.
+Install `agy` using [Google’s instructions](https://antigravity.google/docs/getting-started/). Run `agy --version` to check the installation. Crabforge prefers `%LOCALAPPDATA%\agy\bin` on Windows and `~/.local/bin` on macOS and Linux before searching `PATH`. Automatic detection skips known IDE launchers and checks the CLI version. Set `CRABFORGE_AGY` to the full CLI executable path for a custom installation.
 
 ## Use a Google account in the official CLI
 
@@ -51,7 +51,7 @@ Set `AGY_LLM_GATEWAY_API_KEY` in the desktop process environment and restart Ant
 
 ## 简体中文
 
-按 [Google 官方步骤](https://antigravity.google/docs/getting-started/)安装 `agy`，用 `agy --version` 确认版本。Crabforge 会搜索 `PATH` 和 Windows 默认安装目录 `%LOCALAPPDATA%\agy\bin`。自定义安装时，可将 `CRABFORGE_AGY` 设为可执行文件的完整路径。
+按 [Google 官方步骤](https://antigravity.google/docs/getting-started/)安装 `agy`，用 `agy --version` 确认版本。Crabforge 优先检查 Windows 的 `%LOCALAPPDATA%\agy\bin` 或 macOS 和 Linux 的 `~/.local/bin`，再搜索 `PATH`。自动检测会跳过已知的 IDE 启动器并核对 CLI 版本。自定义安装时，可将 `CRABFORGE_AGY` 设为 CLI 可执行文件的完整路径。
 
 ### 在官方 CLI 中使用 Google 账号
 

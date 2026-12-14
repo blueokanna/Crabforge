@@ -76,7 +76,7 @@ void main() {
   );
 
   testWidgets(
-    'Stream cards report completion, timing and late failure at desktop and phone widths',
+    'Stream cards report completion, timing and late failure in wide and narrow windows',
     (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final attempt = ValueNotifier(

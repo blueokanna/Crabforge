@@ -1364,6 +1364,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get nativePluginRuntime => 'Select the local runtime';
 
   @override
+  String get pluginLocalProfile =>
+      'Allow the plugin to use my existing CLI sign-in';
+
+  @override
+  String get pluginVerifiedBundle =>
+      'I verified the release package. Use the bundled SHA-256.';
+
+  @override
+  String get pluginStandardBilling =>
+      'Standard Z.ai or BigModel API usage is billed separately. Do not use a Coding Plan key.';
+
+  @override
+  String get pluginFreeModels =>
+      'OpenCode CLI · zero-price Zen chat models only';
+
+  @override
   String get nativePluginTrust =>
       'This executable will run with your user permissions. Verify the publisher before installing.';
 
@@ -2276,6 +2292,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatgptConnect => 'Connect ChatGPT';
+
+  @override
+  String get codexLocalFound => 'ChatGPT sign-in detected in Codex';
+
+  @override
+  String get codexLocalAdd => 'Add existing subscription';
+
+  @override
+  String get codexLocalLinked => 'Connected to local Codex';
+
+  @override
+  String get codexLocalHelp =>
+      'Use your Codex ChatGPT quota on this device as the local owner. Disconnecting keeps Codex signed in.';
+
+  @override
+  String get codexLocalUnavailable =>
+      'The linked account changed or signed out. Sign back in to Codex or disconnect to add the current account.';
+
+  @override
+  String get codexLocalMissing =>
+      'No ChatGPT sign-in detected. Sign in to Codex and reload, or sign in separately here.';
+
+  @override
+  String get codexLocalCheckFailed =>
+      'Couldn’t check your Codex sign-in. Reload or sign in separately here.';
 
   @override
   String get chatgptConnected =>

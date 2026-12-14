@@ -259,18 +259,8 @@ impl Agent {
                 if saved {
                     command.args(["-p", profile.unwrap_or("crabforge")]);
                 }
-                command.env("CRABFORGE_GATEWAY_KEY", key).args([
-                    "-c",
-                    "model_provider=\"crabforge\"",
-                    "-c",
-                    "model_providers.crabforge.name=\"Crabforge\"",
-                    "-c",
-                    "model_providers.crabforge.wire_api=\"responses\"",
-                    "-c",
-                    "model_providers.crabforge.env_key=\"CRABFORGE_GATEWAY_KEY\"",
-                    "-c",
-                    &format!("model_providers.crabforge.base_url=\"{root}/v1\""),
-                ]);
+                crabforge_core::client_setup::configure_codex_gateway(&mut command, &root)?;
+                command.env(GATEWAY_KEY_ENV, key);
                 let info = catalog[model];
                 if !saved && (!info.responds_natively() || web_run.is_some()) {
                     // Known model names can otherwise enable Responses Lite and
@@ -349,9 +339,6 @@ impl Agent {
                     }
                 }
                 command
-                    // Claude reapplies project env on trust, edits and /cd. Use
-                    // its host routing contract so those changes cannot replace
-                    // the process credential or select another cloud provider.
                     .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
                     .env("ANTHROPIC_BASE_URL", &root)
                     .env("ANTHROPIC_AUTH_TOKEN", &key)
@@ -365,14 +352,11 @@ impl Agent {
                     command.env(GATEWAY_KEY_ENV, key);
                 }
                 {
-                    // Discovery filters out IDs that don't contain Claude or Anthropic.
-                    // Use the full gateway catalog so translated providers appear as well.
                     let mut settings = claude_custom.unwrap_or_else(|| json!({}));
                     let fields = settings.as_object_mut().expect("validated Claude settings");
                     if !fields.contains_key("modelPicker") {
                         fields.insert("modelPicker".into(), claude_picker(&ids));
                     }
-                    // Older clients also need the endpoint at CLI precedence.
                     if !fields.contains_key("env") {
                         fields.insert("env".into(), json!({}));
                     }
@@ -381,7 +365,6 @@ impl Agent {
                         .and_then(nextjson::Value::as_object_mut)
                         .expect("validated Claude environment")
                         .insert("ANTHROPIC_BASE_URL".into(), json!(root));
-                    // A file keeps Windows command lines short, even with large model catalogs.
                     claude_settings = tempfile::Builder::new().suffix(".json").tempfile()?;
                     claude_settings
                         .as_file()
@@ -424,13 +407,21 @@ impl Agent {
             }
             Self::Antigravity => unreachable!(),
             Self::Grok | Self::Qwen => {
-                use crabforge_core::client_setup::{Client, launch_profile};
+                use crabforge_core::client_setup::{Client, launch_profile_for_command};
                 let (client, variable) = if matches!(self, Self::Grok) {
                     (Client::Grok, "GROK_HOME")
                 } else {
                     (Client::Qwen, "QWEN_HOME")
                 };
-                let (home, selected) = launch_profile(dir, &cfg, client, &ids, model, &catalog)?;
+                let (home, selected) = launch_profile_for_command(
+                    dir,
+                    &cfg,
+                    client,
+                    &ids,
+                    model,
+                    &catalog,
+                    Some(&command),
+                )?;
                 command
                     .env(variable, home)
                     .env(GATEWAY_KEY_ENV, key)

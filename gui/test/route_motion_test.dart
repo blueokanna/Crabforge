@@ -1,0 +1,245 @@
+import 'package:crabforge/l10n/app_localizations.dart';
+import 'package:crabforge/material_symbols.dart';
+import 'package:crabforge/route_activity.dart';
+import 'package:crabforge/workspace_motion.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+RouteAttempt _attempt(int id, Map<String, dynamic> fields) => RouteAttempt({
+  'at': 0,
+  'id': id,
+  'agent': 'codex',
+  'model': 'group/review',
+  'provider': 'relay',
+  'upstream_model': 'upstream',
+  'status': 200,
+  'reason': 'OK',
+  ...fields,
+});
+
+Widget _graph(
+  List<RouteAttempt> attempts, {
+  Set<int> arrivals = const {},
+  ValueChanged<int>? onSelected,
+  bool reduced = false,
+  double scale = 1,
+  Brightness brightness = Brightness.light,
+}) => MaterialApp(
+  theme: ThemeData(brightness: brightness),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  home: WorkspaceMotion(
+    child: Scaffold(
+      body: MediaQuery(
+        data: MediaQueryData(
+          disableAnimations: reduced,
+          textScaler: TextScaler.linear(scale),
+        ),
+        child: SingleChildScrollView(
+          child: RouteActivity(
+            attempts: attempts,
+            arrivals: arrivals,
+            clients: const {'codex': 'Codex'},
+            selected: null,
+            onSelected: onSelected ?? (_) {},
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+final _layer = find.byKey(const ValueKey('route-flights'));
+
+List<Offset> _icons(WidgetTester tester) {
+  final painter = tester.widget<CustomPaint>(_layer).painter!;
+  final canvas = TestRecordingCanvas();
+  final size = tester.getSize(_layer);
+  painter.paint(canvas, size);
+  return [
+    for (final call in canvas.invocations.map((entry) => entry.invocation))
+      if (call.memberName == #translate)
+        Offset(call.positionalArguments[0], call.positionalArguments[1]) -
+            size.center(Offset.zero),
+  ];
+}
+
+Future<void> _advance(WidgetTester tester, int milliseconds) async {
+  while (milliseconds > 0) {
+    final step = milliseconds.clamp(1, 16);
+    await tester.pump(Duration(milliseconds: step));
+    milliseconds -= step;
+  }
+}
+
+void main() {
+  testWidgets(
+    'Slow first paints retain the departure without replaying stale traffic',
+    (tester) async {
+      await tester.pumpWidget(
+        _graph([
+          _attempt(1, {'status': 0, 'reason': ''}),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 280));
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(_icons(tester).single.dx, isNegative);
+      await tester.pump(const Duration(seconds: 2));
+      expect(_icons(tester), isEmpty);
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets('A request crosses the hub and only returns after completion', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _graph([
+        _attempt(1, {'status': 0, 'reason': ''}),
+      ]),
+    );
+    await tester.pump();
+    await _advance(tester, 200);
+    expect(_icons(tester).single.dx, isNegative);
+    await _advance(tester, 430);
+    expect(_icons(tester).single.dx, isPositive);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _graph([
+        _attempt(1, {'finished': false}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(_icons(tester), isEmpty);
+    expect(find.byIcon(CrabforgeSymbols.checkCircle), findsNothing);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    await tester.pumpWidget(_graph([_attempt(1, {})], arrivals: {1}));
+    await tester.pump();
+    await _advance(tester, 300);
+    expect(_icons(tester).single.dx, isPositive);
+    await tester.pumpWidget(_graph([_attempt(1, {})]));
+    await _advance(tester, 350);
+    expect(_icons(tester).single.dx, isNegative);
+    expect(find.byIcon(CrabforgeSymbols.checkCircle), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(_graph([_attempt(1, {})], arrivals: {1}));
+    expect(_icons(tester), isEmpty);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('Only the successful fallback returns, with its own usage', (
+    tester,
+  ) async {
+    final paths = [
+      _attempt(4, {
+        'request_id': 1,
+        'provider': 'answer',
+        'account': 'team',
+        'tokens': {'input': 0, 'output': 84},
+        'first_token_ms': 0,
+        'tokens_per_second': 42.6,
+        'elapsed_ms': 2094,
+      }),
+      _attempt(3, {'request_id': 1, 'body_error': 'incomplete'}),
+      _attempt(2, {'request_id': 1, 'body_error': 'cancelled'}),
+      _attempt(1, {'status': 503, 'reason': 'Unavailable'}),
+    ];
+    await tester.pumpWidget(_graph(paths, arrivals: {1, 2, 3, 4}));
+    await tester.pump();
+    expect(find.text('Codex'), findsOneWidget);
+    expect(find.byIcon(CrabforgeSymbols.checkCircle), findsOneWidget);
+    expect(find.text('upstream · team'), findsOneWidget);
+    expect(find.text('Input 0 tok'), findsOneWidget);
+    expect(find.text('Output 84 tok'), findsOneWidget);
+    expect(find.text('First token 0 ms'), findsOneWidget);
+    expect(find.text('42.6 tok/s'), findsOneWidget);
+    expect(find.text('2094 ms'), findsOneWidget);
+    expect(find.text('0 ms'), findsNothing);
+    await _advance(tester, 1550);
+    final reply = _icons(tester).single;
+    expect(reply.dx, isPositive);
+    expect(reply.dy, isNegative);
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('History keeps each account selectable without replaying it', (
+    tester,
+  ) async {
+    int? selected;
+    await tester.pumpWidget(
+      _graph([
+        _attempt(1, {'account': 'office', 'elapsed_ms': 0}),
+        _attempt(2, {
+          'agent': 'editor',
+          'account': 'personal',
+          'tokens': {'output': 9},
+        }),
+      ], onSelected: (id) => selected = id),
+    );
+    await tester.pump();
+    expect(_icons(tester), isEmpty);
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(find.text('0 ms'), findsOneWidget);
+    expect(find.textContaining('Input '), findsNothing);
+    expect(find.text('Output 9 tok'), findsOneWidget);
+    expect(find.textContaining('tok/s'), findsNothing);
+    await tester.tap(find.text('upstream · personal'));
+    expect(selected, 2);
+    await tester.tap(find.text('upstream · office'));
+    expect(selected, 1);
+  });
+
+  testWidgets('Narrow dark layouts retain measurements with motion disabled', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(300, 580));
+    final path = _attempt(1, {
+      'account': 'long-account-name',
+      'first_token_ms': 120,
+      'tokens': {'input': 345, 'output': 23},
+    });
+    await tester.pumpWidget(
+      _graph([path], arrivals: {1}, brightness: Brightness.dark),
+    );
+    await tester.pump();
+    await _advance(tester, 200);
+    expect(_icons(tester).single.dy, isNegative);
+    await _advance(tester, 950);
+    expect(_icons(tester).single.dy, isPositive);
+    await tester.pumpWidget(
+      _graph([path], reduced: true, scale: 2, brightness: Brightness.dark),
+    );
+    await tester.pumpAndSettle();
+    expect(_layer, findsNothing);
+    expect(find.text('Input 345 tok'), findsOneWidget);
+    expect(find.text('Output 23 tok'), findsOneWidget);
+    expect(find.text('First token 120 ms'), findsOneWidget);
+    expect(find.byIcon(CrabforgeSymbols.checkCircle), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('Resizing does not replay an old completion snapshot', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final paths = [
+      _attempt(1, {}),
+      _attempt(2, {'provider': 'other'}),
+    ];
+    await tester.pumpWidget(_graph(paths, arrivals: {1, 2}));
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(350, 600));
+    await tester.pumpAndSettle();
+    expect(find.text('other'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(880, 600));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('other'), findsOneWidget);
+    expect(_icons(tester), isEmpty);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+}

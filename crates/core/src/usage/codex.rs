@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use nextjson::Value;
 
 pub(super) fn available(provider: &Provider) -> bool {
-    !cfg!(target_os = "android") && provider.subscription() == Some(AccountSubscription::Codex)
+    provider.subscription() == Some(AccountSubscription::Codex)
 }
 
 pub(super) fn report(id: &str, response: &Value) -> Result<Report> {
