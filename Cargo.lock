@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-bridge"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "crabforge-core",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "clap",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-copilot"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "nextjson",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-doubao"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "courierust",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-io"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "bytes",
@@ -825,14 +825,14 @@ dependencies = [
 
 [[package]]
 name = "crabforge-runner"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "crabforge-test-support"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "bytes",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "crabforge-windows-portable"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "find-msvc-tools",
