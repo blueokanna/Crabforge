@@ -39,7 +39,8 @@ pub fn execute(ctx: p.Context) !void {
     if (ctx.op == .complete) {
         if (ctx.request.stream) return;
         const choices = p.items(get(result, "choices"));
-        if (choices.len == 0 or get(choices[0], "message") != .object) return error.InvalidResponse;
+        if (choices.len == 0) return error.InvalidResponse;
+        for (choices) |choice| if (get(choice, "message") != .object) return error.InvalidResponse;
         return ctx.out.success(result);
     }
     try verifyTokenizer(result);
@@ -68,12 +69,22 @@ fn fetch(ctx: p.Context, credentials: ?Credentials) !Value {
     }) catch return error.UpstreamUnavailable;
     defer req.deinit();
     if (credentials) |auth| {
-        const payload = if (chat) try std.json.Stringify.valueAlloc(ctx.a, ctx.request.json, .{}) else try std.json.Stringify.valueAlloc(ctx.a, .{
-            .model = auth.model,
-            .messages = .{.{ .role = "user", .content = "Hello" }},
-        }, .{});
-        if (chat) ctx.out.submitted = true;
-        try req.sendBodyComplete(payload);
+        if (chat) {
+            // Forward the validated request verbatim, including exact numeric parameters.
+            const payload = ctx.request.raw;
+            req.transfer_encoding = .{ .content_length = payload.len };
+            try ctx.out.beginSubmission();
+            var body_writer = try req.sendBodyUnflushed(&.{});
+            try body_writer.writer.writeAll(payload);
+            try body_writer.end();
+            try req.connection.?.flush();
+        } else {
+            const payload = try std.json.Stringify.valueAlloc(ctx.a, .{
+                .model = auth.model,
+                .messages = .{.{ .role = "user", .content = "Hello" }},
+            }, .{});
+            try req.sendBodyComplete(payload);
+        }
     } else try req.sendBodiless();
     var response = try req.receiveHead(&.{});
     if (response.head.status != .ok) {
@@ -101,25 +112,48 @@ fn fetch(ctx: p.Context, credentials: ?Credentials) !Value {
 
 pub fn stream(reader: *std.Io.Reader, out: *p.Output) !void {
     var seen = false;
-    var size: usize = 0;
+    var first = true;
+    var budget = p.Budget{ .bytes = p.max_reply, .lines = 196_608 };
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    while (try p.line(reader, arena.allocator())) |raw| {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(std.heap.page_allocator);
+    while (try budget.read(reader, arena.allocator())) |raw| {
         defer _ = arena.reset(.{ .retain_with_limit = 64 * 1024 });
-        size += raw.len + 1;
-        if (size > p.max_reply) return error.StreamTooLong;
-        const entry = std.mem.trim(u8, raw, " \t\r");
-        if (entry.len == 0 or entry[0] == ':' or std.mem.startsWith(u8, entry, "id:") or std.mem.startsWith(u8, entry, "event:")) continue;
-        if (!std.mem.startsWith(u8, entry, "data:")) return error.InvalidResponse;
-        const data = std.mem.trim(u8, entry[5..], " \t");
-        if (eq(data, "[DONE]")) {
+        var line = std.mem.trimEnd(u8, raw, "\r");
+        if (first and std.mem.startsWith(u8, line, "\xef\xbb\xbf")) line = line[3..];
+        first = false;
+        if (line.len != 0) {
+            if (line[0] == ':') continue;
+            const end = std.mem.findScalar(u8, line, ':') orelse line.len;
+            const field = line[0..end];
+            var value = if (end < line.len) line[end + 1 ..] else "";
+            if (value.len != 0 and value[0] == ' ') value = value[1..];
+            if (eq(field, "event")) {
+                if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, " \t"), "error")) return error.InvalidResponse;
+                continue;
+            }
+            if (eq(field, "id") or eq(field, "retry")) continue;
+            if (!eq(field, "data")) return error.InvalidResponse;
+            if (data.items.len + value.len + 1 > p.max_frame) return error.StreamTooLong;
+            try data.appendSlice(std.heap.page_allocator, value);
+            try data.append(std.heap.page_allocator, '\n');
+            continue;
+        }
+        // Dispatch only complete events. EOF never commits a partial event.
+        if (data.items.len == 0) continue;
+        defer data.clearRetainingCapacity();
+        const payload = std.mem.trim(u8, data.items, " \t\r\n");
+        if (eq(payload, "[DONE]")) {
             if (!seen) return error.InvalidResponse;
             return out.done();
         }
-        const event = try p.parse(arena.allocator(), data);
-        const choices = p.items(get(event, "choices"));
-        if (get(event, "error") != .null) return error.InvalidResponse;
-        if (choices.len != 0 and get(choices[0], "delta") == .object) {
+        const event = try p.parse(arena.allocator(), payload);
+        if (event != .object or get(event, "error") != .null) return error.InvalidResponse;
+        const choices = get(event, "choices");
+        if (event.object.contains("choices") and choices != .array) return error.InvalidResponse;
+        if (p.items(choices).len != 0) {
+            for (p.items(choices)) |choice| if (get(choice, "delta") != .object) return error.InvalidResponse;
             seen = true;
         } else if (get(event, "usage") != .object or !seen) return error.InvalidResponse;
         try out.event(event);

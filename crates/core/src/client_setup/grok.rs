@@ -1,4 +1,4 @@
-use super::{GATEWAY_KEY_ENV, ManagedLimits, ModelList, gateway_url};
+use super::{GATEWAY_KEY_ENV, ManagedLimits, ModelList, NativeProtocols, gateway_url};
 use crate::toml_config::{self, table as section};
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, Value};
@@ -8,6 +8,7 @@ use std::collections::HashSet;
 const THRESHOLD: &str = "auto_compact_threshold_percent";
 const WINDOW: &str = "context_window";
 pub(super) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(super) const EFFORT: &str = "default_reasoning_effort";
 
 fn number(
     table: &mut Map,
@@ -44,7 +45,93 @@ pub(super) fn owned(table: &Map, id: &str) -> bool {
     string("model") == Some(id)
         && string("env_key") == Some(GATEWAY_KEY_ENV)
         && string("base_url").is_some_and(|u| gateway_url(u, "/agent/grok/v1"))
-        && !table.contains_key("api_key")
+        && [
+            "api_key",
+            "model_provider",
+            "api_base_url",
+            "auth_provider_command",
+        ]
+        .iter()
+        .all(|&field| !table.contains_key(field))
+        && super::safe_headers(table.get("extra_headers"))
+        && super::safe_headers(table.get("env_http_headers"))
+        && table.get("query_params").is_none_or(|params| {
+            params.as_object().is_some_and(|values| {
+                values.keys().all(|name| {
+                    !matches!(
+                        name.trim().to_ascii_lowercase().as_str(),
+                        "key"
+                            | "api_key"
+                            | "apikey"
+                            | "api-key"
+                            | "token"
+                            | "access_token"
+                            | "authorization"
+                    )
+                })
+            })
+        })
+}
+
+pub(super) fn check_defaults(doc: &Map) -> Result<()> {
+    let models = doc.get("models");
+    ensure!(
+        super::safe_headers(models.and_then(|v| v.get("extra_headers")))
+            && super::safe_headers(models.and_then(|v| v.get("env_http_headers"))),
+        "Grok Build global headers conflict with gateway authentication"
+    );
+    Ok(())
+}
+
+pub(super) fn levels(table: &Map, info: NativeProtocols) -> Result<Vec<&'static str>> {
+    if table
+        .get("supports_reasoning_effort")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return Ok(Vec::new());
+    }
+    let menu = table
+        .get("reasoning_efforts")
+        .map(|v| v.as_array().context("invalid Grok effort menu"))
+        .transpose()?;
+    Ok(info
+        .effort_levels()
+        .filter(|level| {
+            EFFORTS.contains(level)
+                && menu.is_some_and(|items| items.iter().any(|v| v.as_str() == Some(*level)))
+        })
+        .collect())
+}
+
+pub(super) fn set_effort(defaults: &mut Map, menu: &[&str], wanted: Option<&str>) -> Result<()> {
+    let target = match wanted {
+        Some("") => None,
+        Some(level) => {
+            ensure!(
+                menu.contains(&level),
+                "reasoning effort unavailable for this Grok model"
+            );
+            Some(level)
+        }
+        None => {
+            let Some(current) = defaults.get(EFFORT) else {
+                return Ok(());
+            };
+            let level = current.as_str().context("invalid Grok effort")?;
+            if menu.contains(&level) {
+                return Ok(());
+            }
+            ensure!(EFFORTS.contains(&level), "unknown Grok reasoning effort");
+            crate::config::effort::fitted(level, menu.iter().copied())
+        }
+    };
+    if let Some(level) = target {
+        defaults.insert(EFFORT.into(), level.into());
+    } else {
+        defaults.remove(EFFORT);
+    }
+    Ok(())
 }
 
 // Existing ownership receipts hash the TOML assignments without the table heading.
@@ -94,8 +181,10 @@ pub(super) fn edit(
     source: &str,
     list: &ModelList<'_>,
     limits: &mut ManagedLimits,
+    effort: Option<&str>,
 ) -> Result<String> {
     let mut doc = toml_config::parse(source).context("invalid Grok Build configuration")?;
+    check_defaults(&doc)?;
     let session = doc.get("session").and_then(|v| v.get(THRESHOLD)).is_some();
     let pct = list.config.agent_compact_pct.get("grok").copied();
     let models = section(&mut doc, "model")?;
@@ -160,15 +249,31 @@ pub(super) fn edit(
             limits.remember(&fingerprint(table)?);
         }
     }
-    let defaults = section(&mut doc, "models")?;
-    let previous = defaults.get("default").and_then(Value::as_str);
-    if let Some(id) = list.selected.or_else(|| {
-        (previous.is_none()
-            || previous
-                .and_then(|s| s.strip_prefix("crabforge/"))
-                .is_some_and(|id| !wanted.contains(id)))
-        .then(|| list.models[0].as_str())
-    }) {
+    let previous = doc
+        .get("models")
+        .and_then(|m| m.get("default"))
+        .and_then(Value::as_str);
+    // A refresh can narrow the current model's effort menu without changing
+    // its ID. Leave the defaults alone if a personal model is selected.
+    let selected = list.selected.or_else(|| match previous {
+        None => Some(list.models[0].as_str()),
+        Some(name) => {
+            let id = name.strip_prefix("crabforge/")?;
+            Some(wanted.get(id).copied().unwrap_or(&list.models[0]))
+        }
+    });
+    if let Some(id) = selected {
+        let table = doc["model"]
+            .get(&format!("crabforge/{id}"))
+            .and_then(Value::as_object)
+            .context("missing Grok model")?;
+        let menu = levels(table, list.catalog.get(id).copied().unwrap_or_default())?;
+        // Campaigns can replace an explicitly chosen model and reasoning level.
+        if list.selected.is_some() {
+            section(&mut doc, "features")?.insert("campaigns".into(), false.into());
+        }
+        let defaults = section(&mut doc, "models")?;
+        set_effort(defaults, &menu, effort)?;
         defaults.insert("default".into(), format!("crabforge/{id}").into());
     }
     toml_config::render(source, &doc)

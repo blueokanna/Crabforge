@@ -12,6 +12,7 @@ mod desktop;
 pub enum DesktopClient {
     Codex,
     Antigravity,
+    Gemini,
     Claude,
     Copilot,
     Grok,
@@ -24,6 +25,7 @@ impl DesktopClient {
         match id {
             "codex" => Some(Self::Codex),
             "agy" => Some(Self::Antigravity),
+            "gemini" => Some(Self::Gemini),
             "claude" => Some(Self::Claude),
             "copilot" => Some(Self::Copilot),
             "grok" => Some(Self::Grok),
@@ -39,6 +41,7 @@ impl DesktopClient {
             Self::Antigravity => {
                 "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install"
             }
+            Self::Gemini => "https://geminicli.com/docs/get-started/installation/",
             Self::Claude => "https://code.claude.com/docs/en/setup",
             Self::Copilot => {
                 "https://docs.github.com/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"
@@ -54,6 +57,7 @@ impl DesktopClient {
         let (binary, package, setting) = match self {
             Self::Codex => ("codex", "@openai/codex", "CRABFORGE_CODEX"),
             Self::Antigravity => ("agy", "", "CRABFORGE_AGY"),
+            Self::Gemini => ("gemini", "@google/gemini-cli", "CRABFORGE_GEMINI"),
             Self::Claude => ("claude", "@anthropic-ai/claude-code", "CRABFORGE_CLAUDE"),
             Self::Copilot => ("copilot", "@github/copilot", "CRABFORGE_COPILOT"),
             Self::Grok => ("grok", "", "CRABFORGE_GROK"),
@@ -220,7 +224,6 @@ pub fn gateway_command(id: &str) -> Result<Command> {
     }
     let package = match id {
         "deveco" => "@deveco/deveco-code",
-        "gemini" => "@google/gemini-cli",
         "mimocode" => return installed_command("mimo", "@mimo-ai/cli", "node"),
         "kimi" => "@moonshot-ai/kimi-code",
         "pi" => "@earendil-works/pi-coding-agent",

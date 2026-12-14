@@ -4801,12 +4801,13 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
         [
-            "second", "quota", "undated", "future", "first", "second", "first", "second", "direct",
-            "direct", "direct", "legacy"
+            "second", "quota", "undated", "undated", "future", "first", "second", "first",
+            "second", "direct", "direct", "direct", "legacy"
         ],
     );
-    assert!(calls[6].1.duration_since(calls[5].1) >= Duration::from_secs(2));
-    assert!(calls[10].1.duration_since(calls[9].1) >= Duration::from_secs(2));
+    assert!(calls[3].1.duration_since(calls[2].1) >= Duration::from_secs(2));
+    assert!(calls[7].1.duration_since(calls[5].1) >= Duration::from_secs(2));
+    assert!(calls[11].1.duration_since(calls[10].1) >= Duration::from_secs(2));
     assert_eq!(
         service
             .history
@@ -4815,7 +4816,9 @@ async fn patience_retries_busy_members_within_group_or_direct_provider_budgets()
             .iter()
             .map(|attempt| attempt.status)
             .collect::<Vec<_>>(),
-        [503, 429, 429, 503, 429, 503, 429, 200, 503, 503, 200, 503],
+        [
+            503, 429, 429, 429, 503, 429, 503, 429, 200, 503, 503, 200, 503
+        ],
     );
     service.stop().await;
     upstream.abort();

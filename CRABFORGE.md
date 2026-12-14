@@ -50,6 +50,8 @@ crabforge-cli provider account-concurrency work primary default
 
 路由组优先选择可用成员。等待期间，其他可选成员释放名额或结束冷却后可接手请求。收到新的 `Retry-After` 冷却时间后，网关会唤醒等待请求，并在首次提交前按原始模型 ID 复查冷却状态。未发送的请求释放预留名额，不计入每分钟请求数。指定账号或严格绑定的会话仍受原有约束。首个有效内容的超时按实际尝试顺序生效，最后一个可用成员沿用常规传输超时。
 
+普通 API 的临时错误重试默认关闭。启用 `--patience` 后，网关优先遵守 `Retry-After` 的正秒数或未来 HTTP 日期。等待时间超出剩余预算时，本轮不再尝试该成员。缺少有效等待时间的临时错误（含 HTTP 429）依次等待 2、4、8、16、30 秒，后续每次最多 30 秒，至多重试 12 轮。已识别的余额耗尽、计费拒绝、请求已排队及无法在限制内完整检查的错误均不自动重试。重试仅发生在模型请求层，复用本轮已完成的工具结果。[手动网页审阅](docs/harness.md#手动网页审阅)
+
 调低上限后，已发出的请求保留并发名额。网关在提交前按预留顺序复核名额。如果并发数或同时使用的账号数已达新上限，失效的预留会返回 HTTP 503。新会话超过调整后的上限时返回 `account_sessions`。这两种情况都不会消耗 RPM 额度。
 
 网关按实际发出的请求计算 RPM。分类、计数、重试、认证协商和媒体下载产生的 HTTP 请求分别计数。同一次尝试中的后续请求保留并发名额，按开始等待的顺序获取频率额度。滚动窗口包含一秒连接时间余量。等待频率额度最长 120 秒，设置了更短的排队超时时间时采用较短值。
@@ -197,7 +199,9 @@ carbforge-cli agents
 
 把示例中的模型替换为供应商实际提供的 ID，并安装相应客户端。启动器通过环境变量向子进程传递网关密钥。Pi 的 `agents/pi/models.json` 和 Goose 的 `agents/goose/config/custom_providers/crabforge.json` 包含裸模型名、供应商前缀名和路由组，启动器在每次运行时更新这两个文件。文件中只保存密钥变量名。Agent 请求的可用参数取决于上游协议，使用客户端的原生协议端点可保留其专用字段。 [Antigravity 配置步骤](docs/antigravity.md#简体中文)
 
-Gemini CLI 使用本机回环地址和固定端口。启动器将子进程的 `GEMINI_CLI_HOME` 指向数据目录下的 `agents/gemini`，通过 `GEMINI_API_KEY` 传入网关密钥，不改动用户的 `.gemini/settings.json` 和 `.gemini/.env`。首次使用时，在 Gemini CLI 中确认项目是否可信。直接运行 `gemini` 可使用原来的个人配置。Antigravity CLI 的账号入口是 `crabforge-cli agent agy`。
+[Gemini CLI](https://geminicli.com/docs/get-started/installation/) 使用本机回环地址和固定端口。自定义安装时可将 `CRABFORGE_GEMINI` 设为可执行文件路径。执行 `crabforge-cli client-setup gemini --model <模型 ID>` 将选择保存到 `gemini-gateway.json`，之后用 `crabforge-cli agent gemini --saved` 启动。应用命名模型方案可以限定可选模型，单独配置时可选范围跟随网关目录。
+
+启动器将子进程的 `GEMINI_CLI_HOME` 指向数据目录下的 `agents/gemini`，通过 `GEMINI_API_KEY` 传入网关密钥，保留用户的 `.gemini/settings.json` 和 `.gemini/.env`。网关模式会拒绝 ACP 和额外的模型参数。首次使用时，在 Gemini CLI 中确认项目是否可信。直接运行 `gemini` 可使用原来的个人配置。Antigravity CLI 的账号入口是 `crabforge-cli agent agy`。
 
 Qwen Code 和 Grok Build 的启动器分别使用 `agents/qwen` 和 `agents/grok`，通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 提供网关密钥。可用 `CRABFORGE_QWEN` 和 `CRABFORGE_GROK` 指定客户端的可执行文件。Qwen Code 0.x 在 `modelProviders.openai` 中读取模型列表，1.x 格式使用 `providers.crabforge`。Grok Build 按模型的原生能力选择 Responses、Messages 或 Chat Completions。
 
@@ -405,7 +409,7 @@ crabforge-cli mcp-router --web-search work/mini --search-api-plan 'brave+exa,tav
 
 可写设置包括 `vision`、`imageGen`、`videoGen`、`searcher`、`searcherThen`、`searchApiPlan`、`searchFirst`、`searchCount`、`groupFirstToken`、`groupPatience` 和 `classifyTimeout`。图像识别、生成与搜索设置在下一次请求时生效。通过 HTTP 修改路由默认值会更新当前网关。通过标准输入输出修改路由默认值后，或工具返回 `restart: true` 时，请重启已在运行的网关。
 
-切换模型需要固定网关端口，并已通过 Crabforge 连接 Codex、Claude Code、OpenCode、Antigravity CLI、Antigravity 桌面端、Grok Build 或 Qwen Code。现有模型列表会保留。Codex、Claude Code、Grok Build 和两个 Antigravity 客户端在 `get_config` 列出推理强度时支持 `field=effort`。Claude Code 会保留禁用思考的设置和模型专属上限。Antigravity 同时更新新旧版桌面配置。`agy` 的设置只用于 `crabforge-cli agent agy --saved`。
+切换模型需要固定网关端口，并已通过 Crabforge 连接 Codex、Claude Code、OpenCode、Antigravity CLI、Antigravity 桌面端、Gemini CLI、Grok Build 或 Qwen Code。现有模型列表会保留。Codex、Claude Code、Grok Build 和两个 Antigravity 客户端在 `get_config` 列出推理强度时支持 `field=effort`。Claude Code 会保留禁用思考的设置和模型专属上限。Antigravity 同时更新新旧版桌面配置。`agy` 和 `gemini` 的选择分别在对应的 `--saved` 启动命令中生效。
 
 ### 通过 MCP 搜索本机会话
 
@@ -688,7 +692,11 @@ $invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
 
 未连接的客户端、菜单中缺失的选项和涉及个人账号的路由会跳过，保留两端现有选择。Magpie 备份中其他客户端、WSL 发行版和无关字段会原样保留。`profile sync` 独立同步已保存的模型列表，执行 `profile use <名称>` 才会应用方案。
 
-通过 `crabforge-cli agent codex --saved`、`crabforge-cli agent claude --saved` 或 `crabforge-cli agent agy --saved` 启动时，启动器会读取对应客户端的本机选择，并通过子进程环境变量传入网关密钥。Codex 可用 `--profile <方案名>` 指定 `CODEX_HOME` 下的 `<方案名>.config.toml`，Claude Code 可用 `--profile <路径>` 指定已配置的文件。当前模型同步只管理默认配置文件。
+`crabforge-cli agent <客户端> --saved` 支持 `codex`、`claude`、`agy`、`gemini`、`grok` 和 `qwen`。启动器读取对应客户端的本机选择，通过子进程环境变量传入网关密钥。Codex 可用 `--profile <方案名>` 指定 `CODEX_HOME` 下的 `<方案名>.config.toml`，Claude Code、Grok Build 和 Qwen Code 可用 `--profile <路径>` 指定已配置的文件。当前模型同步只管理默认配置文件。
+
+`crabforge-cli agent grok --saved` 和 `crabforge-cli agent qwen --saved` 会核对网关地址、供应商和模型，按来源文件分别创建独立目录。启动时会跟随模型和路由组的重命名，只加载仍可用的网关菜单。若所选模型已停用，启动器会提示重新选择。个人供应商配置保留在原文件中。Grok 的独立配置沿用已保存的推理强度，关闭可能覆盖默认模型的活动配置。Grok 可能单独发起一次生成会话标题的请求。
+
+Codex 会合并 `$CODEX_HOME/config.toml` 和当前方案的供应商配置。配置和启动时，Crabforge 会拒绝 `model_providers.crabforge` 中继承的其他凭据、非空请求头和查询参数。继承的 `model_catalog_url` 必须指向当前网关的 `/v1/codex/models`。网关启动参数、托管方案和门户生成的配置均将 `request_max_retries` 和 `stream_max_retries` 设为零，防止 HTTP 错误或断流后客户端重复提交。
 
 ### 同步客户端偏好
 

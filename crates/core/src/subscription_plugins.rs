@@ -636,9 +636,28 @@ async fn start(
             .map_err(|_| anyhow::anyhow!("cannot generate account revision"))?;
         config::replace_contents(&profile.join(".crabforge-auth"), &generation, None)?;
     }
-    let mut command = Command::new(&manifest.command[0]);
+    let executable = Path::new(&manifest.command[0]);
+    #[cfg(not(windows))]
+    let mut command = Command::new(executable);
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut command = {
+        // CreateProcessW needs a verbatim path when the digest directory pushes
+        // the executable past the legacy MAX_PATH limit.
+        let mut command = if manifest.command[0].encode_utf16().count() >= 260 {
+            let path =
+                fs::canonicalize(executable).context("could not resolve subscription plugin")?;
+            ensure!(
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+                "subscription plugin requires an executable .exe on Windows"
+            );
+            Command::new(path)
+        } else {
+            Command::new(executable)
+        };
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        command
+    };
     command.env_clear();
     for key in [
         "PATH",

@@ -36,7 +36,7 @@ fn validate(config: &config::Config, profile: &mut Profile) -> Result<super::Cat
     let (models, catalog) = listed_models(config, &groups)?;
     let listed: HashSet<_> = models.into_iter().collect();
     for (client, models) in profile {
-        Client::parse(client)?;
+        let target = Client::parse(client)?;
         ensure!(!models.is_empty(), "{client} needs at least one model");
         let mut seen = HashSet::new();
         for model in models {
@@ -51,6 +51,9 @@ fn validate(config: &config::Config, profile: &mut Profile) -> Result<super::Cat
                     || config.is_variant_id(model) && catalog.get(model).is_some_and(|p| p.text),
                 "{client} model {model:?} is no longer listed"
             );
+            if target == Client::Gemini {
+                super::check_gemini_model(config.listen, model)?;
+            }
             ensure!(
                 seen.insert(model.as_str()),
                 "duplicate {client} model {model:?}"
@@ -97,9 +100,20 @@ pub fn save(data: &Path, previous: &str, name: &str, profile: Option<Profile>) -
 }
 
 pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
-    let _guard = native_settings::lock(data)?;
+    let mut guard = native_settings::lock(data)?;
     let (mut library, _) = checked(data, previous)?;
     let mut profile = library.remove(name).context("unknown client profile")?;
+    // A cold CLI can take seconds. Recheck the reviewed library after probing.
+    let qwen_major = if profile.contains_key("qwen") {
+        drop(guard);
+        let version = super::qwen::installed_major(None);
+        guard = native_settings::lock(data)?;
+        checked(data, previous)?;
+        version
+    } else {
+        None
+    };
+    let _guard = guard;
     let config = config::load(data)?;
     let catalog = validate(&config, &mut profile)?;
     let mut edits = Vec::new();
@@ -124,7 +138,7 @@ pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
                 ..Default::default()
             },
             &models,
-            None,
+            qwen_major,
         )
         .with_context(|| format!("cannot configure {id}"))?;
         paths.push(path);

@@ -1666,6 +1666,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get syncAgentFilesSkipped => '已跳过的文件和偏好设置';
 
   @override
+  String get geminiGatewayHelp =>
+      '保存后可用 agent gemini --saved 启动所选网关模型。网关使用独立的 Gemini CLI 配置，保留你的 Google 登录设置。';
+
+  @override
   String get agyGatewayHelp =>
       '保存后可用 agent agy --saved 启动所选网关模型。直接运行 agent agy 仍使用 Google 账号。Antigravity CLI 的原生设置保留在本机。';
 
@@ -2408,6 +2412,48 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web 你的问题';
+
+  @override
+  String get agentReview => '网页审阅';
+
+  @override
+  String get agentReviewGoal => '审阅目标';
+
+  @override
+  String get agentReviewExcerpt => '代码片段';
+
+  @override
+  String get agentReviewFormat => '回复格式（可选）';
+
+  @override
+  String get agentReviewPrivacy => '复制前请核对脱敏预览，再自行到浏览器提交。应用不会读取浏览器登录凭据。';
+
+  @override
+  String get agentReviewCopy => '复制请求';
+
+  @override
+  String get agentReviewReply => '粘贴网页回复';
+
+  @override
+  String get agentReviewImport => '导入并继续';
+
+  @override
+  String get agentReviewSkip => '跳过网页审阅';
+
+  @override
+  String get agentReviewDiscard => '丢弃审阅';
+
+  @override
+  String get agentReviewPause => '暂停';
+
+  @override
+  String get agentReviewResume => '重试主模型';
+
+  @override
+  String get agentReviewSaved => '回复已在本机保存。重试可能再次计费。';
+
+  @override
+  String get agentReviewContext => '审阅进度在本机加密保存。继续时，所选主模型将收到请求和会话上下文。';
 
   @override
   String get localAgentSend => '发送';

@@ -1738,6 +1738,10 @@ class AppLocalizationsHi extends AppLocalizations {
   String get syncAgentFilesSkipped => 'छोड़ी गई फ़ाइलें और प्राथमिकताएँ';
 
   @override
+  String get geminiGatewayHelp =>
+      'इस मॉडल को agent gemini --saved के लिए सहेजें। गेटवे एक अलग Gemini CLI प्रोफ़ाइल का उपयोग करता है। आपकी Google साइन-इन सेटिंग सुरक्षित रहती हैं।';
+
+  @override
   String get agyGatewayHelp =>
       'इस मॉडल को agent agy --saved के लिए सहेजें। अपने Google खाते का उपयोग करने के लिए बिना विकल्प के agent agy चलाएँ। Antigravity CLI की सेटिंग इसी डिवाइस पर रहती हैं।';
 
@@ -2514,6 +2518,51 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web आपका सवाल';
+
+  @override
+  String get agentReview => 'वेब समीक्षा';
+
+  @override
+  String get agentReviewGoal => 'समीक्षा का लक्ष्य';
+
+  @override
+  String get agentReviewExcerpt => 'कोड अंश';
+
+  @override
+  String get agentReviewFormat => 'उत्तर का प्रारूप (वैकल्पिक)';
+
+  @override
+  String get agentReviewPrivacy =>
+      'कॉपी करने से पहले छिपाई गई जानकारी की जाँच करें और अनुरोध अपने ब्राउज़र में भेजें। ब्राउज़र की लॉगिन जानकारी नहीं पढ़ी जाती।';
+
+  @override
+  String get agentReviewCopy => 'अनुरोध कॉपी करें';
+
+  @override
+  String get agentReviewReply => 'वेब उत्तर पेस्ट करें';
+
+  @override
+  String get agentReviewImport => 'आयात कर जारी रखें';
+
+  @override
+  String get agentReviewSkip => 'वेब समीक्षा छोड़ें';
+
+  @override
+  String get agentReviewDiscard => 'समीक्षा हटाएँ';
+
+  @override
+  String get agentReviewPause => 'रोकें';
+
+  @override
+  String get agentReviewResume => 'मॉडल पर फिर कोशिश करें';
+
+  @override
+  String get agentReviewSaved =>
+      'उत्तर स्थानीय रूप से सहेजा गया। दोबारा कोशिश करने पर फिर शुल्क लग सकता है।';
+
+  @override
+  String get agentReviewContext =>
+      'इस डिवाइस पर एन्क्रिप्ट किया गया। जारी रखने पर चुने गए मॉडल को अनुरोध और सत्र का संदर्भ मिलेगा।';
 
   @override
   String get localAgentSend => 'भेजें';

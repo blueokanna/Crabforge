@@ -102,9 +102,17 @@ final _localClients = [
 
 typedef ClientLocation = ({String? executable, bool profile});
 
-const _installationGuides = {'codex', 'agy', 'claude', 'grok', 'qwen'};
+const _installationGuides = {
+  'codex',
+  'agy',
+  'gemini',
+  'claude',
+  'grok',
+  'qwen',
+};
 const _nativeSetupClients = {
   'agy',
+  'gemini',
   'antigravity',
   'opencode',
   'codex',
@@ -568,7 +576,10 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
     String? message;
     var webRun = '';
     final agy = client == 'agy';
-    final levels = agy ? api.agyGatewayEfforts(model: model) : null;
+    final launchProfile = agy || client == 'gemini';
+    final levels = agy || client == 'grok'
+        ? api.agentGatewayEfforts(client: client, model: model)
+        : null;
     var effort = '';
     Widget dialog(
       BuildContext dialogContext,
@@ -593,12 +604,13 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                     'qwen',
                     'antigravity',
                     'agy',
+                    'gemini',
                     'claude',
                   }.contains(client)
                   ? model
                   : null,
               file: file?.path,
-              effort: agy ? effort : null,
+              effort: levels == null ? null : effort,
               webRun: webRun.isEmpty ? null : webRun,
             );
             if (context.mounted) {
@@ -643,18 +655,17 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
             : switch ((client, filename)) {
                 ('codex', final String file) =>
                   ' --profile ${_quote(file.substring(0, file.length - '.config.toml'.length))}',
-                ('claude', final String _) => ' --profile ${_quote(path!)}',
+                ('claude' || 'grok' || 'qwen', final String _) =>
+                  ' --profile ${_quote(path!)}',
                 _ => '',
               };
         final shellCommand = switch ((client, filename)) {
-          ('agy' || 'codex' || 'claude', _) =>
+          ('agy' || 'gemini' || 'codex' || 'claude' || 'grok' || 'qwen', _) =>
             '${_gatewayCommand()} agent $client --saved$profile',
           ('antigravity', final String _) when executable != null =>
             '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
           ('dsh', 'settings.yaml') when executable != null =>
             '$credentials\n${Platform.isWindows ? '& ' : ''}${_quote(executable)}',
-          ('grok' || 'qwen', final String _) =>
-            '$credentials\n${Platform.isWindows ? '\$env:' : 'export '}${client.toUpperCase()}_HOME=${_quote(File(path!).parent.path)}\n$client',
           _ => credentials,
         };
         return PopScope(
@@ -668,24 +679,23 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    agy
-                        ? strings.agyGatewayHelp
-                        : path == null
-                        ? strings.configureClientHelp
-                        : switch (client) {
-                            'opencode' => strings.openCodeConfigured,
-                            'dsh' => strings.harnessConfigured,
-                            _ => strings.shellClientConfigured,
-                          },
-                  ),
-                  if (agy) ...[
+                  Text(switch (client) {
+                    'agy' => strings.agyGatewayHelp,
+                    'gemini' => strings.geminiGatewayHelp,
+                    _ when path == null => strings.configureClientHelp,
+                    'opencode' => strings.openCodeConfigured,
+                    'dsh' => strings.harnessConfigured,
+                    _ => strings.shellClientConfigured,
+                  }),
+                  if (launchProfile || client == 'grok') ...[
                     const SizedBox(height: MaterialSpacing.medium),
                     SelectableText(
                       model,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    if (path == null)
+                    if (path != null)
+                      SelectableText(shellCommand)
+                    else if (levels != null)
                       FutureBuilder<List<String>>(
                         future: levels,
                         builder: (context, snapshot) {
@@ -702,7 +712,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                               top: MaterialSpacing.large,
                             ),
                             child: DropdownButtonFormField<String>(
-                              key: const ValueKey('agy-effort'),
+                              key: ValueKey('$client-effort'),
                               initialValue: effort,
                               isExpanded: true,
                               icon: const Icon(CrabforgeSymbols.arrowDropDown),
@@ -715,6 +725,8 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                     value: value,
                                     child: Text(switch (value) {
                                       '' => strings.thinkingAuto,
+                                      'none' => strings.disabled,
+                                      'minimal' => strings.thinkingMinimal,
                                       'low' => strings.thinkingLow,
                                       'medium' => strings.thinkingMedium,
                                       'high' => strings.thinkingHigh,
@@ -730,9 +742,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                             ),
                           );
                         },
-                      )
-                    else
-                      SelectableText(shellCommand),
+                      ),
                   ],
                   if (client == 'codex' && path == null) ...[
                     const SizedBox(height: 16),
@@ -802,7 +812,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                 child: Text(MaterialLocalizations.of(context).closeButtonLabel),
               ),
               if (path == null) ...[
-                if (!agy)
+                if (!launchProfile)
                   TextButton(
                     onPressed: saving
                         ? null
@@ -811,7 +821,9 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                   ),
                 FilledButton(
                   onPressed: saving ? null : () => configure(chooseFile: false),
-                  child: Text(agy ? strings.save : strings.configureClient),
+                  child: Text(
+                    launchProfile ? strings.save : strings.configureClient,
+                  ),
                 ),
               ],
             ],
@@ -899,63 +911,6 @@ class AntigravityQuota extends StatefulWidget {
 
 class _AntigravityQuotaState extends State<AntigravityQuota> {
   static const _accountSettings = AgyUsage.accountSettings;
-  // An already-running terminal server can supply its own environment.
-  static const _overrides = {
-    'AGY_ADC_AUTH',
-    'AGY_LLM_GATEWAY_API_KEY',
-    'AGY_LLM_GATEWAY_BASE_URL',
-    'AGY_LLM_GATEWAY_URL',
-    'AGY_LLM_GATEWAY_WIRE_PROTOCOL',
-    'GOOGLE_GEMINI_BASE_URL',
-    'GEMINI_API_KEY',
-    'GEMINI_CLI_AUTH_OVERRIDE',
-    'GEMINI_CLI_CUSTOM_HEADERS',
-    'GEMINI_CLI_USE_COMPUTE_ADC',
-    'GEMINI_API_KEY_AUTH_MECHANISM',
-    'GOOGLE_API_KEY',
-    'GOOGLE_GENAI_USE_GCA',
-    'GOOGLE_GENAI_API_VERSION',
-    'GOOGLE_APPLICATION_CREDENTIALS',
-    'GOOGLE_GENAI_USE_VERTEXAI',
-    'GOOGLE_GENAI_USE_ENTERPRISE',
-    'GOOGLE_VERTEX_BASE_URL',
-    'CRABFORGE_GATEWAY_KEY',
-    'CRABFORGE_API_KEY',
-    'OPENAI_API_KEY',
-    'OPENAI_BASE_URL',
-    'OPENAI_ORG_ID',
-    'OPENAI_PROJECT_ID',
-    'CODEX_API_KEY',
-    'CODEX_ACCESS_TOKEN',
-    'CODEX_AUTH_TOKEN',
-    'CODEX_REFRESH_TOKEN',
-    'ANTHROPIC_AUTH_TOKEN',
-    'ANTHROPIC_API_KEY',
-    'ANTHROPIC_BASE_URL',
-    'ANTHROPIC_CUSTOM_HEADERS',
-    'CLAUDE_CODE_OAUTH_TOKEN',
-    'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
-    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
-    'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
-    'CLAUDE_CODE_USE_BEDROCK',
-    'CLAUDE_CODE_USE_VERTEX',
-    'CLAUDE_CODE_USE_FOUNDRY',
-    'CLAUDE_CODE_USE_MANTLE',
-    'CLAUDE_CODE_USE_AWS',
-    'COPILOT_PROVIDER_API_KEY',
-    'COPILOT_PROVIDER_API_KEY_COMMAND',
-    'COPILOT_PROVIDER_BEARER_TOKEN',
-    'COPILOT_PROVIDER_HEADERS',
-    'DEEPSEEK_API_KEY',
-    'DASHSCOPE_API_KEY',
-    'GROK_API_KEY',
-    'KIMI_API_KEY',
-    'MISTRAL_API_KEY',
-    'MOONSHOT_API_KEY',
-    'OPENROUTER_API_KEY',
-    'QWEN_API_KEY',
-    'XAI_API_KEY',
-  };
   static Map<String, String> get _accountEnvironment =>
       AgyUsage.accountEnvironment(Platform.environment, interactive: true);
 
@@ -1024,16 +979,19 @@ Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USE
           '/usr/bin/osascript',
           [
             '-e',
-            '''
+            r'''
 on run argv
+  set launchCommand to ""
+  repeat with argument in argv
+    set launchCommand to launchCommand & " " & quoted form of (contents of argument)
+  end repeat
   tell application "Terminal"
     activate
-    do script "/usr/bin/env ${_overrides.map((key) => '-u $key').join(' ')} " & quoted form of (item 1 of argv) & " --settings " & quoted form of (item 2 of argv)
+    do script launchCommand
   end tell
 end run
 ''',
-            executable,
-            _accountSettings,
+            ...AgyUsage.terminalCommand(executable),
           ],
           environment: _accountEnvironment,
           includeParentEnvironment: false,
@@ -1058,14 +1016,7 @@ end run
       try {
         await Process.start(
           terminal,
-          [
-            ...arguments,
-            '/usr/bin/env',
-            for (final key in _overrides) ...['-u', key],
-            executable,
-            '--settings',
-            _accountSettings,
-          ],
+          [...arguments, ...AgyUsage.terminalCommand(executable)],
           mode: ProcessStartMode.detached,
           environment: _accountEnvironment,
           includeParentEnvironment: false,

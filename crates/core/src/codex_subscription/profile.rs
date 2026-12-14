@@ -2,6 +2,22 @@ use super::*;
 use crate::{agents::NativeAgent, config::AccountSubscription};
 use sha2::{Digest, Sha256};
 
+// A missing revision file identifies the original managed profile. This is a
+// valid revision, distinct from a route that has never considered Codex.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Revision(Option<[u8; 16]>);
+
+impl Revision {
+    pub(crate) fn lock_current(self, root: &Path) -> Result<std::fs::File> {
+        let guard = authorization_lock(root)?;
+        ensure!(
+            identity(root)? == self,
+            "the Codex account changed before saving models"
+        );
+        Ok(guard)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile {
     Managed,
@@ -12,10 +28,12 @@ pub(super) enum Profile {
 impl Profile {
     // Keep the selection and the queue revision in a single atomic write.
     // Existing 16-byte revisions always identify the isolated managed profile.
-    pub(super) fn load(root: &Path) -> Result<(Option<[u8; 16]>, Self)> {
+    pub(super) fn load(root: &Path) -> Result<(Revision, Self)> {
         let bytes = match crate::config::read_limited(&root.join("codex-authorization.id"), 64) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Self::Managed)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Revision::default(), Self::Managed));
+            }
             Err(e) => return Err(e.into()),
         };
         let (id, selection) = bytes
@@ -31,7 +49,7 @@ impl Profile {
                     .context("invalid Codex account selection")?,
             ),
         };
-        Ok((Some(*id), profile))
+        Ok((Revision(Some(*id)), profile))
     }
 
     pub(super) fn save(self, root: &Path) -> Result<()> {
@@ -75,11 +93,16 @@ fn session_fingerprint(response: &Value) -> Result<Option<[u8; 32]>> {
     let id = session
         .get("sessionId")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.trim().is_empty() && !s.contains('\0'));
     ensure!(
         active.next().is_none()
             && id.is_some()
-            && id == response.get("activeSessionId").and_then(Value::as_str),
+            && id == response.get("activeSessionId").and_then(Value::as_str)
+            && sessions
+                .iter()
+                .filter(|s| s.get("sessionId").and_then(Value::as_str) == id)
+                .count()
+                == 1,
         "ambiguous Codex session"
     );
     let field = |key: &str| {
@@ -103,13 +126,16 @@ fn legacy_fingerprint(account: &Value) -> Option<[u8; 32]> {
         return None;
     }
     let email = account.get("email")?.as_str()?.trim();
-    if email.is_empty() {
+    if email.is_empty() || email.contains('\0') {
         return None;
     }
     let workspace = account
         .get("workspaceName")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if workspace.contains('\0') {
+        return None;
+    }
     let mut hash = Sha256::new();
     hash.update(email.as_bytes());
     hash.update([0]);
@@ -166,20 +192,49 @@ pub async fn local_status(root: &Path) -> Result<LocalStatus> {
 }
 
 async fn chatgpt_login(home: &Path) -> Result<Option<bool>> {
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    async fn read_status(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+        const LIMIT: u64 = 32 * 1024;
+        let mut bytes = Vec::new();
+        pipe.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(std::io::Error::other("Codex login status output too large"));
+        }
+        Ok(bytes)
+    }
+
     let mut command = Server::command()?;
     command
         .args(["login", "status"])
         .env("CODEX_HOME", home)
         .current_dir(home)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let Ok(Ok(output)) = timeout(Duration::from_secs(4), command.output()).await else {
+    let (mut child, _group) = ProcessGroup::spawn(&mut command)?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("missing Codex login status pipe")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("missing Codex login status pipe")?;
+    let Ok(result) = timeout(Duration::from_secs(4), async {
+        tokio::try_join!(child.wait(), read_status(stdout), read_status(stderr))
+    })
+    .await
+    else {
         return Ok(None);
     };
-    for bytes in [&output.stdout, &output.stderr] {
+    let (status, stdout, stderr) = result?;
+    let mut confirmed = None;
+    for bytes in [&stdout, &stderr] {
         for line in String::from_utf8_lossy(bytes).lines().map(str::trim) {
-            if output.status.success() && line.eq_ignore_ascii_case("Logged in using ChatGPT") {
-                return Ok(Some(true));
+            if status.success() && line.eq_ignore_ascii_case("Logged in using ChatGPT") {
+                confirmed = Some(true);
             }
             if line.eq_ignore_ascii_case("Not logged in")
                 || line.starts_with("Logged in using an API key")
@@ -188,7 +243,7 @@ async fn chatgpt_login(home: &Path) -> Result<Option<bool>> {
             }
         }
     }
-    Ok(None)
+    Ok(confirmed)
 }
 
 pub async fn link_local(root: &Path) -> Result<()> {
@@ -227,20 +282,31 @@ impl Server {
         if login == Some(false) {
             return Ok(None);
         }
-        // account/read can block on remote workspace routing. A confirmed ChatGPT
-        // login and the active local session identify the user and workspace offline.
-        if login == Some(true)
-            && let Some(sessions) = self
-                .call_if_supported(
-                    "accountSession/list",
-                    json!({"refreshWorkspaceMetadata":false}),
-                    None,
-                )
-                .await?
+        // An unrecognized login message still requires ChatGPT authentication.
+        // Prefer the same user and workspace IDs even when that probe times out.
+        let verified = if login.is_none() {
+            let account = self.account().await?;
+            if account.get("type").and_then(Value::as_str) != Some("chatgpt") {
+                return Ok(None);
+            }
+            Some(account)
+        } else {
+            None
+        };
+        if let Some(sessions) = self
+            .call_if_supported(
+                "accountSession/list",
+                json!({"refreshWorkspaceMetadata":false}),
+                None,
+            )
+            .await?
         {
             return session_fingerprint(&sessions);
         }
-        let account = self.account().await?;
+        let account = match verified {
+            Some(account) => account,
+            None => self.account().await?,
+        };
         *plan = account
             .get("planType")
             .and_then(Value::as_str)

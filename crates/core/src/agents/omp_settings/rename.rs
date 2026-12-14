@@ -68,7 +68,7 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
     }
     for role in ROLES {
         let backup = home.join(format!("crabforge-role-{role}.yml"));
-        if !backup.try_exists()? {
+        if !crate::client_setup::check_gateway_file(&backup)? {
             continue;
         }
         let text = fs::read_to_string(&backup)?;

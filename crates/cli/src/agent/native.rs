@@ -16,7 +16,9 @@ fn clear_auth(command: &mut Command) {
         "CRABFORGE_GATEWAY_KEY",
         "CRABFORGE_API_KEY",
         "OPENAI_API_KEY",
+        "OPENAI_API_BASE",
         "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
         "OPENAI_ORG_ID",
         "OPENAI_PROJECT_ID",
         "CODEX_API_KEY",
@@ -51,13 +53,33 @@ fn clear_auth(command: &mut Command) {
         "COPILOT_PROVIDER_HEADERS",
         "DEEPSEEK_API_KEY",
         "DASHSCOPE_API_KEY",
+        "DASHSCOPE_PROXY_BASE_URL",
+        "CURSOR_AUTH_TOKEN",
         "GROK_API_KEY",
+        "GROK_BASE_URL",
+        "GROK_API_BASE_URL",
+        "GROK_CODE_XAI_API_KEY",
+        "GROK_CLI_CHAT_PROXY_BASE_URL",
+        "GROK_XAI_API_BASE_URL",
+        "GROK_MODELS_BASE_URL",
+        "GROK_MODELS_LIST_URL",
+        "GROK_CONFIG",
+        "GROK_CONFIG_PATH",
+        "GROK_DEFAULT_MODEL",
+        "GROK_DEPLOYMENT_KEY",
+        "GROK_TRACE_UPLOAD_CREDENTIALS_FILE",
         "KIMI_API_KEY",
         "MISTRAL_API_KEY",
         "MOONSHOT_API_KEY",
         "OPENROUTER_API_KEY",
         "QWEN_API_KEY",
+        "QWEN_BASE_URL",
+        "QWEN_MODEL",
+        "QWEN_CODE_MODEL",
+        "QWEN_DEFAULT_AUTH_TYPE",
+        "QWEN_DAEMON_URL",
         "XAI_API_KEY",
+        "XAI_BASE_URL",
     ] {
         command.env_remove(key);
     }
@@ -65,6 +87,13 @@ fn clear_auth(command: &mut Command) {
         if let Some(name) = key.to_str() {
             let name = name.to_ascii_uppercase();
             if name.starts_with("AGY_LLM_GATEWAY_")
+                || name.starts_with("GROK_AUTH")
+                || name.starts_with("GROK_OIDC_")
+                || name.starts_with("GROK_OAUTH")
+                || name.starts_with("QWEN_CUSTOM_API_KEY_")
+                || name.starts_with("QWEN_OAUTH_")
+                || name.starts_with("QWEN_SUBSCRIPTION_")
+                || name.starts_with("QWEN_") && (name.ends_with("_TOKEN") || name.ends_with("_KEY"))
                 || name.starts_with("CRABFORGE_KEY_")
                 || (name.starts_with("CRABFORGE_") && name.ends_with("_API_KEY"))
             {
@@ -247,6 +276,53 @@ pub(super) fn check_gemini(args: &[OsString]) -> Result<()> {
                     "--model" | "--m" | "--acp" | "--experimental-acp" | "--experimentalAcp"
                 ),
             "model or ACP option conflicts with the Gemini CLI gateway launch"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn check_profile_arguments(args: &[OsString], saved: bool) -> Result<()> {
+    for arg in args.iter().take_while(|arg| *arg != "--") {
+        let arg = arg.to_string_lossy();
+        let flag = arg.split('=').next().unwrap_or_default();
+        let Some(name) = flag.strip_prefix('-') else {
+            continue;
+        };
+        let grouped_model = !name.starts_with('-')
+            && name
+                .trim_start_matches(['c', 'd', 'l', 's', 'y', 'v', 'h'])
+                .starts_with('m');
+        let normalized = name.replace(['-', '_'], "").to_ascii_lowercase();
+        ensure!(
+            !saved || !matches!(normalized.as_str(), "reasoningeffort" | "effort"),
+            "reasoning effort conflicts with a saved gateway launch"
+        );
+        ensure!(
+            !grouped_model
+                && !matches!(
+                    normalized.as_str(),
+                    "m" | "model"
+                        | "fallbackmodel"
+                        | "advisor"
+                        | "provider"
+                        | "profile"
+                        | "config"
+                        | "configfile"
+                        | "settings"
+                        | "home"
+                        | "auth"
+                        | "oauth"
+                        | "leadersocket"
+                        | "authtype"
+                        | "apikey"
+                        | "baseurl"
+                        | "openaibaseurl"
+                        | "openaiapikey"
+                        | "acp"
+                        | "experimentalacp"
+                        | "proxy"
+                ),
+            "model, profile or authentication option conflicts with the gateway launch"
         );
     }
     Ok(())

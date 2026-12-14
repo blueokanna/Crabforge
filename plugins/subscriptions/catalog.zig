@@ -19,19 +19,21 @@ pub const Catalog = struct {
 
     pub fn read(a: p.Allocator, session: Value, zen: ?Value) !Catalog {
         var result: Catalog = .{};
-        var free: std.StringHashMapUnmanaged(void) = .empty;
+        var prices: std.StringHashMapUnmanaged(bool) = .empty;
         if (zen) |response| {
             const entries = get(response, "data");
-            if (entries != .array) return error.InvalidResponse;
-            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            if (entries != .array or get(response, "error") != .null) return error.InvalidResponse;
+            if (entries.array.items.len > 4096) return error.CatalogTooLarge;
             for (entries.array.items) |model| {
                 const id = text(get(model, "id"));
                 if (!p.validModel(id) or std.mem.findScalar(u8, id, '/') != null) continue;
-                if ((try seen.getOrPut(a, id)).found_existing) return error.InvalidResponse;
-                if (@import("api.zig").isFree(model)) try free.put(a, try std.mem.concat(a, u8, &.{ "opencode/", id }), {});
+                const slot = try prices.getOrPut(a, id);
+                if (slot.found_existing) return error.InvalidResponse;
+                slot.value_ptr.* = @import("api.zig").isFree(model);
             }
         }
-        const selector = modelOption(session);
+        var listed: std.StringHashMapUnmanaged(void) = .empty;
+        const selector = try modelOption(session);
         if (selector != .null) {
             const config_id = text(get(selector, "id"));
             if (config_id.len == 0 or config_id.len > 256) return error.InvalidResponse;
@@ -43,7 +45,12 @@ pub const Catalog = struct {
             const group = get(option, "options");
             for (if (group == .array) group.array.items else &[_]Value{option}) |model| {
                 const id = text(get(model, if (selector == .null) "modelId" else "value"));
-                if (!p.validModel(id) or (zen != null and !free.contains(id)) or result.has(id)) continue;
+                if (!p.validModel(id)) continue;
+                if (zen != null) {
+                    const prefix = "opencode/";
+                    if (!std.mem.startsWith(u8, id, prefix) or !(prices.get(id[prefix.len..]) orelse false)) continue;
+                }
+                if ((try listed.getOrPut(a, id)).found_existing) continue;
                 if (result.models.items.len >= 512) return error.CatalogTooLarge;
                 try result.models.append(a, id);
                 const label = text(get(model, "name"));
@@ -60,10 +67,12 @@ pub const Catalog = struct {
     }
 };
 
-pub fn modelOption(session: Value) Value {
+pub fn modelOption(session: Value) !Value {
+    var found: Value = .null;
     for (p.items(get(session, "configOptions"))) |option| {
-        if (eq(text(get(option, "type")), "select") and
-            (eq(text(get(option, "category")), "model") or eq(text(get(option, "id")), "model"))) return option;
+        if (!eq(text(get(option, "category")), "model") and !eq(text(get(option, "id")), "model")) continue;
+        if (found != .null or !eq(text(get(option, "type")), "select")) return error.InvalidResponse;
+        found = option;
     }
-    return .null;
+    return found;
 }

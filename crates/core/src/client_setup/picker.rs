@@ -103,7 +103,8 @@ pub fn saved_launch(
     profile: Option<&str>,
 ) -> Result<(crate::gateway::AgentCatalog, String, Option<Value>)> {
     ensure!(
-        matches!(client, Client::Claude | Client::Codex),
+        matches!(client, Client::Claude | Client::Codex)
+            || client == Client::Gemini && profile.is_none(),
         "unsupported saved client"
     );
     let _lock = native_settings::lock(root)?;
@@ -126,7 +127,12 @@ pub fn saved_launch(
     let source = native_settings::read(&file)?
         .with_context(|| format!("run client-setup {} --model <id> first", client.id()))?;
     let gateway = gateway_root(cfg.listen, client.id());
-    let (model, settings) = if client == Client::Claude {
+    let (model, settings) = if client == Client::Gemini {
+        let mut choice = launch::Profile::parse(&source, client)?;
+        choice.resolve(cfg, &catalog.protocols);
+        check_gemini_model(cfg.listen, &choice.model)?;
+        (choice.model, None)
+    } else if client == Client::Claude {
         let doc = jsonc::unique_document(&source)?;
         let model = claude_model(&doc, &gateway, None)?.to_owned();
         // Resolve an inherited effort against the current catalog in the
@@ -203,18 +209,23 @@ fn inspect(
     connected(cfg.listen.port() != 0)?;
     let file = native_settings::path(&client.default_path(root)?)?;
     let source = native_settings::read(&file)?.context("missing client settings")?;
-    if client == Client::Agy {
-        let mut profile = agy::Profile::parse(&source)?;
+    if matches!(client, Client::Agy | Client::Gemini) {
+        let mut profile = launch::Profile::parse(&source, client)?;
         profile.resolve(cfg, catalog);
         let model = profile.model.clone();
-        let levels = agy::levels(cfg, catalog, &model).collect::<Vec<_>>();
-        connected(profile.effort.is_empty() || levels.contains(&profile.effort.as_str()))?;
-        let effort = (!levels.is_empty()).then(|| profile.effort.clone());
+        let effort = if client == Client::Agy {
+            let levels = agy::levels(cfg, catalog, &model).collect::<Vec<_>>();
+            connected(profile.effort.is_empty() || levels.contains(&profile.effort.as_str()))?;
+            (!levels.is_empty()).then(|| profile.effort.clone())
+        } else {
+            check_gemini_model(cfg.listen, &model)?;
+            None
+        };
         let mut edits = Vec::new();
         if let Some((id, wanted)) = request
             && (id != model || wanted.is_some())
         {
-            profile.select(cfg, catalog, id, wanted.unwrap_or_default())?;
+            profile.select(client, cfg, catalog, id, wanted.unwrap_or_default())?;
             edits.push(Edit {
                 file,
                 before: Some(source),
@@ -237,7 +248,17 @@ fn inspect(
     let mut effort = None;
     let (model, updated) = match client {
         Client::Codex => return codex_selection(file, source, &url, catalog, request),
-        Client::Grok => return grok_selection(file, source, &url, catalog, request),
+        Client::Grok => {
+            let doc = toml_config::parse(&source)?;
+            return grok_selection(
+                file,
+                source,
+                doc,
+                &url,
+                |id| catalog.get(id).copied(),
+                request,
+            );
+        }
         Client::Claude => {
             let doc = jsonc::unique_document(&source)?;
             let model = claude_model(&doc, &gateway, desired)?;
@@ -287,7 +308,15 @@ fn inspect(
                     .transpose()?,
             )
         }
-        Client::Qwen => qwen_selection(root, &file, &source, &url, desired, &mut edits)?,
+        Client::Qwen => qwen_selection(
+            root,
+            &file,
+            &source,
+            &jsonc::unique_document(&source)?,
+            &url,
+            desired,
+            &mut edits,
+        )?,
         _ => bail!("no editable default model"),
     };
     if let Some(updated) = updated
@@ -410,15 +439,77 @@ fn codex_selection(
     })
 }
 
+pub(super) struct LauncherMenu {
+    pub model: String,
+    pub effort: Option<String>,
+    pub models: Vec<String>,
+    pub qwen_major: Option<u64>,
+}
+
+pub(super) fn launcher_menu(
+    root: &Path,
+    client: Client,
+    file: &Path,
+    source: String,
+    url: &str,
+    info: impl Fn(&str) -> Option<NativeProtocols>,
+) -> Result<LauncherMenu> {
+    if client == Client::Grok {
+        let doc = toml_config::parse(&source)?;
+        let menu = doc
+            .get("model")
+            .and_then(Value::as_object)
+            .context("missing model menu")?
+            .iter()
+            .filter_map(|(key, row)| {
+                let id = key.strip_prefix("crabforge/")?;
+                let table = row.as_object()?;
+                (grok::owned(table, id)
+                    && table.get("base_url").and_then(Value::as_str) == Some(url))
+                .then(|| id.to_owned())
+            })
+            .collect();
+        let selection = grok_selection(file.to_owned(), source, doc, url, info, None)?;
+        return Ok(LauncherMenu {
+            model: selection.model,
+            effort: Some(selection.effort.unwrap_or_default()),
+            models: menu,
+            qwen_major: None,
+        });
+    }
+    let doc = jsonc::unique_document(&source)?;
+    let (model, _) = qwen_selection(root, file, &source, &doc, url, None, &mut Vec::new())?;
+    let modern = doc.pointer("/providers/crabforge").is_some();
+    let (path, field) = if modern {
+        ("/providers/crabforge/models", "model")
+    } else {
+        ("/modelProviders/openai", "id")
+    };
+    let menu = doc
+        .pointer(path)
+        .and_then(Value::as_array)
+        .context("missing model menu")?
+        .iter()
+        .filter(|row| qwen_gateway_row(row, modern, url))
+        .filter_map(|row| row.get(field).and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    Ok(LauncherMenu {
+        model,
+        effort: None,
+        models: menu,
+        qwen_major: Some(u64::from(modern)),
+    })
+}
+
 fn grok_selection(
     file: PathBuf,
     source: String,
+    mut doc: Map,
     url: &str,
-    catalog: &Catalog,
+    info: impl Fn(&str) -> Option<NativeProtocols>,
     request: Option<(&str, Option<&str>)>,
 ) -> Result<Selection> {
-    const FIELD: &str = "default_reasoning_effort";
-    let mut doc = toml_config::parse(&source)?;
+    grok::check_defaults(&doc)?;
     let current = doc
         .get("models")
         .and_then(|v| v.get("default"))
@@ -435,24 +526,11 @@ fn grok_selection(
         connected(
             grok::owned(table, id) && table.get("base_url").and_then(|v| v.as_str()) == Some(url),
         )?;
-        let menu = table
-            .get("reasoning_efforts")
-            .map(|v| v.as_array().context("invalid Grok effort menu"))
-            .transpose()?;
-        Ok(catalog
-            .get(id)
-            .copied()
-            .unwrap_or_default()
-            .effort_levels()
-            .filter(|level| {
-                grok::EFFORTS.contains(level)
-                    && menu.is_some_and(|m| m.iter().any(|v| v.as_str() == Some(*level)))
-            })
-            .collect())
+        grok::levels(table, info(id).unwrap_or_default())
     };
     let available = levels(&current)?;
     let selected = doc["models"]
-        .get(FIELD)
+        .get(grok::EFFORT)
         .map(|v| v.as_str().context("invalid Grok effort"))
         .transpose()?;
     connected(selected.is_none_or(|v| available.contains(&v)))?;
@@ -460,21 +538,6 @@ fn grok_selection(
     let mut edits = Vec::new();
     if let Some((id, wanted)) = request {
         let menu = levels(id)?;
-        let target = match wanted {
-            Some("") => None,
-            Some(level) => {
-                connected(menu.contains(&level))?;
-                Some(level)
-            }
-            None => selected.and_then(|level| {
-                if menu.contains(&level) {
-                    Some(level)
-                } else {
-                    config::effort::fitted(level, menu.iter().copied())
-                }
-            }),
-        }
-        .map(str::to_owned);
         let defaults = doc
             .get_mut("models")
             .and_then(|v| v.as_object_mut())
@@ -482,11 +545,7 @@ fn grok_selection(
         if id != current {
             defaults.insert("default".into(), format!("crabforge/{id}").into());
         }
-        if let Some(level) = target {
-            defaults.insert(FIELD.into(), level.into());
-        } else {
-            defaults.remove(FIELD);
-        }
+        grok::set_effort(defaults, &menu, wanted)?;
         let updated = toml_config::render(&source, &doc)?;
         if updated != source {
             edits.push(Edit {
@@ -503,15 +562,23 @@ fn grok_selection(
     })
 }
 
+fn qwen_gateway_row(row: &Value, modern: bool, url: &str) -> bool {
+    qwen::safe_row(row, modern)
+        && (modern
+            || row.get("baseUrl").and_then(Value::as_str) == Some(url)
+                && row.get("envKey").and_then(Value::as_str) == Some(GATEWAY_KEY_ENV))
+}
+
 fn qwen_selection(
     root: &Path,
     file: &Path,
     source: &str,
+    doc: &Value,
     url: &str,
     desired: Option<&str>,
     edits: &mut Vec<Edit>,
 ) -> Result<(String, Option<String>)> {
-    let doc = jsonc::unique_document(source)?;
+    qwen::check_defaults(doc)?;
     connected(
         doc.pointer("/security/auth/selectedType")
             .and_then(Value::as_str)
@@ -528,7 +595,7 @@ fn qwen_selection(
             .context("external model")?;
         connected(
             p.get("baseUrl").and_then(Value::as_str) == Some(url)
-                && p.get("apiKey").and_then(Value::as_str) == Some(qwen::KEY)
+                && qwen::safe_provider(p)
                 && p.get("model").and_then(Value::as_str) == Some(id)
                 && doc.pointer("/model/baseUrl").is_none(),
         )?;
@@ -543,16 +610,7 @@ fn qwen_selection(
             .iter()
             .filter(|r| r.get(field).and_then(Value::as_str) == Some(id));
         let row = matches.next().context("missing model")?;
-        connected(
-            matches.next().is_none()
-                && row.get("apiKey").is_none()
-                && (if modern.is_some() {
-                    row.get("baseUrl").is_none() && row.get("envKey").is_none()
-                } else {
-                    row.get("baseUrl").and_then(Value::as_str) == Some(url)
-                        && row.get("envKey").and_then(Value::as_str) == Some(GATEWAY_KEY_ENV)
-                }),
-        )?;
+        connected(matches.next().is_none() && qwen_gateway_row(row, modern.is_some(), url))?;
     }
     let Some(id) = desired else {
         return Ok((current.into(), None));

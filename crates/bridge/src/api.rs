@@ -2297,9 +2297,10 @@ pub async fn apply_client_profile(previous: String, name: String) -> Result<Vec<
     .await?
 }
 
-pub async fn agy_gateway_efforts(model: String) -> Result<Vec<String>> {
+pub async fn agent_gateway_efforts(client: String, model: String) -> Result<Vec<String>> {
+    use crabforge_core::client_setup::{Client, gateway_efforts};
     tokio::task::spawn_blocking(move || {
-        crabforge_core::client_setup::agy::gateway_efforts(&config::data_dir()?, &model)
+        gateway_efforts(&config::data_dir()?, Client::parse(&client)?, &model)
     })
     .await?
 }

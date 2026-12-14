@@ -1,5 +1,5 @@
 use super::{
-    GATEWAY_KEY_ENV, ManagedLimits, ModelList, catalog_digest, gateway_url, json_object, jsonc,
+    GATEWAY_KEY_ENV, ManagedLimits, ModelList, catalog_digest, gateway_url, jsonc, safe_headers,
 };
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, Value, json};
@@ -211,13 +211,52 @@ fn ours(value: &Value) -> bool {
         .is_some_and(|url| gateway_url(url, "/agent/qwen/v1"))
 }
 
+// Qwen merges generation settings over its resolved connection. A saved
+// selection and a refreshed row must pass the same checks before either is used.
+fn safe_generation(settings: &Value) -> bool {
+    ["apiKey", "apiKeyEnvKey", "baseUrl", "authType"]
+        .iter()
+        .all(|&field| settings.get(field).is_none())
+        && safe_headers(settings.get("customHeaders"))
+        && safe_headers(settings.get("headers"))
+}
+
+pub(super) fn check_defaults(doc: &Value) -> Result<()> {
+    ensure!(
+        doc.pointer("/security/auth/apiKey").is_none()
+            && doc.pointer("/security/auth/baseUrl").is_none()
+            && doc
+                .pointer("/model/generationConfig")
+                .is_none_or(safe_generation),
+        "Qwen Code authentication or generation settings conflict with the gateway"
+    );
+    Ok(())
+}
+
+pub(super) fn safe_row(row: &Value, modern: bool) -> bool {
+    row.get("apiKey").is_none()
+        && (!modern || row.get("envKey").is_none() && row.get("baseUrl").is_none())
+        && safe_headers(row.get("headers"))
+        && safe_headers(row.get("customHeaders"))
+        && row.get("generationConfig").is_none_or(safe_generation)
+}
+
+pub(super) fn safe_provider(provider: &Value) -> bool {
+    provider.get("apiKey").and_then(Value::as_str) == Some(KEY)
+        && provider.get("envKey").is_none()
+        && safe_headers(provider.get("headers"))
+        && safe_headers(provider.get("customHeaders"))
+        && provider.get("generationConfig").is_none_or(safe_generation)
+}
+
 pub(super) fn edit(
     source: &str,
     list: &ModelList<'_>,
     limits: &mut ManagedLimits,
     version: Option<u64>,
 ) -> Result<String> {
-    let initial = json_object(source)?;
+    let initial = jsonc::unique_document(source)?;
+    check_defaults(&initial)?;
     let mut next = initial.clone();
     let root = next
         .as_object_mut()
@@ -249,7 +288,7 @@ pub(super) fn edit(
         {
             if entry.get("envKey").and_then(Value::as_str) == Some(GATEWAY_KEY_ENV) {
                 ensure!(
-                    ours(entry) && entry.get("apiKey").is_none(),
+                    ours(entry) && safe_row(entry, false),
                     "a Qwen Code entry uses the gateway variable with custom connection settings"
                 );
                 let id = entry
@@ -268,6 +307,16 @@ pub(super) fn edit(
                     "duplicate Qwen model {id:?}"
                 );
             } else {
+                // With --model, Qwen 0.x resolves the first matching ID before
+                // looking at model.baseUrl. Never shadow a personal provider.
+                ensure!(
+                    modern
+                        || !entry
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| wanted.contains(id)),
+                    "a personal Qwen Code model has the same ID as a gateway model"
+                );
                 legacy.push(entry.clone());
             }
         }
@@ -275,7 +324,7 @@ pub(super) fn edit(
     let current = initial.pointer("/providers/crabforge");
     if let Some(provider) = current {
         ensure!(
-            ours(provider) && provider.get("apiKey").and_then(Value::as_str) == Some(KEY),
+            ours(provider) && safe_provider(provider),
             "Qwen Code's crabforge provider uses custom credentials or an unrelated endpoint"
         );
     }
@@ -290,6 +339,10 @@ pub(super) fn edit(
                     .get("model")
                     .and_then(Value::as_str)
                     .context("invalid Qwen provider model")?;
+                ensure!(
+                    safe_row(entry, true),
+                    "a Qwen Code model overrides gateway authentication"
+                );
                 if !wanted.contains(id) {
                     if !limits.generated(&catalog_digest(entry)) {
                         retained.push(entry.clone());

@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::{ErrorKind, Read},
+    io::Read,
     path::Path,
 };
 
@@ -23,10 +23,11 @@ pub(super) fn check_arguments(args: &[OsString]) -> Result<()> {
 // Pi prefers an auth.json entry over the process key referenced in models.json.
 // Inspect only the isolated profile and leave all existing credentials in place.
 pub(super) fn check_auth(home: &Path) -> Result<()> {
-    let file = match fs::File::open(home.join("auth.json")) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        other => other.context("cannot read Pi credentials")?,
-    };
+    let path = home.join("auth.json");
+    if !super::check_gateway_file(&path)? {
+        return Ok(());
+    }
+    let file = fs::File::open(path).context("cannot read Pi credentials")?;
     let mut bytes = zeroize::Zeroizing::new(Vec::new());
     let limit = crabforge_core::config::MAX_CONFIG;
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
@@ -63,13 +64,14 @@ pub(super) fn keep_model_apis(
     models: &mut [Value],
 ) -> Result<()> {
     let path = home.join("crabforge-model-apis.json");
-    let previous: BTreeMap<String, BTreeSet<String>> = match fs::read(&path) {
-        Ok(bytes) => nextjson::from_slice(&bytes)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("invalid {}", path.display()))?,
-        Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let previous: BTreeMap<String, BTreeSet<String>> =
+        if let Some(bytes) = crabforge_core::client_setup::read_gateway_file(&path)? {
+            nextjson::from_slice(&bytes)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("invalid {}", path.display()))?
+        } else {
+            BTreeMap::new()
+        };
     let saved: BTreeMap<_, _> = existing
         .and_then(Value::as_array)
         .into_iter()
@@ -184,6 +186,15 @@ mod tests {
                 &BTreeMap::new(),
             )
         };
+        for input in [
+            r#"{"providers":{"crabforge":{"apiKey":"private"},"crab\u0066orge":{}}}"#,
+            r#"{"providers":{}} {"providers":{"crabforge":{"apiKey":"private"}}}"#,
+        ] {
+            fs::write(&path, input)?;
+            assert!(update().is_err());
+            assert_eq!(fs::read_to_string(&path)?, input);
+            assert!(!home.join("crabforge-model-apis.json").exists());
+        }
         for row in [
             json!({"apiKey":"private"}),
             json!({"oauth":"radius"}),

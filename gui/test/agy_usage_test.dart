@@ -102,6 +102,62 @@ void main() {
     },
   );
 
+  final shell = Platform.isWindows
+      ? '${Platform.environment['ProgramFiles']}/Git/bin/sh.exe'
+      : '/bin/sh';
+  test(
+    'reused terminals filter their own credentials and preserve CLI input',
+    () async {
+      const profile = r'''a user's $(unexpanded) $value * [dir]''';
+      final command = AgyUsage.terminalCommand('/bin/sh');
+      expect(command.join(' '), isNot(contains(profile)));
+      final arguments = command.skip(1).toList()
+        ..insertAll(4, [
+          '-c',
+          r'''
+          IFS= read -r input || exit 1
+          printf '%s\n' "$1" "$2" "$GEMINI_HOME" "$https_proxy" "$input"
+          test -z "${CUSTOM_PROVIDER_CREDENTIAL+x}${CRABFORGE_KEY_WORK+x}${GEMINI_API_KEY+x}"
+        ''',
+          'agy',
+        ]);
+      Future<(int, String)> launch(String home) async {
+        final child = await Process.start(
+          shell,
+          arguments,
+          environment: {
+            ...env,
+            'GEMINI_HOME': home,
+            'CRABFORGE_KEY_WORK': 'secret',
+            'GEMINI_API_KEY': 'secret',
+          },
+          includeParentEnvironment: false,
+        );
+        final stdout = utf8.decoder.bind(child.stdout).join();
+        final stderr = child.stderr.drain<void>();
+        child.stdin.add(utf8.encode('terminal input\n'));
+        await child.stdin.close();
+        final result = await child.exitCode.timeout(const Duration(seconds: 5));
+        await stderr;
+        return (result, await stdout);
+      }
+
+      final (status, text) = await launch(profile);
+      expect(status, 0);
+      expect(const LineSplitter().convert(text), [
+        '--settings',
+        AgyUsage.accountSettings,
+        profile,
+        'local',
+        'terminal input',
+      ]);
+      final (invalid, output) = await launch('dir\nGEMINI_API_KEY=secret');
+      expect(invalid, isNot(0));
+      expect(output, isEmpty);
+    },
+    skip: !File(shell).existsSync(),
+  );
+
   test('native usage keeps the profile and proxy, strips credentials and terminal codes', () async {
     final client = _Client()..ready.complete();
     final reader = AgyUsage(start: client.start);

@@ -2205,7 +2205,7 @@ async fn dispatch_logged(
     } else {
         keys::ServiceTier::Follow
     };
-    let context = patience::Context {
+    let mut context = patience::Context {
         orders: &orders,
         requested_tier: tier::requested(policy, native_tier),
         gateway: gw,
@@ -2214,21 +2214,14 @@ async fn dispatch_logged(
         pin: pin.as_ref().map(|p| p.id.as_str()),
         session: session.as_deref(),
         group: group_id.is_some(),
+        codex_identity: None,
     };
     while let Some(mut candidate) = candidates.next().await {
-        let codex_identity = if gw.config.providers[candidate.target.provider].codex_subscription {
-            match crate::codex_subscription::identity(&gw.root) {
-                Ok(identity) => identity,
-                Err(_) => return lanes::Refusal::Unavailable.response(api),
-            }
-        } else {
-            None
-        };
         let patience::Acquired {
             mut lane,
             account,
             plugin: prepared,
-        } = match candidates.acquire(&context, &mut candidate).await {
+        } = match candidates.acquire(&mut context, &mut candidate).await {
             Ok(lane) => lane,
             Err(lanes::Refusal::Revoked) => return keys::denied(api),
             Err(reason) => {
@@ -2576,24 +2569,25 @@ async fn dispatch_logged(
                     .affinity()
                     .map(|id| (caller.agent.as_deref().unwrap_or(""), id));
                 let attempt = Arc::new(attempt);
-                let submission = scope.for_attempt(
-                    &attempt,
-                    prompt.service_tier().and_then(crate::usage::outcome::tier),
-                    (sent != model).then_some(sent),
-                );
-                let admit = async || -> Result<(), lanes::Refusal> {
-                    submission.revalidate().await?;
-                    if let Some(lane) = &lane {
-                        lane.submit(model)?;
+                let tier = prompt.service_tier().and_then(crate::usage::outcome::tier);
+                // The stream worker can outlive the borrowed request. Reserve RPM
+                // and mark the attempt only at the final, synchronous handoff.
+                let submit = {
+                    let lane = lane.clone();
+                    let attempt = attempt.clone();
+                    let wire = (sent != model).then(|| sent.to_owned());
+                    let model = model.to_owned();
+                    move || -> Result<(), lanes::Refusal> {
+                        if let Some(lane) = &lane {
+                            lane.submit(&model)?;
+                        }
+                        if let Some(name) = &wire {
+                            attempt.sent_model(name);
+                        }
+                        attempt.sent(tier);
+                        Ok(())
                     }
-                    submission.submitted();
-                    Ok(())
                 };
-                if !codex && let Err(reason) = admit().await {
-                    let response = reason.response(api);
-                    attempt.record(response.status.as_u16());
-                    return response;
-                }
                 let convert =
                     async |response: Result<Response>, ollama: Option<ollama::Output>, lane| {
                         attempt.hold(lane);
@@ -2628,6 +2622,11 @@ async fn dispatch_logged(
                     };
                 match conversation {
                     Conversation::Web(site) => {
+                        if let Err(reason) = scope.revalidate().await.and_then(move |_| submit()) {
+                            let response = reason.response(api);
+                            attempt.record(response.status.as_u16());
+                            return response;
+                        }
                         let browser = match gw
                             .browsers
                             .start_turn(&gw.root, site, &p.id, model, session, &prompt)
@@ -2653,6 +2652,9 @@ async fn dispatch_logged(
                         return convert(response, ollama, lane).await;
                     }
                     Conversation::Codex => {
+                        let Some(identity) = context.codex_identity else {
+                            return lanes::Refusal::Unavailable.response(api);
+                        };
                         let effort = prompt
                             .reasoning_effort()
                             .and_then(|requested| {
@@ -2661,7 +2663,7 @@ async fn dispatch_logged(
                             .map(str::to_owned);
                         let request = crate::codex_subscription::Request {
                             root: gw.root.clone(),
-                            identity: codex_identity,
+                            identity,
                             provider: p.id.clone(),
                             model: sent.to_owned(),
                             session: session.map(|(client, id)| (client.to_owned(), id.to_owned())),
@@ -2671,9 +2673,16 @@ async fn dispatch_logged(
                         let attempt = attempt.clone();
                         let response = gw
                             .subscriptions
-                            .answer(request, prompt, permit.clone(), admit(), move |status| {
-                                attempt.record(status);
-                            })
+                            .answer(
+                                request,
+                                prompt,
+                                permit.clone(),
+                                scope.revalidate(),
+                                submit,
+                                move |status| {
+                                    attempt.record(status);
+                                },
+                            )
                             .await;
                         if response
                             .as_ref()

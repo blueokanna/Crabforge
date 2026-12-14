@@ -580,6 +580,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
             "antigravity",
             "codex",
             "claude",
+            "gemini",
             "opencode",
             "grok",
             "qwen",
@@ -623,6 +624,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
                 "antigravity",
                 "claude",
                 "codex",
+                "gemini",
                 "grok",
                 "opencode",
                 "qwen"
@@ -653,6 +655,8 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         sync(b, agents, Some(&sync(b, agents, None)?))?;
         assert_eq!(read(&cli)?["model"], json!("office/reason"));
         assert_eq!(read(&cli)?["effort"], json!("high"));
+        assert_eq!(read(&b.join("gemini-gateway.json"))?, json!({"model":"office/reason","effort":""}));
+        assert!(!b.join(".gemini/.env").exists());
         let claude = fs::read_to_string(&claude)?;
         assert!(
             claude.contains("// keep user preference")

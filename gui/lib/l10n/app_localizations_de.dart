@@ -1746,6 +1746,10 @@ class AppLocalizationsDe extends AppLocalizations {
   String get syncAgentFilesSkipped => 'Übersprungene Dateien und Einstellungen';
 
   @override
+  String get geminiGatewayHelp =>
+      'Speichere dieses Modell für agent gemini --saved. Das Gateway verwendet ein separates Gemini-CLI-Profil. Deine Google-Anmeldeeinstellungen bleiben erhalten.';
+
+  @override
   String get agyGatewayHelp =>
       'Speichere dieses Modell für agent agy --saved. Mit agent agy ohne Optionen verwendest du dein Google-Konto. Die Einstellungen der Antigravity CLI bleiben auf diesem Gerät.';
 
@@ -2529,6 +2533,51 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web deine Frage';
+
+  @override
+  String get agentReview => 'Webprüfung';
+
+  @override
+  String get agentReviewGoal => 'Prüfziel';
+
+  @override
+  String get agentReviewExcerpt => 'Codeausschnitt';
+
+  @override
+  String get agentReviewFormat => 'Antwortformat (optional)';
+
+  @override
+  String get agentReviewPrivacy =>
+      'Vor dem Kopieren die bereinigte Vorschau prüfen und selbst im Browser senden. Anmeldedaten werden nicht ausgelesen.';
+
+  @override
+  String get agentReviewCopy => 'Anfrage kopieren';
+
+  @override
+  String get agentReviewReply => 'Webantwort einfügen';
+
+  @override
+  String get agentReviewImport => 'Importieren und fortfahren';
+
+  @override
+  String get agentReviewSkip => 'Webprüfung überspringen';
+
+  @override
+  String get agentReviewDiscard => 'Prüfung verwerfen';
+
+  @override
+  String get agentReviewPause => 'Pausieren';
+
+  @override
+  String get agentReviewResume => 'Modell erneut anfragen';
+
+  @override
+  String get agentReviewSaved =>
+      'Antwort lokal gespeichert. Ein neuer Versuch kann Kosten verursachen.';
+
+  @override
+  String get agentReviewContext =>
+      'Lokal verschlüsselt. Beim Fortfahren erhält das gewählte Modell die Anfrage und den Sitzungskontext.';
 
   @override
   String get localAgentSend => 'Senden';

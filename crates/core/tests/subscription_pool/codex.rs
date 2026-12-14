@@ -47,6 +47,12 @@ pub(super) fn app_server() -> Result<()> {
                 match account.as_str() {
                     "null-response" => Value::Null,
                     "two-active" => json!({"activeSessionId":"current","sessions":[active,active]}),
+                    "duplicate-id" => {
+                        json!({"activeSessionId":"current","sessions":[active,{"sessionId":"current","isActive":false,"userId":"other"}]})
+                    }
+                    "blank-id" => {
+                        json!({"activeSessionId":" ","sessions":[{"sessionId":" ","isActive":true,"userId":account,"selectedWorkspaceAccountId":workspace}]})
+                    }
                     "mismatched-id" => json!({"activeSessionId":"stale","sessions":[active]}),
                     _ => json!({"activeSessionId":"current","sessions":[active]}),
                 }
@@ -94,7 +100,15 @@ pub(super) fn app_server() -> Result<()> {
                 }
                 json!({"rateLimits":{"primary":{"usedPercent":17,"windowDurationMins":300}}})
             }
-            "model/list" => json!({"data":[{"model":"gpt-5.4"}]}),
+            "model/list" => {
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                if home.join("fixture-switch-during-list").exists() {
+                    fs::write(home.join("fixture-workspace"), "other")?;
+                    json!({"data":[{"model":"other-workspace-model"}]})
+                } else {
+                    json!({"data":[{"model":"gpt-5.4"}]})
+                }
+            }
             "config/read" => json!({"config":{"mcp_servers":{"local":{"command":"fixture"}}}}),
             "thread/start" => {
                 assert_eq!(params["sandbox"], json!("read-only"));
@@ -123,6 +137,10 @@ pub(super) fn app_server() -> Result<()> {
                 );
                 let id = format!("{mode}-{}", threads.len());
                 threads.insert(id.clone(), config.clone());
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                if home.join("fixture-switch-during-open").exists() {
+                    fs::write(home.join("fixture-workspace"), "other")?;
+                }
                 json!({"thread":{"id":id}})
             }
             "thread/unsubscribe" => json!({}),
@@ -184,6 +202,18 @@ pub(super) async fn exercise() -> Result<()> {
     cfg.search_all = true;
     cfg.redact_requests = true;
     cfg.restore_redactions = true;
+    let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1", busy.local_addr()?);
+    cfg.providers.push(
+        nextjson::from_value(json!({
+            "id":"first", "models":["m"], "max_concurrency":1, "endpoints":{"chat":endpoint}
+        }))
+        .map_err(anyhow::Error::msg)?,
+    );
+    cfg.groups.insert(
+        "mixed".into(),
+        vec!["first/m".into(), "chatgpt-subscription/gpt-5.4".into()],
+    );
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
     let server = Service::start(root).await?;
     let token = config::token(root)?;
@@ -319,6 +349,8 @@ pub(super) async fn exercise() -> Result<()> {
         "null-response",
         "invalid-request",
         "two-active",
+        "duplicate-id",
+        "blank-id",
         "mismatched-id",
         " ",
     ] {
@@ -332,14 +364,63 @@ pub(super) async fn exercise() -> Result<()> {
         logout(root).await?;
     }
     fs::write(&account, "owner@example.org")?;
+    let login = account.with_file_name("fixture-login");
+    for mode in ["ambiguous", "oversized"] {
+        fs::write(&login, mode)?;
+        assert!(link_local(root).await.is_err());
+    }
+    fs::remove_file(&login)?;
+    let switch = account.with_file_name("fixture-switch-during-list");
+    let workspace = account.with_file_name("fixture-workspace");
+    let revision = fs::read(root.join("codex-authorization.id"))?;
+    let before = config::snapshot(root)?;
+    fs::write(&switch, "")?;
+    assert!(link_local(root).await.is_err());
+    assert_eq!(config::snapshot(root)?, before);
+    assert_eq!(fs::read(root.join("codex-authorization.id"))?, revision);
+    fs::remove_file(&switch)?;
+    fs::remove_file(&workspace)?;
     assert!(local_status(root).await?.available);
     link_local(root).await?;
+    fs::write(&login, "unknown")?;
+    assert!(local_status(root).await?.available);
+    fs::write(&workspace, "other")?;
+    assert!(!local_status(root).await?.available);
+    fs::remove_file(&workspace)?;
+    fs::remove_file(&login)?;
     let body = json!({"model":model,"input":"linked"}).to_string();
     assert_eq!(
         send("v1/responses", body.clone()).await?.status().as_u16(),
         200
     );
-    let workspace = account.with_file_name("fixture-workspace");
+    // Keep the first provider occupied. Arbitration promotes the linked
+    // subscription, whose revision was not attached to the first provider.
+    {
+        let messages = json!([{"role":"user","content":"promoted"}]);
+        let post = |model: &str| {
+            send(
+                "v1/chat/completions",
+                json!({"model":model,"messages":messages}).to_string(),
+            )
+        };
+        let mut first = std::pin::pin!(post("first/m"));
+        let _connection = tokio::select! {
+            result = &mut first => anyhow::bail!("first request ended early: {}", result?.status()),
+            connection = busy.accept() => connection?,
+        };
+        let reply = post("group/mixed").await?;
+        let status = reply.status().as_u16();
+        let text = reply.text().await?;
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("fresh"), "{text}");
+    }
+    let mut stale = models(root).await?;
+    assert!(
+        !nextjson::to_string(&stale)
+            .unwrap()
+            .contains("codex_revision")
+    );
+    stale.models.push("stale-model".into());
     let reads = account.with_file_name("fixture-quota-reads");
     for (mode, count) in [
         ("recover", 2),
@@ -370,11 +451,30 @@ pub(super) async fn exercise() -> Result<()> {
     assert!(!local_status(root).await?.available);
     assert!(link_local(root).await.is_err());
     fs::remove_file(workspace)?;
+    let switch = account.with_file_name("fixture-switch-during-open");
+    let log = root.join("codex-subscription/workspace/turns");
+    let before = fs::read(&log)?;
+    fs::write(&switch, "")?;
+    for stream in [false, true] {
+        let request = json!({"model":model,"input":"changed workspace", "stream":stream});
+        let response = send("v1/responses", request.to_string()).await?;
+        assert_ne!(response.status().as_u16(), 200);
+        let workspace = account.with_file_name("fixture-workspace");
+        assert_eq!(fs::read_to_string(&workspace)?, "other");
+        fs::remove_file(&workspace)?;
+        assert_eq!(fs::read(&log)?, before);
+    }
+    fs::remove_file(&switch)?;
     fs::write(&account, "other@example.org")?;
     assert!(!local_status(root).await?.available);
     assert!(models(root).await.is_err());
     assert_ne!(send("v1/responses", body).await?.status().as_u16(), 200);
     logout(root).await?;
+    let snapshot = config::snapshot(root)?;
+    assert!(
+        catalog::sync_subscription_models(root, config::AccountSubscription::Codex, stale).is_err()
+    );
+    assert_eq!(config::snapshot(root)?, snapshot);
     let status = local_status(root).await?;
     assert!(status.disconnected && !status.linked && status.available);
     assert!(models(root).await.is_err());

@@ -9,9 +9,11 @@ For GitHub Copilot setup, native C, Zig, assembly or Rust adapters, and the stat
 ### Connect a ChatGPT subscription
 
 1. Open **Providers → ChatGPT subscription · Codex**. Crabforge checks `CRABFORGE_CODEX`, then `PATH` and common install locations, including the OpenAI VS Code extension and the Microsoft Store Codex app. Hover over the status to see the executable. For a custom installation set `CRABFORGE_CODEX` to the official CLI, then restart Crabforge. The App Server integration has been tested with Codex `0.177.4`.
-2. If Codex is signed in with ChatGPT, select **Add existing subscription**. Crabforge checks the login type in `CODEX_HOME` (default `~/.codex`). The official App Server identifies the active user and selected workspace from the local session without refreshing remote workspace metadata. Older clients fall back to the account lookup. API-key logins are ineligible. Crabforge stores a fingerprint locally and leaves credentials with Codex. **Disconnect** removes the link and preserves the Codex login. After switching accounts or workspaces, disconnect and add the subscription again.
+2. If Codex is signed in with ChatGPT, select **Add existing subscription**. Crabforge checks the login type in `CODEX_HOME` (default `~/.codex`). The official App Server identifies the active user and selected workspace from the local session without refreshing remote workspace metadata. Older clients fall back to the account lookup. API-key logins are ineligible. Crabforge rechecks the linked identity after reading the model list and discards the result if the account or workspace changed. It stores a fingerprint locally and leaves credentials with Codex. **Disconnect** removes the link and preserves the Codex login. After switching accounts or workspaces, disconnect and add the subscription again.
 3. For a separate login, select **Connect ChatGPT** or **Use a device code**. For device authorization, enable it in ChatGPT security settings if allowed and enter the code on OpenAI’s verification page. This mode uses `CRABFORGE_HOME/codex-subscription` or the OS credential store. **Sign out** clears this separate login.
 4. After connection, check **Subscription usage** and copy a model ID from **Models**. Both modes use the `chatgpt-subscription` provider. The saved model configuration remains available for reconnection. The subscription route streams final-answer deltas over SSE and emits client-side function calls once their arguments can be validated.
+
+Crabforge checks the authorization revision when a request reaches the queue and verifies the active account again before submitting the turn. If the linked user or workspace changes while the request waits, the gateway stops the request without sending the prompt or counting it against the provider’s requests-per-minute limit.
 
 Account access, device authorization and limits depend on the plan and workspace. [Codex authentication](https://developers.openai.com/codex/auth/)
 
@@ -39,6 +41,8 @@ Run `crabforge-cli agent agy` for the official Google account flow. Omit the mod
 Kimi Code CLI’s own `/login` uses device authorization. Its standalone executable bundles Node.js, so Crabforge uses the official Kimi Code plan API for native upstream access. ZCode documents account sign-in within ZCode and plan keys for external API access. [Kimi Code login](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/slash-commands.html#account-configuration) · [Kimi Code binary build](https://github.com/MoonshotAI/kimi-code/blob/main/apps/kimi-code/scripts/native/03-inject.mjs) · [ZCode model setup](https://zcode.z.ai/en/docs/configuration)
 
 ### Verify web sign-in
+
+For occasional planning or review, [manual web review](harness.md#manual-web-review) uses a redacted preview and a reply pasted from the user's browser. The following setup applies to the managed browser proxy. Each site permits one active turn. The same browser manager spaces submission attempts at least two seconds apart. A verification challenge, rate limit or uncertain submission requires operator attention. The proxy does not infer a `Retry-After` header from page text or automatically repeat an uncertain submission.
 
 Use browser routing only when the provider permits it for the account and intended use. OpenAI’s individual terms expressly prohibit automatic extraction of data or output. Perplexity, DeepSeek and ChatGLM also publish restrictions on automated access or extraction. Use the official integration for routine agent traffic when browser access lacks authorization. [OpenAI Terms of Use](https://openai.com/policies/row-terms-of-use/) · [Perplexity Terms of Service](https://www.perplexity.ai/hub/legal/terms-of-service) · [DeepSeek Terms of Use](https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html?locale=en_US) · [ChatGLM terms](https://chatglm.cn/legal/agreement)
 
@@ -148,9 +152,11 @@ GitHub Copilot 接入、Gemini CLI 支持状态，以及 C、Zig、汇编或 Rus
 ### 连接 ChatGPT 订阅
 
 1. 打开「供应商 → ChatGPT 订阅 · Codex」。Crabforge 优先使用 `CRABFORGE_CODEX`，再查找 `PATH` 和常见安装位置，包括 VS Code 的 OpenAI 扩展和微软商店版 Codex。将鼠标悬停在状态文字上可查看可执行文件路径。自定义安装时，可用 `CRABFORGE_CODEX` 指向官方 CLI 后重启。App Server 集成已使用 Codex `0.177.4` 测试。
-2. 如果 Codex 已使用 ChatGPT 登录，点击「添加已有订阅」。Crabforge 检查 `CODEX_HOME`（默认 `~/.codex`）中的登录方式，通过官方 App Server 的本机会话核验当前用户和所选工作区，无需刷新远程工作区信息。旧版客户端使用账号查询接口。API 密钥登录不适用。Crabforge 在本机保存账号指纹，凭据由 Codex 管理。「断开」会保留 Codex 登录。更换账号或工作区后，先断开再重新添加。
+2. 如果 Codex 已使用 ChatGPT 登录，点击「添加已有订阅」。Crabforge 检查 `CODEX_HOME`（默认 `~/.codex`）中的登录方式，通过官方 App Server 的本机会话核验当前用户和所选工作区，无需刷新远程工作区信息。旧版客户端使用账号查询接口。API 密钥登录不适用。读取模型列表后会再次核验身份，若账号或工作区已切换，本次结果会被丢弃。Crabforge 在本机保存账号指纹，凭据由 Codex 管理。「断开」会保留 Codex 登录。更换账号或工作区后，先断开再重新添加。
 3. 如需单独登录，选择「连接 ChatGPT」或「使用设备码」。使用设备码时，在 ChatGPT 安全设置中启用组织允许的设备授权，再到 OpenAI 验证页输入一次性设备码。独立登录使用 `CRABFORGE_HOME/codex-subscription` 目录或系统凭据存储。「退出登录」会清除这个独立登录。
 4. 连接后点击「订阅用量」查看额度，在「模型」页复制模型 ID。两种方式都使用 `chatgpt-subscription` 供应商，断开后保留模型配置。订阅路由通过 SSE 逐段转发最终答案，在参数校验完成后发送由客户端执行的函数调用。
+
+请求进入队列时，Crabforge 会记录当前授权版本，提交前再次核验账号。如果等待期间关联用户或工作区发生变化，网关会停止请求，提示词不会发送，也不会占用供应商的每分钟请求额度。
 
 账号权限、设备授权和额度取决于订阅与工作区。[Codex 身份验证](https://developers.openai.com/codex/auth/)
 
@@ -184,6 +190,8 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 已经获得豆包工作应用权限的用户可以使用官方 OpenAPI 适配器。混元直连接入使用「Tencent Hunyuan API」，填写腾讯混元控制台签发的 API 密钥及模型 ID。[豆包工作适配器](subscription-plugins.md#豆包工作-openapi) · [腾讯混元兼容接口](https://cloud.tencent.com/document/product/1729/111007)
 
 ### 验证网页登录
+
+低频规划与审阅可使用[手动网页审阅](harness.md#手动网页审阅)，核对脱敏预览后自行提交并粘贴回复。以下步骤适用于托管浏览器反代。同一浏览器管理器内，每站点仅允许一轮活动请求，连续提交至少间隔两秒。站点要求验证、触发限流或提交状态不明时需要人工核验。反代不会根据页面文案推测 `Retry-After`，也不会自动重发状态不明的请求。
 
 #### 网页反代接口
 

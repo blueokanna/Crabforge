@@ -375,6 +375,26 @@ void main() {
         'effort': 'high',
       });
       await tap(close);
+      await tap(find.byKey(const ValueKey('configure-gemini')));
+      await waitFor(find.text(strings.geminiGatewayHelp));
+      expect(find.text(strings.chooseClientConfig), findsNothing);
+      expect(find.byKey(const ValueKey('agy-effort')), findsNothing);
+      await tap(find.widgetWithText(FilledButton, strings.save));
+      await waitFor(
+        find.byWidgetPredicate(
+          (w) =>
+              w is SelectableText &&
+              (w.data?.endsWith(' agent gemini --saved') ?? false),
+        ),
+      );
+      final gemini = File('${home.path}/gemini-gateway.json');
+      expect(jsonDecode(gemini.readAsStringSync()), {
+        'model': 'work/fast',
+        'effort': '',
+      });
+      expect(File('${home.path}/.gemini/.env').existsSync(), isFalse);
+      expect(jsonDecode(selection.readAsStringSync())['effort'], 'high');
+      await tap(close);
       await tap(find.byKey(const ValueKey('agents-sync')));
       await waitFor(find.text(strings.syncAgentsHelp));
       await enter(
@@ -396,6 +416,7 @@ void main() {
       await waitFor(find.text(strings.memorySyncComplete));
       expect(writes, 5);
       expect(utf8.decode(encrypted!), isNot(contains('agy.model')));
+      expect(utf8.decode(encrypted!), isNot(contains('gemini.model')));
       final agentsPlan = File('${home.path}/backup-sync-agents.bin');
       expect(agentsPlan.existsSync(), isTrue);
       selection.deleteSync();

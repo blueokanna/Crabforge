@@ -49,7 +49,10 @@ pub(super) async fn inspect_error(
     (head.with_body(body), matched)
 }
 
-fn busy(prefix: &[u8], _: bool) -> bool {
+fn busy(prefix: &[u8], complete: bool) -> bool {
+    if !complete {
+        return false;
+    }
     let text = String::from_utf8_lossy(prefix).to_ascii_lowercase();
     ![
         "insufficient_quota",
@@ -80,6 +83,7 @@ pub(super) struct Context<'a> {
     pub pin: Option<&'a str>,
     pub session: Option<&'a group_session::Selection>,
     pub group: bool,
+    pub codex_identity: Option<crate::codex_subscription::Revision>,
 }
 
 type PluginPlan = Result<Box<Prepared>, (StatusCode, String)>;
@@ -91,8 +95,23 @@ pub(super) struct Acquired {
 }
 
 impl Context<'_> {
+    // A group can promote a later member while it waits. Bind the account
+    // when Codex first enters arbitration, before any of its lanes can wait.
+    fn lane(
+        &mut self,
+        provider: &crate::config::Provider,
+    ) -> Result<lanes::Choice, lanes::Refusal> {
+        if provider.codex_subscription && self.codex_identity.is_none() {
+            self.codex_identity = Some(
+                crate::codex_subscription::identity(&self.gateway.root)
+                    .map_err(|_| lanes::Refusal::Unavailable)?,
+            );
+        }
+        self.scope.lane(provider)
+    }
+
     async fn choices(
-        &self,
+        &mut self,
         candidate: &Candidate<'_>,
         lanes: &mut Vec<lanes::Choice>,
     ) -> Result<Option<PluginPlan>, lanes::Refusal> {
@@ -100,7 +119,7 @@ impl Context<'_> {
         let target = candidate.target;
         let p = &gw.config.providers[target.provider];
         let Some(plugin) = p.subscription_plugin.as_deref() else {
-            let mut lane = self.scope.lane(p)?;
+            let mut lane = self.lane(p)?;
             if candidate.api_limits(gw).is_some() {
                 lane = lane.for_api(target);
             } else {
@@ -246,7 +265,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
     // is busy. A direct model's configured backups are never queue shortcuts.
     pub(super) async fn acquire(
         &mut self,
-        context: &Context<'_>,
+        context: &mut Context<'_>,
         candidate: &mut Candidate<'a>,
     ) -> Result<Acquired, lanes::Refusal> {
         let gw = context.gateway;
@@ -309,7 +328,7 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
             });
         } else {
             self.cooling.retain(|other| {
-                let Ok(lane) = scope.lane(&gw.config.providers[other.target.provider]) else {
+                let Ok(lane) = context.lane(&gw.config.providers[other.target.provider]) else {
                     return false;
                 };
                 choices.push(lane.for_api(other.target));
@@ -373,12 +392,15 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
             return response;
         };
         let delay = super::rate_limit::retry_after(&response.headers);
-        if delay > candidate.patience()
-            || (response.status == StatusCode::TOO_MANY_REQUESTS && delay.is_zero())
-        {
+        if delay > candidate.patience() {
             return response;
         }
-        let ready = Instant::now() + delay;
+        let wait = if delay.is_zero() {
+            Duration::from_secs(2 << self.rounds).min(MAX_DELAY)
+        } else {
+            delay
+        };
+        let ready = Instant::now() + wait;
         let (response, busy) = inspect_error(response, busy).await;
         if busy {
             self.waiting.push(Waiting { candidate, ready });
@@ -393,11 +415,9 @@ impl<'a, S: Stream<Item = Candidate<'a>>> Attempts<'a, S> {
         }
         let now = Instant::now();
         let started = *self.started.get_or_insert(now);
-        let next = now + Duration::from_secs(2 << self.rounds).min(MAX_DELAY);
         self.waiting
-            .retain(|entry| next.max(entry.ready) <= started + entry.candidate.patience());
-        let ready = self.waiting.iter().map(|entry| entry.ready).min()?;
-        let retry_at = next.max(ready);
+            .retain(|entry| now.max(entry.ready) <= started + entry.candidate.patience());
+        let retry_at = self.waiting.iter().map(|entry| entry.ready).min()?.max(now);
         let mut deferred = Vec::new();
         for entry in self.waiting.drain(..) {
             if entry.ready <= retry_at {

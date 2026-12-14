@@ -34,7 +34,7 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 该路由仅允许本机所有者密钥访问。使用 API 密钥登录的 Codex 账号无法接入个人订阅。若自动识别失败，将 `CRABFORGE_CODEX` 指向官方 CLI 可执行文件并重启 Crabforge。[识别路径与授权机制](docs/subscriptions.md#连接-chatgpt-订阅)
 
-[查看本机 Codex 登录识别界面](docs/screenshots/windows-0.1.8/subscriptions-zh.png) · [查看六个 Zig 插件](docs/screenshots/windows-0.1.8/plugins-zh.png)
+[本机 Codex 登录识别](docs/screenshots/windows-0.1.8/subscriptions-zh.png) · [六个 Zig 插件](docs/screenshots/windows-0.1.8/plugins-zh.png) · [手动网页审阅预览](docs/screenshots/windows-0.1.8/review-zh.png)
 
 ## 连接客户端
 
@@ -117,7 +117,7 @@ crabforge-cli group share review
 
 使用 `crabforge-cli routing-plugin install local ./routes.mjs` 安装无外部依赖的 JavaScript 模块。`crabforge-cli routing-plugin list` 列出导出的策略名称和用量回调。路由组、网关密钥和订阅账号策略可引用区分大小写的策略名称。共享路由组时仅携带名称，源码和选项由各网关在本地保存。
 
-存在兼容的后备成员时，`--first-content` 限制等待首段有效流式内容的时间。心跳不会结束等待，显式结束事件和上游错误会保留。`--patience` 单独限制临时故障的重试时长。普通 API 返回 HTTP 429 和有效的 `Retry-After` 时，后续请求会避开该供应商下处于冷却期的模型。订阅插件独立维护账号级与模型级冷却状态。
+存在兼容的后备成员时，`--first-content` 限制等待首段有效流式内容的时间。心跳不会结束等待，显式结束事件和上游错误会保留。启用 `--patience` 后，普通 API 临时故障按 `Retry-After` 指定的有效时长等待。缺少有效等待时间时，从 2 秒开始指数退避，单次最多 30 秒。HTTP 429 携带有效等待时间时，后续请求也会避开该供应商下处于冷却期的模型。订阅插件独立维护账号级与模型级冷却状态。
 
 客户端发送会话 ID 时，`--stays` 可设置[路由组的会话策略](docs/gateway-behavior.md#group-affinity)。`turn` 让同一轮的工具调用沿用原路由，`auto` 还会优先复用近期缓存，`session` 优先选择上次成功响应的模型和插件账号，`strict` 拒绝切换。`off` 关闭组级绑定。新建路由组时省略该参数，沿用供应商的默认行为。
 
@@ -276,19 +276,23 @@ crabforge-cli quota-history --shared
 
 ## 客户端配置
 
-「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity CLI、Antigravity 桌面端、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
+「客户端连接 → 快速连接客户端」提供启动命令和原生配置工具。网关端口固定时，可在「客户端模型方案」中分别保存 Antigravity CLI、Antigravity 桌面端、Gemini CLI、Codex、Claude Code、OpenCode、DeepSeek Harness、Grok Build 和 Qwen Code 的对话模型列表。已保存的选择会跟随模型和路由组重命名。支持默认模型的客户端使用列表首项。系统先验证所有目标配置，再逐个替换文件。写入失败时会尝试回滚已完成的更改。
 
-快速连接还会检测 Gemini CLI、Pi、Oh My Pi、OmO、mu、Prime Agent、Crush、DevEco Code、Goose、Kimi Code、MiMo Code、nanobot 和 Mistral Vibe。选择模型后，复制启动命令，在项目目录中运行即可。桌面端和 CLI 使用相同的规则查找客户端。命令中包含模型 ID，网关密钥不会写入终端历史。
+快速连接还会检测 Pi、Oh My Pi、OmO、mu、Prime Agent、Crush、DevEco Code、Goose、Kimi Code、MiMo Code、nanobot 和 Mistral Vibe。选择模型后，复制启动命令，在项目目录中运行即可。桌面端和 CLI 使用相同的规则查找客户端。命令中包含模型 ID，网关密钥不会写入终端历史。
 
-为本机网关设置固定端口后，运行 `crabforge-cli agent gemini <模型 ID>`。Gemini CLI 会把网关会话保存在 Crabforge 数据目录下的独立配置目录 `agents/gemini` 中。直接运行 `gemini` 即可继续使用原来的 Google 账号和设置。
+为本机网关设置固定端口后，运行 `crabforge-cli agent gemini <模型 ID>`。要复用选择，先执行 `crabforge-cli client-setup gemini --model <模型 ID>`，之后用 `crabforge-cli agent gemini --saved` 启动。网关会话使用独立配置目录 `agents/gemini`。启动器会拒绝可能覆盖模型或凭据的 ACP 模式和额外模型参数。直接运行 `gemini` 可继续使用原来的 Google 账号和设置。
 
 运行 `crabforge-cli agent agy` 使用 [Antigravity CLI](docs/antigravity.md#简体中文) 的 Google 账号。运行 `crabforge-cli agent agy <模型 ID>` 可为本次会话指定网关模型。要复用选择，先执行 `crabforge-cli client-setup agy --model <模型 ID>`，之后用 `crabforge-cli agent agy --saved` 启动。模型支持高推理强度时，保存命令可加 `--effort high`。用 `crabforge-cli client-setup antigravity --model group/review:high` 单独配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
 
 `crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 通过子进程环境变量传递网关凭据。完成配置后，可将 `<模型 ID>` 换成 `--saved`，使用已保存的模型、推理强度和菜单。自定义配置可追加 `--profile`，Codex 后接方案名，Claude Code 后接配置文件路径。
 
+Codex 的网关配置会关闭客户端请求和流式响应的自动重试，避免重复提交。配置和启动时，Crabforge 会检查 `$CODEX_HOME/config.toml` 中 `model_providers.crabforge` 继承的凭据、请求头和模型目录地址。个人凭据请放在独立的供应商配置中。`agy` 账号模式会保留终端、用户目录、代理和证书设置，并排除网关及供应商密钥。
+
 启动器会拒绝相互冲突的供应商或凭据覆盖项。启动 Claude Code 时会设置 `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1`，防止项目配置覆盖网关连接。使用 [Claude 订阅](https://code.claude.com/docs/en/legal-and-compliance)时直接打开官方 Claude Code。命名密钥和临时密钥均无法访问所有者的 ChatGPT 订阅或 ChatGPT 网页会话，模型别名和路由组也遵循这一限制。
 
-「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。Grok 和 Qwen 启动器通过进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥，独立配置保存在网关数据目录下。
+配置 Grok Build 或 Qwen Code 后，运行 `crabforge-cli agent grok --saved` 或 `crabforge-cli agent qwen --saved`。如需读取其他配置文件，可追加 `--profile <路径>`。启动器会核对网关地址和模型，生成独立配置，并通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥。当前终端保留原有环境。
+
+「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。
 
 ```sh
 crabforge-cli profile save work --client codex=group/review --client claude=group/review
@@ -388,7 +392,9 @@ crabforge-cli model import offline qwen3-4b ./Qwen3-4B-Q4_K_M.gguf
 crabforge-cli local-agent offline/qwen3-4b --workspace .
 ```
 
-主模型会收到对话历史和工具结果。启用网页咨询后，`/web` 会将指定问题发送给所选网页模型，并把回复加入对话。[工具权限与回退](docs/harness.md) · [点对点隧道](CRABFORGE.md#p2p)
+复杂规划或最终审阅可使用「本地智能体 → 网页审阅」。选择非网页主模型，填写目标、最多两段源码及可选的回复格式。核对脱敏预览后，复制到自行登录的浏览器，再将网页回复粘贴回应用。此流程无需驱动或浏览器凭据，仍受网站原有额度限制。
+
+「暂停」将进度加密保存在本机。重新选择相同的模型、工作区和技能即可继续。「跳过网页审阅」将请求直接交给主模型。两种路径都会向主模型传递会话上下文和已完成的工具结果。独立的 `/web` 命令仍通过已配置的浏览器发送问题。[审阅命令与工具权限](docs/harness.md#手动网页审阅) · [点对点隧道](CRABFORGE.md#p2p)
 
 ## 先验证远端节点，再使用网关密钥
 

@@ -1751,6 +1751,10 @@ class AppLocalizationsFr extends AppLocalizations {
   String get syncAgentFilesSkipped => 'Fichiers et préférences ignorés';
 
   @override
+  String get geminiGatewayHelp =>
+      'Enregistrez ce modèle pour agent gemini --saved. La passerelle utilise un profil Gemini CLI distinct et préserve vos paramètres de connexion Google.';
+
+  @override
   String get agyGatewayHelp =>
       'Enregistrez ce modèle pour agent agy --saved. Exécutez agent agy sans option pour utiliser votre compte Google. Les paramètres d’Antigravity CLI restent sur cet appareil.';
 
@@ -2535,6 +2539,51 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web votre question';
+
+  @override
+  String get agentReview => 'Revue web';
+
+  @override
+  String get agentReviewGoal => 'Objectif de la revue';
+
+  @override
+  String get agentReviewExcerpt => 'Extrait de code';
+
+  @override
+  String get agentReviewFormat => 'Format de réponse (facultatif)';
+
+  @override
+  String get agentReviewPrivacy =>
+      'Vérifiez l’aperçu expurgé avant de le copier et de l’envoyer depuis votre navigateur. Aucun identifiant n’est lu.';
+
+  @override
+  String get agentReviewCopy => 'Copier la demande';
+
+  @override
+  String get agentReviewReply => 'Coller la réponse web';
+
+  @override
+  String get agentReviewImport => 'Importer et continuer';
+
+  @override
+  String get agentReviewSkip => 'Ignorer la revue web';
+
+  @override
+  String get agentReviewDiscard => 'Supprimer la revue';
+
+  @override
+  String get agentReviewPause => 'Suspendre';
+
+  @override
+  String get agentReviewResume => 'Réessayer le modèle';
+
+  @override
+  String get agentReviewSaved =>
+      'Réponse enregistrée localement. Un nouvel essai peut être facturé.';
+
+  @override
+  String get agentReviewContext =>
+      'Chiffrement local. En continuant, le modèle choisi reçoit la demande et le contexte de la session.';
 
   @override
   String get localAgentSend => 'Envoyer';

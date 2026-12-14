@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use nextjson::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -17,20 +16,15 @@ pub(super) fn configure(
     ids: Vec<String>,
     catalog: &std::collections::BTreeMap<String, crate::agent::NativeProtocols>,
 ) -> Result<()> {
-    let home = std::path::absolute(dir.join("agents/crush"))?;
-    let profile = home.join("config");
+    let home = super::gateway_directory(dir, &["crush"])?;
+    let profile = super::gateway_directory(dir, &["crush", "config"])?;
     // Crush's TUI reads the picks from its data file after the global config.
     // Isolate that file by selection so concurrent starts can choose different models.
     let profile_id = hex::encode(Sha256::digest(model.as_bytes()));
-    let data = home.join("data").join(&profile_id);
-    fs::create_dir_all(&profile)?;
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join("crabforge.lock"))?;
-    lock.lock()?;
+    let data = super::gateway_directory(dir, &["crush", "data", &profile_id])?;
+    let cache = super::gateway_directory(dir, &["crush", "cache"])?;
+    let _lock = crabforge_core::client_setup::gateway_lock(&home)?;
+    super::check_gateway_file(&data.join("crush.json"))?;
     let models: Vec<_> = ids
         .into_iter()
         .map(|id| {
@@ -69,7 +63,7 @@ pub(super) fn configure(
     command
         .env("CRUSH_GLOBAL_CONFIG", profile)
         .env("CRUSH_GLOBAL_DATA", data)
-        .env("CRUSH_CACHE_DIR", home.join("cache"))
+        .env("CRUSH_CACHE_DIR", cache)
         .env("CRUSH_CLIENT_SERVER", "0");
     if std::env::var_os("CRUSH_DATA_DIR").is_none() {
         command.env(
@@ -140,7 +134,7 @@ impl RunServer {
                 anyhow::bail!("Crush server exited during startup with {status}");
             }
             #[cfg(windows)]
-            let listening = fs::OpenOptions::new()
+            let listening = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&endpoint)

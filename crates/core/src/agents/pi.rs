@@ -53,15 +53,9 @@ fn check_headers(row: &Map) -> Result<()> {
     if let Some(headers) = row.get("headers") {
         let headers = headers.as_object().context("invalid Pi request headers")?;
         ensure!(
-            headers.keys().all(|name| !matches!(
-                name.trim().to_ascii_lowercase().as_str(),
-                "authorization"
-                    | "proxy-authorization"
-                    | "x-api-key"
-                    | "x-goog-api-key"
-                    | "host"
-                    | "cookie"
-            )),
+            headers
+                .keys()
+                .all(|name| !crate::client_setup::conflicts_with_gateway_auth(name)),
             "Pi request headers conflict with gateway authentication"
         );
     }

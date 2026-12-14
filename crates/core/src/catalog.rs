@@ -391,6 +391,9 @@ pub struct ModelCatalog {
     pub learned_auth: Option<crate::config::AuthHeader>,
     #[njson(skip)]
     pub(crate) partial: bool,
+    // Recheck the local authorization after waiting for the settings lock.
+    #[njson(skip)]
+    pub(crate) codex_revision: Option<crate::codex_subscription::Revision>,
 }
 
 impl ModelCatalog {

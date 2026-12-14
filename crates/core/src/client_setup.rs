@@ -25,6 +25,11 @@ mod codex;
 pub use codex::{CodexWebRun, configure_codex_gateway};
 mod dsh;
 mod grok;
+mod launch;
+pub use launch::{
+    check_gateway_file, check_gemini_model, gateway_directory, gateway_lock, gemini_home,
+    read_gateway_file, read_gateway_json, saved_native_profile,
+};
 mod limits;
 pub(crate) mod picker;
 pub mod preferences;
@@ -34,12 +39,36 @@ use limits::ManagedLimits;
 pub mod profiles;
 
 pub const GATEWAY_KEY_ENV: &str = "CRABFORGE_GATEWAY_KEY";
+
+// Native clients merge global, provider and model headers before sending.
+pub(crate) fn conflicts_with_gateway_auth(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+            | "x-auth-token"
+            | "host"
+            | "cookie"
+    )
+}
+
+fn safe_headers(headers: Option<&Value>) -> bool {
+    headers.is_none_or(|v| {
+        v.as_object()
+            .is_some_and(|fields| fields.keys().all(|name| !conflicts_with_gateway_auth(name)))
+    })
+}
+
 const OPENCODE_PACKAGE: &str = "@opencode/ai/providers/openai-compatible";
 const OPENCODE_SCHEMA: &str = "https://opencode.ai/config.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Client {
     Agy,
+    Gemini,
     Antigravity,
     Opencode,
     Codex,
@@ -53,6 +82,7 @@ impl Client {
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
             "agy" => Self::Agy,
+            "gemini" => Self::Gemini,
             "antigravity" => Self::Antigravity,
             "opencode" => Self::Opencode,
             "codex" => Self::Codex,
@@ -67,6 +97,7 @@ impl Client {
     fn id(self) -> &'static str {
         match self {
             Self::Agy => "agy",
+            Self::Gemini => "gemini",
             Self::Antigravity => "antigravity",
             Self::Opencode => "opencode",
             Self::Codex => "codex",
@@ -83,7 +114,7 @@ impl Client {
                 .context("cannot locate the user configuration directory")
         };
         Ok(match self {
-            Self::Agy => data.join("agy-gateway.json"),
+            Self::Agy | Self::Gemini => data.join(format!("{}-gateway.json", self.id())),
             Self::Antigravity => home()?.join(".gemini/config/config.json"),
             Self::Opencode => {
                 if let Some(file) = env_path("OPENCODE_CONFIG") {
@@ -336,16 +367,19 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
         "--web-run applies to Codex"
     );
     ensure!(
-        effort.is_none() || client == Client::Agy && model.is_some(),
-        "explicit effort requires an agy model"
+        effort.is_none() || matches!(client, Client::Agy | Client::Grok) && model.is_some(),
+        "explicit effort requires an agy or Grok model"
     );
+    let qwen_major = (client == Client::Qwen)
+        .then(|| qwen::installed_major(None))
+        .flatten();
     let _lock = native_settings::lock(data)?;
     let _settings = config::settings_lock(data)?;
     let config = config::load(data)?;
     let groups = config.resolved_groups();
     let (mut models, base) = listed_models(&config, &groups)?;
     let (model, effort) = match (client, model) {
-        (Client::Agy, _) if effort.is_some() => (model, effort),
+        (Client::Agy | Client::Grok, _) if effort.is_some() => (model, effort),
         (Client::Antigravity | Client::Agy, Some(id))
             if !antigravity::reserved(&config, &base, id) =>
         {
@@ -369,14 +403,18 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
     {
         models.push(id.to_owned());
     }
-    let (path, edits) = if client == Client::Agy {
-        ensure!(file.is_none(), "agy uses a Crabforge launch profile");
-        let id = model.context("select a gateway model for agy")?;
+    let (path, edits) = if matches!(client, Client::Agy | Client::Gemini) {
+        ensure!(
+            file.is_none(),
+            "{} uses a Crabforge launch profile",
+            client.id()
+        );
+        let id = model.with_context(|| format!("select a gateway model for {}", client.id()))?;
         ensure!(
             models.iter().any(|m| m == id),
             "select a listed gateway model by its full ID"
         );
-        agy::prepare(data, &config, &base, id, effort, None)?
+        launch::prepare(data, &config, &base, client, id, effort, None)?
     } else if client == Client::Antigravity {
         ensure!(
             model.is_none_or(|id| models.iter().any(|m| m == id)),
@@ -394,10 +432,10 @@ pub fn install_with_options(data: &Path, client: Client, options: Options<'_>) -
                 model,
                 file,
                 web_run,
-                ..Default::default()
+                effort,
             },
             &models,
-            None,
+            qwen_major,
         )?
     };
     profiles::commit(&edits)?;
@@ -426,11 +464,7 @@ pub fn launch_profile_for_command(
     catalog: &Catalog,
     launcher: Option<&std::process::Command>,
 ) -> Result<(PathBuf, String)> {
-    let name = match client {
-        Client::Grok => "config.toml",
-        Client::Qwen => "settings.json",
-        _ => bail!("unsupported launcher profile"),
-    };
+    let name = launch::filename(client)?;
     ensure!(
         config.listen.port() != 0,
         "configure a fixed gateway port before launching a client"
@@ -441,10 +475,13 @@ pub fn launch_profile_for_command(
             .all(|id| catalog.get(id).is_some_and(|info| info.text)),
         "launcher profile contains an unavailable conversation model"
     );
-    let home = std::path::absolute(data.join("agents").join(client.id()))?;
+    let home = gateway_directory(data, &[client.id()])?;
     let file = home.join(name);
+    let qwen_major = (client == Client::Qwen)
+        .then(|| qwen::installed_major(launcher))
+        .flatten();
     let _lock = native_settings::lock(data)?;
-    let (target, edits) = prepare(
+    publish_launch(
         data,
         config,
         catalog,
@@ -452,11 +489,25 @@ pub fn launch_profile_for_command(
         Options {
             model: Some(model),
             file: Some(&file),
+            effort: (client == Client::Grok).then_some(""),
             ..Default::default()
         },
         models,
-        launcher,
-    )?;
+        qwen_major,
+    )
+}
+
+fn publish_launch(
+    data: &Path,
+    config: &config::Config,
+    catalog: &Catalog,
+    client: Client,
+    options: Options<'_>,
+    models: &[String],
+    qwen_major: Option<u64>,
+) -> Result<(PathBuf, String)> {
+    let model = options.model.context("missing launch model")?;
+    let (target, edits) = prepare(data, config, catalog, client, options, models, qwen_major)?;
     let selected = if client == Client::Qwen {
         let profile = edits
             .iter()
@@ -471,7 +522,10 @@ pub fn launch_profile_for_command(
         format!("crabforge/{model}")
     };
     profiles::commit(&edits)?;
-    Ok((home, selected))
+    Ok((
+        target.parent().context("missing launcher home")?.to_owned(),
+        selected,
+    ))
 }
 
 /// The picker also works before the user chooses a permanent listening port.
@@ -479,6 +533,26 @@ pub fn available_models(config: &config::Config) -> Result<Vec<String>> {
     let groups = config.resolved_groups();
     let catalog = native_protocols(config, &groups)?;
     Ok(choices(config, &groups, &catalog))
+}
+
+pub fn gateway_efforts(data: &Path, client: Client, model: &str) -> Result<Vec<String>> {
+    let cfg = config::load(data)?;
+    let (models, catalog) = listed_models(&cfg, &cfg.resolved_groups())?;
+    ensure!(
+        models.iter().any(|id| id == model),
+        "model unavailable in the client menu"
+    );
+    Ok(match client {
+        Client::Agy => agy::levels(&cfg, &catalog, model)
+            .map(str::to_owned)
+            .collect(),
+        Client::Grok => catalog[model]
+            .effort_levels()
+            .filter(|level| grok::EFFORTS.contains(level))
+            .map(str::to_owned)
+            .collect(),
+        _ => bail!("unsupported client effort menu"),
+    })
 }
 
 fn listed_models(
@@ -564,7 +638,7 @@ fn prepare(
     client: Client,
     options: Options<'_>,
     models: &[String],
-    launcher: Option<&std::process::Command>,
+    qwen_major: Option<u64>,
 ) -> Result<(PathBuf, Vec<Edit>)> {
     let Options {
         model,
@@ -581,12 +655,13 @@ fn prepare(
     if client == Client::Antigravity {
         return antigravity::prepare(data, config, catalog, model, None, file, Some(models));
     }
-    if client == Client::Agy {
-        return agy::prepare(
+    if matches!(client, Client::Agy | Client::Gemini) {
+        return launch::prepare(
             data,
             config,
             catalog,
-            model.context("missing agy model")?,
+            client,
+            model.context("missing gateway model")?,
             None,
             Some(models),
         );
@@ -619,7 +694,7 @@ fn prepare(
         });
     }
     let updated = match client {
-        Client::Antigravity | Client::Agy => unreachable!("handled separately"),
+        Client::Antigravity | Client::Agy | Client::Gemini => unreachable!("handled separately"),
         Client::Grok | Client::Qwen => {
             let list = ModelList {
                 config,
@@ -629,19 +704,22 @@ fn prepare(
                 url: format!("{root}/v1"),
             };
             if client == Client::Grok {
-                grok::edit(before.as_deref().unwrap_or_default(), &list, &mut limits)?
+                grok::edit(
+                    before.as_deref().unwrap_or_default(),
+                    &list,
+                    &mut limits,
+                    options.effort,
+                )?
             } else {
                 qwen::edit(
                     before.as_deref().unwrap_or("{}\n"),
                     &list,
                     &mut limits,
-                    qwen::installed_major(launcher),
+                    qwen_major,
                 )?
             }
         }
         Client::Opencode => {
-            // A manually entered limit can look exactly like a generated one.
-            // Track only a digest of the last managed provider, never its key.
             let path = native_settings::path(&data.join(format!("opencode-catalog-{id}.sha256")))?;
             let previous = native_settings::read(&path)?;
             let provider = opencode_catalog(&root, models, catalog);
@@ -732,8 +810,6 @@ fn json_object(source: &str) -> Result<Value> {
 
 fn catalog_digest(provider: &Value) -> String {
     use sha2::{Digest, Sha256};
-    // An editor may reformat the provider or reorder object keys. The order
-    // of arrays is significant, the order of object keys is not.
     fn hash(value: &Value, digest: &mut Sha256) {
         if let Some(map) = value.as_object() {
             let mut entries = map.iter().collect::<Vec<_>>();
@@ -1077,8 +1153,6 @@ fn edit_codex(
         .collect();
     let catalog =
         nextjson::to_string_pretty(&json!({"models":catalog})).map_err(anyhow::Error::msg)?;
-    // Publish the catalog first at a content-specific path. Readers of the previous
-    // profile can keep using its catalog while the profile itself is replaced.
     use sha2::{Digest, Sha256};
     let catalog_path = native_settings::path(&file.with_file_name(format!(
         "crabforge-models-{}.json",
@@ -1239,7 +1313,7 @@ mod tests {
                     url: format!("http://127.0.0.1:3330/agent/{client}/v1"),
                 };
                 let updated = if client == "grok" {
-                    grok::edit(src, &list, &mut limits)?
+                    grok::edit(src, &list, &mut limits, None)?
                 } else {
                     qwen::edit(src, &list, &mut limits, Some(version))?
                 };
@@ -1294,6 +1368,289 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn agy_explicit_effort_respects_exact_ids_renames_and_missing_saved_models() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let cfg = config::Config::parse(
+            r#"{"providers":[{"id":"p","models":["m","m:low"],
+            "model_reasoning_levels":{"m":["low","high"]},
+            "endpoints":{"gemini":"http://127.0.0.1:1/v1beta"}}]}"#,
+        )?;
+        let entry = |cfg: &config::Config, id| -> Result<Value> {
+            let (file, selected) = agy::launch(root, cfg, Some(id))?;
+            let menu = crate::json::unique_object(&std::fs::read(file.path())?)
+                .context("ambiguous model menu")?;
+            Ok(menu["customModelsConfig"]["customModels"][&selected[..]].clone())
+        };
+        let exact = entry(&cfg, "p/m:low")?;
+        assert_eq!(exact["modelName"], json!("gemini-api://p/m:low"));
+        assert!(exact.get("thinkingLevel").is_none());
+        let high = entry(&cfg, "p/m:high")?;
+        assert_eq!(high["modelName"], json!("gemini-api://p/m"));
+        assert_eq!(high["thinkingLevel"], json!("high"));
+        assert!(entry(&cfg, "p/m:medium").is_err());
+        let renamed = cfg.renamed_model_id("p/m:low", Some("new"))?;
+        assert_eq!(
+            entry(&renamed, "p/m:low")?["modelName"],
+            json!("gemini-api://p/new")
+        );
+        let mut delisted = cfg.clone();
+        delisted.providers[0].model_directory = Some(
+            nextjson::from_str(r#"{"fetched_at":1,"available":["m"],"delisted":["m:low"]}"#)
+                .map_err(anyhow::Error::msg)?,
+        );
+        assert!(entry(&delisted, "p/m:low").is_err());
+        let saved = root.join("agy-gateway.json");
+        let missing = r#"{"model":"p/m:high","effort":""}"#;
+        std::fs::write(&saved, missing)?;
+        assert!(agy::launch(root, &cfg, None).is_err());
+        assert_eq!(std::fs::read_to_string(saved)?, missing);
+        Ok(())
+    }
+
+    #[test]
+    fn grok_effort_changes_follow_the_selected_menu_and_preserve_failed_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let file = root.join("custom.toml");
+        let input = r#"{"listen":"127.0.0.1:4312","providers":[{"id":"p","models":["m","m:high","simple"],
+            "model_reasoning_levels":{"m":["low","high"],"m:high":["low"]},
+            "endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#;
+        config::save(root, &config::snapshot(root)?, input)?;
+        let select = |model, effort| {
+            install_with_options(
+                root,
+                Client::Grok,
+                Options {
+                    model: Some(model),
+                    effort,
+                    file: Some(&file),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(gateway_efforts(root, Client::Grok, "p/m")?, ["low", "high"]);
+        select("p/m", Some("high"))?;
+        let first = std::fs::read_to_string(&file)?;
+        assert_eq!(
+            toml_config::parse(&first)?["models"]["default_reasoning_effort"],
+            json!("high")
+        );
+        assert!(select("p/m:high", Some("high")).is_err());
+        assert_eq!(std::fs::read_to_string(&file)?, first);
+        let refresh = || install(root, Client::Grok, None, Some(&file));
+        let narrowed = input.replace(r#"["low","high"]"#, r#"["low"]"#);
+        config::save(root, &config::snapshot(root)?, &narrowed)?;
+        refresh()?;
+        let doc = toml_config::parse(&std::fs::read_to_string(&file)?)?;
+        assert_eq!(doc["models"]["default_reasoning_effort"], json!("low"));
+        config::save(root, &config::snapshot(root)?, input)?;
+        select("p/m", Some("high"))?;
+        select("p/m:high", None)?;
+        let doc = toml_config::parse(&std::fs::read_to_string(&file)?)?;
+        assert_eq!(doc["models"]["default"], json!("crabforge/p/m:high"));
+        assert_eq!(doc["models"]["default_reasoning_effort"], json!("low"));
+        select("p/simple", None)?;
+        let doc = toml_config::parse(&std::fs::read_to_string(&file)?)?;
+        assert!(doc["models"].get("default_reasoning_effort").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn launcher_profiles_reject_inherited_auth_and_ambiguous_model_ids_before_publication()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let cfg = config::Config::parse(
+            r#"{"listen":"127.0.0.1:4312","providers":[{"id":"p","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+        )?;
+        let missing = std::process::Command::new(root.join("missing"));
+        for client in [Client::Grok, Client::Qwen] {
+            let (menu, model) = crate::gateway::AgentCatalog::for_launch(&cfg, client.id(), "p/m")?;
+            let launch = || {
+                launch_profile_for_command(
+                    root,
+                    &cfg,
+                    client,
+                    &menu.ids,
+                    &model,
+                    &menu.protocols,
+                    Some(&missing),
+                )
+            };
+            let (home, _) = launch()?;
+            let file = home.join(launch::filename(client)?);
+            let source = std::fs::read_to_string(&file)?;
+            let receipt = std::fs::read_dir(root)?
+                .filter_map(Result::ok)
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(&format!("{}-limits-", client.id()))
+                })
+                .context("missing launcher ownership receipt")?
+                .path();
+            let original_receipt = std::fs::read(&receipt)?;
+            let invalid = if client == Client::Grok {
+                vec![
+                    source.replace(
+                        "[models]",
+                        "[models]\nextra_headers = { Authorization = 'private-fixture' }",
+                    ),
+                    source.replace(
+                        "env_key =",
+                        "env_http_headers = { X-Api-Key = 'private-fixture' }\nenv_key =",
+                    ),
+                    source.replace("env_key =", "model_provider = 'private-fixture'\nenv_key ="),
+                    source.replace(
+                        "env_key =",
+                        "query_params = { access_token = 'private-fixture' }\nenv_key =",
+                    ),
+                ]
+            } else {
+                vec![
+                    source.replace("\"openai\":[", r#""openai":[{"id":"p/m","envKey":"private-fixture"},"#),
+                    source.replace("\"envKey\":", r#""generationConfig":{"customHeaders":{"Authorization":"private-fixture"}},"envKey":"#),
+                    source.replace("\"envKey\":", r#""envKey":"private-fixture","envKey":"#),
+                    source.replace("\"selectedType\":", r#""apiKey":"private-fixture","selectedType":"#),
+                ]
+            };
+            for input in invalid {
+                assert_ne!(input, source);
+                std::fs::write(&file, &input)?;
+                let error = launch().unwrap_err();
+                assert!(!format!("{error:#}").contains("private-fixture"));
+                assert!(saved_native_profile(root, &cfg, client, Some(&file), &missing).is_err());
+                assert_eq!(std::fs::read_to_string(&file)?, input);
+                assert_eq!(std::fs::read(&receipt)?, original_receipt);
+                assert!(!home.join("saved").exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_native_launch_isolates_personal_providers_and_follows_gateway_renames() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let cfg = config::Config::parse(
+            r#"{
+            "listen":"127.0.0.1:4312", "providers":[{"id":"local","models":["m","outside"],
+            "endpoints":{"chat":"http://127.0.0.1:1/v1"}}], "model_efforts":{"local/m":["low","high"]}
+        }"#,
+        )?;
+        let renamed = cfg.renamed_model_id("local/m", Some("renamed"))?;
+        let missing = std::process::Command::new(root.join("missing"));
+        let launch = |config: &config::Config, client, path: &Path| {
+            saved_native_profile(root, config, client, Some(path), &missing)
+        };
+        for (client, input, selection) in [
+            (
+                Client::Grok,
+                r#"
+                [features]
+                campaigns = true
+                [models]
+                default = "crabforge/local/m"
+                default_reasoning_effort = "high"
+                [model.personal]
+                api_key = "private-fixture"
+                [model."crabforge/local/m"]
+                base_url = "http://127.0.0.1:4312/agent/grok/v1"
+                env_key = "CRABFORGE_GATEWAY_KEY"
+                model = "local/m"
+                reasoning_efforts = ["high"]
+            "#,
+                "crabforge/local/renamed",
+            ),
+            (
+                Client::Qwen,
+                r#"{
+                "security":{"auth":{"selectedType":"openai"}},
+                "model":{"name":"local/m","baseUrl":"http://127.0.0.1:4312/agent/qwen/v1"},
+                "modelProviders":{"openai":[{"id":"personal","apiKey":"private-fixture"},
+                  {"id":"local/m","envKey":"CRABFORGE_GATEWAY_KEY","baseUrl":"http://127.0.0.1:4312/agent/qwen/v1"}]}
+            }"#,
+                "local/renamed",
+            ),
+            (
+                Client::Qwen,
+                r#"{
+                "security":{"auth":{"selectedType":"openai"}}, "model":{"name":"crabforge/local/m"},
+                "providers":{"personal":{"apiKey":"private-fixture"},"crabforge":{
+                  "baseUrl":"http://127.0.0.1:4312/agent/qwen/v1","apiKey":"${CRABFORGE_GATEWAY_KEY}",
+                  "model":"local/m","models":[{"model":"local/m"}]}}
+            }"#,
+                "crabforge/local/renamed",
+            ),
+        ] {
+            let source = root.join("custom file");
+            std::fs::write(&source, input)?;
+            let (home, selected) = launch(&renamed, client, &source)?;
+            assert_eq!(selected, selection);
+            let target = home.join(launch::filename(client)?);
+            let generated = std::fs::read_to_string(&target)?;
+            assert!(!generated.contains("private-fixture") && !generated.contains("outside"));
+            if client == Client::Grok {
+                let doc = toml_config::parse(&generated)?;
+                assert_eq!(doc["models"]["default_reasoning_effort"], json!("high"));
+                assert_eq!(doc["features"]["campaigns"], json!(false));
+            } else {
+                assert_eq!(json_object(&generated)?["model"]["name"], json!(selection));
+            }
+            let another = root.join("another file");
+            std::fs::write(&another, input)?;
+            assert_ne!(launch(&cfg, client, &another)?.0, home);
+            let mut disabled = renamed.clone();
+            disabled.disabled_providers.insert("local".into());
+            assert!(launch(&disabled, client, &source).is_err());
+            assert_eq!(std::fs::read_to_string(&source)?, input);
+            for bad in [
+                input.replace(":4312/", ":4313/"),
+                input.replace("CRABFORGE_GATEWAY_KEY", "PERSONAL_KEY"),
+            ] {
+                std::fs::write(&source, bad)?;
+                assert!(launch(&renamed, client, &source).is_err());
+                assert_eq!(std::fs::read_to_string(&target)?, generated);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn gateway_homes_reject_redirects_into_personal_profiles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::create_dir(root.join("personal"))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("personal"), root.join("agents"))?;
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .current_dir(root)
+                .args(["/d", "/c", "mklink", "/J", "agents", "personal"])
+                .output()?
+                .status
+                .success()
+        );
+        assert!(gemini_home(root).is_err());
+        let cfg = config::Config::parse(
+            r#"{"listen":"127.0.0.1:4312","providers":[{"id":"p","models":["m"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+        )?;
+        for client in [Client::Qwen, Client::Grok] {
+            let (menu, selected) =
+                crate::gateway::AgentCatalog::for_launch(&cfg, client.id(), "p/m")?;
+            assert!(
+                launch_profile(root, &cfg, client, &menu.ids, &selected, &menu.protocols).is_err()
+            );
+        }
+        assert!(std::fs::read_dir(root.join("personal"))?.next().is_none());
         Ok(())
     }
 

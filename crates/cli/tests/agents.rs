@@ -27,6 +27,16 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
     assert!(
         !native.status.success() && String::from_utf8_lossy(&native.stderr).contains("conflicts")
     );
+    for flag in ["--reasoning-effort=low", "--effort=high"] {
+        let output = isolated_cli(root)
+            .args(["agent", "grok", "--saved", "--", flag])
+            .output()
+            .await?;
+        assert!(
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("conflicts")
+        );
+    }
     for (client, args, expected) in [
         ("gemini", vec!["-m", "other"], "conflicts"),
         ("gemini", vec!["--model=other"], "conflicts"),
@@ -35,6 +45,16 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
         ("gemini", vec!["--acp"], "conflicts"),
         ("gemini", vec!["--experimental-acp=true"], "conflicts"),
         ("gemini", vec!["--experimentalAcp"], "conflicts"),
+        ("grok", vec!["--model=other"], "conflicts"),
+        ("grok", vec!["--config", "private"], "conflicts"),
+        ("grok", vec!["--oauth"], "conflicts"),
+        ("grok", vec!["--leader-socket=other"], "conflicts"),
+        ("qwen", vec!["-cm", "other"], "conflicts"),
+        ("qwen", vec!["--openaiApiKey=not-for-output"], "conflicts"),
+        ("qwen", vec!["--openai-base-url=other"], "conflicts"),
+        ("qwen", vec!["--auth-type", "other"], "conflicts"),
+        ("qwen", vec!["--fallback-model", "other"], "conflicts"),
+        ("qwen", vec!["--acp"], "conflicts"),
         ("pi", vec!["--api-key=not-for-output"], "conflicts"),
         ("prime-agent", vec!["--provider", "other"], "conflicts"),
         ("agy", vec!["--settings={}"], "conflicts"),
@@ -494,6 +514,50 @@ fn gemini_stream() -> Router {
 }
 
 #[tokio::test]
+async fn gemini_saved_launch_checks_the_current_route_and_preserves_foreign_settings() -> Result<()>
+{
+    use crabforge_core::client_setup::{Client, saved_launch};
+    let guard = tempfile::tempdir()?;
+    let root = guard.path();
+    let settings = json!({"listen":"127.0.0.1:3330","providers":[{"id":"local","models":["m","bad?name"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]});
+    config::save(root, &config::snapshot(root)?, &settings.to_string())?;
+    let setup = |model: &str| {
+        let mut command = isolated_cli(root);
+        command.args(["client-setup", "gemini", "--model", model]);
+        command
+    };
+    let file = root.join("gemini-gateway.json");
+    assert!(!setup("local/bad?name").output().await?.status.success());
+    assert!(!file.exists());
+    assert!(setup("local/m").output().await?.status.success());
+    let original = fs::read(&file)?;
+    let cfg = config::load(root)?.renamed_model_id("local/m", Some("renamed"))?;
+    let launch = |cfg: &config::Config| saved_launch(root, cfg, Client::Gemini, None);
+    assert_eq!(launch(&cfg)?.1, "local/renamed");
+    let mut changed = cfg.clone();
+    changed.listen = "192.0.2.1:3330".parse()?;
+    assert!(launch(&changed).is_err());
+    changed.listen = cfg.listen;
+    changed.disabled_providers.insert("local".into());
+    assert!(launch(&changed).is_err());
+    assert_eq!(fs::read(&file)?, original);
+    for invalid in [
+        r#"{"model":"local/m","model":"not-for-output","effort":""}"#,
+        r#"{"model":"local/m","effort":"high"}"#,
+        r#"{"model":"local/m","effort":"","models":["local/other"]}"#,
+        r#"{"model":"local/m","effort":"","key":"not-for-output"}"#,
+    ] {
+        fs::write(&file, invalid)?;
+        assert!(launch(&cfg).is_err());
+        let result = setup("local/m").output().await?;
+        assert!(!result.status.success());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("not-for-output"));
+        assert_eq!(fs::read_to_string(&file)?, invalid);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires Google's Gemini CLI on PATH"]
 async fn gemini_cli_streams_with_an_isolated_gateway_profile() -> Result<()> {
     client_round(
@@ -634,6 +698,12 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             "CRABFORGE_FIXTURE_REJECTION",
             false,
         ),
+        (
+            "local/m:high",
+            "Please say hello.",
+            "CRABFORGE_FIXTURE_REPLY",
+            true,
+        ),
         ("--saved", "usage", "CRABFORGE_FIXTURE_REPLY", true),
     ] {
         high.store(false, Ordering::Relaxed);
@@ -665,11 +735,13 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
                 && (stdout.contains(expected) || stderr.contains(expected)),
             "{stdout}\n{stderr}"
         );
+        if matches!(selection, "--saved" | "local/m:high") {
+            assert!(
+                high.load(Ordering::Relaxed),
+                "agy omitted the selected effort for {selection}"
+            );
+        }
     }
-    assert!(
-        high.load(Ordering::Relaxed),
-        "saved effort was not sent by agy"
-    );
     assert!(flags.0.load(Ordering::Relaxed));
     assert!(flags.1.load(Ordering::Relaxed));
     assert!(flags.2.load(Ordering::Relaxed));
@@ -1671,6 +1743,55 @@ async fn pi_receives_text_through_the_gateway() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires Grok Build on PATH"]
+async fn grok_build_streams_explicit_and_saved_gateway_models() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+    let levels = Arc::new(AtomicU8::new(0));
+    let seen = levels.clone();
+    let chat = observed_chat(move |body| {
+        let bit = match body.get("reasoning_effort").and_then(Value::as_str) {
+            Some("low") => 1,
+            Some("high") => 2,
+            _ => 0,
+        };
+        seen.fetch_or(bit, Ordering::Relaxed);
+    });
+    for (protocol, upstream) in [
+        ("chat", chat),
+        ("responses", responses_stream()),
+        ("anthropic", messages_stream()),
+    ] {
+        client_round(
+            "grok",
+            "Grok Build",
+            protocol,
+            "v1",
+            upstream,
+            &[
+                "--no-memory",
+                "--no-subagents",
+                "--disable-web-search",
+                "--max-turns",
+                "1",
+                "-p",
+                "Please say hello.",
+            ],
+        )
+        .await
+        .with_context(|| format!("Grok Build {protocol}"))?;
+    }
+    assert_eq!(
+        levels.load(Ordering::Relaxed),
+        3,
+        "expected both explicit and saved Grok reasoning levels"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires Qwen Code on PATH"]
 async fn qwen_receives_text_through_the_gateway() -> Result<()> {
     client_round(
@@ -1699,21 +1820,33 @@ async fn vibe_receives_text_through_the_gateway() -> Result<()> {
 }
 
 fn chat_stream() -> Router {
-    Router::new().route("/v1/chat/completions", post(|Incoming {body: bytes, ..}| async move {
+    observed_chat(|_| {})
+}
+
+fn observed_chat(observe: impl Fn(&Value) + Clone + Send + Sync + 'static) -> Router {
+    let handler = move |Incoming { body: bytes, .. }| {
         let req: Value = nextjson::from_slice(&bytes).unwrap();
-        let model=req["model"].as_str().unwrap();
-        assert!(matches!(model,"m"|"n"));
-        assert_eq!(req["stream"], json!(true));
-        let delta = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"role":"assistant","content":format!("CRABFORGE_FIXTURE_REPLY_{model}")},"finish_reason":null}]});
-        let stop = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
-        let mut frames = format!("data: {delta}\n\ndata: {stop}\n\n");
-        if req.pointer("/stream_options/include_usage").and_then(Value::as_bool) == Some(true) {
-            let usage = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}});
-            frames.push_str(&format!("data: {usage}\n\n"));
+        observe(&req);
+        async move {
+            let model = req["model"].as_str().unwrap();
+            assert!(matches!(model, "m" | "n"));
+            assert_eq!(req["stream"], json!(true));
+            let delta = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"role":"assistant","content":format!("CRABFORGE_FIXTURE_REPLY_{model}")},"finish_reason":null}]});
+            let stop = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+            let mut frames = format!("data: {delta}\n\ndata: {stop}\n\n");
+            if req
+                .pointer("/stream_options/include_usage")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let usage = json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":model,"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}});
+                frames.push_str(&format!("data: {usage}\n\n"));
+            }
+            frames.push_str("data: [DONE]\n\n");
+            ([("content-type", "text/event-stream")], frames)
         }
-        frames.push_str("data: [DONE]\n\n");
-        ([("content-type","text/event-stream")], frames)
-    }))
+    };
+    Router::new().route("/v1/chat/completions", post(handler))
 }
 
 #[tokio::test]
@@ -1988,17 +2121,30 @@ max_context_size = 32768
     } else {
         vec!["m", "unlisted"]
     };
-    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":models,"endpoints":{(protocol):format!("http://{upstream}/{prefix}")}}],"groups":{"first":["local/unlisted"],"last":["local/m"],"paused":["local/m"]},"disabled_groups":["paused"],"group_unlists":["first"],"group_display_order":["paused","last","first"]});
+    let mut cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":models,"endpoints":{(protocol):format!("http://{upstream}/{prefix}")}}],"groups":{"first":["local/unlisted"],"last":["local/m"],"paused":["local/m"]},"disabled_groups":["paused"],"group_unlists":["first"],"group_display_order":["paused","last","first"]});
+    if client == "grok" {
+        cfg.as_object_mut()
+            .unwrap()
+            .insert("model_efforts".into(), json!({"local/m":["low","high"]}));
+    }
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let service = Service::start(root).await?;
-    let mut cfg = cfg;
     cfg.as_object_mut()
         .unwrap()
         .insert("listen".into(), json!(service.addr.to_string()));
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let history = &service.history;
+    let custom = client == "grok" && protocol == "responses";
+    let custom_file = &root.join("team's profile.toml");
     let run = |selection: &'static str| async move {
         let mut command = isolated_cli(root);
+        if client == "grok" {
+            command
+                .env("GROK_CONFIG", "invalid-overlay")
+                .env("GROK_DEFAULT_MODEL", "other")
+                .env("GROK_AUTH_PROVIDER_COMMAND", "unrelated")
+                .env("GROK_CLI_CHAT_PROXY_BASE_URL", "http://127.0.0.1:1");
+        }
         if client == "gemini" {
             command
                 .current_dir(root.join("project"))
@@ -2041,6 +2187,9 @@ max_context_size = 32768
             .env("MIMOCODE_DISABLE_MODELS_FETCH", "1")
             .env("NO_BROWSER", "true")
             .args(["agent", client, selection]);
+        if custom && selection == "--saved" {
+            command.arg("--profile").arg(custom_file);
+        }
         if client == "omp" {
             command
                 .env("PI_CONFIG_DIR", "omp-test")
@@ -2062,7 +2211,11 @@ max_context_size = 32768
                 }
             }
         }
-        command.arg("--").args(args);
+        command.arg("--");
+        if client == "grok" && selection != "--saved" {
+            command.args(["--effort", "low"]);
+        }
+        command.args(args);
         // A cold OmO 5.1.83 process on Windows can spend over 90 s before its first request.
         let deadline = Duration::from_secs(if client == "omo" { 150 } else { 90 });
         let out = timeout(deadline, command.output())
@@ -2115,6 +2268,41 @@ max_context_size = 32768
             .iter()
             .any(|a| a.agent.as_deref() == Some(name) && a.status == 200)
     );
+    if matches!(client, "gemini" | "qwen" | "grok") {
+        let mut setup = isolated_cli(root);
+        setup.args(["client-setup", client, "--model", "group/last"]);
+        if client == "grok" {
+            setup.args(["--effort", "high"]);
+        }
+        if custom {
+            setup.arg("--file").arg(custom_file);
+        }
+        let configured = setup.output().await?;
+        ensure!(
+            configured.status.success(),
+            "{}",
+            String::from_utf8_lossy(&configured.stderr)
+        );
+        let file = root.join(match client {
+            "gemini" => "gemini-gateway.json",
+            "grok" => ".grok/config.toml",
+            _ => ".qwen/settings.json",
+        });
+        let file = if custom { custom_file } else { &file };
+        let saved = fs::read_to_string(file)?;
+        assert!(!saved.contains(&config::token(root)?));
+        run("--saved").await?;
+        assert!(
+            history
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a.agent.as_deref() == Some(name)
+                    && a.model == "group/last"
+                    && a.status == 200)
+        );
+        assert_eq!(fs::read_to_string(file)?, saved);
+    }
     if client == "gemini" {
         assert!(root.join("agents/gemini/.gemini").is_dir());
         assert_eq!(

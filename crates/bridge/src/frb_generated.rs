@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1213163773;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 784717234;
 
 // Section: executor
 
@@ -317,6 +317,44 @@ fn wire__crate__api__agent_files_impl(
         },
     )
 }
+fn wire__crate__api__agent_gateway_efforts_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "agent_gateway_efforts",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_client = <String>::sse_decode(&mut deserializer);
+            let api_model = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::agent_gateway_efforts(api_client, api_model).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__agent_hooks_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -552,42 +590,6 @@ fn wire__crate__api__agents_impl(
                     let output_ok = Ok::<_, ()>(crate::api::agents())?;
                     std::result::Result::Ok(output_ok)
                 })())
-            }
-        },
-    )
-}
-fn wire__crate__api__agy_gateway_efforts_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "agy_gateway_efforts",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_model = <String>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
-                    (move || async move {
-                        let output_ok = crate::api::agy_gateway_efforts(api_model).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
             }
         },
     )
@@ -7444,14 +7446,14 @@ fn pde_ffi_dispatcher_primary_impl(
         4 => wire__crate__api__adopt_agent_skill_impl(port, ptr, rust_vec_len, data_len),
         5 => wire__crate__api__agent_environment_impl(port, ptr, rust_vec_len, data_len),
         6 => wire__crate__api__agent_files_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__agent_hooks_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__agent_instructions_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__agent_memory_digest_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__agent_rules_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__agent_sessions_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__agent_skills_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__agents_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__agy_gateway_efforts_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__agent_gateway_efforts_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__agent_hooks_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__agent_instructions_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__agent_memory_digest_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__agent_rules_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__agent_sessions_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__agent_skills_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__agents_impl(port, ptr, rust_vec_len, data_len),
         15 => wire__crate__api__apply_client_profile_impl(port, ptr, rust_vec_len, data_len),
         16 => wire__crate__api__archive_pi_project_plugin_bundle_impl(
             port,

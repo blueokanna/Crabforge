@@ -254,10 +254,10 @@ enum Command {
         client: agent::Agent,
         /// Gateway model ID. Omit for Antigravity CLI to use its own account.
         model: Option<String>,
-        /// Use the saved gateway profile for Antigravity CLI, Claude Code or Codex.
+        /// Use the saved gateway profile for agy, Claude Code, Codex, Gemini CLI, Grok Build or Qwen Code.
         #[arg(long, conflicts_with_all = ["model", "web_run"])]
         saved: bool,
-        /// Oh My Pi profile, or a Codex profile name or Claude settings path with --saved.
+        /// Oh My Pi profile, or with --saved a Codex name or Claude, Grok or Qwen settings path.
         #[arg(long)]
         profile: Option<String>,
         /// Use Codex's standalone web.run with the gateway for this launch.
@@ -268,7 +268,7 @@ enum Command {
     },
     /// Add or refresh Crabforge in a client's native configuration.
     ClientSetup {
-        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen", "antigravity", "agy"])]
+        #[arg(value_parser = ["opencode", "codex", "claude", "dsh", "grok", "qwen", "antigravity", "agy", "gemini"])]
         client: String,
         /// Native settings file to update. Omit to use the client's user configuration.
         #[arg(long)]
@@ -276,7 +276,7 @@ enum Command {
         /// Default catalog ID. For Antigravity, append :high or another starting effort.
         #[arg(long)]
         model: Option<String>,
-        /// Choose an advertised reasoning level for the exact agy model ID.
+        /// Choose an advertised reasoning level for the exact agy or Grok model ID.
         #[arg(long, requires = "model")]
         effort: Option<String>,
         /// Set standalone web.run in a Codex profile. Omit to preserve its setting.
@@ -292,7 +292,7 @@ enum Command {
     LocalAgent {
         /// Configured provider/model or group/name.
         model: String,
-        /// Optional message. Omit to start an interactive session.
+        /// Message or /review <goal>. Omit for interactive mode. Use - to read one multiline message from stdin.
         prompt: Option<String>,
         /// Allow read-only tools in this directory.
         #[arg(long)]

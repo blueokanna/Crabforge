@@ -11,21 +11,20 @@ const Turn = @import("turn.zig").Turn;
 const usage = @import("usage.zig");
 
 pub fn execute(ctx: p.Context, comptime provider: p.Provider) !void {
-    if (ctx.op == .complete) _ = try ctx.request.prompt();
+    const prompt = if (ctx.op == .complete) try ctx.request.prompt(ctx.a) else "";
     var runtime = try Runtime.init(ctx, provider);
     defer runtime.env.deinit();
-    const trae_pat = provider == .trae and runtime.env.contains("TRAECLI_PERSONAL_ACCESS_TOKEN");
+    const trae_pat = runtime.hasTraePat();
     if (trae_pat and ctx.op == .login) try runtime.signIn();
-    if (provider == .trae) _ = runtime.env.swapRemove("TRAECLI_PERSONAL_ACCESS_TOKEN");
     const zen = if (provider == .opencode_zen_free) try @import("api.zig").zen(ctx) else null;
-    session(&runtime, zen) catch |err| {
-        if (err != error.SignInRequired or ctx.op != .login or trae_pat or runtime.env.contains("QODER_PERSONAL_ACCESS_TOKEN")) return err;
+    session(&runtime, zen, prompt) catch |err| {
+        if (err != error.SignInRequired or ctx.op != .login or ctx.out.submitted or trae_pat or runtime.env.contains("QODER_PERSONAL_ACCESS_TOKEN")) return err;
         try runtime.signIn();
-        try session(&runtime, zen);
+        try session(&runtime, zen, prompt);
     };
 }
 
-fn session(runtime: *Runtime, zen: ?Value) !void {
+fn session(runtime: *Runtime, zen: ?Value, prompt: []const u8) !void {
     const ctx = runtime.ctx;
     var child = try runtime.spawn();
     defer child.kill(ctx.io);
@@ -59,20 +58,17 @@ fn session(runtime: *Runtime, zen: ?Value) !void {
     }
     const model = ctx.request.model;
     if (!catalog.has(model)) return error.ModelUnavailable;
+    var turn = Turn{ .ctx = ctx, .session = id, .created = Io.Clock.real.now(ctx.io).toSeconds() };
     if (!eq(catalog.current, model)) {
         if (catalog.config) |config| {
-            const changed = try client.call("session/set_config_option", .{ .sessionId = id, .configId = config, .value = model }, null);
-            const option = @import("catalog.zig").modelOption(changed);
+            const changed = try client.call("session/set_config_option", .{ .sessionId = id, .configId = config, .value = model }, &turn);
+            const option = try @import("catalog.zig").modelOption(changed);
             if (!eq(text(get(option, "currentValue")), model) or !eq(text(get(option, "id")), config)) return error.ModelUnavailable;
         } else {
-            _ = try client.call("session/set_model", .{ .sessionId = id, .modelId = model }, null);
+            const changed = try client.call("session/set_model", .{ .sessionId = id, .modelId = model }, &turn);
+            if (changed.object.contains("currentModelId") and !eq(text(get(changed, "currentModelId")), model)) return error.ModelUnavailable;
         }
     }
-    const content = try ctx.request.prompt();
-    // A leading slash can invoke a CLI command or skill instead of sending a message.
-    const prompt = if (std.mem.startsWith(u8, std.mem.trimStart(u8, content, " \t\r\n"), "/")) try std.mem.concat(ctx.a, u8, &.{ "User message:\n", content }) else content;
-    var turn = Turn{ .ctx = ctx, .session = id, .created = Io.Clock.real.now(ctx.io).toSeconds() };
-    ctx.out.submitted = true;
     const result = try client.call("session/prompt", .{ .sessionId = id, .prompt = .{.{ .type = "text", .text = prompt }} }, &turn);
     try turn.finish(result);
 }
@@ -82,6 +78,8 @@ pub const Client = struct {
     reader: *Io.Reader,
     writer: *Io.Writer,
     id: i64 = 0,
+    budget: p.Budget = .{ .bytes = 64 * 1024 * 1024, .lines = 65_536 },
+    callbacks: usize = 128,
 
     fn send(self: *Client, frame: anytype) !void {
         try std.json.Stringify.value(frame, .{}, self.writer);
@@ -90,22 +88,27 @@ pub const Client = struct {
     }
 
     pub fn call(self: *Client, method: []const u8, params: anytype, turn: ?*Turn) !Value {
+        // Do not submit a turn if setup has already exhausted the reply budget.
+        if (self.budget.lines == 0 or self.budget.bytes == 0) return error.StreamTooLong;
+        if (eq(method, "session/prompt")) {
+            const active = turn orelse return error.InvalidRequest;
+            try active.ctx.out.beginSubmission();
+        }
         self.id += 1;
         try self.send(.{ .jsonrpc = "2.0", .id = self.id, .method = method, .params = params });
         var frames = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer frames.deinit();
-        var total: usize = 0;
-        while (try p.line(self.reader, frames.allocator())) |bytes| {
+        while (try self.budget.read(self.reader, frames.allocator())) |bytes| {
             defer _ = frames.reset(.{ .retain_with_limit = 64 * 1024 });
-            total += bytes.len + 1;
-            if (total > 64 * 1024 * 1024) return error.StreamTooLong;
-            const frame = try p.parse(frames.allocator(), bytes);
+            const frame = try p.parseFrame(frames.allocator(), bytes, self.a);
             if (!eq(text(get(frame, "jsonrpc")), "2.0")) return error.InvalidResponse;
             const id = get(frame, "id");
             if (frame.object.contains("method")) {
                 const name = text(get(frame, "method"));
                 if (name.len == 0 or frame.object.contains("error") or frame.object.contains("result")) return error.InvalidResponse;
                 if (frame.object.contains("id")) {
+                    if (self.callbacks == 0) return error.StreamTooLong;
+                    self.callbacks -= 1;
                     if (id != .integer and (id != .string or id.string.len > 512)) return error.InvalidResponse;
                     if (eq(name, "session/request_permission")) {
                         try self.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "cancelled" } } });
@@ -125,7 +128,7 @@ pub const Client = struct {
                 return error.AcpRejected;
             }
             if (get(frame, "result") != .object) return error.InvalidResponse;
-            return get(try p.parse(self.a, bytes), "result");
+            return get(frame, "result");
         }
         return error.InterruptedResponse;
     }

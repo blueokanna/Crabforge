@@ -627,6 +627,10 @@ pub(crate) fn sync_subscription_models_locked(
     account: AccountSubscription,
     fetched: ModelCatalog,
 ) -> Result<RefreshedModels> {
+    let _authorization = fetched
+        .codex_revision
+        .map(|r| r.lock_current(root))
+        .transpose()?;
     let id = match account {
         AccountSubscription::Codex => "chatgpt-subscription",
         AccountSubscription::Antigravity => "antigravity-subscription",
@@ -737,6 +741,10 @@ pub(crate) fn write_directory_locked(
     provider: &Provider,
     fetched: ModelCatalog,
 ) -> Result<RefreshedModels> {
+    let _authorization = fetched
+        .codex_revision
+        .map(|r| r.lock_current(root))
+        .transpose()?;
     let mut config = config::load(root)?;
     let retained = if provider.model_variants.is_empty() {
         Vec::new()

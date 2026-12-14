@@ -20,13 +20,14 @@ pub const Turn = struct {
             const replay = get(get(get(source, "_meta"), "kiro"), "replay");
             if (replay == .bool and replay.bool) return;
         }
+        if (eq(kind, "tool_call") or eq(kind, "tool_call_update")) return error.AccessDenied;
         if (eq(kind, "config_option_update")) {
-            const option = @import("catalog.zig").modelOption(update_value);
+            const option = try @import("catalog.zig").modelOption(update_value);
             if (option != .null and !eq(text(get(option, "currentValue")), self.ctx.request.model)) return error.ModelUnavailable;
         }
-        if (!eq(kind, "agent_message_chunk")) return;
+        if (!self.ctx.out.submitted or !eq(kind, "agent_message_chunk")) return;
         const content = get(update_value, "content");
-        if (!eq(text(get(content, "type")), "text")) return;
+        if (!eq(text(get(content, "type")), "text") or get(content, "text") != .string) return error.InvalidResponse;
         const delta = text(get(content, "text"));
         if (delta.len == 0) return;
         self.size += delta.len;

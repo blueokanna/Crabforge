@@ -108,7 +108,10 @@ fn fixture(step: usize, req: Incoming) -> Response {
 }
 
 fn config(root: &std::path::Path) -> Result<Config> {
+    // Use a flat test tariff instead of the weekday DeepSeek peak rate. The
+    // normal rate outside a custom window is also 1, including at midnight.
     let cfg = json!({"providers":[{"id":"work","models":["daily"],"model_ids":{"daily":"deepseek-flash"},"nativeFetch":true,"max_concurrency":1,"max_rpm":10,"queue_wait":1,
+        "rate_windows":[{"start":"00:00","end":"12:00","rate":1}],
         "endpoints":{"anthropic":"https://api.deepseek.com/anthropic","auth_header":"x-api-key"}}],
         "model_prices":{"work/daily":{"input":1,"output":2}},"model_price_tiers":{"work/daily":[{"above":20,"prices":{"input":2,"output":3}}]}});
     crate::config::save_with_provider_key(

@@ -5,12 +5,25 @@ import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/local_clients.dart';
 import 'package:crabforge/native_library.dart';
 import 'package:crabforge/src/rust/frb_generated.dart';
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 import 'desktop_widgets.dart';
+
+class _ProfilePicker extends FileSelectorPlatform {
+  _ProfilePicker(this.file);
+  final File file;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => XFile(file.path);
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -25,10 +38,45 @@ void main() {
         Directory(Platform.environment['USERPROFILE'] ?? '').uri != home.uri) {
       throw StateError('Use an isolated Windows profile');
     }
+    for (final client in ['grok', 'qwen']) {
+      final variable = '${client.toUpperCase()}_HOME';
+      if (Directory(Platform.environment[variable] ?? '').uri !=
+          Directory('${home.path}/$client').uri) {
+        throw StateError('Use an isolated $variable');
+      }
+    }
     final bin = Directory('${home.path}/.local/bin')
       ..createSync(recursive: true);
-    // Discovery only checks the installation. No program should run here.
-    for (final name in ['pi', 'omp', 'mimo', 'agy', 'prime-agent', 'gemini']) {
+    final settings = File('${home.path}/settings.json')
+      ..createSync(exclusive: true)
+      ..writeAsStringSync('''{
+        "listen":"127.0.0.1:3330", "providers":[{
+          "id":"work", "models":["team's model"],
+          "endpoints":{"chat":"http://127.0.0.1:1/v1"},
+          "model_reasoning_levels":{"team's model":["low","high"]}
+        }]
+      }''');
+    addTearDown(settings.delete);
+    // Antigravity editors also install an agy launcher. Discovery requires
+    // a working CLI version probe before offering the launch command.
+    final source = File('${home.path}/agy.rs')
+      ..writeAsStringSync(r'''
+fn main() {
+    assert!(std::env::args().skip(1).eq(["--version"]));
+    assert!(std::env::var_os("CRABFORGE_HOME").is_none());
+    println!("agy 1.5.30");
+}
+''');
+    addTearDown(source.delete);
+    final agy = File('${bin.path}/agy.exe');
+    final build = await Process.run('rustc', [
+      source.path,
+      '-o',
+      agy.path,
+    ], workingDirectory: home.path);
+    expect(build.exitCode, 0, reason: build.stderr.toString());
+    addTearDown(agy.delete);
+    for (final name in ['pi', 'omp', 'mimo', 'prime-agent', 'gemini']) {
       final file = File('${bin.path}/$name.exe')..createSync(exclusive: true);
       addTearDown(file.delete);
     }
@@ -89,6 +137,78 @@ void main() {
       expect(copied, isNot(contains(r'$env:')));
       expect(copied, isNot(contains('sk-forge-')));
       ScaffoldMessenger.of(tester.element(button)).removeCurrentSnackBar();
+    }
+    final original = FileSelectorPlatform.instance;
+    addTearDown(() => FileSelectorPlatform.instance = original);
+    for (final (id, custom) in const [
+      ('grok', false),
+      ('qwen', false),
+      ('grok', true),
+      ('qwen', true),
+    ]) {
+      final grok = id == 'grok';
+      final extension = grok ? 'toml' : 'json';
+      final file = File("${home.path}\\team's settings.$extension");
+      if (custom) {
+        file.writeAsStringSync(
+          grok ? '# keep this setting\n' : '{"keep":true}',
+        );
+        addTearDown(file.delete);
+        FileSelectorPlatform.instance = _ProfilePicker(file);
+      }
+      final configure = find.byKey(ValueKey('configure-$id'));
+      await tester.ensureVisible(configure);
+      await tester.pumpAndSettle();
+      await tester.tap(configure.hitTestable());
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog).last;
+      final strings = AppLocalizations.of(tester.element(dialog));
+      if (grok) {
+        final effort = find.byKey(const ValueKey('grok-effort'));
+        await tester.ensureVisible(effort);
+        await tester.pumpAndSettle();
+        await tester.tap(effort.hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(strings.thinkingHigh).last);
+        await tester.pumpAndSettle();
+      }
+      final save = find.descendant(
+        of: dialog,
+        matching: custom
+            ? find.widgetWithText(TextButton, strings.chooseClientConfig)
+            : find.widgetWithText(FilledButton, strings.configureClient),
+      );
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final copy = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(
+          OutlinedButton,
+          strings.copyLaunchCommand,
+        ),
+      );
+      await tester.ensureVisible(copy);
+      await tester.pumpAndSettle();
+      copied = null;
+      await tester.tap(copy.hitTestable());
+      await tester.pumpAndSettle();
+      final profile = custom
+          ? " --profile '${file.path.replaceAll("'", "''")}'"
+          : '';
+      expect(copied, endsWith(' agent $id --saved$profile'));
+      expect(copied, isNot(contains(r'$env:')));
+      expect(copied, isNot(contains('sk-forge-')));
+      if (custom) {
+        final settings = file.readAsStringSync();
+        expect(settings, contains('keep'));
+        expect(settings, isNot(contains('sk-forge-')));
+        if (grok) {
+          expect(settings, contains('default_reasoning_effort = "high"'));
+        }
+      }
+      await tester.tap(find.widgetWithText(TextButton, 'Close').last);
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.of(tester.element(configure)).removeCurrentSnackBar();
     }
   });
 }

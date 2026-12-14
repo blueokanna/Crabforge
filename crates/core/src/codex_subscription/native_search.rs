@@ -78,7 +78,7 @@ async fn official_codex_scopes_search_to_the_requested_thread() -> Result<()> {
         .args(["--config","model_provider=\"fixture\"","--config"])
         .arg(format!(r#"model_providers.fixture={{name="Loopback",base_url="http://{address}/v1",wire_api="responses",env_key="CF_FIXTURE_KEY"}}"#));
     let mut runtime = Runtime {
-        identity: None,
+        identity: Revision::default(),
         server: Server::initialize(&mut command).await?,
         threads: VecDeque::new(),
     };

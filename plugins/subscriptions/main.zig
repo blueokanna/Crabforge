@@ -1,6 +1,7 @@
 const std = @import("std");
 const p = @import("protocol.zig");
 const Io = std.Io;
+const runtime = @import("runtime.zig");
 
 pub fn run(init: std.process.Init, comptime provider: p.Provider) !void {
     var buffer: [8192]u8 = undefined;
@@ -17,7 +18,7 @@ fn dispatch(init: std.process.Init, comptime provider: p.Provider, out: *p.Outpu
     if (args.len != (if (cli) 3 else 2)) return error.InvalidInvocation;
     const op = std.meta.stringToEnum(p.Operation, args[args.len - 1]) orelse return error.InvalidInvocation;
     const root = init.environ_map.get("CRABFORGE_SUBSCRIPTION_DIRECTORY") orelse return error.InvalidInvocation;
-    if (!std.fs.path.isAbsolute(root) or (cli and !std.fs.path.isAbsolute(args[1]))) return error.InvalidInvocation;
+    if (!runtime.absolute(root) or (cli and !runtime.absolute(args[1]))) return error.InvalidInvocation;
     var buffer: [8192]u8 = undefined;
     var stdin = Io.File.stdin().readerStreaming(init.io, &buffer);
     const limit: usize = if (op == .complete) 16 * 1024 * 1024 else 64 * 1024;
@@ -25,7 +26,7 @@ fn dispatch(init: std.process.Init, comptime provider: p.Provider, out: *p.Outpu
     const ctx = p.Context{ .a = a, .io = init.io, .env = init.environ_map, .root = root, .runtime = if (cli) args[1] else "", .op = op, .request = try p.Request.read(a, op, input), .out = out };
 
     // Unlink locally without deleting the user's CLI login or changing an external key.
-    var directory = try Io.Dir.cwd().openDir(init.io, root, .{});
+    var directory = try runtime.accountDir(.cwd(), init.io, root);
     defer directory.close(init.io);
     const marker = ".adapter-disconnected";
     if (op == .logout) {
@@ -35,7 +36,7 @@ fn dispatch(init: std.process.Init, comptime provider: p.Provider, out: *p.Outpu
         return out.success(p.empty);
     }
     if (op != .login) {
-        if (directory.access(init.io, marker, .{})) {
+        if (directory.access(init.io, marker, .{ .follow_symlinks = false })) {
             if (op == .inspect) return out.success(.{ .connected = false });
             return error.SignInRequired;
         } else |e| if (e != error.FileNotFound) return e;

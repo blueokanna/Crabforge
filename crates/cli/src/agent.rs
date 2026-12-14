@@ -2,8 +2,8 @@ use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use crabforge_core::agents::{gateway_command, omp_catalog, omp_profiles, pi_model};
 use crabforge_core::client_setup::{
-    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, claude_picker, codex_catalog_entry, gateway_root,
-    opencode_catalog,
+    CLAUDE_TRANSLATION_ENV, GATEWAY_KEY_ENV, check_gateway_file, claude_picker,
+    codex_catalog_entry, gateway_directory, gateway_root, opencode_catalog, read_gateway_json,
 };
 use crabforge_core::gateway::{AgentCatalog, NativeProtocols};
 use crabforge_core::{config, toml_config};
@@ -74,8 +74,8 @@ impl Agent {
         ensure!(
             profile.is_none()
                 || matches!(self, Self::Omp)
-                || saved && matches!(self, Self::Codex | Self::Claude),
-            "--profile requires Oh My Pi or a saved Codex or Claude Code launch"
+                || saved && matches!(self, Self::Codex | Self::Claude | Self::Qwen | Self::Grok),
+            "--profile requires Oh My Pi or a saved Codex, Claude Code, Grok Build or Qwen Code launch"
         );
         ensure!(
             web_run.is_none() || matches!(self, Self::Codex),
@@ -91,8 +91,12 @@ impl Agent {
             native::check_gemini(&args)?;
         }
         ensure!(
-            !saved || matches!(self, Self::Claude | Self::Codex),
-            "--saved applies to Antigravity CLI, Claude Code and Codex"
+            !saved
+                || matches!(
+                    self,
+                    Self::Claude | Self::Codex | Self::Gemini | Self::Grok | Self::Qwen
+                ),
+            "--saved applies to Antigravity CLI, Claude Code, Codex, Gemini CLI, Grok Build and Qwen Code"
         );
         let cfg = config::load(dir)?;
         ensure!(
@@ -127,6 +131,43 @@ impl Agent {
             binary
         };
         let root = gateway_root(cfg.listen, agent_id);
+        if matches!(self, Self::Grok | Self::Qwen) {
+            use crabforge_core::client_setup::{
+                Client, launch_profile_for_command, saved_native_profile,
+            };
+            native::check_profile_arguments(&args, saved)?;
+            let (client, variable) = if matches!(self, Self::Grok) {
+                (Client::Grok, "GROK_HOME")
+            } else {
+                (Client::Qwen, "QWEN_HOME")
+            };
+            let mut command = gateway_command(agent_id)?;
+            native::gateway_environment(&mut command, &cfg, &root)?;
+            let (home, selected) = if saved {
+                saved_native_profile(dir, &cfg, client, profile.map(Path::new), &command)?
+            } else {
+                let model = model.context("a gateway model ID is required for this client")?;
+                let (menu, selected) = AgentCatalog::for_launch(&cfg, agent_id, model)?;
+                launch_profile_for_command(
+                    dir,
+                    &cfg,
+                    client,
+                    &menu.ids,
+                    &selected,
+                    &menu.protocols,
+                    Some(&command),
+                )?
+            };
+            let status = command
+                .env(variable, home)
+                .env(GATEWAY_KEY_ENV, config::token(dir)?)
+                .args(["--model", &selected])
+                .args(args)
+                .status()
+                .with_context(|| format!("start {binary}"))?;
+            ensure!(status.success(), "{binary} exited with {status}");
+            return Ok(());
+        }
         let (menu, selected, saved_settings) = if saved {
             use crabforge_core::client_setup::{Client, saved_launch};
             saved_launch(dir, &cfg, Client::parse(agent_id)?, profile)?
@@ -163,16 +204,8 @@ impl Agent {
         let mut crush_server = None;
         match self {
             Self::Gemini => {
-                ensure!(
-                    cfg.listen.ip().is_loopback() || cfg.listen.ip().is_unspecified(),
-                    "Gemini CLI requires a loopback gateway for HTTP"
-                );
-                ensure!(
-                    !model.contains("..") && !model.contains(['?', '&', '#', '%', '\\']),
-                    "Gemini CLI cannot address this model ID. Assign a gateway alias."
-                );
-                let home = std::path::absolute(dir.join("agents/gemini"))?;
-                fs::create_dir_all(&home)?;
+                crabforge_core::client_setup::check_gemini_model(cfg.listen, model)?;
+                let home = crabforge_core::client_setup::gemini_home(dir)?;
                 // The CLI creates .gemini under this root. Keep Google sign-in,
                 // Antigravity settings and the user's .env out of the launch.
                 command
@@ -224,8 +257,7 @@ impl Agent {
                         }),
                     )
                 };
-                let home = std::path::absolute(dir.join("agents").join(agent_id))?;
-                fs::create_dir_all(&home)?;
+                let home = gateway_directory(dir, &[agent_id])?;
                 opencode_config = tempfile::Builder::new()
                     .prefix("gateway-")
                     .suffix(".json")
@@ -295,10 +327,7 @@ impl Agent {
             }
             Self::Copilot => {
                 command
-                    .env(
-                        "COPILOT_HOME",
-                        std::path::absolute(dir.join("agents/copilot"))?,
-                    )
+                    .env("COPILOT_HOME", gateway_directory(dir, &["copilot"])?)
                     .env("COPILOT_PROVIDER_TYPE", "openai")
                     .env("COPILOT_PROVIDER_WIRE_API", "completions")
                     .env("COPILOT_PROVIDER_TRANSPORT", "http")
@@ -406,29 +435,9 @@ impl Agent {
                     .env("CRABFORGE_GATEWAY_KEY", key);
             }
             Self::Antigravity => unreachable!(),
-            Self::Grok | Self::Qwen => {
-                use crabforge_core::client_setup::{Client, launch_profile_for_command};
-                let (client, variable) = if matches!(self, Self::Grok) {
-                    (Client::Grok, "GROK_HOME")
-                } else {
-                    (Client::Qwen, "QWEN_HOME")
-                };
-                let (home, selected) = launch_profile_for_command(
-                    dir,
-                    &cfg,
-                    client,
-                    &ids,
-                    model,
-                    &catalog,
-                    Some(&command),
-                )?;
-                command
-                    .env(variable, home)
-                    .env(GATEWAY_KEY_ENV, key)
-                    .args(["--model", &selected]);
-            }
+            Self::Grok | Self::Qwen => unreachable!("profile launch handled above"),
             Self::Kimi => {
-                let home = std::path::absolute(dir.join("agents/kimi"))?;
+                let home = gateway_directory(dir, &["kimi"])?;
                 kimi::profile(&home, ids, &root)?;
                 command
                     .env("KIMI_CODE_HOME", home)
@@ -436,7 +445,7 @@ impl Agent {
                     .args(["--model", &format!("crabforge/{model}")]);
             }
             Self::Nanobot => {
-                let home = std::path::absolute(dir.join("agents/nanobot"))?;
+                let home = gateway_directory(dir, &["nanobot"])?;
                 nanobot_config = nanobot::profile(&home, &root, model)?;
                 command
                     .env("CRABFORGE_GATEWAY_KEY", key)
@@ -458,8 +467,6 @@ impl Agent {
             self,
             Self::Goose
                 | Self::Gemini
-                | Self::Grok
-                | Self::Qwen
                 | Self::Vibe
                 | Self::Crush
                 | Self::Kimi
@@ -484,6 +491,7 @@ impl Agent {
 }
 
 fn write_catalog(path: &Path, catalog: &impl nextjson::NsonSerialize) -> Result<()> {
+    check_gateway_file(path)?;
     let folder = path.parent().context("missing catalog directory")?;
     fs::create_dir_all(folder)?;
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
@@ -495,19 +503,11 @@ fn write_catalog(path: &Path, catalog: &impl nextjson::NsonSerialize) -> Result<
 
 fn edit_toml(home: &Path, edit: impl FnOnce(&mut Map) -> Result<()>) -> Result<()> {
     fs::create_dir_all(home)?;
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join("crabforge.lock"))?;
-    lock.lock()?;
+    let _lock = crabforge_core::client_setup::gateway_lock(home)?;
     let path = home.join("config.toml");
-    let original = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let original = String::from_utf8(
+        crabforge_core::client_setup::read_gateway_file(&path)?.unwrap_or_default(),
+    )?;
     let mut doc =
         toml_config::parse(&original).with_context(|| format!("invalid {}", path.display()))?;
     edit(&mut doc)?;
@@ -528,15 +528,8 @@ fn pi_profile(
     root: &str,
     protocols: &BTreeMap<String, NativeProtocols>,
 ) -> Result<PathBuf> {
-    let home = std::path::absolute(dir.join("agents").join(binary))?;
-    fs::create_dir_all(&home)?;
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join("crabforge.lock"))?;
-    lock.lock()?;
+    let home = gateway_directory(dir, &[binary])?;
+    let _lock = crabforge_core::client_setup::gateway_lock(&home)?;
     if binary == "pi" {
         pi::check_auth(&home)?;
     }
@@ -598,13 +591,7 @@ fn edit_json_object(
     field: &str,
     edit: impl FnOnce(&mut Map) -> Result<()>,
 ) -> Result<()> {
-    let original = match fs::read(path) {
-        Ok(bytes) => nextjson::from_slice::<Map>(&bytes)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("invalid {}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let original = read_gateway_json(path)?;
     let mut doc = original.clone();
     let entries = object_section(&mut doc, field)
         .with_context(|| format!("invalid {field} in {}", path.display()))?;
@@ -616,12 +603,10 @@ fn edit_json_object(
 }
 
 fn goose_profile(dir: &Path, ids: Vec<String>, root: &str) -> Result<PathBuf> {
-    let home = std::path::absolute(dir.join("agents/goose"))?;
+    let home = gateway_directory(dir, &["goose"])?;
     let models: Vec<_> = ids.into_iter().map(|name| json!({"name":name})).collect();
     let catalog = json!({"name":"crabforge", "engine":"openai", "display_name":"Crabforge", "base_url":format!("{root}/v1"), "api_key_env":"CRABFORGE_GATEWAY_KEY", "dynamic_models":false, "skip_canonical_filtering":true, "models":models});
-    write_catalog(
-        &home.join("config/custom_providers/crabforge.json"),
-        &catalog,
-    )?;
+    let providers = gateway_directory(dir, &["goose", "config", "custom_providers"])?;
+    write_catalog(&providers.join("crabforge.json"), &catalog)?;
     Ok(home)
 }

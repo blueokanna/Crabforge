@@ -57,13 +57,23 @@ pub fn installed() -> Result<Command> {
 /// Serialize changes to the model catalog and settings for the selected profile.
 pub fn lock(home: &Path) -> Result<fs::File> {
     fs::create_dir_all(home)?;
-    let file = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join("crabforge.lock"))?;
-    file.lock()?;
+    ensure!(
+        !crate::skills::tree::is_link(&home.symlink_metadata()?),
+        "expected an unlinked Oh My Pi profile"
+    );
+    let file = crate::client_setup::gateway_lock(home)?;
+    // Validate both sides of the catalog/scope update before publishing either.
+    for name in [
+        "models.yml",
+        "models.yaml",
+        "models.json",
+        "config.yml",
+        "config.yaml",
+        "crabforge-omp-protocol.json",
+        "crabforge-scope-history.json",
+    ] {
+        crate::client_setup::check_gateway_file(&home.join(name))?;
+    }
     Ok(file)
 }
 
@@ -121,7 +131,7 @@ pub fn list(dir: &Path, command: &Command) -> Result<Vec<Profile>> {
 pub fn settings_directory(dir: &Path, explicit: Option<&str>) -> Result<PathBuf> {
     let profile = selected(explicit);
     if profile.is_empty() || profile == "default" {
-        return Ok(std::path::absolute(dir.join("agents/omp"))?);
+        return crate::client_setup::gateway_directory(dir, &["omp"]);
     }
     agent_directory(dir, &mut installed()?, Some(&profile))
 }
@@ -134,7 +144,7 @@ pub fn agent_directory(
     let profile = selected(explicit);
     let home = if profile.is_empty() || profile == "default" {
         command.env("OMP_PROFILE", "");
-        std::path::absolute(dir.join("agents/omp"))?
+        crate::client_setup::gateway_directory(dir, &["omp"])?
     } else {
         ensure!(valid_name(&profile), "invalid Oh My Pi profile {profile:?}");
         let path = config_path(command, &profile)?;

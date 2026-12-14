@@ -499,17 +499,36 @@ impl AgentCatalog {
         agent: &str,
         requested: &str,
     ) -> anyhow::Result<(Self, String)> {
+        let (catalog, model, _) = Self::resolve_launch(config, agent, requested, None)?;
+        Ok((catalog, model))
+    }
+
+    /// Prefer the exact ID or its recorded rename before interpreting a client
+    /// suffix. A known non-conversational model must still fail validation.
+    pub(crate) fn resolve_launch<'a>(
+        config: &Config,
+        agent: &str,
+        requested: &str,
+        alternative: Option<(&str, &'a str)>,
+    ) -> anyhow::Result<(Self, String, Option<&'a str>)> {
         let groups = config.resolved_groups();
         let ids = config.agent_model_ids(&groups);
-        let selected = if ids.iter().any(|id| id == requested) || config.is_variant_id(requested) {
-            requested.to_owned()
-        } else {
-            groups
-                .client_reference(config, requested)
-                .ok_or_else(|| anyhow::anyhow!("model is missing from the gateway configuration"))?
+        let resolve = |name: &str| {
+            if ids.iter().any(|id| id == name) || config.is_variant_id(name) {
+                Some(name.to_owned())
+            } else {
+                groups.client_reference(config, name)
+            }
         };
+        let (selected, suffix) = resolve(requested)
+            .map(|id| (id, None))
+            .or_else(|| {
+                let (base, suffix) = alternative?;
+                Some((resolve(base)?, Some(suffix)))
+            })
+            .ok_or_else(|| anyhow::anyhow!("model is missing from the gateway configuration"))?;
         let catalog = Self::build(config, &groups, agent, ids, Some(&selected))?;
-        Ok((catalog, selected))
+        Ok((catalog, selected, suffix))
     }
 
     fn build(

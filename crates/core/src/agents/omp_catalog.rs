@@ -117,9 +117,8 @@ pub(super) fn catalog_path(home: &Path) -> Option<PathBuf> {
 
 pub(super) fn catalog(path: Option<&Path>, text: &str) -> Result<Map> {
     if path.and_then(Path::extension).is_some_and(|s| s == "json") {
-        return nextjson::from_str::<Value>(text)
-            .map_err(anyhow::Error::msg)?
-            .into_object()
+        return crate::json::unique_object_with_limit(text.as_bytes(), 512 * 1024)
+            .and_then(Value::into_object)
             .context("invalid legacy Oh My Pi catalog");
     }
     yaml::configuration(text)
@@ -278,6 +277,31 @@ pub(super) fn persist_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_profile_inputs_do_not_publish_a_partial_catalog() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let setup = || {
+            profile(
+                home,
+                &["lab/m".into()],
+                "http://127.0.0.1:1234/agent/omp",
+                &BTreeMap::new(),
+                None,
+            )
+        };
+        let legacy = home.join("models.json");
+        let invalid = r#"{"providers":{"crabforge":{"apiKey":"private"},"crab\u0066orge":{}}}"#;
+        fs::write(&legacy, invalid)?;
+        assert!(setup().is_err());
+        assert_eq!(fs::read_to_string(&legacy)?, invalid);
+        fs::remove_file(legacy)?;
+        fs::create_dir(home.join("crabforge-scope-history.json"))?;
+        assert!(setup().is_err());
+        assert!(!home.join("models.yml").exists());
+        Ok(())
+    }
 
     #[test]
     fn preserve_credentials_on_catalog_refresh_and_removal() -> Result<()> {

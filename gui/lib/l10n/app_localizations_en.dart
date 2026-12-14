@@ -1727,6 +1727,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncAgentFilesSkipped => 'Skipped files and preferences';
 
   @override
+  String get geminiGatewayHelp =>
+      'Save this model for agent gemini --saved. Gateway launches use a separate Gemini CLI profile and keep your Google sign-in settings intact.';
+
+  @override
   String get agyGatewayHelp =>
       'Save this model for agent agy --saved. Run agent agy without options to use your Google account. Your Antigravity CLI settings stay on this device.';
 
@@ -2510,6 +2514,51 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web your question';
+
+  @override
+  String get agentReview => 'Web review';
+
+  @override
+  String get agentReviewGoal => 'Review goal';
+
+  @override
+  String get agentReviewExcerpt => 'Code excerpt';
+
+  @override
+  String get agentReviewFormat => 'Response format (optional)';
+
+  @override
+  String get agentReviewPrivacy =>
+      'Check the redacted preview before copying. Submit it yourself in your browser. No browser credentials are read.';
+
+  @override
+  String get agentReviewCopy => 'Copy request';
+
+  @override
+  String get agentReviewReply => 'Paste the web reply';
+
+  @override
+  String get agentReviewImport => 'Import and continue';
+
+  @override
+  String get agentReviewSkip => 'Skip web review';
+
+  @override
+  String get agentReviewDiscard => 'Discard review';
+
+  @override
+  String get agentReviewPause => 'Pause';
+
+  @override
+  String get agentReviewResume => 'Retry model';
+
+  @override
+  String get agentReviewSaved =>
+      'Reply saved locally. Retrying may incur another charge.';
+
+  @override
+  String get agentReviewContext =>
+      'Encrypted on this device. Continuing sends the brief and session context to the selected model.';
 
   @override
   String get localAgentSend => 'Send';

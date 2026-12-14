@@ -59,7 +59,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     );
     match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(
-            metadata.is_file(),
+            metadata.is_file() && !crate::skills::tree::is_link(&metadata),
             "expected a regular native settings file"
         ),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),

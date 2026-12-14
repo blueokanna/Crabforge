@@ -523,6 +523,7 @@ fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Res
         "opencode",
         "antigravity",
         "agy",
+        "gemini",
         "grok",
         "qwen",
     ];
@@ -628,6 +629,20 @@ fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Res
     assert!(rows.get("crabforge/p/outside").is_none());
     assert_eq!(rows.as_object().unwrap().len(), 5);
     assert!(!root.join(".gemini/antigravity-cli/settings.json").exists());
+    assert!(!root.join(".gemini/settings.json").exists());
+    assert!(!root.join(".gemini/.env").exists());
+    assert!(
+        rpc(
+            "set_agent_model",
+            json!({"agent":"gemini","value":"high","field":"effort"})
+        )?
+        .is_null()
+    );
+    let gemini: Value = nextjson::from_slice(&fs::read(root.join("gemini-gateway.json"))?).unwrap();
+    assert_eq!(
+        gemini,
+        json!({"model":"p/n","effort":"","models":["p/m","p/n"]})
+    );
     assert_eq!(pick("antigravity", "p/n")?["changed"], json!(false));
     let reasoning = |level: &str| {
         rpc(

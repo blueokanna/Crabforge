@@ -53,6 +53,7 @@ struct Profile {
     tabs: VecDeque<Tab>,
     retained_tab: Option<RetainedTab>,
     pause: Option<Pause>,
+    next_submission: Option<tokio::time::Instant>,
 }
 
 struct RetainedTab {
@@ -306,6 +307,11 @@ impl Browsers {
             .try_lock_owned()
             .map_err(|_| Busy)?;
         profile.check_web_access(root, site)?;
+        // Pace successive turns on the same site before touching the composer.
+        if let Some(ready) = profile.next_submission {
+            tokio::time::sleep_until(ready).await;
+            profile.check_web_access(root, site)?;
+        }
         let mut lease = BrowserLease::new(profile);
         lease.profile().ensure_browser(root, site).await?;
         lease.profile().check_web_access(root, site)?;
@@ -346,6 +352,8 @@ impl Browsers {
                 .prepare_turn(&expected, &text, selection, start)
                 .await?;
             protection::mark_submission(root, site)?;
+            lease.profile().next_submission =
+                Some(tokio::time::Instant::now() + Duration::from_secs(2));
             lease.browser().submit_turn(draft).await
         }
         .await;

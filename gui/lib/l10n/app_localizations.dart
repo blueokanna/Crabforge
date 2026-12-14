@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_de.dart';
@@ -85,8 +85,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -94,9 +93,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -3177,6 +3174,12 @@ abstract class AppLocalizations {
   /// **'Skipped files and preferences'**
   String get syncAgentFilesSkipped;
 
+  /// No description provided for @geminiGatewayHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Save this model for agent gemini --saved. Gateway launches use a separate Gemini CLI profile and keep your Google sign-in settings intact.'**
+  String get geminiGatewayHelp;
+
   /// No description provided for @agyGatewayHelp.
   ///
   /// In en, this message translates to:
@@ -4580,6 +4583,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'/web your question'**
   String get localAgentWebHint;
+
+  /// No description provided for @agentReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Web review'**
+  String get agentReview;
+
+  /// No description provided for @agentReviewGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'Review goal'**
+  String get agentReviewGoal;
+
+  /// No description provided for @agentReviewExcerpt.
+  ///
+  /// In en, this message translates to:
+  /// **'Code excerpt'**
+  String get agentReviewExcerpt;
+
+  /// No description provided for @agentReviewFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'Response format (optional)'**
+  String get agentReviewFormat;
+
+  /// No description provided for @agentReviewPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the redacted preview before copying. Submit it yourself in your browser. No browser credentials are read.'**
+  String get agentReviewPrivacy;
+
+  /// No description provided for @agentReviewCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy request'**
+  String get agentReviewCopy;
+
+  /// No description provided for @agentReviewReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste the web reply'**
+  String get agentReviewReply;
+
+  /// No description provided for @agentReviewImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import and continue'**
+  String get agentReviewImport;
+
+  /// No description provided for @agentReviewSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip web review'**
+  String get agentReviewSkip;
+
+  /// No description provided for @agentReviewDiscard.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard review'**
+  String get agentReviewDiscard;
+
+  /// No description provided for @agentReviewPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get agentReviewPause;
+
+  /// No description provided for @agentReviewResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry model'**
+  String get agentReviewResume;
+
+  /// No description provided for @agentReviewSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply saved locally. Retrying may incur another charge.'**
+  String get agentReviewSaved;
+
+  /// No description provided for @agentReviewContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypted on this device. Continuing sends the brief and session context to the selected model.'**
+  String get agentReviewContext;
 
   /// No description provided for @localAgentSend.
   ///

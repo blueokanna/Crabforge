@@ -503,6 +503,7 @@ class _BackupDialogState extends State<BackupDialog> {
     if (widget.action == BackupAction.syncAgents) {
       return switch (name) {
         'agy' => 'Antigravity CLI',
+        'gemini' => 'Gemini CLI',
         'antigravity' => 'Antigravity',
         'claude' => 'Claude Code',
         'codex' => 'Codex',

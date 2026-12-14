@@ -17,31 +17,8 @@ Future<Uint8List> render(
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder)..scale(size * scale / 512);
   if (mac) {
-    const bounds = ui.Rect.fromLTWH(50, 50, 412, 412);
-    final tile = ui.RSuperellipse.fromRectAndRadius(
-      bounds,
-      const ui.Radius.circular(94),
-    );
-    canvas.drawRSuperellipse(
-      tile,
-      ui.Paint()
-        ..shader = ui.Gradient.linear(bounds.topCenter, bounds.bottomCenter, [
-          const ui.Color(0xff39445f),
-          const ui.Color(0xff141b32),
-        ]),
-    );
-    canvas.drawRSuperellipse(
-      tile.deflate(1.5),
-      ui.Paint()
-        ..style = ui.PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..shader = ui.Gradient.linear(bounds.topCenter, bounds.bottomCenter, [
-          const ui.Color(0x44ffffff),
-          const ui.Color(0x00ffffff),
-        ]),
-    );
     canvas.translate(256, 256);
-    canvas.scale(.75);
+    canvas.scale(412 / 498);
     canvas.translate(-256, -256);
   }
   canvas.scale(512 / artwork.size.width);

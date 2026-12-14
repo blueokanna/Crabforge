@@ -41,8 +41,8 @@ pub fn catalog(a: p.Allocator) !p.Value {
     var length: u32 = @sizeOf(u32);
     if (!WinHttpQueryHeaders(request, numeric_status, null, &status, &length, null).toBool()) return error.InvalidResponse;
     if (status != 200) return p.failure(status);
+    // The parsed catalog borrows strings from this account operation's arena.
     var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(a);
     var buffer: [16 * 1024]u8 = undefined;
     while (true) {
         var read: u32 = 0;

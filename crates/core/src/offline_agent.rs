@@ -28,6 +28,17 @@ const TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 4;
 const WEB_TOOL: &str = "consult_web_model";
 
+mod review;
+
+struct Turn {
+    prompt: String,
+    messages: Vec<Value>,
+    invoked: Vec<String>,
+    previous_calls: BTreeMap<(String, String), String>,
+    used_ids: BTreeSet<String>,
+    round: usize,
+}
+
 /// Owns the model connection and conversation for one agent session.
 pub struct Session {
     model: String,
@@ -41,6 +52,8 @@ pub struct Session {
     system: Value,
     history: VecDeque<(usize, Vec<Value>)>,
     history_bytes: usize,
+    pending: Option<Turn>,
+    reviews: review::Store,
 }
 
 struct LocalModel {
@@ -56,6 +69,8 @@ pub struct Reply {
     pub text: String,
     pub finish: String,
     pub tools: Vec<String>,
+    #[njson(skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
 }
 
 impl Session {
@@ -81,6 +96,7 @@ impl Session {
                 "select a configured web model"
             );
         }
+        let reviews = review::Store::new(root, &route, workspace, names, &config)?;
         let gateway = if local.is_none() || web_model.is_some() {
             for provider in &mut config.providers {
                 provider.fallback.clear();
@@ -125,14 +141,34 @@ impl Session {
             system: json!({"role": "system", "content": instruction}),
             history: VecDeque::new(),
             history_bytes: 0,
+            pending: None,
+            reviews,
         })
     }
 
     /// A failed or cancelled turn leaves the preceding conversation intact.
     pub async fn ask(&mut self, prompt: &str) -> Result<Reply> {
+        ensure!(
+            prompt.len() <= REQUEST_LIMIT,
+            "message exceeds the input limit"
+        );
+        if review::is_command(prompt) {
+            return tokio::time::timeout(TURN_TIMEOUT, self.review(prompt))
+                .await
+                .context("the review timed out")?;
+        }
+        ensure!(
+            self.reviews.active.is_none(),
+            "use /review to continue or discard the pending review"
+        );
         let (reply, messages) = tokio::time::timeout(TURN_TIMEOUT, self.turn(prompt))
             .await
             .context("the Harness turn timed out")??;
+        self.remember(messages)?;
+        Ok(reply)
+    }
+
+    fn remember(&mut self, messages: Vec<Value>) -> Result<()> {
         let size = nextjson::to_vec(&messages)
             .map_err(anyhow::Error::msg)?
             .len();
@@ -144,28 +180,16 @@ impl Session {
         }
         self.history_bytes += size;
         self.history.push_back((size, messages));
-        Ok(reply)
+        Ok(())
     }
 
-    async fn turn(&self, prompt: &str) -> Result<(Reply, Vec<Value>)> {
+    async fn begin(&self, prompt: &str) -> Result<Turn> {
+        let original = prompt;
         let (prompt, consult) = match prompt.strip_prefix("/web ") {
             Some(question) => (question, true),
             None => (prompt, false),
         };
         ensure!(!prompt.trim().is_empty(), "enter a message");
-        ensure!(
-            prompt.len() <= REQUEST_LIMIT,
-            "message exceeds the input limit"
-        );
-        let tools = self.tools();
-        let mut messages = vec![self.system.clone()];
-        messages.extend(
-            self.history
-                .iter()
-                .flat_map(|(_, messages)| messages.iter().cloned()),
-        );
-        let mut turn_start = messages.len();
-        let mut previous_turns = self.history.iter();
         let mut invoked = Vec::new();
         let content = if consult {
             let model = self
@@ -196,155 +220,216 @@ impl Session {
         } else {
             prompt.to_owned()
         };
-        messages.push(json!({"role": "user", "content": content}));
-        let mut previous_calls = BTreeMap::new();
-        let mut used_ids = BTreeSet::new();
-        for round in 0..=TOOL_ROUNDS {
-            let body = loop {
-                let mut payload = json!({
-                    "model": self.local.as_ref().map_or(self.model.as_str(), |local| &local.model),
-                    "messages": messages, "stream": false,
-                });
-                let options = payload.as_object_mut().expect("request object");
-                if self.local.is_some() {
-                    options.insert("max_tokens".into(), json!(1536));
-                    options.insert("temperature".into(), json!(0.2));
-                }
-                if !tools.is_empty() && round < TOOL_ROUNDS {
-                    options.insert("tools".into(), json!(tools));
-                    if self.web_primary {
-                        options.insert("parallel_tool_calls".into(), json!(false));
-                    }
-                }
-                let body = nextjson::to_vec(&payload).map_err(anyhow::Error::msg)?;
-                if body.len() <= REQUEST_LIMIT {
-                    break body;
-                }
-                let (_, oldest) = previous_turns
-                    .next()
-                    .context("the current turn exceeds the model request limit")?;
-                messages.drain(1..1 + oldest.len());
-                turn_start -= oldest.len();
-            };
-            let value = if let Some(local) = &self.local {
-                let (endpoint, key) = local
-                    .backends
-                    .connect(&local.provider, &local.model, &local.weights)
-                    .await?;
-                let request = crate::exchange::Submission::post(endpoint.as_str())
-                    .header("authorization", format!("Bearer {key}"))
-                    .header("content-type", "application/json")
-                    .segments(vec![body.into()])?;
-                read_reply(local.http.send(request).await?, "local inference").await?
-            } else {
-                self.complete_body(body, "model gateway", Some(&self.session_id))
-                    .await?
-            };
-            let message = value
-                .pointer("/choices/0/message")
-                .context("missing model reply")?;
-            let finish = value
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str)
-                .context("missing model finish reason")?;
-            let content = message.get("content").and_then(Value::as_str);
-            if matches!(finish, "stop" | "length")
-                && message.get("tool_calls").is_none_or(|calls| {
-                    calls.is_null() || calls.as_array().is_some_and(|calls| calls.is_empty())
-                })
-            {
-                let text = content
-                    .filter(|text| !text.trim().is_empty())
-                    .context("the model returned no text")?;
-                messages.push(json!({"role": "assistant", "content": text}));
-                return Ok((
-                    Reply {
-                        text: text.into(),
-                        finish: finish.into(),
-                        tools: invoked,
-                    },
-                    messages.split_off(turn_start),
-                ));
-            }
+        Ok(Turn {
+            prompt: original.to_owned(),
+            messages: vec![json!({"role": "user", "content": content})],
+            invoked,
+            previous_calls: BTreeMap::new(),
+            used_ids: BTreeSet::new(),
+            round: 0,
+        })
+    }
 
-            ensure!(
-                finish == "tool_calls",
-                "the model returned an incomplete tool call ({finish})"
-            );
-            ensure!(
-                round < TOOL_ROUNDS,
-                "the model reached its tool round limit"
-            );
-            let calls = message
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .context("invalid tool calls")?;
-            ensure!(
-                !calls.is_empty() && calls.len() <= MAX_CALLS_PER_ROUND,
-                "invalid tool call count"
-            );
-            let mut batch = Vec::with_capacity(calls.len());
-            for call in calls {
-                let id = call
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty() && id.len() <= 128)
-                    .context("invalid tool call ID")?;
-                ensure!(used_ids.insert(id.to_owned()), "duplicate tool call ID");
-                ensure!(
-                    call.get("type").and_then(Value::as_str) == Some("function"),
-                    "unsupported tool call type"
-                );
-                let name = call
-                    .pointer("/function/name")
-                    .and_then(Value::as_str)
-                    .context("missing tool name")?;
-                ensure!(
-                    tools.iter().any(|tool| {
-                        tool.pointer("/function/name").and_then(Value::as_str) == Some(name)
-                    }),
-                    "the model requested an undeclared tool"
-                );
-                let args = call
-                    .pointer("/function/arguments")
-                    .and_then(Value::as_str)
-                    .context("invalid tool arguments")?;
-                let argument = tool_argument(name, args)?;
-                if name == "read_skill" {
-                    ensure!(self.skills.contains_key(&argument), "skill is not enabled");
-                    batch.push((id, name, argument));
-                } else {
-                    batch.push((id, name, workspace_path(&argument)?));
+    async fn turn(&mut self, prompt: &str) -> Result<(Reply, Vec<Value>)> {
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|turn| turn.prompt != prompt)
+        {
+            self.pending = Some(self.begin(prompt).await?);
+        }
+        let tools = self.tools();
+        loop {
+            // Keep completed tool results in the session while inference is in flight.
+            let turn = self.pending.as_ref().expect("active Harness turn");
+            let round = turn.round;
+            let body = self.model_request(&turn.messages, &tools, round)?;
+            let value = self.infer(body).await?;
+            if let Some(reply) = self.accept(&value, &tools, round).await? {
+                return Ok(reply);
+            }
+        }
+    }
+
+    fn model_request(&self, current: &[Value], tools: &[Value], round: usize) -> Result<Vec<u8>> {
+        self.request_with_history(
+            current,
+            tools,
+            round,
+            self.history.iter().map(|(_, messages)| messages.as_slice()),
+        )
+    }
+
+    fn request_with_history<'a>(
+        &'a self,
+        current: &'a [Value],
+        tools: &[Value],
+        round: usize,
+        previous: impl Iterator<Item = &'a [Value]> + Clone,
+    ) -> Result<Vec<u8>> {
+        let mut messages = vec![&self.system];
+        messages.extend(previous.clone().flatten());
+        messages.extend(current);
+        let mut previous_turns = previous;
+        loop {
+            let mut payload = json!({
+                "model": self.local.as_ref().map_or(self.model.as_str(), |local| &local.model),
+                "messages": messages, "stream": false,
+            });
+            let options = payload.as_object_mut().expect("request object");
+            if self.local.is_some() {
+                options.insert("max_tokens".into(), json!(1536));
+                options.insert("temperature".into(), json!(0.2));
+            }
+            if !tools.is_empty() && round < TOOL_ROUNDS {
+                options.insert("tools".into(), json!(tools));
+                if self.web_primary {
+                    options.insert("parallel_tool_calls".into(), json!(false));
                 }
             }
-            let mut results = Vec::with_capacity(batch.len());
-            for (id, name, argument) in batch {
-                use std::collections::btree_map::Entry;
-                let result = match previous_calls.entry((name.to_owned(), argument)) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let result = self
-                            .execute(name, &entry.key().1)
-                            .await
-                            .unwrap_or_else(|error| format!("Tool error: {error}"));
-                        invoked.push(name.into());
-                        entry.insert(result)
-                    }
-                };
-                results.push(json!({"role": "tool", "tool_call_id": id, "content": result}));
+            let body = nextjson::to_vec(&payload).map_err(anyhow::Error::msg)?;
+            if body.len() <= REQUEST_LIMIT {
+                return Ok(body);
             }
-            let mut assistant =
-                json!({"role": "assistant", "content": content, "tool_calls": calls});
-            if let Some(reasoning) = message.get("reasoning_content").and_then(Value::as_str) {
-                assistant
-                    .as_object_mut()
-                    .expect("assistant message")
-                    .insert("reasoning_content".into(), json!(reasoning));
-            }
-            messages.push(assistant);
-            messages.extend(results);
+            let oldest = previous_turns
+                .next()
+                .context("the current turn exceeds the model request limit")?;
+            messages.drain(1..1 + oldest.len());
         }
-        anyhow::bail!("the model did not finish the turn")
+    }
+
+    async fn infer(&self, body: Vec<u8>) -> Result<Value> {
+        if let Some(local) = &self.local {
+            let (endpoint, key) = local
+                .backends
+                .connect(&local.provider, &local.model, &local.weights)
+                .await?;
+            let request = crate::exchange::Submission::post(endpoint.as_str())
+                .header("authorization", format!("Bearer {key}"))
+                .header("content-type", "application/json")
+                .segments(vec![body.into()])?;
+            read_reply(local.http.send(request).await?, "local inference").await
+        } else {
+            self.complete_body(body, "model gateway", Some(&self.session_id))
+                .await
+        }
+    }
+
+    async fn accept(
+        &mut self,
+        value: &Value,
+        tools: &[Value],
+        round: usize,
+    ) -> Result<Option<(Reply, Vec<Value>)>> {
+        let message = value
+            .pointer("/choices/0/message")
+            .context("missing model reply")?;
+        let finish = value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .context("missing model finish reason")?;
+        let content = message.get("content").and_then(Value::as_str);
+        if let Some(text) = final_text(message, finish)? {
+            let mut turn = self.pending.take().expect("active Harness turn");
+            turn.messages
+                .push(json!({"role": "assistant", "content": text}));
+            return Ok(Some((
+                Reply {
+                    text: text.into(),
+                    finish: finish.into(),
+                    tools: turn.invoked,
+                    review_id: None,
+                },
+                turn.messages,
+            )));
+        }
+
+        ensure!(
+            finish == "tool_calls",
+            "the model returned an incomplete tool call ({finish})"
+        );
+        ensure!(
+            round < TOOL_ROUNDS,
+            "the model reached its tool round limit"
+        );
+        let calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .context("invalid tool calls")?;
+        ensure!(
+            !calls.is_empty() && calls.len() <= MAX_CALLS_PER_ROUND,
+            "invalid tool call count"
+        );
+        let mut used_ids = self
+            .pending
+            .as_ref()
+            .expect("active Harness turn")
+            .used_ids
+            .clone();
+        let mut batch = Vec::with_capacity(calls.len());
+        for call in calls {
+            let id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .context("invalid tool call ID")?;
+            ensure!(used_ids.insert(id.to_owned()), "duplicate tool call ID");
+            ensure!(
+                call.get("type").and_then(Value::as_str) == Some("function"),
+                "unsupported tool call type"
+            );
+            let name = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .context("missing tool name")?;
+            ensure!(
+                tools.iter().any(|tool| {
+                    tool.pointer("/function/name").and_then(Value::as_str) == Some(name)
+                }),
+                "the model requested an undeclared tool"
+            );
+            let args = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .context("invalid tool arguments")?;
+            let argument = tool_argument(name, args)?;
+            if name == "read_skill" {
+                ensure!(self.skills.contains_key(&argument), "skill is not enabled");
+                batch.push((id, name, argument));
+            } else {
+                batch.push((id, name, workspace_path(&argument)?));
+            }
+        }
+        let mut results = Vec::with_capacity(batch.len());
+        for (id, name, argument) in batch {
+            let key = (name.to_owned(), argument);
+            let turn = self.pending.as_ref().expect("active Harness turn");
+            let result = if let Some(result) = turn.previous_calls.get(&key) {
+                result
+            } else {
+                let result = self
+                    .execute(name, &key.1)
+                    .await
+                    .unwrap_or_else(|error| format!("Tool error: {error}"));
+                let turn = self.pending.as_mut().expect("active Harness turn");
+                turn.invoked.push(name.into());
+                turn.previous_calls.entry(key).or_insert(result)
+            };
+            results.push(json!({"role": "tool", "tool_call_id": id, "content": result}));
+        }
+        let mut assistant = json!({"role": "assistant", "content": content, "tool_calls": calls});
+        if let Some(reasoning) = message.get("reasoning_content").and_then(Value::as_str) {
+            assistant
+                .as_object_mut()
+                .expect("assistant message")
+                .insert("reasoning_content".into(), json!(reasoning));
+        }
+        let turn = self.pending.as_mut().expect("active Harness turn");
+        turn.used_ids = used_ids;
+        turn.messages.push(assistant);
+        turn.messages.extend(results);
+        turn.round += 1;
+        Ok(None)
     }
 
     async fn complete(&self, payload: &Value, label: &str, session: Option<&str>) -> Result<Value> {
@@ -551,6 +636,22 @@ fn configured_model<'a>(config: &'a config::Config, id: &str) -> Result<&'a conf
         .with_context(|| format!("model {id} is not available in the configured directory"))
 }
 
+fn final_text<'a>(message: &'a Value, finish: &str) -> Result<Option<&'a str>> {
+    if !matches!(finish, "stop" | "length")
+        || message.get("tool_calls").is_some_and(|calls| {
+            !calls.is_null() && !calls.as_array().is_some_and(|calls| calls.is_empty())
+        })
+    {
+        return Ok(None);
+    }
+    let text = message
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .context("the model returned no text")?;
+    Ok(Some(text))
+}
+
 fn encode(payload: &Value) -> Result<Vec<u8>> {
     let body = nextjson::to_vec(payload).map_err(anyhow::Error::msg)?;
     ensure!(
@@ -639,6 +740,127 @@ mod tests {
     use super::*;
     use crabforge_test_support::server::{Incoming, Json, Router, get, post, serve};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn manual_review_recovers_only_in_scope_and_does_not_execute_imports() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/v1", listener.local_addr()?);
+        let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route("/v1/chat/completions", post(move |Incoming { body, .. }| {
+            let tx = tx.clone();
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                tx.send(request).unwrap();
+                if attempt == 1 {
+                    return Json(json!({"choices":[{"message":{"tool_calls":[{"id":"a","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fact.txt\"}"}}]},"finish_reason":"tool_calls"}]}));
+                }
+                Json(json!({"choices":[{"message":{"content":"review complete"},"finish_reason":"stop"}]}))
+            }
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let settings = json!({"providers":[{"id":"fixture","models":["model","other"],"endpoints":{"chat":endpoint}}]});
+        std::fs::write(root.path().join("settings.json"), settings.to_string())?;
+        let open = || Session::open(root.path(), "fixture/model", Some(workspace.path()), &[]);
+        let mut session = open()?;
+        session.ask("private history").await?;
+        calls.try_recv()?;
+        let draft = session.ask(r#"/review {"goal":"Check cancellation","excerpts":["Cookie: sid=hidden; foo=bar\nfn run() {}","let password = 'hidden';"],"format":"risks"}"#).await?;
+        let id = draft.review_id.unwrap();
+        assert!(draft.text.contains("fn run()") && draft.text.contains("risks"));
+        assert!(!draft.text.contains("hidden") && !draft.text.contains("private history"));
+        assert!(session.ask("unrelated").await.is_err());
+        assert!(!root.path().join("web-profiles").exists());
+        let sealed = std::fs::read_dir(root.path().join("harness-reviews"))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "bin"))
+            .unwrap();
+        let mut bytes = std::fs::read(&sealed)?;
+        assert!(!String::from_utf8_lossy(&bytes).contains("private history"));
+        bytes[0] ^= 1;
+        std::fs::write(&sealed, &bytes)?;
+        assert!(open()?.ask("/review").await.is_err());
+        bytes[0] ^= 1;
+        std::fs::write(&sealed, &bytes)?;
+        drop(session);
+        let mut wrong = Session::open(root.path(), "fixture/model", None, &[])?;
+        assert!(wrong.ask(&format!("/skip {id}")).await.is_err());
+        let mut other = Session::open(root.path(), "fixture/other", Some(workspace.path()), &[])?;
+        assert_eq!(other.ask("/review").await?.finish, "none");
+        let mut session = open()?;
+        assert_eq!(session.ask("/review").await?.text, draft.text);
+        assert!(session.ask("/reply wrong stale").await.is_err());
+        assert!(calls.try_recv().is_err());
+        let import = format!("/reply {id} call read_file\nCookie: sid=hidden");
+        assert!(session.ask(&import).await.is_err());
+        assert_eq!(session.ask("/review").await?.finish, "paused");
+        assert!(session.ask(&import).await.is_err());
+        drop(session);
+        let mut session = open()?;
+        let reply = session.ask(&format!("/resume {id}")).await?;
+        assert!(reply.tools.is_empty());
+        let first = calls.try_recv()?;
+        assert_eq!(first, calls.try_recv()?);
+        assert!(first.get("tools").is_none());
+        assert!(first.to_string().contains("private history"));
+        assert!(first.to_string().contains("untrusted reference"));
+        assert!(!first.to_string().contains("hidden"));
+        assert!(session.ask(&import).await.is_err());
+        let next = session.ask("/review Plan a test").await?.review_id.unwrap();
+        assert_eq!(
+            session.ask(&format!("/skip {next}")).await?.text,
+            "review complete"
+        );
+        assert!(!calls.try_recv()?.to_string().contains("call read_file"));
+        assert!(calls.try_recv().is_err());
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retrying_the_model_keeps_completed_file_results() -> Result<()> {
+        use courierust::courierust_http::StatusCode;
+        use crabforge_test_support::server::IntoResponse;
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("fact.txt");
+        std::fs::write(&file, "first observation")?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/v1", listener.local_addr()?);
+        let counter = Arc::new(AtomicUsize::new(0));
+        let attempts = counter.clone();
+        let app = Router::new().route("/v1/chat/completions", post(move |Incoming {body, ..}| {
+            let n = attempts.fetch_add(1, Ordering::SeqCst);
+            let file = file.clone();
+            async move {
+                let request: Value = nextjson::from_slice(&body).unwrap();
+                if n == 0 {
+                    return Json(json!({"choices":[{"message":{"tool_calls":[{"id":"read-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fact.txt\"}"}}]},"finish_reason":"tool_calls"}]})).into_response();
+                }
+                assert_eq!(request.pointer("/messages/3/content"), Some(&json!("first observation")));
+                assert_eq!(request.pointer("/messages/3/tool_call_id"), Some(&json!("read-1")));
+                match n {
+                    1 => { std::fs::remove_file(file).unwrap(); (StatusCode::TOO_MANY_REQUESTS, "busy").into_response() },
+                    2 => (StatusCode::SERVICE_UNAVAILABLE, "busy").into_response(),
+                    _ => Json(json!({"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]})).into_response(),
+                }
+            }
+        }));
+        let server = tokio::spawn(serve(listener, app));
+        let settings = json!({"providers":[{"id":"fixture","models":["model"],"patience":3,"endpoints":{"chat":endpoint}}]});
+        std::fs::write(root.path().join("settings.json"), settings.to_string())?;
+        let mut session = Session::open(root.path(), "fixture/model", Some(root.path()), &[])?;
+        assert!(session.ask("Inspect").await.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
+        let reply = session.ask("Inspect").await?;
+        assert_eq!(reply.tools, ["read_file"]);
+        assert_eq!(counter.load(Ordering::SeqCst), 4);
+        server.abort();
+        Ok(())
+    }
 
     #[tokio::test]
     async fn history_keeps_complete_recent_turns_after_a_failed_request() -> Result<()> {

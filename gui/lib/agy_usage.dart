@@ -89,6 +89,41 @@ class AgyUsage {
         entry.key: entry.value,
   };
 
+  // A terminal server may supply its own environment after Process.start.
+  // Filter again inside the terminal. Only variable names and fixed arguments
+  // enter command history. Send values (including authenticated proxies) over
+  // a pipe and restore the terminal's stdin for the interactive CLI.
+  static List<String> terminalCommand(String executable) {
+    final names = {
+      ..._allowed,
+      ..._terminal,
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+      'no_proxy',
+    }..remove('PROGRAMFILES(X86)');
+    final fields = names.map((name) => '\${$name+"$name=\$$name"}').join(' ');
+    // A blank line commits a complete environment. Reject multiline values
+    // before writing them so they cannot introduce another assignment.
+    final script =
+        r'''exec 3<&0; { nl=$(printf '\nx'); nl=${nl%x}; '''
+        'for pair in $fields; do '
+        r'''case "$pair" in *"$nl"*) exit 1;; esac; '''
+        r'''printf '%s\n' "$pair" || exit 1; done; printf '\n'; } | '''
+        r'''/usr/bin/env -i /bin/sh -c 'while IFS= read -r pair; do '''
+        r'''if [ -z "$pair" ]; then exec "$@" <&3 3<&-; fi; '''
+        r'''export "$pair" || exit 1; done; exit 1' agy "$@"''';
+    return [
+      '/bin/sh',
+      '-c',
+      script,
+      'agy',
+      executable,
+      '--settings',
+      accountSettings,
+    ];
+  }
+
   Process? _child;
   bool _cancelled = false;
   bool _started = false;

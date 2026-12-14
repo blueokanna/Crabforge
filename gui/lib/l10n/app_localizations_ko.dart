@@ -1697,6 +1697,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get syncAgentFilesSkipped => '건너뛴 파일 및 환경설정';
 
   @override
+  String get geminiGatewayHelp =>
+      'agent gemini --saved 명령에 사용할 모델을 저장합니다. 게이트웨이는 별도의 Gemini CLI 프로필을 사용하며 Google 로그인 설정을 유지합니다.';
+
+  @override
   String get agyGatewayHelp =>
       'agent agy --saved 명령에 사용할 모델을 저장합니다. 옵션 없이 agent agy를 실행하면 Google 계정을 사용합니다. Antigravity CLI 설정은 이 기기에 유지됩니다.';
 
@@ -2459,6 +2463,50 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web 질문 내용';
+
+  @override
+  String get agentReview => '웹 검토';
+
+  @override
+  String get agentReviewGoal => '검토 목표';
+
+  @override
+  String get agentReviewExcerpt => '코드 발췌';
+
+  @override
+  String get agentReviewFormat => '답변 형식(선택 사항)';
+
+  @override
+  String get agentReviewPrivacy =>
+      '복사하기 전에 민감한 정보가 가려졌는지 확인하고 브라우저에서 직접 제출하세요. 로그인 정보는 읽지 않습니다.';
+
+  @override
+  String get agentReviewCopy => '요청 복사';
+
+  @override
+  String get agentReviewReply => '웹 답변 붙여넣기';
+
+  @override
+  String get agentReviewImport => '가져와서 계속';
+
+  @override
+  String get agentReviewSkip => '웹 검토 건너뛰기';
+
+  @override
+  String get agentReviewDiscard => '검토 삭제';
+
+  @override
+  String get agentReviewPause => '일시 중지';
+
+  @override
+  String get agentReviewResume => '모델 재시도';
+
+  @override
+  String get agentReviewSaved => '답변이 기기에 저장되었습니다. 재시도하면 추가 요금이 발생할 수 있습니다.';
+
+  @override
+  String get agentReviewContext =>
+      '기기에 암호화하여 저장합니다. 계속하면 선택한 모델에 요청과 세션 컨텍스트가 전송됩니다.';
 
   @override
   String get localAgentSend => '보내기';

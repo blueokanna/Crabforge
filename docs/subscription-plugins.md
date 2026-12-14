@@ -8,11 +8,15 @@ Crabforge runs subscription adapters as native executables. C, C++, Zig, Rust an
 
 Open **Providers → Native plugin registry**. Windows, Linux and macOS packages include [six Zig adapters](../plugins/subscriptions/README.md). Windows also ships the Antigravity profile and GitHub Copilot adapters. The registry sits next to the desktop executable on Windows and Linux, and next to `Crabforge.app` on macOS.
 
+WorkBuddy, Qoder, Trae, Kiro and OpenCode Zen Free use an official native CLI over ACP. The Zig adapters restrict the child environment, reject tool requests and check the selected model. ZCode uses the issuer’s standard HTTPS API with separate billing. An interrupted stream or uncertain submission ends the turn. Model discovery alone cannot establish available quota or permission to run inference.
+
 Verify the downloaded release before using its bundled SHA-256 values. For an external registry, use **Open registry file** and supply the SHA-256 obtained separately from the publisher. The installer checks the target, executable format and actual bytes before registration. The Windows package lists the hashes in `SHA256SUMS`.
 
 WorkBuddy Code, Qoder, TraeCode, Kiro and OpenCode require native CLI executables. Check the detected path or select a binary. Enable **Allow the plugin to use my existing CLI sign-in** to pass the profile directory variables shown. Otherwise the adapter uses a separate home. Select only the environment names needed for that account.
 
-After installation, open **Accounts and balances**. Once connected, choose **Load model catalog** to save the available models. If inspection fails, check the CLI and network connection, then select **Reload**. Quota data depends on the official client. OpenCode Zen Free requires both CLI availability and zero pricing in the public catalog. On Windows the catalog request uses the system proxy settings. ZCode requires `ZCODE_MODEL` and either `ZAI_API_KEY` or `ZHIPU_API_KEY` for separately billed standard API access. Coding Plan entitlements cannot be imported.
+After installation, open **Accounts and balances**. Once connected, choose **Load model catalog** to save the available models. On Windows, the host resolves long executable paths at launch. An existing registration in a deeply nested directory can be retried with **Reload** after updating Crabforge.
+
+Quota data depends on the official client. OpenCode Zen Free requires both CLI availability and zero pricing in the public catalog. On Windows the catalog request uses the system proxy settings. ZCode requires `ZCODE_MODEL` and either `ZAI_API_KEY` or `ZHIPU_API_KEY` for separately billed standard API access. Coding Plan entitlements cannot be imported.
 
 `crabforge-cli subscription-plugin browse <index.json>` reads the index. `crabforge-cli subscription-plugin install <index.json> <id> --sha256 <digest>` installs a binary. Add `--runtime <path>` when the package requires a runtime and repeat `--env <name>` for each environment variable the adapter needs. Installation never runs the binary and preserves existing registrations with a different manifest.
 
@@ -152,11 +156,15 @@ Crabforge 以原生可执行文件运行订阅适配器。C、C++、Zig、Rust �
 
 打开「供应商 → 原生插件目录」。Windows、Linux 与 macOS 发行包包含[六个 Zig 适配器](../plugins/subscriptions/README.md)。Windows 另含 Antigravity 账号管理和 GitHub Copilot 适配器。Windows、Linux 的目录文件与桌面可执行程序同级，macOS 的目录文件与 `Crabforge.app` 同级。
 
+WorkBuddy、Qoder、Trae、Kiro 和 OpenCode Zen Free 通过 ACP 连接官方原生 CLI。Zig 适配器限制子进程环境，拒绝工具请求并核对所选模型。ZCode 使用厂商标准 HTTPS API，费用单独结算。流意外中断或提交状态不明时，本轮请求结束。成功读取模型目录无法证明剩余额度或推理权限。
+
 使用随附的 SHA-256 前，请先核验发行包。外部插件需通过「打开目录文件」选择本地索引，另行从发布方的可信渠道取得 SHA-256。安装程序会校验平台、可执行文件格式及实际文件摘要。Windows 包的 `SHA256SUMS` 列出各文件的摘要。
 
 WorkBuddy Code、Qoder、TraeCode、Kiro 和 OpenCode 需要原生 CLI。确认检测到的路径，或手动选择可执行文件。勾选「允许插件使用本机 CLI 的现有登录」后，插件才能接收界面列出的用户目录变量，否则使用独立目录。仅勾选账号所需的环境变量。
 
-安装后打开「账号与余额」，确认已连接，再点击「读取模型目录」保存可用模型。检查失败时，核对 CLI 和网络连接后点击「重新加载」。额度以官方客户端返回的数据为准。OpenCode Zen Free 仅保留本机 CLI 可用且官方目录明确标价为零的对话模型。Windows 使用系统代理设置读取公共目录。ZCode 需要 `ZCODE_MODEL` 以及 `ZAI_API_KEY`、`ZHIPU_API_KEY` 二者之一，调用标准 API 单独计费，不能导入 Coding Plan 订阅权益。
+安装后打开「账号与余额」，确认已连接，再点击「读取模型目录」保存可用模型。Windows 宿主在启动插件时处理超长可执行文件路径。若已有插件因安装路径过长而无法启动，更新 Crabforge 后点击「重新加载」即可重试，无需重新注册。
+
+额度以官方客户端返回的数据为准。OpenCode Zen Free 仅保留本机 CLI 可用且官方目录明确标价为零的对话模型。Windows 使用系统代理设置读取公共目录。ZCode 需要 `ZCODE_MODEL` 以及 `ZAI_API_KEY`、`ZHIPU_API_KEY` 二者之一，调用标准 API 单独计费，不能导入 Coding Plan 订阅权益。
 
 CLI 可用 `crabforge-cli subscription-plugin browse <索引.json>` 浏览，通过 `crabforge-cli subscription-plugin install <索引.json> <ID> --sha256 <摘要>` 安装。需要运行时的条目使用 `--runtime <路径>`。适配器需要读取环境变量时，可重复指定 `--env <变量名>`，值由网关进程提供。安装阶段只校验和登记，已有同 ID 的不同注册会保留。
 

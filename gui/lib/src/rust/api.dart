@@ -1192,8 +1192,13 @@ Future<List<String>> applyClientProfile({
   name: name,
 );
 
-Future<List<String>> agyGatewayEfforts({required String model}) =>
-    RustLib.instance.api.crateApiAgyGatewayEfforts(model: model);
+Future<List<String>> agentGatewayEfforts({
+  required String client,
+  required String model,
+}) => RustLib.instance.api.crateApiAgentGatewayEfforts(
+  client: client,
+  model: model,
+);
 
 Future<String> configureGatewayClient({
   required String client,

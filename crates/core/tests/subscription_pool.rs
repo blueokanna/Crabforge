@@ -19,6 +19,16 @@ fn main() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("app-server") => return codex::app_server(),
         Some("login") if env::args().nth(2).as_deref() == Some("status") => {
+            match fs::read_to_string("fixture-login").as_deref() {
+                Ok("oversized") => println!("{}", "x".repeat(64 * 1024)),
+                Ok("ambiguous") => {
+                    println!("Logged in using ChatGPT");
+                    eprintln!("Logged in using an API key");
+                    return Ok(());
+                }
+                Ok("unknown") => return Ok(()),
+                _ => (),
+            }
             eprintln!("Logged in using ChatGPT");
             return Ok(());
         }
@@ -32,6 +42,13 @@ fn main() -> Result<()> {
                 .block_on(codex::exercise());
         }
         Some("--adapter") => return adapter(),
+        #[cfg(windows)]
+        Some("--long-plugin-path") => {
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(long_plugin_path());
+        }
         Some("--selectors") => return antigravity::plugin(),
         Some("--zig-subscriptions-check") => {
             let dir = env::args_os()
@@ -104,6 +121,8 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     // Keep the large independent test futures off the Windows main stack.
+    #[cfg(windows)]
+    runtime.block_on(Box::pin(long_plugin_path()))?;
     runtime.block_on(Box::pin(hosted_search()))?;
     let pool = tempfile::tempdir()?;
     runtime.block_on(Box::pin(exercise(pool.path())))?;
@@ -329,6 +348,31 @@ fn adapter() -> Result<()> {
         }
         _ => anyhow::bail!("unexpected operation"),
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn long_plugin_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut install = root.join("native-plugins");
+    while install.as_os_str().len() < 270 {
+        install.push("long plugin directory");
+    }
+    fs::create_dir_all(&install)?;
+    let exe = install.join("adapter.exe");
+    fs::copy(env::current_exe()?, &exe)?;
+    let manifest = root.join("adapter.json");
+    fs::write(
+        &manifest,
+        json!({"version":1,"command":[exe.to_string_lossy(),"--adapter"],"accounts":[{"id":"full"}]}).to_string(),
+    )?;
+    subscription_plugins::register(root, "nested", &manifest)?;
+    let accounts = subscription_plugins::accounts(root, "nested").await?;
+    ensure!(
+        accounts.pointer("/0/status/connected") == Some(&json!(true)),
+        "{accounts}"
+    );
     Ok(())
 }
 

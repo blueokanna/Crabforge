@@ -34,7 +34,7 @@ Sign in to Codex with ChatGPT. Open **Providers → ChatGPT subscription · Code
 
 This route accepts the local owner key only. An API key login does not qualify. If detection fails, set `CRABFORGE_CODEX` to the official CLI executable and restart Crabforge. [Discovery and authorization](docs/subscriptions.md#connect-a-chatgpt-subscription)
 
-[View the detected Codex login](docs/screenshots/windows-0.1.8/subscriptions-en.png) · [Browse the six Zig adapters](docs/screenshots/windows-0.1.8/plugins-en.png)
+[Detected Codex login](docs/screenshots/windows-0.1.8/subscriptions-en.png) · [Six Zig adapters](docs/screenshots/windows-0.1.8/plugins-en.png) · [Manual review preview](docs/screenshots/windows-0.1.8/review-en.png)
 
 ## Connect a client
 
@@ -117,7 +117,7 @@ crabforge-cli group share review
 
 Install a self-contained JavaScript module with `crabforge-cli routing-plugin install local ./routes.mjs`. Run `crabforge-cli routing-plugin list` to see the exported strategy names and usage observers. Groups, gateway keys and subscription policies can reference a strategy by its case-sensitive name. Shared groups carry the name only. Each gateway keeps its own source and options.
 
-`--first-content` limits the wait for meaningful streamed output when a compatible fallback remains. Heartbeats do not satisfy the deadline. An explicit terminal event or upstream error is preserved. `--patience` sets a separate retry budget for temporary upstream failures. A valid HTTP 429 `Retry-After` pauses that API provider and model across requests. Subscription plugins maintain their own account and model cooldowns.
+`--first-content` limits the wait for meaningful streamed output when a compatible fallback remains. Heartbeats do not satisfy the deadline. An explicit terminal event or upstream error is preserved. With a `--patience` budget, transient API failures respect a positive `Retry-After`. Without a usable delay, backoff doubles from 2 seconds to a maximum of 30 seconds. An HTTP 429 with a positive delay also pauses that provider and model across requests. Subscription plugins maintain their own account and model cooldowns.
 
 `--stays` sets [group affinity](docs/gateway-behavior.md#group-affinity) for clients that send a session ID. `turn` keeps tool continuations together, `auto` also favors recent cache reuse, `session` prefers the last successful model and plugin account, and `strict` rejects a different selection. `off` disables group affinity. New groups inherit provider behavior when the option is omitted.
 
@@ -274,19 +274,23 @@ Plugins can report a model directory and account-wide or model-specific allowanc
 
 ## Client configuration
 
-**Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity CLI, Antigravity desktop, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
+**Client connections → Quick client setup** provides launch commands and native configuration tools. With a fixed gateway port, **Client model profiles** saves separate lists of conversational models for Antigravity CLI, Antigravity desktop, Gemini CLI, Codex, Claude Code, OpenCode, DeepSeek Harness, Grok Build and Qwen Code. Saved selections follow model and group renames. The first entry is the default where supported. Crabforge validates all targets before replacing each file and attempts to roll back earlier writes on failure.
 
-Quick client setup also detects Gemini CLI, Pi, Oh My Pi, OmO, mu, Prime Agent, Crush, DevEco Code, Goose, Kimi Code, MiMo Code, nanobot and Mistral Vibe. Select a model, copy the launch command and run it in your project. Desktop discovery and the CLI use the same executable lookup. The copied command contains the model ID and leaves the gateway key out of shell history.
+Quick client setup also detects Pi, Oh My Pi, OmO, mu, Prime Agent, Crush, DevEco Code, Goose, Kimi Code, MiMo Code, nanobot and Mistral Vibe. Select a model, copy the launch command and run it in your project. Desktop discovery and the CLI use the same executable lookup. The copied command contains the model ID and leaves the gateway key out of shell history.
 
-Run `crabforge-cli agent gemini <model-id>` with a fixed local gateway port. Gemini CLI stores its gateway sessions in a separate profile under `agents/gemini` in the Crabforge data directory. Run `gemini` directly for your usual Google account and settings.
+Run `crabforge-cli agent gemini <model-id>` with a fixed local gateway port. To reuse a selection, run `crabforge-cli client-setup gemini --model <model-id>` followed by `crabforge-cli agent gemini --saved`. The gateway uses a separate profile under `agents/gemini`. The launcher rejects ACP mode and additional model flags that could override this selection or its credentials. Run `gemini` directly for your usual Google account and settings.
 
 Run `crabforge-cli agent agy` to use your Google account in the [official CLI](docs/antigravity.md). For a gateway session, run `crabforge-cli agent agy <model-id>`. To reuse a selection, run `crabforge-cli client-setup agy --model <model-id>` and then `crabforge-cli agent agy --saved`. Setup accepts `--effort high` when the model offers that level. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) separately with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
 
 `crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential through the child process environment. After setup, replace `<model-id>` with `--saved` to use the configured model, reasoning level and menu. For custom files, add `--profile <name>` for Codex or `--profile <path>` for Claude Code.
 
+Codex gateway profiles disable automatic request and stream retries to avoid duplicate submissions. Setup and launch check `model_providers.crabforge` in `$CODEX_HOME/config.toml` for inherited credentials, headers and conflicting catalog URLs. Keep personal credentials in a separate provider. In `agy` account mode, the launcher passes through terminal, profile, proxy and certificate settings and excludes gateway and provider keys.
+
 The launchers reject conflicting provider or credential overrides. For Claude Code, the launcher sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` to keep project settings from replacing the gateway connection. Use the official Claude Code client directly for [Claude subscription access](https://code.claude.com/docs/en/legal-and-compliance). Named and temporary gateway keys cannot access the owner’s ChatGPT subscription or ChatGPT browser session, including through aliases and groups.
 
-**Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings. The Grok and Qwen launchers set `CRABFORGE_GATEWAY_KEY` for the client process and keep their profiles under the gateway data directory.
+After configuring Grok Build or Qwen Code, run `crabforge-cli agent grok --saved` or `crabforge-cli agent qwen --saved`. Add `--profile <path>` to read a specific configuration file. The launcher checks the saved gateway address and model, builds an isolated profile and supplies `CRABFORGE_GATEWAY_KEY` to the client process. The terminal keeps its existing environment.
+
+**Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings.
 
 ```sh
 crabforge-cli profile save work --client codex=group/review --client claude=group/review
@@ -386,7 +390,9 @@ crabforge-cli model import offline qwen3-4b ./Qwen3-4B-Q4_K_M.gguf
 crabforge-cli local-agent offline/qwen3-4b --workspace .
 ```
 
-The primary model receives conversation history and tool results. Optional `/web` consultation sends the question to a selected browser model and adds its reply to the conversation. [Tool permissions and fallback](docs/harness.md#local-harness) · [Peer tunnels](CRABFORGE.md#p2p)
+For planning or final review, choose a non-browser model and open **Local agent → Web review**. Enter a goal, up to two code excerpts and an optional response format. Inspect the redacted preview, copy it into a browser you control and paste the response back. This workflow needs no driver or browser credentials. It uses the website’s existing quota.
+
+**Pause** keeps an encrypted checkpoint on this computer. Reopen the same model, workspace and skills to continue. **Skip web review** sends the brief directly to the primary model. Both paths include local session context and completed tool results. The separate `/web` command sends its question through a configured browser profile. [Review commands and tool permissions](docs/harness.md#manual-web-review) · [Peer tunnels](CRABFORGE.md#p2p)
 
 ## Verify a peer before sending a gateway key
 

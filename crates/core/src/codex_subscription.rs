@@ -2,6 +2,7 @@
 
 mod profile;
 use profile::Profile;
+pub(crate) use profile::Revision;
 pub use profile::{LocalStatus, link_local, local_status};
 
 use crate::exchange::{Body, IntoResponse, Response};
@@ -563,6 +564,10 @@ impl Server {
                     !catalog.models.is_empty(),
                     "Codex returned no visible models"
                 );
+                // The native CLI can switch workspaces independently of our lock.
+                if self.linked_account.is_some() {
+                    self.signed_in().await?;
+                }
                 return Ok(catalog);
             };
             ensure!(
@@ -577,7 +582,14 @@ impl Server {
 
 pub async fn models(root: &Path) -> Result<ModelCatalog> {
     timeout(Duration::from_secs(60), async {
-        Server::start(root).await?.models().await
+        let revision = identity(root)?;
+        let mut catalog = Server::start(root).await?.models().await?;
+        ensure!(
+            identity(root)? == revision,
+            "the Codex account changed while reading models"
+        );
+        catalog.codex_revision = Some(revision);
+        Ok(catalog)
     })
     .await
     .context("Codex model directory timed out")?
@@ -648,18 +660,24 @@ pub struct Login {
 // The App Server can persist an approval before it delivers the notification.
 // Invalidate requests queued during the login even if the caller disappears,
 // the RPC fails, or cancellation races with that notification.
-struct LoginChange(Option<PathBuf>);
+struct LoginChange {
+    root: PathBuf,
+    pending: bool,
+}
 
 impl LoginChange {
     fn begin(root: &Path) -> Result<Self> {
         invalidate(root)?;
-        Ok(Self(Some(root.to_owned())))
+        Ok(Self {
+            root: root.to_owned(),
+            pending: true,
+        })
     }
 
     fn close(&mut self) -> Result<()> {
-        if let Some(root) = &self.0 {
-            invalidate(root)?;
-            self.0 = None;
+        if self.pending {
+            invalidate(&self.root)?;
+            self.pending = false;
         }
         Ok(())
     }
@@ -673,7 +691,7 @@ impl Drop for LoginChange {
 
 // Kept separate from Codex's credentials. Refreshing an access token does
 // not change the identity, signing out or starting a new login does.
-pub(crate) fn identity(root: &Path) -> Result<Option<[u8; 16]>> {
+pub(crate) fn identity(root: &Path) -> Result<Revision> {
     Ok(Profile::load(root)?.0)
 }
 
@@ -702,10 +720,11 @@ pub async fn connect(root: &Path, device_code: bool) -> Result<Connection> {
     }
     let mut server = Server::start_with_home(root, None).await?;
     if server.signed_in().await? {
-        let catalog = server.models().await?;
+        let mut catalog = server.models().await?;
         if profile == Profile::Disconnected {
             Profile::Managed.save(root)?;
         }
+        catalog.codex_revision = Some(identity(root)?);
         return Ok(Connection::Ready(catalog));
     }
     let change = LoginChange::begin(root)?;
@@ -810,7 +829,11 @@ impl Login {
         })
         .await;
         self.change.close()?;
-        result.context("ChatGPT authorization expired")?
+        let mut catalog = result.context("ChatGPT authorization expired")??;
+        if let Some(models) = &mut catalog {
+            models.codex_revision = Some(identity(&self.change.root)?);
+        }
+        Ok(catalog)
     }
 }
 
@@ -827,7 +850,7 @@ pub(crate) struct Threads {
 }
 
 struct Runtime {
-    identity: Option<[u8; 16]>,
+    identity: Revision,
     server: Server,
     threads: VecDeque<Thread>,
 }
@@ -842,7 +865,7 @@ struct Thread {
 
 pub(crate) struct Request {
     pub root: PathBuf,
-    pub identity: Option<[u8; 16]>,
+    pub identity: Revision,
     pub provider: String,
     pub model: String,
     pub session: Option<(String, String)>,
@@ -944,11 +967,12 @@ impl Threads {
         prompt: WebPrompt,
         permit: Arc<OwnedSemaphorePermit>,
         admission: impl Future<Output = Result<(), Refusal>>,
+        submit: impl FnOnce() -> Result<(), Refusal> + Send + 'static,
         record: impl Fn(u16) + Send + 'static,
     ) -> Result<Response> {
         if !prompt.stream() {
             let response = self
-                .run(request, &prompt, None, admission)
+                .run(request, &prompt, None, admission, submit)
                 .await
                 .and_then(|(message, finish)| prompt.response(message, finish));
             record(
@@ -962,8 +986,8 @@ impl Threads {
         let completion = prompt.completion()?;
         let runtime = self.clone();
         let (output, mut events) = mpsc::channel(1);
-        // The gateway owns the borrowed lane and permissions. Ask it to
-        // commit only after the worker has a signed-in thread ready to send.
+        // The gateway owns the borrowed permissions. Await that check only
+        // once the App Server thread is ready, before the last identity check.
         let (ready, prepared) = oneshot::channel();
         let (mut approve, approved) = oneshot::channel();
         tokio::spawn(async move {
@@ -978,7 +1002,7 @@ impl Threads {
                 result = runtime.run(request, &prompt, Some(&mut live), async move {
                     ready.send(()).map_err(|_| Refusal::Revoked)?;
                     approved.await.unwrap_or(Err(Refusal::Revoked))
-                }) => result,
+                }, submit) => result,
             };
             let result = result.and_then(|(message, finish)| live.finish(message, finish));
             record(
@@ -1025,6 +1049,7 @@ impl Threads {
         prompt: &WebPrompt,
         live: Option<&mut LiveReply<'_>>,
         admission: impl Future<Output = Result<(), Refusal>>,
+        submit: impl FnOnce() -> Result<(), Refusal>,
     ) -> Result<(Value, &'static str)> {
         let Request {
             root,
@@ -1089,10 +1114,16 @@ impl Threads {
                 Some(thread) => (thread.id, thread.default_effort),
                 None => runtime.open_thread(&model, search).await?,
             };
+            // The native client can switch accounts or workspaces while a
+            // gateway permission check is pending, outside our profile lock.
+            admission.await?;
             if !runtime.server.signed_in().await? {
                 return Err(TurnFailure(StatusCode::UNAUTHORIZED, "ChatGPT is signed out").into());
             }
-            admission.await?;
+            if identity(&root)? != expected {
+                return Err(Refusal::Unavailable.into());
+            }
+            submit()?;
             let output = runtime
                 .turn(
                     &id,
@@ -1374,6 +1405,7 @@ mod tests {
                     prompt,
                     Arc::new(permit),
                     async { panic!("a revoked identity must not commit a prompt") },
+                    || panic!("stale requests must not consume a submission"),
                     |status| assert_eq!(status, 503),
                 ),
             )
@@ -1443,19 +1475,19 @@ mod tests {
     }
 
     #[cfg(any(windows, unix))]
-    #[tokio::test]
-    async fn cancelled_admission_releases_the_profile_without_sending_a_turn() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        // Keep the pipe open after the final account check. An abandoned
-        // approval must close the worker even if the App Server stays idle.
+    fn admission_server(root: &Path) -> Result<Server> {
         #[cfg(unix)]
         let mut command = {
             let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(
                 r#"
                 read -r line && printf '%s\n' '{"id":1,"result":{"thread":{"id":"thread"}}}'
-                read -r line && printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+                read -r line || exit 0
+                if test -f signed-out; then
+                    printf '%s\n' '{"id":2,"result":{"account":null}}'
+                else
+                    printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+                fi
                 if read -r line; then touch submitted; fi
             "#,
             );
@@ -1471,22 +1503,104 @@ mod tests {
                 r#"
                 $null = [Console]::ReadLine()
                 [Console]::WriteLine('{"id":1,"result":{"thread":{"id":"thread"}}}')
-                $null = [Console]::ReadLine()
-                [Console]::WriteLine('{"id":2,"result":{"account":{"type":"chatgpt"}}}')
+                if ($null -eq [Console]::ReadLine()) { exit 0 }
+                if (Test-Path signed-out) {
+                    [Console]::WriteLine('{"id":2,"result":{"account":null}}')
+                } else {
+                    [Console]::WriteLine('{"id":2,"result":{"account":{"type":"chatgpt"}}}')
+                }
                 if ($null -ne [Console]::ReadLine()) { Set-Content -Path submitted -Value 1 }
             "#,
             ]);
             command
         };
+        Server::spawn(command.current_dir(root))
+    }
+
+    #[cfg(any(windows, unix))]
+    #[tokio::test]
+    async fn failed_codex_admission_does_not_charge_or_send_a_turn() -> Result<()> {
+        for (failure, expected) in [
+            ("signed-out", StatusCode::UNAUTHORIZED),
+            ("changed", StatusCode::SERVICE_UNAVAILABLE),
+            ("revoked", StatusCode::FORBIDDEN),
+            ("cooling", StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            for stream in [true, false] {
+                let dir = tempfile::tempdir()?;
+                let root = dir.path();
+                let threads = Arc::new(Threads::default());
+                *threads.runtime.lock().await = Some(Runtime {
+                    identity: Revision::default(),
+                    server: admission_server(root)?,
+                    threads: VecDeque::new(),
+                });
+                let request = Request {
+                    root: root.to_owned(),
+                    identity: Revision::default(),
+                    provider: "fixture".into(),
+                    model: "fixture".into(),
+                    session: None,
+                    effort: None,
+                    search: Default::default(),
+                };
+                let body = json!({"model":"fixture", "stream":stream,
+                "messages":[{"role":"user","content":"hello"}]})
+                .to_string();
+                let prompt = WebPrompt::parse_codex(body.as_bytes())?;
+                let permits = Arc::new(tokio::sync::Semaphore::new(1));
+                let permit = permits.clone().acquire_owned().await?;
+                let (recorded, mut recorded_status) = mpsc::unbounded_channel();
+                let answer = threads.answer(
+                    request,
+                    prompt,
+                    Arc::new(permit),
+                    async {
+                        tokio::task::yield_now().await;
+                        match failure {
+                            "signed-out" => std::fs::write(root.join("signed-out"), b"").unwrap(),
+                            "changed" => invalidate(root).unwrap(),
+                            "revoked" => return Err(Refusal::Revoked),
+                            _ => (),
+                        }
+                        Ok(())
+                    },
+                    move || {
+                        assert_eq!(failure, "cooling", "unexpected submission");
+                        Err(Refusal::Cooling(Duration::from_secs(1)))
+                    },
+                    move |status| recorded.send(status).unwrap(),
+                );
+                let error = timeout(Duration::from_secs(10), answer).await?.unwrap_err();
+                assert_eq!(
+                    status(&error),
+                    expected,
+                    "{failure} stream={stream}: {error:#}"
+                );
+                assert_eq!(recorded_status.try_recv()?, expected.as_u16());
+                assert_eq!(permits.available_permits(), 1);
+                assert!(!root.join("submitted").exists());
+                assert!(threads.runtime.lock().await.is_none());
+                authorization_lock(root)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, unix))]
+    #[tokio::test]
+    async fn cancelled_admission_releases_the_profile_without_sending_a_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
         let threads = Arc::new(Threads::default());
         *threads.runtime.lock().await = Some(Runtime {
-            identity: None,
-            server: Server::spawn(command.current_dir(root))?,
+            identity: Revision::default(),
+            server: admission_server(root)?,
             threads: VecDeque::new(),
         });
         let request = Request {
             root: root.to_owned(),
-            identity: None,
+            identity: Revision::default(),
             provider: "fixture".into(),
             model: "fixture".into(),
             session: None,
@@ -1507,6 +1621,7 @@ mod tests {
                 ready.send(()).unwrap();
                 std::future::pending().await
             },
+            || panic!("cancelled requests must not consume a submission"),
             |_| {},
         ));
         tokio::select! {
@@ -1577,7 +1692,7 @@ mod tests {
             command
         };
         let mut runtime = Runtime {
-            identity: None,
+            identity: Revision::default(),
             server: Server::spawn(&mut command)?,
             threads: VecDeque::new(),
         };
@@ -1620,7 +1735,7 @@ mod tests {
             .run(
                 Request {
                     root: PathBuf::new(),
-                    identity: None,
+                    identity: Revision::default(),
                     provider: "fixture".into(),
                     model: "fixture".into(),
                     session: None,
@@ -1630,6 +1745,7 @@ mod tests {
                 &prompt,
                 None,
                 async { panic!("busy requests must not commit admission") },
+                || panic!("busy requests must not consume a submission"),
             )
             .await
             .unwrap_err();

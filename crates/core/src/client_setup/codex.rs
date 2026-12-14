@@ -106,16 +106,7 @@ pub(super) fn gateway_endpoint(doc: &Map) -> Result<&str> {
         if let Some(headers) = provider.get(table) {
             for (name, item) in headers.as_object().context("invalid Codex headers")?.iter() {
                 ensure!(
-                    ![
-                        "authorization",
-                        "proxy-authorization",
-                        "x-api-key",
-                        "x-goog-api-key",
-                        "host",
-                        "cookie"
-                    ]
-                    .iter()
-                    .any(|header| name.eq_ignore_ascii_case(header)),
+                    !super::conflicts_with_gateway_auth(name),
                     "this Codex profile supplies separate credentials"
                 );
                 ensure!(

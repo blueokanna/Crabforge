@@ -1755,6 +1755,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get syncAgentFilesSkipped => 'Archivos y preferencias omitidos';
 
   @override
+  String get geminiGatewayHelp =>
+      'Guarda este modelo para agent gemini --saved. La puerta de enlace usa un perfil independiente de Gemini CLI y conserva tus ajustes de inicio de sesión de Google.';
+
+  @override
   String get agyGatewayHelp =>
       'Guarda este modelo para agent agy --saved. Ejecuta agent agy sin opciones para usar tu cuenta de Google. Los ajustes de Antigravity CLI se conservan en este dispositivo.';
 
@@ -2535,6 +2539,51 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get localAgentWebHint => '/web tu pregunta';
+
+  @override
+  String get agentReview => 'Revisión web';
+
+  @override
+  String get agentReviewGoal => 'Objetivo';
+
+  @override
+  String get agentReviewExcerpt => 'Fragmento de código';
+
+  @override
+  String get agentReviewFormat => 'Formato de respuesta (opcional)';
+
+  @override
+  String get agentReviewPrivacy =>
+      'Comprueba la vista previa anonimizada antes de copiarla y envíala desde tu navegador. No se leen credenciales.';
+
+  @override
+  String get agentReviewCopy => 'Copiar solicitud';
+
+  @override
+  String get agentReviewReply => 'Pegar respuesta web';
+
+  @override
+  String get agentReviewImport => 'Importar y continuar';
+
+  @override
+  String get agentReviewSkip => 'Omitir revisión web';
+
+  @override
+  String get agentReviewDiscard => 'Descartar revisión';
+
+  @override
+  String get agentReviewPause => 'Pausar';
+
+  @override
+  String get agentReviewResume => 'Reintentar con el modelo';
+
+  @override
+  String get agentReviewSaved =>
+      'Respuesta guardada localmente. Reintentar puede generar otro cargo.';
+
+  @override
+  String get agentReviewContext =>
+      'Cifrado en este dispositivo. Al continuar, el modelo elegido recibe la solicitud y el contexto de la sesión.';
 
   @override
   String get localAgentSend => 'Enviar';

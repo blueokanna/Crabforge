@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'agent_review.dart';
 import 'language.dart';
 import 'material_symbols.dart';
 import 'model_picker.dart';
@@ -38,6 +39,69 @@ class _LocalAgentState extends State<LocalAgent> {
   String? _webModel;
   Object? _error;
   bool _busy = false;
+  bool _paused = false;
+
+  Future<Map<String, dynamic>?> _draft(api.LocalAgentSession session) async {
+    final raw = await session.ask(prompt: '/review');
+    if (raw == null) return null;
+    final result = jsonDecode(raw) as Map<String, dynamic>;
+    return result['review_id'] == null ? null : result;
+  }
+
+  Future<void> _review() async {
+    final session = _session;
+    if (session == null || _busy) return;
+    final strings = context.strings;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final draft = await _draft(session);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _paused = draft != null;
+      });
+      final result = await showDialog<Map<String, dynamic>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AgentReview(
+          model: _model,
+          initial: draft,
+          ask: (prompt) => session.ask(prompt: prompt),
+          cancel: session.cancel,
+        ),
+      );
+      if (!mounted) return;
+      if (result == null) {
+        setState(() => _busy = true);
+        final pending = await _draft(session);
+        if (mounted) setState(() => _paused = pending != null);
+        return;
+      }
+      setState(() {
+        _paused = result['review_id'] != null;
+        if (!_paused && result['finish'] != 'discarded') {
+          _messages.add((
+            strings.agentReview,
+            result['text'] as String,
+            (result['tools'] as List<dynamic>).cast<String>(),
+            result['finish'] == 'length',
+          ));
+        }
+      });
+      _scrollToEnd();
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      } else {
+        session.dispose();
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -70,6 +134,14 @@ class _LocalAgentState extends State<LocalAgent> {
         return;
       }
       setState(() => _session = session);
+      if (!widget.webModels.contains(_model)) {
+        final draft = await _draft(session);
+        if (mounted) {
+          setState(() => _paused = draft != null);
+        } else {
+          session.dispose();
+        }
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -81,6 +153,7 @@ class _LocalAgentState extends State<LocalAgent> {
     _session?.dispose();
     setState(() {
       _session = null;
+      _paused = false;
       _messages.clear();
       _composer.clear();
       _error = null;
@@ -106,7 +179,12 @@ class _LocalAgentState extends State<LocalAgent> {
   Future<void> _send() async {
     final session = _session;
     final prompt = _composer.text.trim();
-    if (session == null || _busy || prompt.isEmpty) return;
+    if (session == null || _busy || _paused || prompt.isEmpty) return;
+    if (RegExp(r'^/(review|reply|skip|discard|resume)(\s|$)')
+        .hasMatch(prompt)) {
+      await _review();
+      return;
+    }
     final strings = context.strings;
     setState(() {
       _busy = true;
@@ -331,7 +409,32 @@ class _LocalAgentState extends State<LocalAgent> {
                     ),
                   ],
                 ),
-                if (session != null) Text(_model),
+                if (session != null)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _model,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (!widget.webModels.contains(_model))
+                        Flexible(
+                          child: TextButton.icon(
+                            onPressed: _busy ? null : _review,
+                            icon: const Icon(
+                              CrabforgeSymbols.article,
+                              size: 18,
+                            ),
+                            label: Text(
+                              strings.agentReview,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 const SizedBox(height: 12),
                 Expanded(
                   child: session == null
@@ -356,6 +459,11 @@ class _LocalAgentState extends State<LocalAgent> {
                   FilledButton(
                     onPressed: _busy ? null : _start,
                     child: Text(strings.localAgentBegin),
+                  )
+                else if (_paused)
+                  FilledButton(
+                    onPressed: _busy ? null : _review,
+                    child: Text(strings.memorySyncPreview),
                   )
                 else
                   Row(

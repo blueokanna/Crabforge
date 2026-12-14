@@ -238,6 +238,7 @@ pub fn save_role(
         );
     }
     let backup = home.join(format!("crabforge-role-{name}.yml"));
+    crate::client_setup::check_gateway_file(&backup)?;
     let was_gateway = current.as_ref().is_some_and(on_gateway);
     let restore = if pick.is_none() && was_gateway {
         recalled(&backup)?

@@ -1,23 +1,11 @@
 use super::object_section;
-use anyhow::{Context, Result};
-use nextjson::{Map, json};
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use anyhow::Result;
+use nextjson::json;
+use std::{io::Write, path::Path};
 use tempfile::NamedTempFile;
 
 pub(super) fn profile(home: &Path, root: &str, model: &str) -> Result<NamedTempFile> {
-    fs::create_dir_all(home)?;
-    let path = home.join("config.json");
-    let mut config: Map = match fs::read(&path) {
-        Ok(bytes) => nextjson::from_slice(&bytes)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("invalid {}", path.display()))?,
-        Err(e) if e.kind() == ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let mut config = super::read_gateway_json(&home.join("config.json"))?;
     let defaults = object_section(object_section(&mut config, "agents")?, "defaults")?;
     defaults.remove("modelPreset");
     defaults.remove("model_preset");

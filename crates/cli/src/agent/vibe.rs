@@ -7,7 +7,7 @@ use std::{
 };
 
 pub(super) fn profile(dir: &Path, ids: Vec<String>, root: &str) -> Result<PathBuf> {
-    let home = std::path::absolute(dir.join("agents/vibe"))?;
+    let home = super::gateway_directory(dir, &["vibe"])?;
     super::edit_toml(&home, |doc| {
         let providers = tables(doc, "providers")?;
         providers.retain(|p| p.get("name").and_then(Value::as_str) != Some("crabforge"));
@@ -32,12 +32,14 @@ pub(super) fn profile(dir: &Path, ids: Vec<String>, root: &str) -> Result<PathBu
 /// Windows processes cannot rename the same open blob into that store.
 pub(super) fn session_directory(command: &mut Command, home: &Path) -> Result<fs::File> {
     for slot in 0usize.. {
+        let path = home.join(format!("session-{slot}.lock"));
+        super::check_gateway_file(&path)?;
         let lock = fs::File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(home.join(format!("session-{slot}.lock")))?;
+            .open(path)?;
         match lock.try_lock() {
             Ok(()) => {
                 if slot > 0 && std::env::var_os("VIBE_SESSION_LOGGING__SAVE_DIR").is_none() {
