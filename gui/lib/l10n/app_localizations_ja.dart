@@ -1705,6 +1705,23 @@ class AppLocalizationsJa extends AppLocalizations {
       'このモデルを agent agy --saved 用に保存します。オプションなしで agent agy を実行すると Google アカウントを使用します。Antigravity CLI の設定はこのデバイスに残ります。';
 
   @override
+  String get agySubagent => 'サブエージェントのモデル';
+
+  @override
+  String get agyFastTools => 'ワークスペースの一括処理ツール';
+
+  @override
+  String get agyFastToolsHelp =>
+      '信頼できるプロジェクト向けです。Antigravity CLI とデスクトップ版で、ファイルの検索・読み取り・編集、シェルコマンドの実行、新しいセッションへのプロジェクト概要の追加ができます。変更後に Antigravity を再起動してください。';
+
+  @override
+  String get agyRequestedModel => 'agy が要求したモデルを使用';
+
+  @override
+  String get agySubagentHelp =>
+      'サブエージェント、スウォームのワーカー、メインセッションが組み込みの Gemini モデルを要求したときに、このルートを使います。ルートが利用できない場合やキーに権限がない場合は、元のモデルを使用します。';
+
+  @override
   String get syncSettingsHelp =>
       'ルーティングのタイムアウト、メディアモデル、検索設定を同期します。認証情報、ネットワークアクセス権、プライバシー設定はこのデバイスに保持されます。';
 

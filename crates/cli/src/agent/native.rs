@@ -470,6 +470,7 @@ pub(super) fn agy(
     let gateway = saved || model.is_some();
     let effort = check_agy(args, gateway, saved)?;
     let mut command = DesktopClient::Antigravity.command()?;
+    crabforge_core::fast_tools::refresh(dir);
     if !gateway {
         command.env_clear().envs(
             env::vars_os().filter(|(name, _)| name.to_str().is_some_and(agy_account_variable)),

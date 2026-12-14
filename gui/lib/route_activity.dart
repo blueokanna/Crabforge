@@ -566,7 +566,7 @@ class _RouteActivityState extends State<RouteActivity> {
                       clipBehavior: Clip.none,
                       fit: StackFit.expand,
                       children: [
-                        const _RouteHub(horizontal: false),
+                        _RouteHub(horizontal: false, playback: _playback),
                         Positioned(
                           left: 0,
                           top: -inset,
@@ -608,7 +608,7 @@ class _RouteActivityState extends State<RouteActivity> {
                       column(callers.values, caller: true),
                       SizedBox(
                         width: gap,
-                        child: const _RouteHub(horizontal: true),
+                        child: _RouteHub(horizontal: true, playback: _playback),
                       ),
                       column(attempts, caller: false),
                     ],
@@ -627,28 +627,28 @@ class _RouteActivityState extends State<RouteActivity> {
 }
 
 class _RouteHub extends StatelessWidget {
-  const _RouteHub({required this.horizontal});
+  const _RouteHub({required this.horizontal, required this.playback});
   final bool horizontal;
+  final _RoutePlayback playback;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final mark = Container(
-      width: _RouteGeometry.radius * 2,
-      height: _RouteGeometry.radius * 2,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: colors.primaryContainer,
-        border: Border.all(color: colors.primary, width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: colors.primary.withValues(alpha: .10),
-            spreadRadius: 6,
-          ),
-        ],
+    const icon = CrabforgeMark(size: 56);
+    final mark = SizedBox.square(
+      dimension: _RouteGeometry.radius * 2,
+      child: Center(
+        child: playback.enabled
+            ? SizedBox.square(
+                dimension: icon.size,
+                child: Flow(
+                  clipBehavior: Clip.none,
+                  delegate: _RouteMarkMotion(playback),
+                  children: const [icon],
+                ),
+              )
+            : icon,
       ),
-      child: const Center(child: CrabforgeMark(size: 46)),
     );
     final name = Text(
       'Crabforge',
@@ -663,7 +663,7 @@ class _RouteHub extends StatelessWidget {
           alignment: Alignment.center,
           children: [
             mark,
-            Transform.translate(offset: const Offset(0, 54), child: name),
+            Transform.translate(offset: const Offset(0, 46), child: name),
           ],
         ),
       );

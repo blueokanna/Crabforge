@@ -1754,6 +1754,23 @@ class AppLocalizationsDe extends AppLocalizations {
       'Speichere dieses Modell für agent agy --saved. Mit agent agy ohne Optionen verwendest du dein Google-Konto. Die Einstellungen der Antigravity CLI bleiben auf diesem Gerät.';
 
   @override
+  String get agySubagent => 'Modell für Unteragenten';
+
+  @override
+  String get agyFastTools => 'Stapelverarbeitung im Arbeitsbereich';
+
+  @override
+  String get agyFastToolsHelp =>
+      'Für vertrauenswürdige Projekte. Antigravity CLI und die Desktop-App können Dateien suchen, lesen und bearbeiten, Shell-Befehle ausführen und neue Sitzungen mit einer Projektübersicht beginnen. Starte Antigravity nach der Änderung neu.';
+
+  @override
+  String get agyRequestedModel => 'Das von agy angeforderte Modell verwenden';
+
+  @override
+  String get agySubagentHelp =>
+      'Leitet Anfragen an integrierte Gemini-Modelle von Unteragenten, Schwarmprozessen und der Hauptsitzung um. Ist das Ziel nicht verfügbar oder fehlt dem Schlüssel die Berechtigung, bleibt es beim angeforderten Modell.';
+
+  @override
   String get syncSettingsHelp =>
       'Zeitlimits für das Routing, Medienmodelle und Sucheinstellungen synchronisieren. Zugangsdaten, Netzwerkzugriff und Datenschutzeinstellungen bleiben auf diesem Gerät.';
 

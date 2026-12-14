@@ -37,6 +37,32 @@ crabforge-cli agent agy --saved
 
 The launcher passes a temporary, credential-free menu of `gemini-api://` entries to `agy --settings`. Each supported effort is a separate option with a `thinkingLevel`. The child receives `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` in its environment. The gateway URL ends in `/agent/agy`. Extra CLI flags follow `--`. Options that change the selected model, settings or remote agent conflict with this mode. `antigravity` is an alias for `agy` in the `agent` command.
 
+Use the literal ID shown in the catalog, including spaces, apostrophes, Unicode and any leading `models/` or `tunedModels/`. The launcher encodes the path. For IDs containing `?`, `#`, `%` or `\`, assign a different listing ID in the gateway. The Google SDK cannot address those characters reliably.
+
+When the gateway translates an `agy` request to Chat Completions, Responses or Messages, it preserves the tool schema, call ID and result across turns. It treats an automatic thinking budget as a model preference and returns visible answers and tool calls. Private reasoning and Gemini replay signatures stay out of the translated conversation.
+
+### Built-in Gemini requests
+
+Open **Quick client setup → Antigravity CLI → Subagent model** or use the commands below. Replace `group/review` with a conversational `provider/model` or `group/name` from your catalog.
+
+```sh
+crabforge-cli agents agy-subagent group/review
+crabforge-cli agents agy-subagent
+crabforge-cli agents agy-subagent --clear
+```
+
+The gateway sees the same `gemini-*` requests from subagents, swarm workers and a main session manually switched to a built-in Gemini tier. The selection applies to all three. Qualified custom model IDs, explicit key aliases and account pins retain their own routes. If the target is unavailable or the caller lacks permission, the gateway evaluates the original request with its usual access checks. Budgets and usage follow the actual route. **Sync current models** compares `agy.subagent` separately from the saved main model and effort.
+
+### Fast Tools
+
+For trusted workspaces, turn on **Batch workspace tools** in the Antigravity CLI card or run `crabforge-cli fast-tools on`. Restart Antigravity. `crabforge-cli fast-tools status` checks the local installation and `crabforge-cli fast-tools off` removes an intact Crabforge installation. A foreign or edited directory is preserved.
+
+The CLI and desktop discover `~/.gemini/config/plugins/fast-tools`. A session hook adds up to 1,500 bytes of workspace context, including project and script names, Git state and top-level entries. The local stdio server provides `batch_search`, `read_slices`, `apply_edits` and `run_checks`. Pass the absolute workspace as `cwd` and relative file paths. `dryRun` previews edits without running `verify`. Verification runs after a successful write. A failed check leaves the changes in place.
+
+The plugin starts disabled and stays local. Shell commands run with your operating system permissions. Antigravity controls tool approval. For headless use, `agy` 1.5.30 recognizes `mcp(fast-tools_fast/read_slices)` in `permissions.allow` for that individual tool. Crabforge leaves those permissions to you.
+
+### Shared instructions
+
 Antigravity and `agy` share `~/.gemini/config/GEMINI.md`. Open **Client connections → User instructions** for either client or run `crabforge-cli user-instructions agy --from instructions.md`. `--restore` restores the previous matching version. Publishing memory to this file makes global and `agy` notes available to both clients. [User instructions and backup imports](gateway-behavior.md#user-instructions)
 
 To follow an existing Markdown file, choose **Instruction sets → Link a Markdown file** and enable updates when publishing the preview. Both clients see the same changes. **Stop automatic file updates** keeps the last published text in `GEMINI.md`.
@@ -85,6 +111,32 @@ crabforge-cli agent agy --saved
 Crabforge 将选择保存到数据目录的 `agy-gateway.json`。应用命名方案会固定模型列表，单独设置则跟随网关目录。启动时会重新校验选择。真实模型 ID 以 `:high` 结尾时，优先保留其原义。只有 `--saved` 会使用已保存的选择。直接运行 `crabforge-cli agent agy` 仍会打开 Google 账号模式。
 
 启动器通过 `agy --settings` 传入不含凭据的临时 `gemini-api://` 模型菜单，每个支持的推理档位都有对应的 `thinkingLevel`。子进程通过 `GEMINI_API_KEY` 和 `GOOGLE_GEMINI_BASE_URL` 接收网关密钥与以 `/agent/agy` 结尾的地址。可在 `--` 后追加 CLI 参数。覆盖所选模型、设置或远程代理的参数会导致启动失败。在 `agent` 命令中，`antigravity` 是 `agy` 的别名。
+
+请直接使用目录显示的 ID，保留空格、单引号、中文及开头的 `models/` 或 `tunedModels/`，启动器会处理路径编码。Google SDK 无法可靠识别含 `?`、`#`、`%` 或 `\` 的 ID，请在网关中为这些模型另设上架 ID。
+
+网关将 `agy` 请求转换为 Chat Completions、Responses 或 Messages 时，会保留工具参数约束、调用 ID 和工具返回值。自动思考预算由模型处理。转换后的对话包含可见答复和工具调用，排除私有推理内容及 Gemini 回放签名。
+
+#### 内置 Gemini 请求
+
+在「快速连接客户端 → Antigravity CLI → 子代理模型」中选择目标，或依次使用以下命令设置、查询和清除。请将 `group/review` 换成目录中的对话模型 `供应商/模型` 或 `group/分组名`。
+
+```sh
+crabforge-cli agents agy-subagent group/review
+crabforge-cli agents agy-subagent
+crabforge-cli agents agy-subagent --clear
+```
+
+子代理、协作任务和手动切回内置 Gemini 模型的主会话会发送相同的 `gemini-*` 请求，因此该设置对三者都生效。完整自定义模型 ID、密钥别名和指定账号的请求保留各自的路由。目标不可用或调用方无权访问时，网关按原请求重新检查权限。预算和用量按实际执行的路由计算。「同步当前模型」单独比较 `agy.subagent`，与主模型和推理强度分开合并。
+
+#### 工作区批量工具
+
+在可信项目中，可打开 Antigravity CLI 卡片上的「工作区批量工具」，或执行 `crabforge-cli fast-tools on`，然后重启 Antigravity。`crabforge-cli fast-tools status` 检查安装状态，`crabforge-cli fast-tools off` 移除内容完整的 Crabforge 插件。其他来源的同名目录和手动修改过的插件会保留。
+
+CLI 和桌面端共用 `~/.gemini/config/plugins/fast-tools`。新会话会收到最多 1,500 字节的摘要，包含项目名、脚本名、Git 状态和顶层目录项。本机 stdio 服务提供 `batch_search`、`read_slices`、`apply_edits` 和 `run_checks`。`cwd` 使用工作区绝对路径，文件使用相对路径。`dryRun` 只预览修改。`verify` 在写入成功后执行，检查失败时保留已写入的内容。
+
+插件默认关闭，仅在本机安装。命令以当前系统用户的权限执行，工具授权由 Antigravity 管理。无交互模式下，`agy` 1.5.30 可通过 `permissions.allow` 中的 `mcp(fast-tools_fast/read_slices)` 单独授权批量读取。Crabforge 不会自动授予权限。
+
+#### 共用指令
 
 Antigravity 和 `agy` 共用 `~/.gemini/config/GEMINI.md`。在「客户端连接」中任选一个客户端，打开「用户指令」编辑，或运行 `crabforge-cli user-instructions agy --from instructions.md`。使用 `--restore` 可恢复与当前修订匹配的上一版文件。发布到这里的全局记忆和 `agy` 专属记忆摘要对两个客户端都可见。[用户指令和备份导入](../CRABFORGE.md#用户指令)
 

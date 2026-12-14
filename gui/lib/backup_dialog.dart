@@ -503,6 +503,7 @@ class _BackupDialogState extends State<BackupDialog> {
     if (widget.action == BackupAction.syncAgents) {
       return switch (name) {
         'agy' => 'Antigravity CLI',
+        'agy.subagent' => 'Antigravity CLI · ${context.strings.agySubagent}',
         'gemini' => 'Gemini CLI',
         'antigravity' => 'Antigravity',
         'claude' => 'Claude Code',
@@ -546,8 +547,15 @@ class _BackupDialogState extends State<BackupDialog> {
             itemCount: items.length,
             itemBuilder: (_, index) {
               final change = items[index] as Map;
-              final before = Set<String>.from(change['before'] ?? const []);
-              final after = Set<String>.from(change['after'] ?? const []);
+              Set<String> values(String side) => {
+                for (final id in List<String>.from(change[side] ?? const []))
+                  if (id.isEmpty && change['name'] == 'agy.subagent')
+                    context.strings.agyRequestedModel
+                  else
+                    id,
+              };
+              final before = values('before');
+              final after = values('after');
               final lines = [
                 for (final id in before)
                   if (!after.contains(id)) '− $id',

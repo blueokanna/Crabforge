@@ -174,7 +174,9 @@ pub(super) fn agy_subagent<'a>(
     }
     let name = requested.strip_prefix("models/").unwrap_or(requested);
     if name.contains('/')
-        || !name.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("gemini-"))
+        || !name
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("gemini-"))
         || (name != requested && gw.resolve(requested).is_some())
     {
         return None;

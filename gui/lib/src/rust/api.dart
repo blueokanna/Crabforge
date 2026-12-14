@@ -1192,6 +1192,9 @@ Future<List<String>> applyClientProfile({
   name: name,
 );
 
+Future<bool> agyFastTools({bool? enabled}) =>
+    RustLib.instance.api.crateApiAgyFastTools(enabled: enabled);
+
 Future<List<String>> agentGatewayEfforts({
   required String client,
   required String model,

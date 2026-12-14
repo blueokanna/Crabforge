@@ -34,6 +34,8 @@ class _RouteFlight {
   bool moving(Duration time) =>
       time < (arrival == null ? reachesProvider : arrival! + settle);
 
+  bool inboundAt(Duration time) => returning != null && time >= returning!;
+
   double progress(Duration time, bool inbound) {
     final elapsed = time - (inbound ? returning! : start);
     return (elapsed.inMicroseconds / (inbound ? reply : travel).inMicroseconds)
@@ -52,6 +54,25 @@ class _RoutePlayback extends ChangeNotifier {
   Duration _recovery = Duration.zero;
   Duration time = Duration.zero;
   _RouteFlight? operator [](int id) => _flights[id];
+
+  ({double lift, double tilt}) get hubMotion {
+    var outbound = 0.0;
+    var inbound = 0.0;
+    for (final flight in _flights.values) {
+      final returning = flight.inboundAt(time);
+      final progress = flight.progress(time, returning);
+      // Ease in and out around the crossing. Concurrent requests share one lift.
+      final phase = (progress - .5) / .22;
+      if (phase.abs() >= 1) continue;
+      final weight = 1 - phase * phase;
+      if (returning) {
+        inbound = math.max(inbound, weight * weight);
+      } else {
+        outbound = math.max(outbound, weight * weight);
+      }
+    }
+    return (lift: math.max(outbound, inbound), tilt: outbound - inbound);
+  }
 
   void bind(MotionClock clock, bool enabled) {
     if (_clock == clock && this.enabled == enabled) return;
@@ -118,6 +139,33 @@ class _RoutePlayback extends ChangeNotifier {
     _listen(false);
     super.dispose();
   }
+}
+
+class _RouteMarkMotion extends FlowDelegate {
+  _RouteMarkMotion(this.playback) : super(repaint: playback);
+
+  final _RoutePlayback playback;
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final motion = playback.hubMotion;
+    if (motion.lift == 0) {
+      context.paintChild(0);
+      return;
+    }
+    final center = context.size.center(Offset.zero);
+    context.paintChild(
+      0,
+      transform: Matrix4.identity()
+        ..translateByDouble(center.dx, center.dy - 4 * motion.lift, 0, 1)
+        ..rotateZ(.08 * motion.tilt)
+        ..translateByDouble(-center.dx, -center.dy, 0, 1),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RouteMarkMotion oldDelegate) =>
+      playback != oldDelegate.playback;
 }
 
 // Store each branch from its card towards the hub. Both travel directions
@@ -269,14 +317,13 @@ class _RouteFlights extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final now = playback.time;
     var count = 0;
-    var pulse = 0.0;
     for (var i = 0; i < lanes.length; i++) {
       final lane = lanes[i];
       final flight = playback[lane.id];
       if (flight == null || now < flight.start || !flight.moving(now)) continue;
       final client = geometry.clients[geometry.slots[i]];
       final provider = geometry.providers[i];
-      final inbound = flight.returning != null && now >= flight.returning!;
+      final inbound = flight.inboundAt(now);
       if (flight.arrival case final end? when now >= end) {
         final t =
             (now - end).inMicroseconds / _RouteFlight.settle.inMicroseconds;
@@ -298,7 +345,6 @@ class _RouteFlights extends CustomPainter {
       final distance = t * branch.metric.length;
       final head = branch.metric.getTangentForOffset(distance)!;
       final scale = math.min(1.0, math.min(leg * 4, (1 - leg) * 5));
-      pulse = math.max(pulse, math.max(0.0, (leg - .68) / .32));
       var shared = false;
       for (var j = 0; j < count; j++) {
         if ((_drawn[j] - head.position).distanceSquared < 24 * 24) {
@@ -334,15 +380,6 @@ class _RouteFlights extends CustomPainter {
         canvas.drawPath(_plane, _ink..color = color);
       }
       canvas.restore();
-    }
-    if (pulse > 0) {
-      _ring(
-        canvas,
-        size.center(Offset.zero),
-        colors.primary,
-        _RouteGeometry.radius + pulse * 7,
-        pulse,
-      );
     }
   }
 

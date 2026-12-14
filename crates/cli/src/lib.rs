@@ -196,6 +196,11 @@ enum Command {
         #[command(subcommand)]
         command: memory::McpCommand,
     },
+    /// Manage Antigravity's local batch tools for trusted workspaces.
+    FastTools {
+        #[command(subcommand)]
+        command: FastTools,
+    },
     /// Manage MCP servers in a project's native agent configuration.
     ProjectMcp {
         #[command(subcommand)]
@@ -1031,6 +1036,20 @@ fn parse_weight(input: &str) -> Result<(String, u32), String> {
         .filter(|w| (1..=config::MAX_MEMBER_WEIGHT).contains(w))
         .ok_or_else(|| format!("weight must be between 1 and {}", config::MAX_MEMBER_WEIGHT))?;
     Ok((id.to_owned(), weight))
+}
+
+#[derive(Subcommand)]
+enum FastTools {
+    /// Show whether the shared Antigravity plugin is installed.
+    Status,
+    /// Enable workspace reads, edits, shell checks and the SessionStart hook.
+    On,
+    /// Remove the unmodified Crabforge plugin.
+    Off,
+    /// Serve the tools over local standard input and output.
+    Mcp,
+    /// Write the workspace summary for Antigravity's SessionStart hook.
+    SessionStart,
 }
 
 pub fn run() -> Result<()> {
@@ -2245,14 +2264,16 @@ async fn dispatch(args: Args) -> Result<()> {
             let previous = config::snapshot(&dir)?;
             let mut cfg = config::Config::parse(&previous)?;
             if let Some(id) = model.or_else(|| clear.then(String::new)) {
-                ensure!(clear || crabforge_core::client_setup::available_models(&cfg)?.contains(&id),
-                    "choose a listed model or group for agy subagents");
+                ensure!(
+                    clear || crabforge_core::client_setup::available_models(&cfg)?.contains(&id),
+                    "choose a listed model or group for agy subagents"
+                );
                 if cfg.agy_subagent != id {
                     cfg.agy_subagent = id;
                     config::save(&dir, &previous, &cfg.to_json()?)?;
                 }
             }
-            println!("{}", json!({"agy.subagent":cfg.agy_subagent}));
+            println!("{}", nextjson::json!({"agy.subagent":cfg.agy_subagent}));
         }
         Command::Agents {
             command: Some(AgentsCommand::Sync(sync)),
@@ -2394,6 +2415,21 @@ async fn dispatch(args: Args) -> Result<()> {
             .map_err(anyhow::Error::msg)?
         ),
         Command::Mcp { command } => memory::serve(&dir, command)?,
+        Command::FastTools { command } => {
+            use crabforge_core::fast_tools;
+            match command {
+                FastTools::Mcp => fast_tools::serve().await?,
+                FastTools::SessionStart => fast_tools::session_start().await,
+                action => {
+                    let enabled = match action {
+                        FastTools::On => Some(true),
+                        FastTools::Off => Some(false),
+                        _ => None,
+                    };
+                    println!("{}", fast_tools::configure(&dir, enabled)?);
+                }
+            }
+        }
         Command::Config { file: None } => println!("{}", config::snapshot(&dir)?),
         Command::McpRouter {
             state,

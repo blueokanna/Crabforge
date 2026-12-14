@@ -1674,6 +1674,23 @@ class AppLocalizationsZh extends AppLocalizations {
       '保存后可用 agent agy --saved 启动所选网关模型。直接运行 agent agy 仍使用 Google 账号。Antigravity CLI 的原生设置保留在本机。';
 
   @override
+  String get agySubagent => '子代理模型';
+
+  @override
+  String get agyFastTools => '工作区批量工具';
+
+  @override
+  String get agyFastToolsHelp =>
+      '适用于可信项目。Antigravity CLI 和桌面端可批量搜索、读取和编辑文件，执行终端命令，并在新会话中加入项目摘要。更改后请重启 Antigravity。';
+
+  @override
+  String get agyRequestedModel => '使用 agy 请求的模型';
+
+  @override
+  String get agySubagentHelp =>
+      '子代理、集群工作进程和主会话选用内置 Gemini 模型时，网关会转到这里选择的模型或分组。目标不可用或密钥无权访问时，仍使用原请求的模型。';
+
+  @override
   String get syncSettingsHelp => '同步路由超时、图像与视频模型及搜索偏好。凭据、网络访问权限和隐私设置保留在本机。';
 
   @override

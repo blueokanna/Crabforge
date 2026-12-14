@@ -282,6 +282,8 @@ Run `crabforge-cli agent gemini <model-id>` with a fixed local gateway port. To 
 
 Run `crabforge-cli agent agy` to use your Google account in the [official CLI](docs/antigravity.md). For a gateway session, run `crabforge-cli agent agy <model-id>`. To reuse a selection, run `crabforge-cli client-setup agy --model <model-id>` and then `crabforge-cli agent agy --saved`. Setup accepts `--effort high` when the model offers that level. Configure [Antigravity desktop](docs/antigravity.md#connect-antigravity-desktop) separately with `crabforge-cli client-setup antigravity --model group/review:high` and set `AGY_LLM_GATEWAY_API_KEY` in the app’s environment.
 
+In **Quick client setup → Antigravity CLI**, **Subagent model** routes built-in Gemini requests from workers and from a main session switched to a built-in model. Set a listed target with `crabforge-cli agents agy-subagent group/review` or restore the requested model with `--clear`. For trusted projects, **Batch workspace tools** installs [Fast Tools](docs/antigravity.md#fast-tools) for the CLI and desktop. It can edit files and run shell commands. It starts disabled.
+
 `crabforge-cli agent codex <model-id>` and `crabforge-cli agent claude <model-id>` pass the gateway credential through the child process environment. After setup, replace `<model-id>` with `--saved` to use the configured model, reasoning level and menu. For custom files, add `--profile <name>` for Codex or `--profile <path>` for Claude Code.
 
 Codex gateway profiles disable automatic request and stream retries to avoid duplicate submissions. Setup and launch check `model_providers.crabforge` in `$CODEX_HOME/config.toml` for inherited credentials, headers and conflicting catalog URLs. Keep personal credentials in a separate provider. In `agy` account mode, the launcher passes through terminal, profile, proxy and certificate settings and excludes gateway and provider keys.
@@ -429,7 +431,9 @@ Peer identity records use RustBinary. The published libp2p stack requires `multi
 
 CI checks the manifests and the enabled dependency graph across all targets. [Cargo.lock](./Cargo.lock) also records dependencies of optional features. These include `http` and `http-body` for libp2p’s UPnP support and `toml_edit` for rquickjs macros. Crabforge enables neither feature. Run `cargo tree --locked --workspace --all-features --target all` to inspect the graph, or append `-i serde` to trace Serde to its callers.
 
-CI uses Rust `1.99.1`, Flutter `3.47.9` and Zig `0.17.1`. Windows builds require Visual Studio with **Desktop development with C++** and a Windows SDK. Run from the repository root.
+CI uses Rust `1.99.1`, Flutter `3.47.9` and Zig `0.17.1`. After regenerating the bridge, run `cargo +1.99.1 fmt --all` to format the workspace. Use the same Flutter version as CI when updating the lockfile and generating localizations. Both outputs can vary between SDK releases.
+
+Windows builds require Visual Studio with **Desktop development with C++** and a Windows SDK. Run from the repository root.
 
 ```powershell
 cargo fmt --all -- --check

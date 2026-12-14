@@ -300,6 +300,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
                     "office/chat",
                     "office/reason",
                     "agy.model",
+                    "agy.subagent",
                     "FixtureMcpServer",
                     "review-commands",
                     "review-subagents",
@@ -698,6 +699,19 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
             );
         }
         assert!(!b.join(".gemini/antigravity-cli/settings.json").exists());
+        assert!(run(a, &["agents", "agy-subagent", "gemini-flash"]).is_err());
+        let writes = object.lock().unwrap().1;
+        run(a, &["agents", "agy-subagent", "office/chat"])?;
+        let route = sync(a, agents, None)?;
+        assert_eq!(route["upload"], json!(["agy.subagent"]));
+        sync(a, agents, Some(&route))?;
+        let route = sync(b, agents, None)?;
+        assert_eq!(route["download"], json!(["agy.subagent"]));
+        assert_eq!(run(b, &["agents", "agy-subagent"])?["agy.subagent"], json!(""));
+        sync(b, agents, Some(&route))?;
+        assert_eq!(run(b, &["agents", "agy-subagent"])?["agy.subagent"], json!("office/chat"));
+        assert_eq!(object.lock().unwrap().1, writes + 1);
+        run(b, &["agents", "agy-subagent", "--clear"])?;
         install(b, "agy", "office/reason:low")?;
         install(a, "claude", "office/chat")?;
         let mut profile = nextjson::from_slice::<Value>(&fs::read(&file)?).unwrap();
@@ -706,7 +720,8 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         sync(b, agents, Some(&sync(b, agents, None)?))?;
         let mixed = schedule("agents", "now")?;
         assert_eq!(mixed["report"]["upload"], json!(["claude"]));
-        assert_eq!(mixed["report"]["download"], json!(["agy"]));
+        assert_eq!(mixed["report"]["download"], json!(["agy", "agy.subagent"]));
+        assert_eq!(run(a, &["agents", "agy-subagent"])?["agy.subagent"], json!(""));
         assert_eq!(read(&a.join("agy-gateway.json"))?["effort"], json!("low"));
         install(b, "agy", "office/chat")?;
         sync(b, agents, Some(&sync(b, agents, None)?))?;
@@ -907,7 +922,7 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         assert_eq!(schedule("profiles", "off")?["configured"], json!(false));
         assert_eq!(schedule("groups", "off")?["configured"], json!(false));
         assert_eq!(schedule("memory", "off")?["configured"], json!(false));
-        assert_eq!(object.lock().unwrap().1, 28);
+        assert_eq!(object.lock().unwrap().1, 29);
         let command = &["agents", "sync-settings"];
         for root in [a,b] { fs::create_dir_all(root.join("pi"))?; }
         fs::write(a.join("pi/settings.json"),json!({"theme":"light","defaultModel":"private","env":{"PI_KEY":UPSTREAM}}).to_string())?;

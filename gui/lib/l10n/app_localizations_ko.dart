@@ -1705,6 +1705,23 @@ class AppLocalizationsKo extends AppLocalizations {
       'agent agy --saved 명령에 사용할 모델을 저장합니다. 옵션 없이 agent agy를 실행하면 Google 계정을 사용합니다. Antigravity CLI 설정은 이 기기에 유지됩니다.';
 
   @override
+  String get agySubagent => '하위 에이전트 모델';
+
+  @override
+  String get agyFastTools => '작업 공간 일괄 처리 도구';
+
+  @override
+  String get agyFastToolsHelp =>
+      '신뢰할 수 있는 프로젝트에서 사용하세요. Antigravity CLI와 데스크톱 앱에서 파일 검색, 읽기, 편집 및 셸 명령 실행이 가능하며 새 세션에 프로젝트 요약이 추가됩니다. 변경 후 Antigravity를 다시 시작하세요.';
+
+  @override
+  String get agyRequestedModel => 'agy가 요청한 모델 사용';
+
+  @override
+  String get agySubagentHelp =>
+      '하위 에이전트, 스웜 작업자 및 기본 세션에서 내장 Gemini 모델을 요청하면 이 경로를 사용합니다. 경로를 사용할 수 없거나 키에 권한이 없으면 원래 요청한 모델을 사용합니다.';
+
+  @override
   String get syncSettingsHelp =>
       '라우팅 제한 시간, 미디어 모델, 검색 환경설정을 동기화합니다. 인증 정보, 네트워크 접근 권한, 개인정보 보호 설정은 이 기기에 유지됩니다.';
 

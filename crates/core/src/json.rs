@@ -105,7 +105,9 @@ pub(crate) fn unique_object_with_limit(bytes: &[u8], limit: usize) -> Option<Val
         return None;
     }
     let value = nextjson::from_slice(bytes).ok().filter(Value::is_object)?;
-    check(&mut nextjson::Decoder::new(bytes), &value).ok()?;
+    let mut decoder = nextjson::Decoder::new(bytes);
+    check(&mut decoder, &value).ok()?;
+    decoder.end().ok()?;
     Some(value)
 }
 

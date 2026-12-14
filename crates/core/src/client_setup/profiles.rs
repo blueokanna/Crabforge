@@ -156,26 +156,7 @@ pub fn apply(data: &Path, previous: &str, name: &str) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn commit(edits: &[Edit]) -> Result<()> {
-    for (index, edit) in edits.iter().enumerate() {
-        if let Err(error) = edit.commit() {
-            let mut conflicts = Vec::new();
-            for old in edits[..index].iter().rev() {
-                if old.before.as_deref() != Some(&old.updated)
-                    && native_settings::write(&old.file, Some(&old.updated), old.before.as_deref())
-                        .is_err()
-                {
-                    conflicts.push(old.file.display().to_string());
-                }
-            }
-            if !conflicts.is_empty() {
-                return Err(error.context(format!("unable to roll back {}", conflicts.join(", "))));
-            }
-            return Err(error);
-        }
-    }
-    Ok(())
-}
+pub(super) use native_settings::commit;
 
 #[cfg(test)]
 mod tests {

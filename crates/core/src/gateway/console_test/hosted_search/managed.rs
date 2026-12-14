@@ -202,6 +202,7 @@ async fn hosted_search_preserves_private_signatures_on_every_model_wire() -> Res
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let mut cfg = config::Config::parse(&settings().to_string())?;
+        cfg.agy_subagent = "group/research".into();
         let work = &mut cfg.providers[0];
         match wire {
             Format::Messages => work.endpoints.anthropic = endpoint.into(),
@@ -215,7 +216,7 @@ async fn hosted_search_preserves_private_signatures_on_every_model_wire() -> Res
         let (client, tls) = tls_fixture("relay.example.org", listener.local_addr()?, None)?;
         let gw = router_with_client(cfg, "owner".to_owned(), Default::default(), root, client)?;
         let server = tokio::spawn(async move {
-            for step in 0..24 {
+            for step in 0..30 {
                 let (tcp, _) = listener.accept().await?;
                 let router = Router::new().fallback(post(move |req: Incoming| async move {
                     let body = crate::json::unique_object(&req.body).unwrap();
@@ -228,9 +229,16 @@ async fn hosted_search_preserves_private_signatures_on_every_model_wire() -> Res
             }
             Ok::<_, anyhow::Error>(())
         });
-        for from in FORMATS {
+        for (index, from) in FORMATS.into_iter().chain([Format::Gemini]).enumerate() {
             for stream in [false, true] {
                 let (path, body) = request(from, stream);
+                let agy_path;
+                let path = if index == FORMATS.len() {
+                    agy_path = format!("/agent/agy{}", path.replace("work/daily", "gemini-worker"));
+                    &agy_path
+                } else {
+                    path
+                };
                 let (status, bytes) =
                     alpha::raw_call(&gw, path, "owner", body.to_string(), None).await?;
                 let text = std::str::from_utf8(&bytes)?;
@@ -254,7 +262,7 @@ async fn hosted_search_preserves_private_signatures_on_every_model_wire() -> Res
             }
         }
         server.await??;
-        assert_eq!(gw.history.lock().unwrap().len(), 24);
+        assert_eq!(gw.history.lock().unwrap().len(), 30);
     }
     Ok(())
 }

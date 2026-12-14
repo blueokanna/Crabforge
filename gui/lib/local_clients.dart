@@ -276,6 +276,8 @@ class QuickClientSetup extends StatefulWidget {
     required this.canAdd,
     required this.running,
     required this.fixedPort,
+    this.agySubagent = '',
+    this.onConfigurationChanged,
   });
 
   final Map<String, String> providers;
@@ -284,6 +286,8 @@ class QuickClientSetup extends StatefulWidget {
   final bool canAdd;
   final bool running;
   final bool fixedPort;
+  final String agySubagent;
+  final Future<void> Function()? onConfigurationChanged;
 
   @override
   State<QuickClientSetup> createState() => _QuickClientSetupState();
@@ -292,6 +296,54 @@ class QuickClientSetup extends StatefulWidget {
 class _QuickClientSetupState extends State<QuickClientSetup> {
   late var locations = _clientLocations();
   String? selectedModel;
+  late String _subagent = widget.agySubagent;
+  bool _savingRoute = false;
+  String? _routeError;
+
+  Future<void> _updateRoute([String? selection]) async {
+    if (_savingRoute || selection == _subagent) return;
+    setState(() {
+      _savingRoute = true;
+      _routeError = null;
+    });
+    try {
+      final previous = await api.configuration();
+      if (!mounted) return;
+      final config = jsonDecode(previous) as Map<String, dynamic>;
+      final current = config['agy_subagent'] as String? ?? '';
+      if (selection != null && current == _subagent) {
+        if (selection.isEmpty) {
+          config.remove('agy_subagent');
+        } else {
+          config['agy_subagent'] = selection;
+        }
+        await api.saveConfiguration(
+          previous: previous,
+          text: jsonEncode(config),
+        );
+        _subagent = selection;
+      } else {
+        if (selection != null && current != selection) {
+          _routeError = context.strings.hookBackupChanged;
+        }
+        _subagent = current;
+      }
+      await widget.onConfigurationChanged?.call();
+    } catch (error) {
+      _routeError = backendError(error);
+    } finally {
+      if (mounted) setState(() => _savingRoute = false);
+    }
+  }
+
+  Future<void> _syncAgents() async {
+    final applied = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const BackupDialog(action: BackupAction.syncAgents),
+    );
+    if (mounted && applied == true) await _updateRoute();
+  }
 
   String _quote(String value) => Platform.isWindows
       ? "'${value.replaceAll("'", "''")}'"
@@ -350,12 +402,7 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                   ),
                   TextButton.icon(
                     key: const ValueKey('agents-sync'),
-                    onPressed: () => showDialog<bool>(
-                      context: context,
-                      barrierDismissible: false,
-                      builder: (_) =>
-                          const BackupDialog(action: BackupAction.syncAgents),
-                    ),
+                    onPressed: _savingRoute ? null : _syncAgents,
                     icon: const Icon(CrabforgeSymbols.sync),
                     label: Text(strings.syncAgents),
                   ),
@@ -448,8 +495,38 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
                                     : strings.clientNotDetected,
                             }),
                           ),
+                          if (client.id == 'agy' &&
+                              (widget.models.isNotEmpty ||
+                                  _subagent.isNotEmpty)) ...[
+                            ModelPickerField(
+                              key: const ValueKey('agy-subagent'),
+                              label: strings.agySubagent,
+                              models: widget.models,
+                              value: _subagent,
+                              noneLabel: strings.agyRequestedModel,
+                              onSelected: _savingRoute ? null : _updateRoute,
+                            ),
+                            const SizedBox(height: MaterialSpacing.small),
+                            Text(
+                              strings.agySubagentHelp,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            if (_routeError case final message?)
+                              Text(
+                                message,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .error,
+                                    ),
+                              ),
+                            const SizedBox(height: MaterialSpacing.small),
+                          ],
+                          if (client.id == 'agy')
+                            _FastTools(key: ObjectKey(locations)),
                           Wrap(
-                            spacing: 8,
+                            spacing: MaterialSpacing.small,
                             runSpacing: MaterialSpacing.compact,
                             children: [
                               if (client.id == 'agy' &&
@@ -558,7 +635,12 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
       ),
       actions: [
         TextButton(
-          onPressed: () => setState(() => locations = _clientLocations()),
+          onPressed: _savingRoute
+              ? null
+              : () async {
+                  setState(() => locations = _clientLocations());
+                  await _updateRoute();
+                },
           child: Text(strings.reload),
         ),
         TextButton(
@@ -900,6 +982,71 @@ class _QuickClientSetupState extends State<QuickClientSetup> {
       ],
     ),
   );
+}
+
+class _FastTools extends StatefulWidget {
+  const _FastTools({super.key});
+
+  @override
+  State<_FastTools> createState() => _FastToolsState();
+}
+
+class _FastToolsState extends State<_FastTools> {
+  bool? _enabled;
+  bool _busy = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _update();
+  }
+
+  Future<void> _update([bool? enabled]) async {
+    if (enabled != null) setState(() => _busy = true);
+    try {
+      final value = await api.agyFastTools(enabled: enabled);
+      if (mounted) {
+        setState(() {
+          _enabled = value;
+          _busy = false;
+          _error = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = backendError(error);
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SwitchListTile(
+      key: const ValueKey('agy-fast-tools'),
+      contentPadding: EdgeInsets.zero,
+      title: Text(context.strings.agyFastTools),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(context.strings.agyFastToolsHelp),
+          if (_error case final message?)
+            Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+        ],
+      ),
+      value: _enabled ?? false,
+      onChanged: _busy || _enabled == null ? null : _update,
+    );
+  }
 }
 
 class AntigravityQuota extends StatefulWidget {

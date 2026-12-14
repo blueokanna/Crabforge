@@ -129,6 +129,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:NO_PROXY = 'localhost,127.0.0.1'
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/crabforge-cli.exe') -Destination 'build/windows/x64/runner/Debug/crabforge-cli.exe'
           foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agent_review', 'agy_instructions', 'client_launchers') {
             $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP "crabforge-gui-test-$case"
             $env:CLAUDE_CONFIG_DIR = "$env:CRABFORGE_HOME/claude"

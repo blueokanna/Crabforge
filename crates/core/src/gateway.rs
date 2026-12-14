@@ -1898,7 +1898,8 @@ async fn dispatch_logged(
         || caller.tool_policy.is_some_and(|p| !p.conversation())
     {
         requested.as_str()
-    } else if let Some(id) = antigravity_catalog::agy_subagent(gw, caller, api, headers, &requested) {
+    } else if let Some(id) = antigravity_catalog::agy_subagent(gw, caller, api, headers, &requested)
+    {
         id
     } else if let Some(format) = api.effort_format()
         && let Some((id, level)) = antigravity_catalog::pick(gw, &caller.access, &requested)

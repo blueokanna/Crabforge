@@ -8,6 +8,41 @@ use std::{
 
 const MAX_CONFIG: usize = 1024 * 1024;
 
+pub(crate) struct Edit {
+    pub(crate) file: PathBuf,
+    pub(crate) before: Option<String>,
+    pub(crate) updated: String,
+}
+
+impl Edit {
+    pub(crate) fn commit(&self) -> Result<()> {
+        if self.before.as_deref() != Some(&self.updated) {
+            write(&self.file, self.before.as_deref(), Some(&self.updated))?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn commit(edits: &[Edit]) -> Result<()> {
+    for (index, edit) in edits.iter().enumerate() {
+        if let Err(error) = edit.commit() {
+            let mut conflicts = Vec::new();
+            for old in edits[..index].iter().rev() {
+                if old.before.as_deref() != Some(&old.updated)
+                    && write(&old.file, Some(&old.updated), old.before.as_deref()).is_err()
+                {
+                    conflicts.push(old.file.display().to_string());
+                }
+            }
+            if !conflicts.is_empty() {
+                return Err(error.context(format!("unable to roll back {}", conflicts.join(", "))));
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn lock(dir: &Path) -> Result<File> {
     lock_while(dir, None)
 }

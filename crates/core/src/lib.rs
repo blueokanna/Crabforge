@@ -53,6 +53,7 @@ pub mod codex_subscription;
 pub mod config;
 pub mod environment;
 mod exchange;
+pub mod fast_tools;
 pub mod gateway;
 pub mod hooks;
 pub mod json;

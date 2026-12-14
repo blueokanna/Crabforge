@@ -189,10 +189,19 @@ fn call(
         "get_config" => overview(root, &cfg, active),
         "set_agent_model" => {
             let field = optional("field", "model")?;
-            let result = client_setup::picker::set(root, &cfg, text("agent")?, field, text("value")?, active)?;
+            let result = client_setup::picker::set(
+                root,
+                &cfg,
+                text("agent")?,
+                field,
+                text("value")?,
+                active,
+            )?;
             drop(_settings);
             drop(_native);
-            if field == "subagent" && let Some(app) = http {
+            if field == "subagent"
+                && let Some(app) = http
+            {
                 crate::catalog::publish_catalog(root, app)?;
             }
             Ok(result)

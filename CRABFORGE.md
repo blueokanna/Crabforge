@@ -203,6 +203,12 @@ carbforge-cli agents
 
 启动器将子进程的 `GEMINI_CLI_HOME` 指向数据目录下的 `agents/gemini`，通过 `GEMINI_API_KEY` 传入网关密钥，保留用户的 `.gemini/settings.json` 和 `.gemini/.env`。网关模式会拒绝 ACP 和额外的模型参数。首次使用时，在 Gemini CLI 中确认项目是否可信。直接运行 `gemini` 可使用原来的个人配置。Antigravity CLI 的账号入口是 `crabforge-cli agent agy`。
 
+`crabforge-cli agent agy group/review:high` 为本次网关会话指定模型和推理强度。完整模型 ID 和已记录的重命名优先。含空格、单引号或中文的 ID 按原文传入，含 `?`、`#`、`%` 或 `\` 时请另设上架 ID。转换到 Chat Completions、Responses 和 Messages 时，网关会匹配工具调用与结果，移除仅供 Gemini 回放的签名。
+
+在「快速连接客户端 → Antigravity CLI → 子代理模型」中选择已上架的模型或分组，或执行 `crabforge-cli agents agy-subagent group/review`。该设置同时作用于子代理、协作任务和手动切回内置 Gemini 的主会话。明确指定的自定义模型、密钥别名和账号保持原路由。目标不可用或无权访问时，网关按原请求检查权限。执行 `crabforge-cli agents agy-subagent --clear` 可恢复默认行为。
+
+「[工作区批量工具](docs/antigravity.md#工作区批量工具)」默认关闭。对可信项目可执行 `crabforge-cli fast-tools on`，重启 Antigravity 后即可批量搜索、读取、编辑文件和运行命令。CLI 和桌面端共用本机插件。`fast-tools status` 检查安装，`fast-tools off` 只移除内容完整的 Crabforge 插件。
+
 Qwen Code 和 Grok Build 的启动器分别使用 `agents/qwen` 和 `agents/grok`，通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 提供网关密钥。可用 `CRABFORGE_QWEN` 和 `CRABFORGE_GROK` 指定客户端的可执行文件。Qwen Code 0.x 在 `modelProviders.openai` 中读取模型列表，1.x 格式使用 `providers.crabforge`。Grok Build 按模型的原生能力选择 Responses、Messages 或 Chat Completions。
 
 直接启动使用原生配置的客户端时，需在客户端环境中设置 `CRABFORGE_GATEWAY_KEY`。同步时会分别核对上下文窗口和输出上限，保留手动修改的数值。更换 Qwen 版本或移除模型时，只有整条配置仍与写入记录一致的生成项才会被清理。项目 MCP 路由关闭时，自动恢复直连会跳过包含明文请求头或可识别内嵌凭证的共享服务。可在服务库中改用 `${变量名}` 引用后重新同步。
@@ -548,7 +554,7 @@ carbforge-cli omp-roles --profile work --role default --reset
 
 路由图用虚线连接客户端及请求模型、Crabforge 和供应商。宽窗最多显示四条不同的客户端与供应商路径，窄窗纵向显示一条。点击卡片或在列表中选择一次尝试，可以查看同一请求的回退路径。搜索 `#` 加请求编号可定位该请求，同一供应商的重复尝试保留在列表中。
 
-纸飞机表示请求发出。只有完整结束且响应体无错误的 2xx 响应才会高亮供应商并显示返回的消息气泡。流式响应收到 HTTP 200 后仍可能中断。供应商卡片按上报情况显示账号、上游模型、耗时、输入和输出词元数、首个词元耗时及生成速度。动画时长仅作示意，开启系统的减少动态效果后仍可查看状态和实测数据。
+纸飞机表示请求发出。请求经过网关时，螃蟹图标轻轻抬起并微倾，回复经过时向反方向微倾。只有完整结束且响应体无错误的 2xx 响应才会高亮供应商并显示返回的消息气泡。流式响应收到 HTTP 200 后仍可能中断。供应商卡片按上报情况显示账号、上游模型、耗时、输入和输出词元数、首个词元耗时及生成速度。动画时长仅作示意，开启系统的减少动态效果后仍可查看状态和实测数据。
 
 每次尝试还会显示排队耗时、服务等级和上游停止原因，可按等级或停止原因搜索。用量历史和 CSV 中的 `tier_asked`、`tier_sent`、`tier_served` 分别记录客户端请求、网关提交和上游报告的等级。Claude 的 `speed` 为 `fast` 时优先记录 `fast`。ChatGPT 返回的 `auto` 和 `default` 无法确认实际等级，报告栏留空。`upstream_stop` 保留 `tool_calls`、`end_turn`、`completed` 和 `MAX_TOKENS` 等协议值。未知值留空。费用按配置的价目表估算。
 
@@ -691,6 +697,8 @@ $invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
 ### 同步当前模型
 
 在「快速连接客户端 → 同步当前模型」中预览，或运行 `crabforge-cli agents sync <地址> --user <用户名> --password-env DAV_PASSWORD`。首次合并优先展示远端选择。核对后加上 `--apply <版本号>`，即可更新已连接客户端的默认模型和推理强度。两者作为一项比较，双端改动冲突时停止合并。用 `crabforge-cli sync-schedule agents status` 查看计划。新增客户端须先手动预览并应用一次。
+
+Antigravity CLI 的 `agy.subagent` 在每个同步位置单独保存比较记录。即使主模型受本机菜单限制，仍可合并有效的子代理目标。空字符串表示清除，字段缺失时保留本机选择。工作区批量工具的安装和授权留在本机。
 
 未连接的客户端、菜单中缺失的选项和涉及个人账号的路由会跳过，保留两端现有选择。Magpie 备份中其他客户端、WSL 发行版和无关字段会原样保留。`profile sync` 独立同步已保存的模型列表，执行 `profile use <名称>` 才会应用方案。
 

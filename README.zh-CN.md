@@ -284,6 +284,8 @@ crabforge-cli quota-history --shared
 
 运行 `crabforge-cli agent agy` 使用 [Antigravity CLI](docs/antigravity.md#简体中文) 的 Google 账号。运行 `crabforge-cli agent agy <模型 ID>` 可为本次会话指定网关模型。要复用选择，先执行 `crabforge-cli client-setup agy --model <模型 ID>`，之后用 `crabforge-cli agent agy --saved` 启动。模型支持高推理强度时，保存命令可加 `--effort high`。用 `crabforge-cli client-setup antigravity --model group/review:high` 单独配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
 
+在「快速连接客户端 → Antigravity CLI」中，「子代理模型」可指定内置 Gemini 请求的网关目标。子代理、协作任务和手动切回内置模型的主会话都会使用该目标。也可用 `crabforge-cli agents agy-subagent group/review` 指定已上架的分组，用 `--clear` 恢复请求中的模型。「[工作区批量工具](docs/antigravity.md#工作区批量工具)」由 CLI 和桌面端共用，可编辑文件和执行终端命令，默认关闭，适合可信项目。
+
 `crabforge-cli agent codex <模型 ID>` 和 `crabforge-cli agent claude <模型 ID>` 通过子进程环境变量传递网关凭据。完成配置后，可将 `<模型 ID>` 换成 `--saved`，使用已保存的模型、推理强度和菜单。自定义配置可追加 `--profile`，Codex 后接方案名，Claude Code 后接配置文件路径。
 
 Codex 的网关配置会关闭客户端请求和流式响应的自动重试，避免重复提交。配置和启动时，Crabforge 会检查 `$CODEX_HOME/config.toml` 中 `model_providers.crabforge` 继承的凭据、请求头和模型目录地址。个人凭据请放在独立的供应商配置中。`agy` 账号模式会保留终端、用户目录、代理和证书设置，并排除网关及供应商密钥。
@@ -431,7 +433,9 @@ Crabforge 沿用各客户端的原生配置格式。修改 YAML 或 TOML 配置�
 
 CI 会检查各包的依赖声明和所有目标平台实际启用的依赖树。[Cargo.lock](./Cargo.lock) 还会记录可选功能的依赖，包括 libp2p 的 UPnP 功能所需的 `http`、`http-body`，以及 rquickjs 宏所需的 `toml_edit`。Crabforge 未启用这两项功能。运行 `cargo tree --locked --workspace --all-features --target all` 可查看实际依赖树，追加 `-i serde` 可追溯 Serde 的来源。
 
-CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和 Zig `0.17.1`。Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
+CI 使用 Rust `1.99.1`、Flutter `3.47.9` 和 Zig `0.17.1`。重新生成桥接代码后，运行 `cargo +1.99.1 fmt --all` 格式化整个工作区。使用与 CI 相同的 Flutter 版本更新依赖锁文件和本地化代码，避免 SDK 版本差异改变生成结果。
+
+Windows 构建需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载及 Windows SDK。在仓库根目录执行以下命令。
 
 ```powershell
 cargo fmt --all -- --check

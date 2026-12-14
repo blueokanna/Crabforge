@@ -3189,6 +3189,36 @@ abstract class AppLocalizations {
   /// **'Save this model for agent agy --saved. Run agent agy without options to use your Google account. Your Antigravity CLI settings stay on this device.'**
   String get agyGatewayHelp;
 
+  /// No description provided for @agySubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagent model'**
+  String get agySubagent;
+
+  /// No description provided for @agyFastTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Batch workspace tools'**
+  String get agyFastTools;
+
+  /// No description provided for @agyFastToolsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'For trusted projects. Antigravity CLI and desktop can search, read and edit files, run shell commands and add a project summary to new sessions. Restart Antigravity after changing this setting.'**
+  String get agyFastToolsHelp;
+
+  /// No description provided for @agyRequestedModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the model requested by agy'**
+  String get agyRequestedModel;
+
+  /// No description provided for @agySubagentHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Routes built-in Gemini requests from subagents, swarm workers and the main session. If the route is unavailable or the key lacks access, the gateway keeps the requested model.'**
+  String get agySubagentHelp;
+
   /// No description provided for @syncSettingsHelp.
   ///
   /// In en, this message translates to:

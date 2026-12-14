@@ -2,7 +2,7 @@ use crate::toml_config;
 use crate::{
     config,
     gateway::{NativeProtocols, native_protocols},
-    native_settings,
+    native_settings::{self, Edit},
     project_mcp::jsonc,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -599,21 +599,6 @@ pub(crate) fn choices(
             && seen.insert(id.clone())
     });
     models
-}
-
-struct Edit {
-    file: PathBuf,
-    before: Option<String>,
-    updated: String,
-}
-
-impl Edit {
-    fn commit(&self) -> Result<()> {
-        if self.before.as_deref() != Some(&self.updated) {
-            native_settings::write(&self.file, self.before.as_deref(), Some(&self.updated))?;
-        }
-        Ok(())
-    }
 }
 
 fn for_client(

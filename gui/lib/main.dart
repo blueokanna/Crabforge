@@ -811,6 +811,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         canAdd: !busy,
         running: running,
         fixedPort: Uri.parse('http://${settings['listen']}').port != 0,
+        agySubagent: settings['agy_subagent'] ?? '',
+        onConfigurationChanged: reloadConfiguration,
       ),
     );
     if (!mounted || selection == null) return;

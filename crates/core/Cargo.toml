@@ -16,7 +16,7 @@ percent-encoding = "2"
 url = "2"
 ring = "0.17"
 rustls-pki-types = "1"
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "io-std"] }
 courierust.workspace = true
 nextjson.workspace = true
 recurse-x = { version = "0.2.6", default-features = false }
@@ -53,6 +53,7 @@ jiff = { version = "1.0.3", default-features = false, features = [
 ] }
 glob = "0.3.4"
 regex = "1"
+shlex = "2"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 async-stream = "0.3"
 getrandom = "0.4"

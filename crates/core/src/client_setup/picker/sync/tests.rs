@@ -73,9 +73,10 @@ async fn magpie_agents_preserve_foreign_fields_and_isolate_private_routes() -> R
         let saved=json!({"model":"old/m","effort":"","models":["old/m","gone/temporary","old/n","lab/m","lab/n"]}).to_string();
         fs::write(&path, &saved)?;
         let foreign = json!({"agy.subagent":"keep","codex.provider":"user-defined","qwen.effort":"unrelated","wsl.Ubuntu.24.04.agy.model":"remote","other.model":"unknown"});
-        let put = |model: &str, effort: Option<&str>| -> Result<()> {
+        let put_fields = |model: &str, effort: Option<&str>, route: Value| -> Result<()> {
             let mut agents = foreign.clone();
             let fields = agents.as_object_mut().unwrap();
+            fields.insert(SUBAGENT.into(), route);
             fields.insert("agy.model".into(), json!(model));
             if let Some(level) = effort {
                 fields.insert("agy.effort".into(), json!(level));
@@ -89,6 +90,7 @@ async fn magpie_agents_preserve_foreign_fields_and_isolate_private_routes() -> R
                 config::encode_backup(&bundle, SECRET, "magpie-backup".into())?;
             Ok(())
         };
+        let put = |model: &str, effort: Option<&str>| put_fields(model, effort, json!("keep"));
         let sync = |revision: Option<&str>, scheduled: bool| -> Result<Value> {
             let mut transfer = Transfer::new(&Options {
                 url: &url,
@@ -160,6 +162,48 @@ async fn magpie_agents_preserve_foreign_fields_and_isolate_private_routes() -> R
             .find(|e| e.file_name().to_string_lossy().starts_with("agent-sync-"))
             .unwrap()
             .path();
+        // A supported subagent selection can sync even when a pinned lead
+        // cannot accept the other machine's model.
+        put_fields("magpie/unavailable/lead", None, json!("old/n"))?;
+        assert_eq!(sync(None, true)?["skipped"], json!(["agy", SUBAGENT]));
+        let review = preview()?;
+        assert_eq!(review["download"], json!([SUBAGENT]));
+        assert!(config::load(root)?.agy_subagent.is_empty());
+        sync(review["revision"].as_str(), false)?;
+        assert_eq!(config::load(root)?.agy_subagent, "lab/n");
+        let agreed = fs::read(&baseline)?;
+        for invalid in [
+            json!("group/combined"),
+            json!("mine/personal"),
+            json!("gone/n"),
+            json!({"foreign": true}),
+        ] {
+            put_fields("magpie/lab/m", None, invalid)?;
+            let result = sync(None, true)?;
+            assert_eq!(result["skipped"], json!([SUBAGENT]));
+            assert_eq!(result["download"], json!([]));
+            assert_eq!(fs::read(&baseline)?, agreed);
+            assert_eq!(config::load(root)?.agy_subagent, "lab/n");
+        }
+        put_fields("magpie/lab/m", None, json!(""))?;
+        let stale = preview()?;
+        let mut changed = config::load(root)?;
+        changed.agy_subagent = "lab/m".into();
+        config::write_settings(root, &changed)?;
+        assert!(
+            sync(stale["revision"].as_str(), false)
+                .unwrap_err()
+                .to_string()
+                .contains("both copies changed")
+        );
+        assert_eq!(fs::read(&baseline)?, agreed);
+        put_fields("magpie/lab/m", None, json!("lab/n"))?;
+        assert_eq!(sync(None, true)?["upload"], json!([SUBAGENT]));
+        let (_, uploaded) = config::decode_backup(&bytes.lock().unwrap(), SECRET)?;
+        assert_eq!(uploaded["agents"][SUBAGENT], json!("lab/m"));
+        put_fields("magpie/lab/m", None, json!(""))?;
+        assert_eq!(sync(None, true)?["download"], json!([SUBAGENT]));
+        assert!(config::load(root)?.agy_subagent.is_empty());
         let before = fs::read(&baseline)?;
         fs::write(&path, json!({"model":"lab/n","effort":"high"}).to_string())?;
         let concurrent = json!({"model":"lab/n","effort":"low"}).to_string();
@@ -179,9 +223,11 @@ async fn magpie_agents_preserve_foreign_fields_and_isolate_private_routes() -> R
             "group/combined",
             "browser/chatgpt-web",
         ] {
+            changed.agy_subagent = model.to_owned();
+            config::write_settings(root, &changed)?;
             fs::write(&path, json!({"model":model,"effort":""}).to_string())?;
             let report = sync(None, true)?;
-            assert_eq!(report["skipped"], json!(["agy"]));
+            assert_eq!(report["skipped"], json!(["agy", SUBAGENT]));
             assert!(!report.to_string().contains(model));
         }
         Ok(())

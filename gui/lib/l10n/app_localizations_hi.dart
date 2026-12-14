@@ -1746,6 +1746,23 @@ class AppLocalizationsHi extends AppLocalizations {
       'इस मॉडल को agent agy --saved के लिए सहेजें। अपने Google खाते का उपयोग करने के लिए बिना विकल्प के agent agy चलाएँ। Antigravity CLI की सेटिंग इसी डिवाइस पर रहती हैं।';
 
   @override
+  String get agySubagent => 'सबएजेंट का मॉडल';
+
+  @override
+  String get agyFastTools => 'वर्कस्पेस के बैच टूल';
+
+  @override
+  String get agyFastToolsHelp =>
+      'भरोसेमंद प्रोजेक्ट के लिए। Antigravity CLI और डेस्कटॉप ऐप फ़ाइलें खोज, पढ़ और बदल सकते हैं, शेल कमांड चला सकते हैं और नए सत्रों में प्रोजेक्ट का सारांश जोड़ सकते हैं। बदलाव के बाद Antigravity फिर से शुरू करें।';
+
+  @override
+  String get agyRequestedModel => 'agy का अनुरोधित मॉडल इस्तेमाल करें';
+
+  @override
+  String get agySubagentHelp =>
+      'सबएजेंट, स्वार्म वर्कर और मुख्य सत्र के बिल्ट-इन Gemini मॉडल के अनुरोध इस रूट पर भेजे जाते हैं। रूट उपलब्ध न होने या कुंजी को अनुमति न मिलने पर मूल अनुरोध वाला मॉडल इस्तेमाल होता है।';
+
+  @override
   String get syncSettingsHelp =>
       'रूटिंग टाइमआउट, मीडिया मॉडल और खोज की प्राथमिकताएँ सिंक करें। क्रेडेंशियल, नेटवर्क ऐक्सेस और निजता सेटिंग इसी डिवाइस पर रहती हैं।';
 

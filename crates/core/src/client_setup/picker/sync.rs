@@ -12,6 +12,7 @@ struct Pick {
 }
 
 type Picks = BTreeMap<String, Pick>;
+const SUBAGENT: &str = "agy.subagent";
 
 fn clients() -> impl Iterator<Item = Client> {
     crate::agents::CLIENTS
@@ -104,6 +105,7 @@ fn stage(
     root: &Path,
     transfer: &Transfer<'_>,
     remote_fields: &BTreeMap<String, String>,
+    subagent: Option<&Value>,
     legacy: bool,
     clients: &[Client],
 ) -> Result<Stage> {
@@ -120,6 +122,14 @@ fn stage(
     let mut skipped = BTreeSet::new();
     let mut pending = BTreeMap::new();
     let scheduled = transfer.active.is_some() && transfer.revision.is_none();
+    let portable = |id: &str| {
+        let model = listed.get(id).cloned().or_else(|| {
+            groups
+                .client_reference(&cfg, id)
+                .filter(|m| listed.contains(m))
+        })?;
+        (!private.contains(&model)).then_some(model)
+    };
     for &client in clients {
         transfer.check()?;
         let id = client.id();
@@ -143,11 +153,7 @@ fn stage(
                 skipped.insert(id);
                 continue;
             };
-            let Some(model) = listed.get(model).cloned().or_else(|| {
-                groups
-                    .client_reference(&cfg, model)
-                    .filter(|m| listed.contains(m))
-            }) else {
+            let Some(model) = portable(model) else {
                 skipped.insert(id);
                 continue;
             };
@@ -155,9 +161,7 @@ fn stage(
                 .get(&format!("{id}.effort"))
                 .cloned()
                 .unwrap_or_default();
-            if private.contains(&model)
-                || !effort.is_empty() && config::effort::rank(&effort).is_none()
-            {
+            if !effort.is_empty() && config::effort::rank(&effort).is_none() {
                 skipped.insert(id);
                 continue;
             }
@@ -198,6 +202,46 @@ fn stage(
             );
         }
     }
+    // An explicit empty value clears the route. Absence must never clear
+    // an existing choice or overwrite an unknown field on another device.
+    if clients.contains(&Client::Agy)
+        && (subagent.is_some() || !cfg.agy_subagent.is_empty() || base.contains_key(SUBAGENT))
+    {
+        // Magpie stores this field without a launcher prefix. The route is
+        // independent of the saved lead's pinned menu and reasoning level.
+        let route = |id: &str| -> Option<Pick> {
+            let model = if id.is_empty() {
+                String::new()
+            } else {
+                portable(id)?
+            };
+            Some(Pick {
+                model,
+                effort: String::new(),
+            })
+        };
+        let agreed = base.contains_key(SUBAGENT);
+        let incoming = subagent.and_then(Value::as_str);
+        let connected = local.contains_key("agy")
+            || inspect(root, &cfg, &catalog, Client::Agy, None)
+                .is_ok_and(|s| listed.contains(&s.model));
+        let target = incoming.and_then(route);
+        if connected
+            && (!scheduled || agreed)
+            && (target.is_some() || subagent.is_none() && !agreed)
+            && let Some(current) = route(&cfg.agy_subagent)
+        {
+            local.insert(SUBAGENT.into(), current);
+            if let Some(target) = target {
+                remote.insert(SUBAGENT.into(), target);
+            }
+        } else if agreed
+            || !cfg.agy_subagent.is_empty()
+            || incoming.is_some_and(|id| id.contains('/'))
+        {
+            skipped.insert(SUBAGENT);
+        }
+    }
     // On first connection show the remote default as a proposed local edit.
     // Every later sync compares against the last agreed model and level.
     let mut comparison = base.clone();
@@ -209,6 +253,25 @@ fn stage(
     let mut merged = named::merge(&local, &remote, &comparison, "client selection")?;
     let mut edits = Vec::new();
     let mut paths = HashSet::new();
+    if let Some(route) = merged.get(SUBAGENT)
+        && local.get(SUBAGENT) != Some(route)
+    {
+        let file = native_settings::path(&root.join("settings.json"))?;
+        let before = native_settings::read(&file)?.context("missing gateway settings")?;
+        let mut next = Config::parse(&before)?;
+        ensure!(
+            next.to_json()? == cfg.to_json()?,
+            "gateway settings changed during sync"
+        );
+        next.agy_subagent.clone_from(&route.model);
+        next.validate()?;
+        paths.insert(file.clone());
+        edits.push(Edit {
+            file,
+            before: Some(before),
+            updated: String::from_utf8(config::settings_bytes(&next)?)?,
+        });
+    }
     for (id, changes) in pending {
         if local.get(id) == merged.get(id) {
             continue;
@@ -282,7 +345,7 @@ fn sync_clients(root: &Path, transfer: &Transfer<'_>, clients: &[Client]) -> Res
         mut report,
     } = {
         let _locks = lock()?;
-        stage(root, transfer, &fields, legacy, clients)?
+        stage(root, transfer, &fields, map.get(SUBAGENT), legacy, clients)?
     };
     let revision = bundle.revision(transfer, digest.clone());
     ensure!(
@@ -301,8 +364,13 @@ fn sync_clients(root: &Path, transfer: &Transfer<'_>, clients: &[Client]) -> Res
         return Ok(report);
     }
     drop(edits);
+    let original_route = map.get(SUBAGENT).cloned();
     if !upload.is_empty() {
         for (id, pick) in upload {
+            if id == SUBAGENT {
+                map.insert(id, json!(pick.model));
+                continue;
+            }
             let client = Client::parse(&id)?;
             map.insert(
                 format!("{id}.model"),
@@ -315,7 +383,14 @@ fn sync_clients(root: &Path, transfer: &Transfer<'_>, clients: &[Client]) -> Res
         bundle.upload(transfer, "agents", Value::Object(map))?;
     }
     let _locks = lock()?;
-    let current = stage(root, transfer, &fields, legacy, clients)?;
+    let current = stage(
+        root,
+        transfer,
+        &fields,
+        original_route.as_ref(),
+        legacy,
+        clients,
+    )?;
     ensure!(
         current.digest.finalize() == digest.finalize(),
         "local client selections changed during sync"

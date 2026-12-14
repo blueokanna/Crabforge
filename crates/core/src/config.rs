@@ -1016,7 +1016,10 @@ impl Config {
         ensure!(
             self.agy_subagent.is_empty()
                 || valid_model_ref(&self.agy_subagent)
-                || self.agy_subagent.strip_prefix("group/").is_some_and(valid_group_name),
+                || self
+                    .agy_subagent
+                    .strip_prefix("group/")
+                    .is_some_and(valid_group_name),
             "agy subagents require a qualified model or group ID"
         );
         for (name, selected) in [

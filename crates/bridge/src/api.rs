@@ -2297,6 +2297,14 @@ pub async fn apply_client_profile(previous: String, name: String) -> Result<Vec<
     .await?
 }
 
+pub async fn agy_fast_tools(enabled: Option<bool>) -> Result<bool> {
+    tokio::task::spawn_blocking(move || {
+        let status = crabforge_core::fast_tools::configure(&config::data_dir()?, enabled)?;
+        Ok(status["enabled"].as_bool().unwrap_or(false))
+    })
+    .await?
+}
+
 pub async fn agent_gateway_efforts(client: String, model: String) -> Result<Vec<String>> {
     use crabforge_core::client_setup::{Client, gateway_efforts};
     tokio::task::spawn_blocking(move || {

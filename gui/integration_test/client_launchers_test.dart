@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crabforge/appearance.dart';
@@ -137,6 +138,70 @@ fn main() {
       expect(copied, isNot(contains(r'$env:')));
       expect(copied, isNot(contains('sk-forge-')));
       ScaffoldMessenger.of(tester.element(button)).removeCurrentSnackBar();
+    }
+    final subagent = find.byKey(const ValueKey('agy-subagent'));
+    final tools = find.byKey(const ValueKey('agy-fast-tools'));
+    expect(tester.widget<SwitchListTile>(tools).value, isFalse);
+    final cli = File(
+      '${File(Platform.resolvedExecutable).parent.path}/crabforge-cli.exe',
+    );
+    if (Platform.environment['GITHUB_ACTIONS'] == 'true') {
+      expect(cli.existsSync(), isTrue, reason: 'Missing bundled CLI');
+    }
+    if (cli.existsSync()) {
+      final manifest = File(
+        '${home.path}/.gemini/config/plugins/fast-tools/plugin.json',
+      );
+      for (final on in [true, false]) {
+        await tester.ensureVisible(tools);
+        await tester.pumpAndSettle();
+        await tester.tap(tools.hitTestable());
+        final until = DateTime.now().add(const Duration(seconds: 15));
+        while (tester.widget<SwitchListTile>(tools).value != on &&
+            DateTime.now().isBefore(until)) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(tester.widget<SwitchListTile>(tools).value, on);
+        expect(manifest.existsSync(), on);
+        if (on) {
+          final mcp = File('${manifest.parent.path}/mcp_config.json');
+          final plugin = jsonDecode(mcp.readAsStringSync());
+          final server = plugin['mcpServers']['fast'];
+          expect(
+            FileSystemEntity.identicalSync(server['command'], cli.path),
+            isTrue,
+          );
+          expect(server['args'], ['fast-tools', 'mcp']);
+          expect(server['tools'], hasLength(4));
+        }
+      }
+    }
+    final labels = AppLocalizations.of(tester.element(subagent));
+    for (final id in ["work/team's model", '']) {
+      tester.view.physicalSize = id.isEmpty
+          ? const Size(1280, 800)
+          : const Size(540, 760);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(subagent);
+      await tester.pumpAndSettle();
+      await tester.tap(subagent.hitTestable());
+      await tester.pumpAndSettle();
+      final label = id.isEmpty ? labels.agyRequestedModel : id;
+      await tester.tap(find.widgetWithText(ListTile, label).last);
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      final selected = find.descendant(
+        of: subagent,
+        matching: find.text(label),
+      );
+      while (selected.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(selected, findsOneWidget);
+      await tester.pumpAndSettle();
+      final config = jsonDecode(settings.readAsStringSync());
+      expect(config['agy_subagent'] ?? '', id);
+      expect(config['providers'].single['id'], 'work');
+      expect(File('${home.path}/agy-gateway.json').existsSync(), isFalse);
     }
     final original = FileSelectorPlatform.instance;
     addTearDown(() => FileSelectorPlatform.instance = original);

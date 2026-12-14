@@ -9,6 +9,8 @@ use tokio::{net::TcpListener, process::Command, time::timeout};
 mod agy;
 #[path = "agents/codex.rs"]
 mod codex;
+#[path = "agents/fast_tools.rs"]
+mod fast_tools;
 
 #[tokio::test]
 async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Result<()> {

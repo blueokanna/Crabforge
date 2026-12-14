@@ -732,6 +732,7 @@ dependencies = [
  "ruzstd",
  "semver",
  "sha2",
+ "shlex",
  "subtle",
  "tar",
  "tempfile",

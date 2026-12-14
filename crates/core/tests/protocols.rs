@@ -844,6 +844,180 @@ async fn translated_text_precedes_upstream_completion_in_all_twelve_directions()
 }
 
 #[tokio::test]
+async fn agy_builtin_gemini_routes_preserve_grants_and_live_model_choices() -> Result<()> {
+    use crabforge_core::client_setup::{self, Client};
+    use crabforge_core::gateway::keys::manage;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1beta", listener.local_addr()?);
+    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(post(move |req: Incoming| {
+        let sent: Value = nextjson::from_slice(&req.body).unwrap();
+        tx.send((req.uri.path().to_owned(), sent)).unwrap();
+        async move {
+            Json(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}))
+        }
+    }));
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, app));
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let initial = json!({"listen":"127.0.0.1:0","no_auto_groups":true,"mcp_router":true,"usage_history":true,"providers":[
+        {"id":"a","models":["gemini-flash","gemini-alias","gemini-plain","missing/worker"],"endpoints":{"gemini":endpoint}},
+        {"id":"b","models":["worker"],"endpoints":{"gemini":endpoint},"catalog_specs":{"worker":{"prices":{"input":2,"output":5}}}},
+        {"id":"models","models":["gemini-custom"],"endpoints":{"gemini":endpoint}},
+        {"id":"judge","models":["score"],"endpoints":{"decisions":endpoint}},
+        {"id":"off","models":["paused"],"endpoints":{"gemini":endpoint}}
+    ],"groups":{"team":["b/worker"],"offline":["b/worker"]},"disabled_groups":["offline"],"disabled_providers":["off"],"agy_subagent":"group/team"});
+    let mut cfg = Config::parse(&initial.to_string())?;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    let key = |name: &str, id: &str| manage(root, "add", "", name, vec![id.into()], vec![]);
+    let direct = key("Direct", "b/worker")?;
+    let group = key("Group", "group/team")?;
+    let original = key("Original", "a/gemini-flash")?;
+    let aliased = key("Named", "a/gemini-alias")?;
+    manage(
+        root,
+        "aliases",
+        aliased["id"].as_str().unwrap(),
+        r#"{"gemini-flash":"a/gemini-alias"}"#,
+        vec![],
+        vec![],
+    )?;
+    let owner = config::token(root)?;
+    let service = Service::start(root).await?;
+    let client = crabforge_test_support::Client::default();
+    for header in ["x-crabforge-account", "x-magpie-account"] {
+        let pinned = client
+            .post(format!(
+                "http://{}/agent/agy/v1beta/models/gemini-missing:generateContent",
+                service.addr
+            ))
+            .bearer_auth(&owner)
+            .header(header, "b/unknown")
+            .body(r#"{"contents":[]}"#)
+            .send()
+            .await?;
+        assert_eq!(pinned.status().as_u16(), 404);
+        assert!(calls.try_recv().is_err());
+    }
+    let mut check = async |agent: &str, model: &str, key: &str, expected: &str| -> Result<()> {
+        let body = json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}});
+        let reply = client
+            .post(format!(
+                "http://{}/agent/{agent}/v1beta/models/{model}:generateContent",
+                service.addr
+            ))
+            .bearer_auth(key)
+            .body(body.to_string())
+            .send()
+            .await?;
+        let status = reply.status().as_u16();
+        let response = reply.text().await?;
+        if expected.is_empty() {
+            assert!(matches!(status, 403 | 404), "{status} {response}");
+            assert!(calls.try_recv().is_err());
+        } else {
+            assert_eq!(status, 200, "{agent} {model} {response}");
+            let (path, sent) = calls.try_recv()?;
+            assert_eq!(path, format!("/v1beta/models/{expected}:generateContent"));
+            assert_eq!(
+                sent.pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+                Some(&json!("HIGH"))
+            );
+        }
+        Ok(())
+    };
+    let original = original["key"].as_str().unwrap();
+    let group = group["key"].as_str().unwrap();
+    let direct = direct["key"].as_str().unwrap();
+    check("agy", "gemini-flash", &owner, "worker").await?;
+    let attempt = &service.attempts().1[0];
+    assert_eq!(attempt.agent.as_deref(), Some("Antigravity CLI"));
+    assert_eq!(attempt.provider, "b");
+    assert_eq!(attempt.upstream_model, "worker");
+    assert_eq!(attempt.tokens.unwrap().estimated_usd, Some(30e-6));
+    check("agy", "GEMINI-unknown", group, "worker").await?;
+    check("agy", "models/gemini-flash", group, "worker").await?;
+    check("agy", "models/gemini-custom", &owner, "gemini-custom").await?;
+    check("agy", "a/gemini-plain", &owner, "gemini-plain").await?;
+    check("gemini", "gemini-flash", &owner, "gemini-flash").await?;
+    check("agy", "gemini-flash", original, "gemini-flash").await?;
+    check("agy", "gemini-flash", direct, "").await?;
+    check("agy", "gemini-unknown", original, "").await?;
+    check(
+        "agy",
+        "gemini-flash",
+        aliased["key"].as_str().unwrap(),
+        "gemini-alias",
+    )
+    .await?;
+    let apply = |cfg: &Config| -> Result<()> {
+        config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+        service.reload_model_catalog()
+    };
+    for target in [
+        "",
+        "group/offline",
+        "off/paused",
+        "missing/worker",
+        "judge/score",
+        "b/gone",
+    ] {
+        cfg.agy_subagent = target.into();
+        apply(&cfg)?;
+        check("agy", "gemini-flash", &owner, "gemini-flash").await?;
+    }
+    cfg.listen = service.addr;
+    config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
+    let profile = client_setup::install(root, Client::Agy, Some("a/gemini-flash"), None)?;
+    let before = std::fs::read(&profile)?;
+    let select = |key: &str, value: &str| {
+        client.post(format!("http://{}/mcp/crabforge/settings",service.addr))
+            .bearer_auth(key)
+            .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_agent_model","arguments":{"agent":"agy","field":"subagent","value":value}}}).to_string())
+            .send()
+    };
+    assert_eq!(select(direct, "b/worker").await?.status().as_u16(), 403);
+    assert_eq!(config::load(root)?.agy_subagent, "b/gone");
+    for (value, expected) in [
+        ("b/worker", "worker"),
+        ("", "gemini-flash"),
+        ("b/worker", "worker"),
+    ] {
+        let response = select(&owner, value)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let reply: Value = nextjson::from_str(&response).unwrap();
+        let selection: Value =
+            nextjson::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(selection["restart"], json!(false));
+        assert_eq!(config::load(root)?.agy_subagent, value);
+        check("agy", "gemini-flash", &owner, expected).await?;
+    }
+    assert_eq!(std::fs::read(&profile)?, before);
+    cfg = config::load(root)?;
+    check("agy", "gemini-flash", direct, "worker").await?;
+    check("agy", "gemini-flash", group, "").await?;
+    let renamed = cfg.renamed_model_id("b/worker", Some("assistant"))?;
+    assert_eq!(renamed.agy_subagent, "b/assistant");
+    apply(&renamed)?;
+    check("agy", "gemini-flash", &owner, "worker").await?;
+    let renamed = Config::parse(&initial.to_string())?.renamed_group("team", "workers")?;
+    assert_eq!(renamed.agy_subagent, "group/workers");
+    cfg.agy_subagent = "gemini-flash".into();
+    assert!(cfg.validate().is_err());
+    service.stop().await;
+    upstream.abort();
+    let history = crabforge_core::usage::history::report(root, 1, "model")?;
+    let worker = &history.groups["b/worker"];
+    assert_eq!(worker.requests, 6);
+    assert_eq!(worker.priced, worker.requests);
+    assert!((worker.tokens.estimated_usd.unwrap() - 180e-6).abs() < 1e-12);
+    Ok(())
+}
+
+#[tokio::test]
 async fn agy_translates_automatic_thinking_and_tool_schemas_without_exposing_thoughts() -> Result<()>
 {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -857,7 +1031,7 @@ async fn agy_translates_automatic_thinking_and_tool_schemas_without_exposing_tho
     }));
     let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, router));
     let dir = tempfile::tempdir()?;
-    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":["plain","deep"],"model_reasoning_levels":{"deep":["low","max"]},"endpoints":{"responses":endpoint}}]});
+    let cfg = json!({"listen":"127.0.0.1:0","agy_subagent":"local/deep","providers":[{"id":"local","models":["plain","deep"],"model_reasoning_levels":{"deep":["low","max"]},"endpoints":{"responses":endpoint}}]});
     config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
     let service = Service::start(dir.path()).await?;
     let key = config::token(dir.path())?;
@@ -927,6 +1101,50 @@ async fn agy_translates_automatic_thinking_and_tool_schemas_without_exposing_tho
         assert_eq!(tool["parameters"], schema);
         assert!(tool.get("parametersJsonSchema").is_none());
     }
+    let replay = |agent: &str, model: &str, signature: Value, result: Value| {
+        let body = json!({"contents":[
+            {"role":"user","parts":[{"text":"read"}]},
+            {"role":"model","parts":[{"text":"checking","thoughtSignature":"sdk-only"},{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"note"}},"thoughtSignature":signature}]},
+            {"role":"model","parts":result}
+        ],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}},"tools":[{"functionDeclarations":[tool]}]});
+        client
+            .post(format!(
+                "http://{}/agent/{agent}/v1beta/models/{model}:generateContent",
+                service.addr
+            ))
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+    };
+    let output = json!({"functionResponse":{"id":"call_1","name":"read_file","response":{"output":"file contents"}}});
+    for (agent, signature, parts) in [
+        ("gemini", json!("sdk-only"), json!([output])),
+        ("agy", json!(true), json!([output])),
+        ("agy", json!("sdk-only"), json!([output, {"text":"mixed"}])),
+    ] {
+        assert_eq!(
+            replay(agent, "local/deep", signature, parts)
+                .await?
+                .status()
+                .as_u16(),
+            400
+        );
+    }
+    assert!(captured.try_recv().is_err());
+    let reply = replay("agy", "gemini-worker", json!("sdk-only"), json!([output])).await?;
+    assert_eq!(reply.status().as_u16(), 200, "{}", reply.text().await?);
+    let sent = captured.try_recv()?;
+    assert_eq!(sent["model"], json!("deep"));
+    assert_eq!(sent["reasoning"]["effort"], json!("max"));
+    let [.., call, result] = sent["input"].as_array().unwrap().as_slice() else {
+        panic!("missing replay")
+    };
+    assert_eq!(call["type"], json!("function_call"));
+    assert_eq!(result["type"], json!("function_call_output"));
+    assert_eq!(call["call_id"], json!("call_1"));
+    assert_eq!(result["call_id"], call["call_id"]);
+    assert!(result.to_string().contains("file contents"));
+    assert!(!sent.to_string().contains("sdk-only"));
     service.stop().await;
     upstream.abort();
     Ok(())

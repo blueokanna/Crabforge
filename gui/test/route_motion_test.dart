@@ -1,6 +1,7 @@
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/material_symbols.dart';
 import 'package:crabforge/route_activity.dart';
+import 'package:crabforge/workspace.dart';
 import 'package:crabforge/workspace_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -128,6 +129,70 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
   });
 
+  testWidgets('The mark tilts with traffic and settles without a hub ring', (
+    tester,
+  ) async {
+    final mark = find.byType(CrabforgeMark);
+    final paths = [_attempt(1, {}), _attempt(2, {})];
+    await tester.pumpWidget(_graph(paths, arrivals: {1, 2}));
+    await tester.pump();
+    final origin = tester.getCenter(mark);
+    final label = tester.getCenter(find.text('Crabforge'));
+    double tilt() => tester.getTopRight(mark).dy - tester.getTopLeft(mark).dy;
+    expect(
+      find.ancestor(
+        of: mark,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).shape == BoxShape.circle,
+        ),
+      ),
+      findsNothing,
+    );
+
+    await _advance(tester, 430);
+    final lifted = tester.getCenter(mark);
+    expect(lifted.dy, lessThan(origin.dy));
+    expect(tilt(), isPositive);
+    expect(tester.getCenter(find.text('Crabforge')), label);
+    final canvas = TestRecordingCanvas();
+    final size = tester.getSize(_layer);
+    tester.widget<CustomPaint>(_layer).painter!.paint(canvas, size);
+    expect(
+      canvas.invocations.where(
+        (call) =>
+            call.invocation.memberName == #drawCircle &&
+            call.invocation.positionalArguments.first ==
+                size.center(Offset.zero),
+      ),
+      isEmpty,
+    );
+
+    await _advance(tester, 910);
+    expect(tilt(), isNegative);
+    expect(tester.getCenter(mark).dy, closeTo(lifted.dy, .1));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(mark), origin);
+    expect(tilt(), 0);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('Filtering out a crossing restores the idle mark immediately', (
+    tester,
+  ) async {
+    final mark = find.byType(CrabforgeMark);
+    await tester.pumpWidget(_graph([_attempt(1, {})], arrivals: {1}));
+    await tester.pump();
+    final origin = tester.getCenter(mark);
+    await _advance(tester, 430);
+    expect(tester.getCenter(mark).dy, lessThan(origin.dy));
+    await tester.pumpWidget(_graph([_attempt(2, {})]));
+    expect(tester.getCenter(mark), origin);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('Only the successful fallback returns, with its own usage', (
     tester,
   ) async {
@@ -209,10 +274,14 @@ void main() {
     expect(_icons(tester).single.dy, isNegative);
     await _advance(tester, 950);
     expect(_icons(tester).single.dy, isPositive);
+    await _advance(tester, 190);
+    final mark = find.byType(CrabforgeMark);
+    expect(tester.getTopRight(mark).dy, lessThan(tester.getTopLeft(mark).dy));
     await tester.pumpWidget(
       _graph([path], reduced: true, scale: 2, brightness: Brightness.dark),
     );
     await tester.pumpAndSettle();
+    expect(tester.getTopRight(mark).dy, tester.getTopLeft(mark).dy);
     expect(_layer, findsNothing);
     expect(find.text('Input 345 tok'), findsOneWidget);
     expect(find.text('Output 23 tok'), findsOneWidget);
