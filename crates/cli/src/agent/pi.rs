@@ -65,13 +65,7 @@ pub(super) fn keep_model_apis(
 ) -> Result<()> {
     let path = home.join("crabforge-model-apis.json");
     let previous: BTreeMap<String, BTreeSet<String>> =
-        if let Some(bytes) = crabforge_core::client_setup::read_gateway_file(&path)? {
-            nextjson::from_slice(&bytes)
-                .map_err(anyhow::Error::msg)
-                .with_context(|| format!("invalid {}", path.display()))?
-        } else {
-            BTreeMap::new()
-        };
+        crabforge_core::client_setup::read_gateway_history(&path)?.unwrap_or_default();
     let saved: BTreeMap<_, _> = existing
         .and_then(Value::as_array)
         .into_iter()
@@ -227,6 +221,16 @@ mod tests {
             json!(32000)
         );
         assert_eq!(provider["apiKey"], json!("${CRABFORGE_GATEWAY_KEY}"));
+        let history = home.join("crabforge-model-apis.json");
+        for invalid in [
+            r#"{"local/m":["openai-responses"],"local/\u006d":[]}"#,
+            r#"{} {}"#,
+        ] {
+            fs::write(&history, invalid)?;
+            assert!(update().is_err());
+            assert_eq!(fs::read_to_string(&history)?, invalid);
+            assert_eq!(fs::read(&path)?, catalog);
+        }
         Ok(())
     }
 

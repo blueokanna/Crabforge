@@ -519,6 +519,9 @@ pub struct Config {
     pub mcp_all_tools: bool,
     #[njson(skip_serializing_if = "BTreeSet::is_empty")]
     pub mcp_session_agents: BTreeSet<String>,
+    /// Route built-in Gemini selections from Antigravity CLI through this model or group.
+    #[njson(skip_serializing_if = "String::is_empty")]
+    pub agy_subagent: String,
     /// Empty selects an image-capable route visible to the caller. `off` disables analysis.
     #[njson(skip_serializing_if = "String::is_empty")]
     pub vision: String,
@@ -671,6 +674,7 @@ impl Default for Config {
             mcp_router: false,
             mcp_all_tools: false,
             mcp_session_agents: Default::default(),
+            agy_subagent: String::new(),
             vision: String::new(),
             image_gen: String::new(),
             video_gen: String::new(),
@@ -1008,6 +1012,12 @@ impl Config {
                 .iter()
                 .all(|id| crate::agents::NativeAgent::by_id(id).is_some()),
             "unsupported MCP session agent"
+        );
+        ensure!(
+            self.agy_subagent.is_empty()
+                || valid_model_ref(&self.agy_subagent)
+                || self.agy_subagent.strip_prefix("group/").is_some_and(valid_group_name),
+            "agy subagents require a qualified model or group ID"
         );
         for (name, selected) in [
             ("image recognition", &self.vision),

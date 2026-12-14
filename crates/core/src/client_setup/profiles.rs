@@ -53,6 +53,8 @@ fn validate(config: &config::Config, profile: &mut Profile) -> Result<super::Cat
             );
             if target == Client::Gemini {
                 super::check_gemini_model(config.listen, model)?;
+            } else if target == Client::Agy {
+                super::agy::check_model(model)?;
             }
             ensure!(
                 seen.insert(model.as_str()),

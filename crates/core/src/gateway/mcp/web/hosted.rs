@@ -55,8 +55,9 @@ pub(in crate::gateway) async fn hosted_search(
         Some(m) => m.to_owned(),
         None => crate::gateway::selection(bytes, api).ok()?.model,
     };
-    let id = antigravity_catalog::pick(gw, &caller.access, &model)
-        .map_or_else(|| caller.access.original(&model), |(id, _)| id);
+    let id = antigravity_catalog::agy_subagent(gw, caller, api, &parts.headers, &model)
+        .or_else(|| antigravity_catalog::pick(gw, &caller.access, &model).map(|(id, _)| id))
+        .unwrap_or_else(|| caller.access.original(&model));
     let (_, &route) = gw.resolve_for(id, &caller.access)?;
     if !caller.access.allows(gw, route) || !caller.access.conversational(gw, route) {
         return None;

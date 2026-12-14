@@ -93,12 +93,23 @@ pub fn read_gateway_file(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(config::read_limited(path, 16 * 1024 * 1024)?))
 }
 
+pub fn read_gateway_history<T: for<'de> NsonDeserialize<'de>>(path: &Path) -> Result<Option<T>> {
+    let Some(bytes) = read_gateway_file(path)? else {
+        return Ok(None);
+    };
+    crate::json::unique_object_with_limit(&bytes, 512 * 1024)
+        .with_context(|| format!("invalid or ambiguous JSON in {}", path.display()))?;
+    nextjson::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| anyhow::anyhow!("invalid gateway history in {}", path.display()))
+}
+
 pub fn read_gateway_json(path: &Path) -> Result<nextjson::Map> {
     let Some(bytes) = read_gateway_file(path)? else {
         return Ok(nextjson::Map::new());
     };
     crate::json::unique_object_with_limit(&bytes, 512 * 1024)
-        .and_then(|v| v.into_object())
+        .and_then(nextjson::Value::into_object)
         .with_context(|| format!("invalid or ambiguous JSON in {}", path.display()))
 }
 
@@ -252,6 +263,8 @@ impl Profile {
         );
         if client == Client::Gemini {
             check_gemini_model(cfg.listen, id)?;
+        } else if client == Client::Agy {
+            agy::check_model(id)?;
         }
         ensure!(
             effort.is_empty()

@@ -22,6 +22,10 @@ Save a fixed port, start the gateway and copy a conversational model or group ID
 crabforge-cli agent agy '<model-id>'
 ```
 
+For one session, append an available effort to the ID, as in `crabforge-cli agent agy group/review:high`. The launcher checks exact IDs and recorded renames first. If `group/review:high` is already a model ID, use `crabforge-cli agent agy group/review -- --effort high` to request high effort on `group/review`. Both commands leave the saved choice intact.
+
+Use one source for the reasoning level. The launcher rejects a repeated `--effort`, a level the model does not support, or an extra `--effort` with `--saved` or a generated effort suffix. A prompt such as `--print usage` is passed through as text.
+
 To save a default, open **Quick client setup → Antigravity CLI → Write client configuration** or run the commands below. Substitute a listed model or group. Omit `--effort high` to let the model decide.
 
 ```powershell
@@ -66,6 +70,10 @@ Google 对个人权益的使用范围有限制。Crabforge 将此类账号排除
 ### 在 Antigravity CLI 中使用 Crabforge 模型
 
 保存固定端口并启动网关，从「模型」复制对话模型或路由组的完整 ID，在项目目录中运行 `crabforge-cli agent agy '<模型 ID>'`。
+
+仅为本次会话指定推理强度时，可在 ID 后加上支持的档位，例如 `crabforge-cli agent agy group/review:high`。启动器优先匹配完整 ID 及其重命名记录。如果 `group/review:high` 已是模型 ID，可用 `crabforge-cli agent agy group/review -- --effort high` 为 `group/review` 指定高强度。两种方式都会保留已保存的选择。
+
+每次启动只指定一次推理强度。如果重复传入 `--effort`、指定模型不支持的档位，或在 `--saved`、推理档位后缀之外再传入 `--effort`，启动器会报错。`--print usage` 中的 `usage` 会作为提示词传给模型。
 
 在「快速连接客户端 → Antigravity CLI → 写入客户端配置」中保存默认模型，或运行以下命令。请将 `group/review` 换成本机已列出的模型或路由组。省略 `--effort high` 时由模型自行决定推理强度。
 

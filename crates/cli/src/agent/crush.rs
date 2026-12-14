@@ -88,7 +88,7 @@ impl RunServer {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            temporary.permissions(fs::Permissions::from_mode(0o700));
+            temporary.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let runtime = temporary.tempdir()?;
         #[cfg(windows)]

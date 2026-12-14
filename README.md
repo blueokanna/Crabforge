@@ -290,6 +290,8 @@ The launchers reject conflicting provider or credential overrides. For Claude Co
 
 After configuring Grok Build or Qwen Code, run `crabforge-cli agent grok --saved` or `crabforge-cli agent qwen --saved`. Add `--profile <path>` to read a specific configuration file. The launcher checks the saved gateway address and model, builds an isolated profile and supplies `CRABFORGE_GATEWAY_KEY` to the client process. The terminal keeps its existing environment.
 
+To save a reasoning level for Grok Build, run `crabforge-cli client-setup grok --model <model-id> --effort high`. **Quick client setup** shows the levels available for the selected model. Setup stops if the requested level is unavailable or if existing credentials conflict with the gateway. [Profile checks and model changes](docs/gateway-behavior.md#saved-grok-and-qwen-profiles)
+
 **Client connections → Long conversations** controls advertised windows, compaction thresholds and percentages. Grok Build retains its native default under the shared automatic policy. Qwen Code 0.x accepts a compaction percentage. Its 1.x provider format uses per-model context and output limits and leaves compaction to the client. Reapply saved profiles and restart clients after changing these settings.
 
 ```sh

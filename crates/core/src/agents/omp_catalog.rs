@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use nextjson::{Map, Value};
 use std::{
     collections::BTreeMap,
-    fs,
     io::Write,
     path::{Path, PathBuf},
     process::Command,
@@ -83,15 +82,16 @@ fn configure(
     let count = ids.len();
     let version = installed_version(&command);
     let _lock = profiles::lock(&home)?;
-    write_provider_with_protocol(
-        &home,
-        &ids,
-        &crate::client_setup::gateway_root(cfg.listen, "omp"),
-        &protocols,
-        version.as_ref(),
-        change,
-    )?;
-    super::omp_settings::sync_scope(&home, &ids)?;
+    super::omp_settings::sync_scope(&home, &ids, || {
+        write_provider_with_protocol(
+            &home,
+            &ids,
+            &crate::client_setup::gateway_root(cfg.listen, "omp"),
+            &protocols,
+            version.as_ref(),
+            change,
+        )
+    })?;
     Ok(count)
 }
 
@@ -103,25 +103,35 @@ pub fn profile(
     version: Option<&semver::Version>,
 ) -> Result<()> {
     let _lock = profiles::lock(home)?;
-    write_provider(home, ids, root, protocols, version)?;
-    super::omp_settings::sync_scope(home, ids)
+    super::omp_settings::sync_scope(home, ids, || {
+        write_provider(home, ids, root, protocols, version)
+    })
 }
 
-pub(super) fn catalog_path(home: &Path) -> Option<PathBuf> {
+fn catalog_path(home: &Path) -> Result<Option<PathBuf>> {
     // omp reads these in priority order and can migrate the older JSON file.
-    ["models.yml", "models.yaml", "models.json"]
-        .iter()
-        .map(|name| home.join(name))
-        .find(|path| path.is_file())
+    for name in ["models.yml", "models.yaml", "models.json"] {
+        let path = home.join(name);
+        if crate::client_setup::check_gateway_file(&path)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
-pub(super) fn catalog(path: Option<&Path>, text: &str) -> Result<Map> {
-    if path.and_then(Path::extension).is_some_and(|s| s == "json") {
-        return crate::json::unique_object_with_limit(text.as_bytes(), 512 * 1024)
+pub(super) fn read_catalog(home: &Path) -> Result<Option<(PathBuf, String, Map)>> {
+    let Some(path) = catalog_path(home)? else {
+        return Ok(None);
+    };
+    let text = profiles::read_text(&path)?.context("Oh My Pi catalog moved")?;
+    let doc = if path.extension().is_some_and(|s| s == "json") {
+        crate::json::unique_object_with_limit(text.as_bytes(), 512 * 1024)
             .and_then(Value::into_object)
-            .context("invalid legacy Oh My Pi catalog");
-    }
-    yaml::configuration(text)
+            .context("invalid legacy Oh My Pi catalog")?
+    } else {
+        yaml::configuration(&text)?
+    };
+    Ok(Some((path, text, doc)))
 }
 
 pub(super) fn write_provider(
@@ -142,9 +152,10 @@ fn write_provider_with_protocol(
     version: Option<&semver::Version>,
     change: Option<(&str, Option<&str>)>,
 ) -> Result<()> {
-    let path = catalog_path(home);
-    let source = path.as_ref().map(fs::read_to_string).transpose()?;
-    let mut doc = catalog(path.as_deref(), source.as_deref().unwrap_or_default())?;
+    let (path, source, mut doc) = match read_catalog(home)? {
+        Some((path, text, doc)) => (Some(path), Some(text), doc),
+        None => (None, None, Map::new()),
+    };
     let providers = yaml::section(&mut doc, "providers")?;
     let provider = yaml::section(providers, "crabforge")?;
     super::check_pi_provider(provider)?;
@@ -229,11 +240,9 @@ pub(super) fn prepare_removal(home: &Path) -> Result<impl FnOnce() -> Result<()>
 }
 
 fn removal(home: &Path) -> Result<Option<(PathBuf, String, Map)>> {
-    let Some(path) = catalog_path(home) else {
+    let Some((path, original, mut expected)) = read_catalog(home)? else {
         return Ok(None);
     };
-    let original = fs::read_to_string(&path)?;
-    let mut expected = catalog(Some(&path), &original)?;
     let Some(providers) = expected.get_mut("providers").and_then(Value::as_object_mut) else {
         return Ok(None);
     };
@@ -262,8 +271,13 @@ pub(super) fn persist_catalog(
     tmp.write_all(rendered.as_bytes())?;
     tmp.as_file().sync_all()?;
     anyhow::ensure!(
-        catalog_path(home).as_deref() == path
-            && path.map(fs::read_to_string).transpose()?.as_deref() == source,
+        catalog_path(home)?.as_deref() == path
+            && path
+                .map(profiles::read_text)
+                .transpose()?
+                .flatten()
+                .as_deref()
+                == source,
         "model catalog changed while saving"
     );
     if let Some(path) = path.filter(|_| !legacy) {
@@ -277,6 +291,7 @@ pub(super) fn persist_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn invalid_profile_inputs_do_not_publish_a_partial_catalog() -> Result<()> {
@@ -297,6 +312,24 @@ mod tests {
         assert!(setup().is_err());
         assert_eq!(fs::read_to_string(&legacy)?, invalid);
         fs::remove_file(legacy)?;
+        for (name, input) in [
+            (
+                "crabforge-scope-history.json",
+                r#"{"saved":{"entries":[],"emptied":true,"emptied":false},"pending":null}"#,
+            ),
+            (
+                "crabforge-omp-protocol.json",
+                r#"{"choice":"auto","generated":[],"choice":"openai-responses","replacing":null}"#,
+            ),
+            ("config.yml", "enabledModels: [oops\n"),
+        ] {
+            let path = home.join(name);
+            fs::write(&path, input)?;
+            assert!(setup().is_err(), "accepted {name}");
+            assert_eq!(fs::read_to_string(&path)?, input);
+            assert!(!home.join("models.yml").exists());
+            fs::remove_file(path)?;
+        }
         fs::create_dir(home.join("crabforge-scope-history.json"))?;
         assert!(setup().is_err());
         assert!(!home.join("models.yml").exists());
@@ -393,7 +426,7 @@ mod tests {
                 &BTreeMap::new(),
                 None,
             )?;
-            let dest = catalog_path(home).unwrap();
+            let dest = catalog_path(home)?.unwrap();
             let after = fs::read_to_string(&dest)?;
             assert!(after.contains("lab/m"));
             if file.ends_with("json") {

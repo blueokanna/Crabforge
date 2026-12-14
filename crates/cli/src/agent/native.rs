@@ -160,13 +160,17 @@ fn agy_account_variable(name: &str) -> bool {
     )
 }
 
-fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
+fn check_agy(args: &[OsString], gateway: bool, saved: bool) -> Result<Option<&str>> {
     // The first positional argument can be an account subcommand. A prompt,
     // project or other option value with the same spelling is just data.
     let mut args = args.iter();
     let mut positional = false;
+    let mut effort = None;
     while let Some(arg) = args.next() {
-        let arg = arg.to_string_lossy();
+        let Some(arg) = arg.to_str() else {
+            ensure!(!gateway, "invalid agy gateway argument");
+            continue;
+        };
         if arg == "--" {
             break;
         }
@@ -174,10 +178,7 @@ fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
             ensure!(
                 !gateway
                     || positional
-                    || !matches!(
-                        arg.as_ref(),
-                        "remote-control" | "login" | "logout" | "usage"
-                    ),
+                    || !matches!(arg, "remote-control" | "login" | "logout" | "usage"),
                 "account command conflicts with a gateway launch. Run crabforge-cli agent agy -- <command> without a model or --saved."
             );
             positional = true;
@@ -193,6 +194,25 @@ fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
             !gateway || !matches!(name, "model" | "remote-agent" | "remote-control"),
             "{flag} conflicts with a gateway launch. Run agy directly for native account options."
         );
+        if gateway && name == "effort" {
+            ensure!(
+                !saved && effort.is_none(),
+                "--effort conflicts with a saved or repeated agy selection"
+            );
+            let level = match arg.split_once('=') {
+                Some((_, value)) => value,
+                None => args
+                    .next()
+                    .and_then(|value| value.to_str())
+                    .context("missing agy effort")?,
+            };
+            ensure!(
+                !level.is_empty() && !level.starts_with('-'),
+                "invalid agy effort"
+            );
+            effort = Some(level);
+            continue;
+        }
         if !arg.contains('=')
             && matches!(
                 name,
@@ -220,7 +240,7 @@ fn check_agy(args: &[OsString], gateway: bool) -> Result<()> {
             args.next();
         }
     }
-    Ok(())
+    Ok(effort)
 }
 
 pub(super) fn gateway_environment(command: &mut Command, cfg: &Config, root: &str) -> Result<()> {
@@ -448,7 +468,7 @@ pub(super) fn agy(
     args: &[OsString],
 ) -> Result<()> {
     let gateway = saved || model.is_some();
-    check_agy(args, gateway)?;
+    let effort = check_agy(args, gateway, saved)?;
     let mut command = DesktopClient::Antigravity.command()?;
     if !gateway {
         command.env_clear().envs(
@@ -466,7 +486,7 @@ pub(super) fn agy(
     );
     let root = gateway_root(cfg.listen, "agy");
     gateway_environment(&mut command, &cfg, &root)?;
-    let (settings, selected) = agy::launch(dir, &cfg, model)?;
+    let (settings, selected) = agy::launch_with_effort(dir, &cfg, model, effort)?;
     let status = command
         .env("GEMINI_API_KEY", config::token(dir)?)
         .env("GOOGLE_GEMINI_BASE_URL", root)

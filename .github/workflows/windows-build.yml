@@ -129,11 +129,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:NO_PROXY = 'localhost,127.0.0.1'
-          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agy_instructions', 'client_launchers') {
+          foreach ($case in 'agent_resources', 'memory_publication', 'memory_sync', 'memory_tidy', 'agent_review', 'agy_instructions', 'client_launchers') {
             $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP "crabforge-gui-test-$case"
             $env:CLAUDE_CONFIG_DIR = "$env:CRABFORGE_HOME/claude"
             $env:CODEX_HOME = "$env:CRABFORGE_HOME/codex"
             $env:GROK_HOME = "$env:CRABFORGE_HOME/grok"
+            $env:QWEN_HOME = "$env:CRABFORGE_HOME/qwen"
             $env:PI_CONFIG_DIR = "$env:CRABFORGE_HOME/omp"
             $env:PI_CODING_AGENT_DIR = "$env:CRABFORGE_HOME/pi"
             $env:PI_CODING_AGENT_SESSION_DIR = $null

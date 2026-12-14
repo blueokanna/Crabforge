@@ -1,12 +1,7 @@
-use super::{Value, catalog_path};
-use anyhow::{Context, Result, ensure};
+use super::Value;
+use anyhow::{Result, ensure};
 use nextjson::{NsonDeserialize, NsonSerialize};
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use std::{collections::BTreeSet, io::Write, path::Path};
 
 const HISTORY: &str = "crabforge-omp-protocol.json";
 pub(super) const AUTO: &str = "auto";
@@ -23,17 +18,15 @@ pub(super) struct Preference {
 
 impl Preference {
     pub(super) fn load(home: &Path) -> Result<Self> {
-        match fs::read(home.join(HISTORY)) {
-            Ok(bytes) => nextjson::from_slice(&bytes)
-                .map_err(anyhow::Error::msg)
-                .context("invalid Oh My Pi protocol history"),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self {
-                choice: AUTO.to_owned(),
-                generated: BTreeSet::from([CHAT.to_owned()]),
-                replacing: None,
+        Ok(
+            crate::client_setup::read_gateway_history(&home.join(HISTORY))?.unwrap_or_else(|| {
+                Self {
+                    choice: AUTO.to_owned(),
+                    generated: BTreeSet::from([CHAT.to_owned()]),
+                    replacing: None,
+                }
             }),
-            Err(e) => Err(e.into()),
-        }
+        )
     }
 
     pub(super) fn effective<'a>(&'a self, file: Option<&'a str>) -> &'a str {
@@ -77,10 +70,9 @@ impl Preference {
 }
 
 pub(super) fn catalog_api(home: &Path) -> Result<Option<String>> {
-    let Some(path) = catalog_path(home) else {
+    let Some((_, _, doc)) = super::read_catalog(home)? else {
         return Ok(None);
     };
-    let doc = super::catalog(Some(&path), &fs::read_to_string(&path)?)?;
     Ok(doc
         .get("providers")
         .and_then(|p| p.get("crabforge"))

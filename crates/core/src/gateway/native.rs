@@ -538,14 +538,18 @@ impl AgentCatalog {
         mut ids: Vec<String>,
         selected: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let protocols = agent_protocols(config, groups, agent)?;
+        // The agy menu synthesizes :effort IDs. Keep non-text identifiers in
+        // its lookup table to reserve those names, never in the launch menu.
+        let protocols =
+            client_protocols(config, groups, agent, agent == "agy" && selected.is_some())?;
+        let conversational = |id: &str| protocols.get(id).is_some_and(|p| p.text);
         let hidden = config.unlisted_model_ids(groups);
         ids.retain(|id| {
-            protocols.contains_key(id) && (selected == Some(id.as_str()) || !hidden.contains(id))
+            conversational(id) && (selected == Some(id.as_str()) || !hidden.contains(id))
         });
         if let Some(id) = selected {
             anyhow::ensure!(
-                protocols.contains_key(id),
+                conversational(id),
                 "model is unavailable for conversations: {id}"
             );
             if !ids.iter().any(|m| m == id) {
@@ -561,11 +565,22 @@ pub fn agent_protocols(
     groups: &ResolvedGroups,
     agent: &str,
 ) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
+    client_protocols(config, groups, agent, false)
+}
+
+fn client_protocols(
+    config: &Config,
+    groups: &ResolvedGroups,
+    agent: &str,
+    reserve_non_text: bool,
+) -> anyhow::Result<BTreeMap<String, NativeProtocols>> {
     let mut catalog = native_protocols(config, groups)?;
-    catalog.retain(|_, info| info.text);
-    for (id, info) in &mut catalog {
-        *info = info.for_agent(config, agent, id);
-    }
+    catalog.retain(|id, info| {
+        if info.text {
+            *info = info.for_agent(config, agent, id);
+        }
+        info.text || reserve_non_text
+    });
     Ok(catalog)
 }
 

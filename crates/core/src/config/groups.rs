@@ -131,6 +131,9 @@ impl Config {
         );
         self.clear_group(id);
         let route = format!("group/{id}");
+        if self.agy_subagent == route {
+            self.agy_subagent.clear();
+        }
         self.agent_windows.retain(|_, windows| {
             windows.remove(&route);
             !windows.is_empty()
@@ -465,6 +468,7 @@ impl Config {
         let new = format!("group/{to}");
         cfg.rename_client_limits(|id| (id == old).then(|| new.clone()))?;
         for current in [
+            &mut cfg.agy_subagent,
             &mut cfg.vision,
             &mut cfg.image_gen,
             &mut cfg.video_gen,

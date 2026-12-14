@@ -4,7 +4,6 @@ use crate::agents::{omp_catalog, omp_profiles};
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, Value};
 use std::{
-    fs,
     io::{ErrorKind, Write},
     path::Path,
 };
@@ -47,6 +46,10 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
     };
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
+    let catalog = omp_catalog::read_catalog(home)?;
+    for role in ROLES {
+        crate::client_setup::check_gateway_file(&home.join(format!("crabforge-role-{role}.yml")))?;
+    }
     scope::rename_history(home, expected.get("enabledModels"), rename)?;
     for (parent, field) in [
         (None, "modelRoles"),
@@ -68,10 +71,9 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
     }
     for role in ROLES {
         let backup = home.join(format!("crabforge-role-{role}.yml"));
-        if !crate::client_setup::check_gateway_file(&backup)? {
+        let Some(text) = omp_profiles::read_text(&backup)? else {
             continue;
-        }
-        let text = fs::read_to_string(&backup)?;
+        };
         let mut expected = configuration(&text)?;
         if let Some(value) = expected.get_mut("previous") {
             edit_refs(value, &rename)?;
@@ -82,34 +84,31 @@ fn rename_profile(home: &Path, from: &str, to: &str) -> Result<()> {
             tmp.write_all(rendered.as_bytes())?;
             tmp.as_file().sync_all()?;
             ensure!(
-                fs::read_to_string(&backup)? == text,
+                omp_profiles::read_text(&backup)?.as_ref() == Some(&text),
                 "saved {role} role changed on disk"
             );
             tmp.persist(backup)?;
         }
     }
-    if let Some(path) = omp_catalog::catalog_path(home) {
-        let text = fs::read_to_string(&path)?;
-        let mut catalog = configuration(&text)?;
-        if let Some(models) = catalog
+    if let Some((path, text, mut catalog)) = catalog
+        && let Some(models) = catalog
             .get_mut("providers")
             .and_then(|v| v.get_mut("crabforge"))
             .and_then(|p| p.get_mut("models"))
             .and_then(Value::as_array_mut)
-        {
-            let mut changed = false;
-            for model in models {
-                if let Some(id) = model.get_mut("id")
-                    && let Some((provider, name)) = id.as_str().and_then(|m| m.split_once('/'))
-                    && provider == from
-                {
-                    *id = format!("{to}/{name}").into();
-                    changed = true;
-                }
+    {
+        let mut changed = false;
+        for model in models {
+            if let Some(id) = model.get_mut("id")
+                && let Some((provider, name)) = id.as_str().and_then(|m| m.split_once('/'))
+                && provider == from
+            {
+                *id = format!("{to}/{name}").into();
+                changed = true;
             }
-            if changed {
-                omp_catalog::persist_catalog(home, Some(&path), Some(&text), &catalog)?;
-            }
+        }
+        if changed {
+            omp_catalog::persist_catalog(home, Some(&path), Some(&text), &catalog)?;
         }
     }
     Ok(())

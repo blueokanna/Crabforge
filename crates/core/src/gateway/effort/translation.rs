@@ -26,6 +26,18 @@ pub(in crate::gateway) fn apply(
     let Some(thinking) = read(from, input)? else {
         return Ok(());
     };
+    // Gemini's -1 delegates the budget to the model. A target without
+    // reasoning controls can honor that by using its own default.
+    if from == Format::Gemini
+        && levels.is_empty()
+        && rule.is_none()
+        && input
+            .pointer("/generationConfig/thinkingConfig/thinkingBudget")
+            .and_then(Value::as_i64)
+            == Some(-1)
+    {
+        return Ok(());
+    }
     let native = || format!("{model} cannot represent the requested reasoning on {to:?}");
     match to {
         Format::Chat | Format::Responses => {
@@ -181,6 +193,7 @@ fn read(format: Format, body: &Value) -> Result<Option<Thinking<'_>>> {
         "MEDIUM" => "medium",
         "HIGH" => "high",
         "XHIGH" => "xhigh",
+        "MAX" => "max",
         level => level,
     });
     match (level, budget) {

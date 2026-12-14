@@ -154,6 +154,37 @@ pub(super) fn response(gw: &Gateway, access: &Access, query: Option<&str>) -> Re
     json_response(StatusCode::OK, &json!({"list":list}))
 }
 
+/// Built-in subagent tiers and a lead switched to a built-in model use the
+/// same Gemini path. A qualified custom selection or a key alias is explicit.
+pub(super) fn agy_subagent<'a>(
+    gw: &'a Gateway,
+    caller: &super::Caller<'_>,
+    api: super::Api<'_>,
+    headers: &courierust::courierust_http::HeaderMap,
+    requested: &str,
+) -> Option<&'a str> {
+    let target = gw.config.agy_subagent.as_str();
+    if target.is_empty()
+        || !matches!(api, super::Api::Gemini(_))
+        || caller.agent.as_deref() != Some(crate::agents::AGY)
+        || super::accounts::has_pin(headers)
+        || caller.access.original(requested) != requested
+    {
+        return None;
+    }
+    let name = requested.strip_prefix("models/").unwrap_or(requested);
+    if name.contains('/')
+        || !name.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("gemini-"))
+        || (name != requested && gw.resolve(requested).is_some())
+    {
+        return None;
+    }
+    // Check the gateway's own qualified ID directly. Never reinterpret it as
+    // a client alias. Admission and metering still run on the selected route.
+    let (id, &route) = gw.resolve(target)?;
+    (caller.access.allows(gw, route) && caller.access.conversational(gw, route)).then_some(id)
+}
+
 /// An exact match, including a disabled or restricted route, always wins.
 pub(super) fn pick<'a>(
     gw: &Gateway,

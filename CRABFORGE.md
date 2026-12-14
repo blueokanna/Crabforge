@@ -521,6 +521,8 @@ Pi、mu、OmO 和 Prime Agent 各用 `agents/<客户端>/models.json`。启动�
 
 Oh My Pi 的命令名是 `omp`。Windows 使用 npm 安装的 Oh My Pi 19.2.1 时，需将 Bun 1.4.4 或更高版本加入 `PATH`。启动器按 `models.yml`、`models.yaml`、`models.json` 的顺序读取 `agents/omp` 中的目录，并将旧 JSON 中的供应商带入 YAML。它保留个人供应商，将网关密钥通过子进程的 `CRABFORGE_GATEWAY_KEY` 提供。对话使用 `/agent/omp` 下的协议地址。
 
+Pi 和 Oh My Pi 读取模型目录与协议历史记录时，每个文件上限为 16 MiB。JSON 字段重复或文档末尾有多余内容时，更新会停止。Oh My Pi 在写入非空模型目录前会先检查配置和作用域恢复记录。托管文件和配置目录不能使用符号链接或 Windows 目录联接。
+
 使用命名 profile 时，将 `--profile 名称` 放在传给 Oh My Pi 的 `--` 之前。省略它时依次读取 `OMP_PROFILE` 和 `PI_PROFILE`。空的 `OMP_PROFILE` 或名称 `default` 使用 Crabforge 的默认目录 `agents/omp`。命名 profile 使用已安装客户端通过 `config path` 报告的目录，通常是 `~/.omp/profiles/名称/agent`，其中的个人供应商继续可用。默认目录协议为 Chat Completions，支持原生 Responses、Messages 或 Gemini 的模型会在模型级别使用相应地址。组内所有可用成员都支持 Responses、且有成员首选它时，组也会首选 Responses。
 
 `carbforge-cli omp-profiles` 列出本机默认和命名 profile、当前选择及各自的目录。Oh My Pi 19.2.1 将 `PI_CONFIG_DIR` 解释为相对用户主目录的路径，默认是 `.omp`。对于已有的原生调用，例如 `carbforge-cli agent omp local/m -- --offline --profile work -p "你好"`，启动器将目录写入客户端实际选择的 `work`。两侧都指定时，以 Oh My Pi 原生选项为准。
@@ -694,9 +696,15 @@ $invite | crabforge-cli tunnel $gatewayId --invite - --listen 127.0.0.1:3426
 
 `crabforge-cli agent <客户端> --saved` 支持 `codex`、`claude`、`agy`、`gemini`、`grok` 和 `qwen`。启动器读取对应客户端的本机选择，通过子进程环境变量传入网关密钥。Codex 可用 `--profile <方案名>` 指定 `CODEX_HOME` 下的 `<方案名>.config.toml`，Claude Code、Grok Build 和 Qwen Code 可用 `--profile <路径>` 指定已配置的文件。当前模型同步只管理默认配置文件。
 
-`crabforge-cli agent grok --saved` 和 `crabforge-cli agent qwen --saved` 会核对网关地址、供应商和模型，按来源文件分别创建独立目录。启动时会跟随模型和路由组的重命名，只加载仍可用的网关菜单。若所选模型已停用，启动器会提示重新选择。个人供应商配置保留在原文件中。Grok 的独立配置沿用已保存的推理强度，关闭可能覆盖默认模型的活动配置。Grok 可能单独发起一次生成会话标题的请求。
-
 Codex 会合并 `$CODEX_HOME/config.toml` 和当前方案的供应商配置。配置和启动时，Crabforge 会拒绝 `model_providers.crabforge` 中继承的其他凭据、非空请求头和查询参数。继承的 `model_catalog_url` 必须指向当前网关的 `/v1/codex/models`。网关启动参数、托管方案和门户生成的配置均将 `request_max_retries` 和 `stream_max_retries` 设为零，防止 HTTP 错误或断流后客户端重复提交。
+
+### 使用已保存的 Grok 和 Qwen 配置
+
+`crabforge-cli agent grok --saved` 和 `crabforge-cli agent qwen --saved` 会核对网关地址、供应商和模型，按来源文件分别创建独立目录。启动时会跟随模型和路由组的重命名，只加载仍可用的网关菜单。若所选模型已停用，启动器会提示重新选择。个人供应商配置保留在原文件中。使用自定义文件时，配置阶段加 `--file <路径>`，启动阶段加 `--profile <路径>`，两者指向同一个文件。
+
+运行 `crabforge-cli client-setup grok --model <模型 ID> --effort high` 可同时保存模型和推理强度。可选档位包括 `none`、`minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`，以路由与原生菜单共同支持的档位为准。指定不可用的档位会停止写入。切换模型时省略 `--effort`，会保留兼容的档位，或调整到最接近的可用档位。没有可用档位时会清除原值。也可以在界面选择「自动」清除原值。`--saved` 启动时不能再传入 `--effort` 或 `--reasoning-effort`。明确选择默认模型后会关闭可能覆盖选择的 Grok 活动配置。Grok 可能单独发起一次生成会话标题的请求。
+
+Grok 会检查全局和模型级认证请求头、供应商引用和查询参数中的凭据。Qwen 会检查全局认证、模型凭据以及可能覆盖连接的生成参数。Qwen 0.x 的个人模型与网关模型需要使用不同的 ID。检测到冲突时，原配置及其写入记录会完整保留。
 
 ### 同步客户端偏好
 

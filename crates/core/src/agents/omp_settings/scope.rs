@@ -62,12 +62,9 @@ pub(super) fn rename_history(
     rename: impl Fn(&str) -> String,
 ) -> Result<()> {
     let path = home.join("crabforge-scope-history.json");
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+    let Some(History { saved, pending }) = crate::client_setup::read_gateway_history(&path)? else {
+        return Ok(());
     };
-    let History { saved, pending } = nextjson::from_slice(&bytes).map_err(anyhow::Error::msg)?;
     let recovering = pending.is_some();
     let mut saved = match pending {
         Some(p) if !super::snapshot::same(p.before.as_ref(), before) => p.after,
@@ -177,25 +174,29 @@ pub(super) fn without_gateway(root: &mut Map) -> Result<()> {
     Ok(())
 }
 
-/// Called under the same profile lock as the model catalog write.
-pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
+/// Validate settings and recovery history before publishing a catalog. Only
+/// change the scope once the corresponding models are available on disk.
+pub(crate) fn sync_scope(
+    home: &Path,
+    ids: &[String],
+    publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let offered: HashSet<_> = ids
         .iter()
         .filter(|id| !id.trim().is_empty())
         .map(|id| format!("crabforge/{}", id.to_lowercase()))
         .collect();
     if offered.is_empty() {
-        return Ok(());
+        return publish();
     }
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
     let before = expected.get("enabledModels").cloned();
     let history_file = home.join("crabforge-scope-history.json");
-    let saved = match fs::read(&history_file) {
-        Ok(bytes) => {
-            let History { saved, pending } = nextjson::from_slice(&bytes)
-                .map_err(anyhow::Error::msg)
-                .context("invalid Crabforge scope history")?;
+    let history = crate::client_setup::read_gateway_history(&history_file)?;
+    publish()?;
+    let saved = match history {
+        Some(History { saved, pending }) => {
             if let Some(pending) = pending {
                 let recovered = if super::snapshot::same(pending.before.as_ref(), before.as_ref()) {
                     saved
@@ -208,8 +209,7 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
                 saved
             }
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => Remembered::default(),
-        Err(err) => return Err(err.into()),
+        None => Remembered::default(),
     };
     let list = match before.as_ref() {
         Some(Value::Array(items)) => items.as_slice(),
@@ -287,6 +287,10 @@ pub(crate) fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sync_scope(home: &Path, ids: &[String]) -> Result<()> {
+        super::sync_scope(home, ids, || Ok(()))
+    }
 
     #[test]
     fn removed_models_return_after_catalog_refresh_and_manual_removal_wins() -> Result<()> {

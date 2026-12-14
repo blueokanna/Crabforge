@@ -2360,6 +2360,7 @@ fn validate_live_save(service: Option<&Service>, previous: &str, text: &str) -> 
         let mut allowed = config::Config::parse(previous)?;
         let updated = allowed.parse_edit(text)?;
         allowed.providers.clone_from(&updated.providers);
+        allowed.agy_subagent.clone_from(&updated.agy_subagent);
         for (group, pick) in &updated.group_picks {
             if allowed.group_picks.get(group) != Some(pick) {
                 allowed.pick_member(group, pick)?;
@@ -2367,7 +2368,7 @@ fn validate_live_save(service: Option<&Service>, previous: &str, text: &str) -> 
         }
         ensure!(
             allowed.to_json()? == updated.to_json()?,
-            "stop the gateway before editing settings outside providers and manual selections"
+            "stop the gateway before editing settings outside providers and live model selections"
         );
     }
     Ok(())

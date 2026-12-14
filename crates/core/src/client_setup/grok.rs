@@ -104,7 +104,19 @@ pub(super) fn levels(table: &Map, info: NativeProtocols) -> Result<Vec<&'static 
         .collect())
 }
 
-pub(super) fn set_effort(defaults: &mut Map, menu: &[&str], wanted: Option<&str>) -> Result<()> {
+pub(super) fn select(
+    doc: &mut Map,
+    id: &str,
+    menu: &[&str],
+    wanted: Option<&str>,
+    explicit: bool,
+) -> Result<()> {
+    // An xAI campaign can replace a default chosen in setup, MCP or sync.
+    if explicit {
+        section(doc, "features")?.insert("campaigns".into(), false.into());
+    }
+    let defaults = section(doc, "models")?;
+    defaults.insert("default".into(), format!("crabforge/{id}").into());
     let target = match wanted {
         Some("") => None,
         Some(level) => {
@@ -268,13 +280,7 @@ pub(super) fn edit(
             .and_then(Value::as_object)
             .context("missing Grok model")?;
         let menu = levels(table, list.catalog.get(id).copied().unwrap_or_default())?;
-        // Campaigns can replace an explicitly chosen model and reasoning level.
-        if list.selected.is_some() {
-            section(&mut doc, "features")?.insert("campaigns".into(), false.into());
-        }
-        let defaults = section(&mut doc, "models")?;
-        set_effort(defaults, &menu, effort)?;
-        defaults.insert("default".into(), format!("crabforge/{id}").into());
+        select(&mut doc, id, &menu, effort, list.selected.is_some())?;
     }
     toml_config::render(source, &doc)
 }

@@ -28,6 +28,7 @@ pub struct RequestOptions {
     pub default_output: Option<u32>,
     pub stream_in_path: bool,
     pub search: Option<Search>,
+    pub agy: bool,
 }
 
 pub(super) fn gemini_declarations(tool: &Value) -> Result<&[Value]> {
@@ -42,9 +43,12 @@ pub(super) fn gemini_declarations(tool: &Value) -> Result<&[Value]> {
             !text(declaration, "name")?.trim().is_empty(),
             "empty Gemini function name"
         );
+        let schema = declaration.get("parametersJsonSchema");
+        let parameters = declaration.get("parameters");
         ensure!(
-            declaration.get("parameters").is_none_or(Value::is_object),
-            "invalid Gemini function parameters"
+            !(schema.is_some() && parameters.is_some())
+                && schema.or(parameters).is_none_or(Value::is_object),
+            "invalid or conflicting Gemini function parameters"
         );
     }
     Ok(declarations)
@@ -74,12 +78,14 @@ pub(super) fn read_tools(format: Format, request: &Value) -> Result<Vec<Map>> {
             }
             Format::Gemini => {
                 for declaration in gemini_declarations(tool)? {
-                    definitions.push(
-                        declaration
-                            .as_object()
-                            .context("expected a function declaration object")?
-                            .clone(),
-                    );
+                    let mut definition = declaration
+                        .as_object()
+                        .context("expected a function declaration object")?
+                        .clone();
+                    if let Some(schema) = definition.remove("parametersJsonSchema") {
+                        definition.insert("parameters".into(), schema);
+                    }
+                    definitions.push(definition);
                 }
                 continue;
             }
@@ -179,6 +185,48 @@ fn choice(from: Format, to: Format, v: &Value) -> Result<Value> {
     })
 }
 
+// agy 1.5 appends an SDK signature to translated calls and replays even
+// function responses with role=model. Signatures belong to the Gemini wire.
+fn normalize_agy(body: &mut Value) -> Result<()> {
+    if let Some(thinking) = body
+        .get_mut("generationConfig")
+        .and_then(|g| g.get_mut("thinkingConfig"))
+        .and_then(Value::as_object_mut)
+        && thinking.get("includeThoughts").and_then(Value::as_bool) == Some(true)
+    {
+        thinking.remove("includeThoughts");
+    }
+    let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for turn in contents {
+        if turn.get("role").and_then(Value::as_str) != Some("model") {
+            continue;
+        }
+        let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut results = 0;
+        for part in &mut *parts {
+            if part.get("functionResponse").is_some() {
+                results += 1;
+            } else if (part.get("functionCall").is_some() || part.get("text").is_some())
+                && let Some(signature) = part.as_object_mut().unwrap().remove("thoughtSignature")
+            {
+                ensure!(signature.is_string(), "invalid Gemini thought signature");
+            }
+        }
+        if results > 0 {
+            ensure!(
+                results == parts.len(),
+                "mixed Gemini model and tool results"
+            );
+            *turn.get_mut("role").unwrap() = json!("user");
+        }
+    }
+    Ok(())
+}
+
 pub fn convert_request(
     from: Format,
     to: Format,
@@ -191,8 +239,15 @@ pub fn convert_request(
         default_output,
         stream_in_path,
         search,
+        agy,
     } = options;
     let mut v: Value = nextjson::from_slice(bytes).map_err(anyhow::Error::msg)?;
+    // agy requests thought display on every turn, even with automatic thinking.
+    // Translated replies carry only visible text and calls. Leave explicit
+    // levels and malformed controls for the usual validation below.
+    if agy && from == Format::Gemini {
+        normalize_agy(&mut v)?;
+    }
     if from == Format::Responses {
         namespaces::lift_client_tools(&mut v)?;
     }

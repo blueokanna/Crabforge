@@ -237,6 +237,7 @@ impl Config {
     ) -> Result<()> {
         self.rename_client_limits(rename)?;
         for current in [
+            &mut self.agy_subagent,
             &mut self.vision,
             &mut self.image_gen,
             &mut self.video_gen,

@@ -54,13 +54,42 @@ pub fn installed() -> Result<Command> {
     super::installed_command("omp", "@oh-my-pi/pi-coding-agent", "bun")
 }
 
+pub(super) fn read_text(path: &Path) -> Result<Option<String>> {
+    crate::client_setup::read_gateway_file(path)?
+        .map(String::from_utf8)
+        .transpose()
+        .with_context(|| format!("invalid UTF-8 in {}", path.display()))
+}
+
+fn check_directory(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_dir() && !crate::skills::tree::is_link(&meta),
+            "expected an unlinked Oh My Pi directory at {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn check_profile(home: &Path) -> Result<()> {
+    if let Some(parent) = home.parent() {
+        if let Some(profiles) = parent.parent().filter(|p| p.ends_with("profiles")) {
+            check_directory(profiles)?;
+            check_directory(parent)?;
+        } else if parent.ends_with("agents") {
+            check_directory(parent)?;
+        }
+    }
+    check_directory(home)
+}
+
 /// Serialize changes to the model catalog and settings for the selected profile.
 pub fn lock(home: &Path) -> Result<fs::File> {
+    check_profile(home)?;
     fs::create_dir_all(home)?;
-    ensure!(
-        !crate::skills::tree::is_link(&home.symlink_metadata()?),
-        "expected an unlinked Oh My Pi profile"
-    );
     let file = crate::client_setup::gateway_lock(home)?;
     // Validate both sides of the catalog/scope update before publishing either.
     for name in [
@@ -71,6 +100,7 @@ pub fn lock(home: &Path) -> Result<fs::File> {
         "config.yaml",
         "crabforge-omp-protocol.json",
         "crabforge-scope-history.json",
+        "crabforge-advisor-enabled",
     ] {
         crate::client_setup::check_gateway_file(&home.join(name))?;
     }
@@ -89,13 +119,15 @@ pub fn list(dir: &Path, command: &Command) -> Result<Vec<Profile>> {
         "invalid Oh My Pi profile {active:?}"
     );
     let mut names = std::collections::BTreeSet::new();
+    check_directory(&root)?;
     match fs::read_dir(&root) {
         Ok(entries) => {
             for entry in entries {
                 let entry = entry?;
                 if let Some(name) = entry.file_name().to_str()
                     && valid_name(name)
-                    && entry.path().is_dir()
+                    && entry.file_type()?.is_dir()
+                    && !crate::skills::tree::is_link(&entry.path().symlink_metadata()?)
                 {
                     names.insert(name.to_owned());
                 }
@@ -152,6 +184,7 @@ pub fn agent_directory(
             path.ends_with(Path::new("profiles").join(&profile).join("agent")),
             "Oh My Pi reported an unexpected directory for {profile}"
         );
+        check_profile(&path)?;
         command.env("OMP_PROFILE", profile);
         path
     };

@@ -11,7 +11,7 @@ import 'package:integration_test/integration_test.dart';
 import 'desktop_widgets.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testDesktopWidgets(
     'Encrypted sync across desktop layouts and user libraries',
     (tester) async {
@@ -122,6 +122,11 @@ void main() {
         await request.response.close();
       });
       final dispatcher = tester.binding.platformDispatcher;
+      // Native I/O and the loopback server complete between tester actions.
+      // Let Flutter render those updates even while no pump is outstanding.
+      final previousPolicy = binding.framePolicy;
+      binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+      addTearDown(() => binding.framePolicy = previousPolicy);
       addTearDown(dispatcher.clearLocalesTestValue);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -137,20 +142,18 @@ void main() {
           Duration(seconds: startup ? 60 : 15),
         );
         final loadError = find.byType(SelectableText);
-        do {
-          await tester
-              .pump(const Duration(milliseconds: 50))
-              .timeout(const Duration(seconds: 10));
-        } while (finder.evaluate().isEmpty &&
+        while (finder.evaluate().isEmpty &&
             (!startup || loadError.evaluate().isEmpty) &&
-            DateTime.now().isBefore(deadline));
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
         expect(
           finder,
           findsOneWidget,
-          reason: tester
-              .widgetList<SelectableText>(loadError)
-              .map((text) => text.data)
-              .join('\n'),
+          reason: [
+            'Window state ${binding.lifecycleState}, writes $writes',
+            ...tester.widgetList<SelectableText>(loadError).map((t) => t.data),
+          ].join('\n'),
         );
         await tester.ensureVisible(finder);
         // A focused input or an active progress indicator can keep scheduling

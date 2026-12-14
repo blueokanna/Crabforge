@@ -844,6 +844,95 @@ async fn translated_text_precedes_upstream_completion_in_all_twelve_directions()
 }
 
 #[tokio::test]
+async fn agy_translates_automatic_thinking_and_tool_schemas_without_exposing_thoughts() -> Result<()>
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (tx, mut captured) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new().fallback(post(move |request: Incoming| {
+        tx.send(nextjson::from_slice::<Value>(&request.body).unwrap()).unwrap();
+        async move {
+            Json(json!({"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"private"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ready"}]}]}))
+        }
+    }));
+    let upstream = tokio::spawn(crabforge_test_support::server::serve(listener, router));
+    let dir = tempfile::tempdir()?;
+    let cfg = json!({"listen":"127.0.0.1:0","providers":[{"id":"local","models":["plain","deep"],"model_reasoning_levels":{"deep":["low","max"]},"endpoints":{"responses":endpoint}}]});
+    config::save(dir.path(), &config::snapshot(dir.path())?, &cfg.to_string())?;
+    let service = Service::start(dir.path()).await?;
+    let key = config::token(dir.path())?;
+    let client = crabforge_test_support::Client::default();
+    let schema = json!({"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","minLength":1}}});
+    let tool = json!({"name":"read_file","parametersJsonSchema":schema});
+    let send = |agent, model, thinking: Value, declaration: &Value| {
+        let body = json!({"contents":[{"role":"user","parts":[{"text":"read"}]}],"generationConfig":{"thinkingConfig":thinking},"tools":[{"functionDeclarations":[declaration]}]});
+        client
+            .post(format!(
+                "http://{}/agent/{agent}/v1beta/models/local/{model}:generateContent",
+                service.addr
+            ))
+            .bearer_auth(&key)
+            .body(body.to_string())
+            .send()
+    };
+    let auto = json!({"includeThoughts":true,"thinkingBudget":-1});
+    let maximum = json!({"includeThoughts":true,"thinkingLevel":"MAX"});
+    for (agent, model, config, declaration) in [
+        ("gemini", "deep", maximum.clone(), tool.clone()),
+        ("agy", "plain", maximum.clone(), tool.clone()),
+        (
+            "agy",
+            "deep",
+            json!({"includeThoughts":"true","thinkingLevel":"MAX"}),
+            tool.clone(),
+        ),
+        (
+            "agy",
+            "plain",
+            auto.clone(),
+            json!({"name":"read_file","parameters":{},"parametersJsonSchema":schema}),
+        ),
+        (
+            "agy",
+            "plain",
+            auto.clone(),
+            json!({"name":"read_file","parametersJsonSchema":[]}),
+        ),
+    ] {
+        assert_eq!(
+            send(agent, model, config, &declaration)
+                .await?
+                .status()
+                .as_u16(),
+            400
+        );
+    }
+    assert!(captured.try_recv().is_err());
+    for (model, config, expected) in [("plain", auto, None), ("deep", maximum, Some("max"))] {
+        let reply = send("agy", model, config, &tool).await?;
+        let status = reply.status().as_u16();
+        let text = reply.text().await?;
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("ready") && !text.contains("private"));
+        let sent = captured.try_recv()?;
+        assert_eq!(
+            sent.pointer("/reasoning/effort").and_then(Value::as_str),
+            expected
+        );
+        let [tool] = sent["tools"].as_array().unwrap().as_slice() else {
+            panic!("expected one translated tool");
+        };
+        assert_eq!(tool["name"], json!("read_file"));
+        assert_eq!(tool["type"], json!("function"));
+        assert_eq!(tool["parameters"], schema);
+        assert!(tool.get("parametersJsonSchema").is_none());
+    }
+    service.stop().await;
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn translated_reasoning_uses_the_target_wire_format_and_preserves_disabled_thinking()
 -> Result<()> {
     use std::sync::Mutex;

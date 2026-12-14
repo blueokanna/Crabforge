@@ -292,6 +292,8 @@ Codex 的网关配置会关闭客户端请求和流式响应的自动重试，�
 
 配置 Grok Build 或 Qwen Code 后，运行 `crabforge-cli agent grok --saved` 或 `crabforge-cli agent qwen --saved`。如需读取其他配置文件，可追加 `--profile <路径>`。启动器会核对网关地址和模型，生成独立配置，并通过子进程环境变量 `CRABFORGE_GATEWAY_KEY` 传递密钥。当前终端保留原有环境。
 
+运行 `crabforge-cli client-setup grok --model <模型 ID> --effort high` 可为 Grok Build 保存推理强度。「快速连接客户端」会列出所选模型可用的档位。如果模型不支持指定档位，或配置中已有的凭据与网关冲突，Crabforge 会停止写入。[配置检查与模型切换](CRABFORGE.md#使用已保存的-grok-和-qwen-配置)
+
 「客户端连接 → 长对话设置」可调整客户端看到的上下文窗口、压缩阈值和百分比。通用策略设为自动时，Grok Build 默认沿用自身的压缩规则。Qwen Code 0.x 支持设置压缩百分比，1.x 的供应商配置按模型指定上下文窗口和输出上限，压缩由客户端管理。修改后请重新应用方案并重启客户端。
 
 ```sh

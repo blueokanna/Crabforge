@@ -2,7 +2,7 @@ use crate::json::unsigned;
 use nextjson::Value;
 use std::{
     collections::BTreeSet,
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
@@ -25,10 +25,11 @@ fn load_registry() -> Option<Value> {
         modules.join("@oh-my-pi/pi-coding-agent/node_modules"),
         modules.to_owned(),
     ] {
-        if let Ok(bytes) = fs::read(dir.join("@oh-my-pi/pi-catalog/src/models.json"))
-            && let Ok(data) = nextjson::from_slice(&bytes)
+        if let Ok(data) = crate::client_setup::read_gateway_json(
+            &dir.join("@oh-my-pi/pi-catalog/src/models.json"),
+        ) && !data.is_empty()
         {
-            return Some(data);
+            return Some(Value::Object(data));
         }
     }
     None

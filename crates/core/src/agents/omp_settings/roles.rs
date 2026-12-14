@@ -46,21 +46,20 @@ pub fn read_roles(home: &Path, cfg: &Config) -> Result<Roles> {
         .into_iter()
         .map(|id| format!("crabforge/{id}"))
         .collect();
-    if let Some(path) = omp_catalog::catalog_path(home) {
-        let catalog = yaml::parse(&fs::read_to_string(path)?)?;
-        if let Some(providers) = catalog.get("providers").and_then(Value::as_object) {
-            for (name, provider) in providers.iter() {
-                if name == "crabforge" {
-                    continue;
-                };
-                if let Some(entries) = provider.get("models").and_then(Value::as_array) {
-                    models.extend(
-                        entries
-                            .iter()
-                            .filter_map(|m| m.get("id")?.as_str().filter(|id| !id.is_empty()))
-                            .map(|id| format!("{name}/{id}")),
-                    );
-                }
+    if let Some((_, _, catalog)) = omp_catalog::read_catalog(home)?
+        && let Some(providers) = catalog.get("providers").and_then(Value::as_object)
+    {
+        for (name, provider) in providers.iter() {
+            if name == "crabforge" {
+                continue;
+            };
+            if let Some(entries) = provider.get("models").and_then(Value::as_array) {
+                models.extend(
+                    entries
+                        .iter()
+                        .filter_map(|m| m.get("id")?.as_str().filter(|id| !id.is_empty()))
+                        .map(|id| format!("{name}/{id}")),
+                );
             }
         }
     }
@@ -187,18 +186,15 @@ fn remember(home: &Path, path: &Path, current: Option<&Value>, source: &str) -> 
 }
 
 fn recalled(path: &Path) -> Result<Option<(Value, Option<String>)>> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            let mut saved = configuration(&text)?;
-            let layout = saved
-                .get("layout")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            Ok(saved.remove("previous").map(|v| (v, layout)))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let Some(text) = omp_profiles::read_text(path)? else {
+        return Ok(None);
+    };
+    let mut saved = configuration(&text)?;
+    let layout = saved
+        .get("layout")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(saved.remove("previous").map(|v| (v, layout)))
 }
 
 /// Save one role while keeping the model catalog and its profile under the same lock.
@@ -214,6 +210,11 @@ pub fn save_role(
         pick.is_none_or(|p| !p.trim().is_empty() && !p.chars().any(char::is_control)),
         "invalid Oh My Pi model"
     );
+    // A cold Bun launch may take several seconds. Never hold the profile lock
+    // across an external process, including for a role that keeps other roles.
+    let version = omp_profiles::installed()
+        .ok()
+        .and_then(|c| omp_catalog::installed_version(&c));
     let _lock = omp_profiles::lock(home)?;
     let (path, text) = source(home)?;
     let mut expected = configuration(&text)?;
@@ -298,7 +299,7 @@ pub fn save_role(
             yaml::section(&mut expected, "advisor")?.insert("enabled".into(), true.into());
             enabled_by_pick = true;
         } else if picked.is_none()
-            && marker.exists()
+            && crate::client_setup::check_gateway_file(&marker)?
             && enabled.and_then(Value::as_bool) == Some(true)
         {
             let advisor = expected
@@ -333,9 +334,6 @@ pub fn save_role(
             cfg.listen.port() != 0,
             "configure a fixed gateway port before setting a gateway role"
         );
-        let version = omp_profiles::installed()
-            .ok()
-            .and_then(|c| omp_catalog::installed_version(&c));
         omp_catalog::write_provider(
             home,
             &ids,
@@ -352,7 +350,9 @@ pub fn save_role(
     }
     persist(home, &path, &text, &rendered)?;
     if enabled_by_pick {
-        fs::write(&marker, b"1")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(home)?;
+        tmp.write_all(b"1")?;
+        tmp.persist(&marker)?;
     }
     if let Some(remove) = removal {
         remove()?;

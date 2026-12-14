@@ -5,6 +5,8 @@ use nextjson::{Value, json};
 use std::{env, fs, process::Stdio, time::Duration};
 use tokio::{net::TcpListener, process::Command, time::timeout};
 
+#[path = "agents/agy.rs"]
+mod agy;
 #[path = "agents/codex.rs"]
 mod codex;
 
@@ -27,9 +29,14 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
     assert!(
         !native.status.success() && String::from_utf8_lossy(&native.stderr).contains("conflicts")
     );
-    for flag in ["--reasoning-effort=low", "--effort=high"] {
+    for (client, flag) in [
+        ("grok", "--reasoning-effort=low"),
+        ("grok", "--effort=high"),
+        ("agy", "--effort=high"),
+        ("agy", "-effort=low"),
+    ] {
         let output = isolated_cli(root)
-            .args(["agent", "grok", "--saved", "--", flag])
+            .args(["agent", client, "--saved", "--", flag])
             .output()
             .await?;
         assert!(
@@ -58,6 +65,7 @@ async fn conflicting_launch_options_are_rejected_before_a_client_starts() -> Res
         ("pi", vec!["--api-key=not-for-output"], "conflicts"),
         ("prime-agent", vec!["--provider", "other"], "conflicts"),
         ("agy", vec!["--settings={}"], "conflicts"),
+        ("agy", vec!["--effort", "high", "-effort=low"], "conflicts"),
         ("agy", vec!["--remote-agent"], "conflicts"),
         ("agy", vec!["remote-control", "status"], "conflicts"),
         (
@@ -573,6 +581,54 @@ async fn gemini_cli_streams_with_an_isolated_gateway_profile() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires Google's Antigravity CLI (agy) on PATH"]
+async fn antigravity_translates_tools_and_reasoning_across_gateway_protocols() -> Result<()> {
+    let schema = |body: &Value, path: &str| {
+        let tools = body["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        assert!(
+            tools
+                .iter()
+                .all(|tool| !tool.to_string().contains("parametersJsonSchema"))
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.pointer(path).is_some_and(Value::is_object))
+        );
+    };
+    for (protocol, upstream) in [
+        (
+            "chat",
+            observed_chat(move |body| {
+                schema(body, "/function/parameters/properties");
+                assert!(body.get("reasoning_effort").is_none());
+            }),
+        ),
+        ("responses", responses_stream()),
+        (
+            "anthropic",
+            observed_messages(move |body| {
+                schema(body, "/input_schema/properties");
+                assert_eq!(body.pointer("/thinking/budget_tokens"), Some(&json!(32000)));
+            }),
+        ),
+    ] {
+        client_round(
+            "agy",
+            "Antigravity CLI",
+            protocol,
+            "v1",
+            upstream,
+            &["--print", "Please say hello.", "--print-timeout", "30s"],
+        )
+        .await
+        .with_context(|| format!("agy {protocol}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Google's Antigravity CLI (agy) on PATH"]
 async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     use crabforge_test_support::server::{IntoResponse, StatusCode};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -661,7 +717,11 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     let mcp_body = json!({"mcpServers":{"fixture":{"serverUrl": format!("http://{upstream}/mcp"), "headers":{"x-crabforge-fixture":"project-mcp"}}}}).to_string();
     fs::write(&mcp, &mcp_body)?;
 
-    let mut cfg = config::Config::parse(&json!({"listen":"127.0.0.1:0", "providers":[{"id":"local", "models":["m","m:low"],"model_reasoning_levels":{"m":["low","high"]}, "endpoints":{"gemini":format!("http://{upstream}/v1beta")}}]}).to_string())?;
+    let endpoint = format!("http://{upstream}/v1beta");
+    let mut cfg = config::Config::parse(&json!({"listen":"127.0.0.1:0", "providers":[
+        {"id":"local", "models":["m","m:low"],"model_reasoning_levels":{"m":["low","high"]}, "endpoints":{"gemini":endpoint}},
+        {"id":"models", "models":["team's model"], "model_ids":{"team's model":"m"}, "endpoints":{"gemini":endpoint}}
+    ]}).to_string())?;
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
     let gateway = Service::start(root).await?;
     cfg.listen = gateway.addr;
@@ -685,6 +745,17 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     );
     assert_eq!(selected, "crabforge/local/m:high");
     drop(settings);
+    for (model, flag, reason) in [
+        ("local/m:high", "--effort=low", "conflicts"),
+        ("local/m", "--effort=medium", "unavailable"),
+    ] {
+        let out = isolated_cli(root)
+            .args(["agent", "agy", model, "--", flag, "--version"])
+            .output()
+            .await?;
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(reason));
+    }
+    assert!(gateway.attempts().1.is_empty());
     for (selection, prompt, expected, success) in [
         (
             "local/m",
@@ -704,7 +775,19 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
             "CRABFORGE_FIXTURE_REPLY",
             true,
         ),
+        (
+            "local/m",
+            "explicit effort",
+            "CRABFORGE_FIXTURE_REPLY",
+            true,
+        ),
         ("--saved", "usage", "CRABFORGE_FIXTURE_REPLY", true),
+        (
+            "models/team's model",
+            "name with a space",
+            "CRABFORGE_FIXTURE_REPLY",
+            true,
+        ),
     ] {
         high.store(false, Ordering::Relaxed);
         let out = timeout(
@@ -715,16 +798,9 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
                 .env("GOOGLE_GENAI_USE_VERTEXAI", "true")
                 .env("GOOGLE_API_KEY", "unrelated")
                 .env("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1")
-                .args([
-                    "agent",
-                    "antigravity",
-                    selection,
-                    "--",
-                    "--print",
-                    prompt,
-                    "--print-timeout",
-                    "30s",
-                ])
+                .args(["agent", "antigravity", selection, "--"])
+                .args((prompt == "explicit effort").then_some("--effort=high"))
+                .args(["--print", prompt, "--print-timeout", "30s"])
                 .output(),
         )
         .await??;
@@ -735,7 +811,7 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
                 && (stdout.contains(expected) || stderr.contains(expected)),
             "{stdout}\n{stderr}"
         );
-        if matches!(selection, "--saved" | "local/m:high") {
+        if matches!(selection, "--saved" | "local/m:high") || prompt == "explicit effort" {
             assert!(
                 high.load(Ordering::Relaxed),
                 "agy omitted the selected effort for {selection}"
@@ -764,6 +840,12 @@ async fn antigravity_streams_gemini_and_loads_project_http_mcp() -> Result<()> {
     );
     let (_, attempts) = gateway.attempts();
     let recorded = nextjson::to_string(&attempts).map_err(anyhow::Error::msg)?;
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a.model == "models/team's model" && a.status == 200),
+        "{recorded}"
+    );
     assert!(
         attempts
             .iter()
@@ -1752,6 +1834,19 @@ async fn grok_build_streams_explicit_and_saved_gateway_models() -> Result<()> {
     let levels = Arc::new(AtomicU8::new(0));
     let seen = levels.clone();
     let chat = observed_chat(move |body| {
+        // Grok also posts a two-message title request containing the prompt.
+        // Only the conversation includes the project context as a user turn.
+        let Some(messages) = body.get("messages").and_then(Value::as_array) else {
+            return;
+        };
+        if messages
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .count()
+            < 2
+        {
+            return;
+        }
         let bit = match body.get("reasoning_effort").and_then(Value::as_str) {
             Some("low") => 1,
             Some("high") => 2,
@@ -2126,6 +2221,10 @@ max_context_size = 32768
         cfg.as_object_mut()
             .unwrap()
             .insert("model_efforts".into(), json!({"local/m":["low","high"]}));
+    } else if client == "agy" && protocol != "chat" {
+        cfg.as_object_mut()
+            .unwrap()
+            .insert("model_efforts".into(), json!({"local/m":["low","max"]}));
     }
     config::save(root, &config::snapshot(root)?, &cfg.to_string())?;
     let service = Service::start(root).await?;
@@ -2214,6 +2313,8 @@ max_context_size = 32768
         command.arg("--");
         if client == "grok" && selection != "--saved" {
             command.args(["--effort", "low"]);
+        } else if client == "agy" && protocol != "chat" {
+            command.args(["--effort", "max"]);
         }
         command.args(args);
         // A cold OmO 5.1.83 process on Windows can spend over 90 s before its first request.

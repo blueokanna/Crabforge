@@ -604,6 +604,12 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
         );
         fs::write(&codex, profile)?;
         let grok = a.join("grok/config.toml");
+        let receiving_grok = b.join("grok/config.toml");
+        let original = fs::read_to_string(&receiving_grok)?;
+        let mut receiving = crabforge_core::toml_config::parse(&original)?;
+        crabforge_core::toml_config::table(&mut receiving, "features")?
+            .insert("campaigns".into(), true.into());
+        fs::write(&receiving_grok, crabforge_core::toml_config::render(&original, &receiving)?)?;
         let text = fs::read_to_string(&grok)?;
         let mut profile = crabforge_core::toml_config::parse(&text)?;
         crabforge_core::toml_config::table(&mut profile, "models")?
@@ -664,7 +670,8 @@ async fn two_clients_merge_setup_sections_in_one_encrypted_s3_object() -> Result
                 && claude.contains("\"high\""),
             "{claude}"
         );
-        let grok = crabforge_core::toml_config::parse(&fs::read_to_string(b.join("grok/config.toml"))?)?;
+        let grok = crabforge_core::toml_config::parse(&fs::read_to_string(receiving_grok)?)?;
+        assert_eq!(grok["features"]["campaigns"], json!(false));
         assert_eq!(
             grok["models"]["default_reasoning_effort"].as_str(),
             Some("medium")

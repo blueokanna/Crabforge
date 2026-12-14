@@ -214,6 +214,7 @@ fn inspect(
         profile.resolve(cfg, catalog);
         let model = profile.model.clone();
         let effort = if client == Client::Agy {
+            agy::check_model(&model)?;
             let levels = agy::levels(cfg, catalog, &model).collect::<Vec<_>>();
             connected(profile.effort.is_empty() || levels.contains(&profile.effort.as_str()))?;
             (!levels.is_empty()).then(|| profile.effort.clone())
@@ -538,14 +539,7 @@ fn grok_selection(
     let mut edits = Vec::new();
     if let Some((id, wanted)) = request {
         let menu = levels(id)?;
-        let defaults = doc
-            .get_mut("models")
-            .and_then(|v| v.as_object_mut())
-            .context("invalid defaults")?;
-        if id != current {
-            defaults.insert("default".into(), format!("crabforge/{id}").into());
-        }
-        grok::set_effort(defaults, &menu, wanted)?;
+        grok::select(&mut doc, id, &menu, wanted, true)?;
         let updated = toml_config::render(&source, &doc)?;
         if updated != source {
             edits.push(Edit {

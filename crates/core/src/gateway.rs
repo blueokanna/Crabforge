@@ -1898,6 +1898,8 @@ async fn dispatch_logged(
         || caller.tool_policy.is_some_and(|p| !p.conversation())
     {
         requested.as_str()
+    } else if let Some(id) = antigravity_catalog::agy_subagent(gw, caller, api, headers, &requested) {
+        id
     } else if let Some(format) = api.effort_format()
         && let Some((id, level)) = antigravity_catalog::pick(gw, &caller.access, &requested)
     {
@@ -2139,6 +2141,7 @@ async fn dispatch_logged(
     };
     let orders = crate::routing_plugins::Orders::new(&gw.routing_plugins, &gw.root);
     let requested_effort = effort::Requested::new(&bytes, api.effort_format());
+    let agy = caller.agent.as_deref() == Some(crate::agents::AGY);
     let routing = routing::RequestRoute {
         effort: &requested_effort,
         orders: &orders,
@@ -2363,6 +2366,7 @@ async fn dispatch_logged(
                     &bytes,
                     own,
                     translate::RequestOptions {
+                        agy,
                         stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
                         search: search.then_some(translate::Search::Chat),
                         ..Default::default()
@@ -2522,6 +2526,7 @@ async fn dispatch_logged(
                         &bytes,
                         asked,
                         translate::RequestOptions {
+                            agy,
                             stream_in_path: matches!(api, Api::Gemini("streamGenerateContent")),
                             ..Default::default()
                         },
@@ -2720,6 +2725,7 @@ async fn dispatch_logged(
                 &bytes,
                 &wire,
                 translate::RequestOptions {
+                    agy,
                     default_output: if to == Format::Messages {
                         let info = candidate.target.protocols;
                         info.max_output_tokens()

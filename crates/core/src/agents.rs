@@ -1,3 +1,5 @@
+pub(crate) const AGY: &str = "Antigravity CLI";
+
 /// IDs used in the agent-specific gateway address, matching the reference clients.
 pub const CLIENTS: &[(&str, &str)] = &[
     ("claude", "Claude Code"),
@@ -41,7 +43,7 @@ pub const CLIENTS: &[(&str, &str)] = &[
     ("shelley", "Shelley"),
     ("claude-desktop", "Claude Desktop"),
     ("claude-science", "Claude Science"),
-    ("agy", "Antigravity CLI"),
+    ("agy", AGY),
     ("gemini", "Gemini CLI"),
     ("dim", "Dim"),
     ("antigravity", "Antigravity"),

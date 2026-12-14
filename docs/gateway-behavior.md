@@ -242,15 +242,25 @@ Crabforge records a SHA-256 digest of the generated OpenCode provider under the 
 
 After setup, `crabforge-cli agent <client> --saved` reads the saved model and any supported reasoning settings for `codex`, `claude`, `agy`, `gemini`, `grok` or `qwen`. The launcher passes the gateway credential through the child process environment. Codex accepts `--profile <name>` for a managed `<name>.config.toml` in `CODEX_HOME`. Claude Code, Grok Build and Qwen Code accept `--profile <path>` for a configured file. The settings MCP and current model sync edit the default files only. Running `crabforge-cli agent agy` without a model or `--saved` uses the official CLI account.
 
-`crabforge-cli agent grok --saved` and `crabforge-cli agent qwen --saved` verify the saved address, provider and selected model. The launcher rebuilds the available gateway menu in a separate home for each source file. It follows model and group renames and leaves personal providers in the original file. A disabled selection stops the launch. Grok uses the saved reasoning effort and disables campaigns in its isolated home. Grok may issue a separate request to generate the session title.
-
 Codex merges provider settings from `$CODEX_HOME/config.toml` into launch overrides and named profiles. Setup and launch reject inherited authentication, nonempty headers and query parameters under `model_providers.crabforge`. An inherited `model_catalog_url` must match this gateway's `/v1/codex/models`. Generated profiles, portal snippets and gateway launches set `request_max_retries` and `stream_max_retries` to zero. This prevents Codex from silently resubmitting a turn after an HTTP error or interrupted stream. The gateway applies its own fallback rules.
 
 `crabforge-cli agent gemini <model-id>` launches the installed [Gemini CLI](https://geminicli.com/docs/get-started/installation/) against the local `/agent/gemini` endpoint. Set `CRABFORGE_GEMINI` to the executable path for a custom installation. The launcher sets `GEMINI_CLI_HOME` to `agents/gemini` under the Crabforge data directory, selects API-key authentication and passes the key through `GEMINI_API_KEY`. It rejects ACP mode and additional model flags. The CLI keeps its own workspace trust prompts. The launcher preserves `.gemini/settings.json`, `.gemini/.env` and Antigravity configuration. Discovery checks for the executable because Antigravity also creates `.gemini`.
 
 `crabforge-cli client-setup gemini --model <model-id>` saves the selection in `gemini-gateway.json`. Launch it with `crabforge-cli agent gemini --saved`. A named profile limits the model choices available to the settings MCP and current model sync. Standalone setup follows the live catalog. Launch checks the current route and local listener again. The file contains no credentials. Run `gemini` directly to use your usual Google account.
 
+### Saved Grok and Qwen profiles
+
+`crabforge-cli agent grok --saved` and `crabforge-cli agent qwen --saved` verify the saved address, provider and selected model. The launcher rebuilds the available gateway menu in a separate home for each source file. It follows model and group renames and leaves personal providers in the original file. A disabled selection stops the launch. Use `--file <path>` during setup and `--profile <path>` at launch to select the same custom file.
+
+`crabforge-cli client-setup grok --model <model-id> --effort high` saves the model and reasoning level together. Grok choices include `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` where supported by both the route and native menu. An unavailable explicit level stops the write. When switching models without `--effort`, Crabforge keeps a compatible level, fits it to the nearest supported reasoning level or clears it if none is available. Choose **Automatic** to clear the saved level. A `--saved` launch rejects additional `--effort` and `--reasoning-effort` flags. Grok disables campaigns for explicitly selected defaults and can issue a separate request to generate the session title.
+
+Grok checks global and model authentication headers, provider references and credential parameters in the URL query. Qwen checks global authentication, per-model credentials and generation settings that could override the connection. For Qwen 0.x, give personal models and gateway models distinct IDs. A conflict leaves the original settings and ownership receipts intact.
+
+### Pi and Oh My Pi profiles
+
 Pi and Oh My Pi preserve unrelated providers and refuse conflicting credentials in the `crabforge` provider. Pi also checks for a stored `crabforge` credential in the gateway profile's `auth.json`. A custom model protocol can retain its API prefix only on the selected gateway and client path. To resolve a conflict, move personal credentials to a separate provider or profile before relaunching.
+
+Profile catalogs and protocol history files have a 16 MiB read limit per file. JSON documents with duplicate fields or trailing data stop the update. Oh My Pi checks the profile settings and scope recovery history before publishing a nonempty catalog. Keep the managed files and profile directories free of symbolic links and Windows junctions.
 
 ## Provider limits
 

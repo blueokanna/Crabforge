@@ -2,8 +2,7 @@ use super::yaml::{self, configuration};
 use anyhow::{Context, Result, ensure};
 use nextjson::{Map, NsonDeserialize, NsonSerialize, Value};
 use std::{
-    fs,
-    io::{ErrorKind, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -36,10 +35,8 @@ pub struct AdvisorChanges {
 fn source(home: &Path) -> Result<(PathBuf, String)> {
     for filename in ["config.yml", "config.yaml"] {
         let path = home.join(filename);
-        match fs::read_to_string(&path) {
-            Ok(text) => return Ok((path, text)),
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
+        if let Some(text) = super::omp_profiles::read_text(&path)? {
+            return Ok((path, text));
         }
     }
     Ok((home.join("config.yml"), String::new()))
@@ -190,6 +187,7 @@ fn persist(home: &Path, path: &Path, text: &str, rendered: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn advisor_changes_preserve_comments_types_and_the_previous_review_mode() -> Result<()> {

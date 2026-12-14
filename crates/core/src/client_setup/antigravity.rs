@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 pub(super) fn reserved(config: &Config, catalog: &Catalog, id: &str) -> bool {
     catalog.contains_key(id)
         || config.renamed_model(id).is_some()
+        || config.providers.iter().any(|p| {
+            (p.delisted(id) || config.disabled_providers.contains(&p.id))
+                && p.models.iter().chain(p.variant_ids()).any(|m| m == id)
+        })
         || id.split_once('/').is_some_and(|(provider, model)| {
             if provider == "group" {
                 return config.disabled_groups.contains(model);

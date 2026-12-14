@@ -28,7 +28,7 @@ mod grok;
 mod launch;
 pub use launch::{
     check_gateway_file, check_gemini_model, gateway_directory, gateway_lock, gemini_home,
-    read_gateway_file, read_gateway_json, saved_native_profile,
+    read_gateway_file, read_gateway_history, read_gateway_json, saved_native_profile,
 };
 mod limits;
 pub(crate) mod picker;
@@ -1393,6 +1393,18 @@ mod tests {
         assert_eq!(high["modelName"], json!("gemini-api://p/m"));
         assert_eq!(high["thinkingLevel"], json!("high"));
         assert!(entry(&cfg, "p/m:medium").is_err());
+        let special = config::Config::parse(
+            r#"{"providers":[{"id":"models","models":["team's model","team%20model","a..b"],"endpoints":{"chat":"http://127.0.0.1:1/v1"}}]}"#,
+        )?;
+        assert_eq!(
+            entry(&special, "models/team's model")?["modelName"],
+            json!("gemini-api://models/models/team%27s%20model")
+        );
+        assert_eq!(
+            entry(&special, "models/a..b")?["modelName"],
+            json!("gemini-api://models/models/a%2E%2Eb")
+        );
+        assert!(entry(&special, "models/team%20model").is_err());
         let renamed = cfg.renamed_model_id("p/m:low", Some("new"))?;
         assert_eq!(
             entry(&renamed, "p/m:low")?["modelName"],
@@ -1404,6 +1416,21 @@ mod tests {
                 .map_err(anyhow::Error::msg)?,
         );
         assert!(entry(&delisted, "p/m:low").is_err());
+        assert!(entry(&delisted, "m:low").is_err());
+        let mut decisions = cfg.clone();
+        decisions.providers[0]
+            .model_apis
+            .insert("m:low".into(), config::ModelApi::Decide);
+        assert!(entry(&decisions, "p/m:low").is_err());
+        let (file, _) = agy::launch(root, &decisions, Some("p/m"))?;
+        let menu = crate::json::unique_object(&std::fs::read(file.path())?)
+            .context("ambiguous model menu")?;
+        let choices = &menu["customModelsConfig"]["customModels"];
+        assert!(choices.get("crabforge/p/m:low").is_none());
+        assert!(choices.get("crabforge/m:low").is_none());
+        let mut disabled = cfg.clone();
+        disabled.disabled_providers.insert("p".into());
+        assert!(entry(&disabled, "p/m:high").is_err());
         let saved = root.join("agy-gateway.json");
         let missing = r#"{"model":"p/m:high","effort":""}"#;
         std::fs::write(&saved, missing)?;

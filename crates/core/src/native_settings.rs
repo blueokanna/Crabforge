@@ -14,12 +14,14 @@ pub(crate) fn lock(dir: &Path) -> Result<File> {
 
 pub(crate) fn lock_while(dir: &Path, active: Option<&dyn Fn() -> bool>) -> Result<File> {
     fs::create_dir_all(dir)?;
+    let path = dir.join("native-settings.lock");
+    crate::client_setup::check_gateway_file(&path)?;
     let guard = File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join("native-settings.lock"))?;
+        .open(path)?;
     crate::config::acquire_lock(&guard, active)?;
     Ok(guard)
 }
