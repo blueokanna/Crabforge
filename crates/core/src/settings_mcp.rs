@@ -43,7 +43,7 @@ fn tools() -> Value {
         tool("list_models", "List conversational models and groups matching every query word, their context, image input and effort levels.",json!({"query":text,"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),&[]),
         tool("list_settings", "Show supported settings, defaults and which ones can be edited. Filter by part of a key.",json!({"query":text}),&[]),
         tool("set_setting", "Change one writable setting only when requested by the user. Pass null to reset it.",json!({"key":text,"value":{}}),&["key","value"]),
-        tool("set_agent_model", "When requested by the user, select a listed model or effort in a connected client. Use get_config for available fields. Restart the client after changing it.",json!({"agent":text,"field":text,"value":text}),&["agent","value"])
+        tool("set_agent_model", "When requested by the user, select a listed model or effort in a connected client. Use get_config for fields. For agy, subagent selects a live gateway route for built-in Gemini requests. An empty value clears it. Restart the client if restart is true.",json!({"agent":text,"field":text,"value":text}),&["agent","value"])
     ]})
 }
 
@@ -187,14 +187,16 @@ fn call(
             )
         }
         "get_config" => overview(root, &cfg, active),
-        "set_agent_model" => client_setup::picker::set(
-            root,
-            &cfg,
-            text("agent")?,
-            optional("field", "model")?,
-            text("value")?,
-            active,
-        ),
+        "set_agent_model" => {
+            let field = optional("field", "model")?;
+            let result = client_setup::picker::set(root, &cfg, text("agent")?, field, text("value")?, active)?;
+            drop(_settings);
+            drop(_native);
+            if field == "subagent" && let Some(app) = http {
+                crate::catalog::publish_catalog(root, app)?;
+            }
+            Ok(result)
+        }
         _ => anyhow::bail!("unknown tool"),
     }
 }

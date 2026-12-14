@@ -600,6 +600,15 @@ fn settings_mcp_switches_only_connected_gateway_models_in_managed_menus() -> Res
     };
     assert!(agy("max")?.is_null());
     assert_eq!(agy("high")?["changed"], json!(true));
+    let subagent = |value: &str| rpc("set_agent_model",json!({"agent":"agy","value":value,"field":"subagent"}));
+    assert!(subagent("gemini-flash")?.is_null());
+    let saved = fs::read(root.join("agy-gateway.json"))?;
+    assert_eq!(subagent("p/m")?["restart"],json!(false));
+    assert_eq!(subagent("p/m")?["changed"],json!(false));
+    assert_eq!(crabforge_core::config::load(root)?.agy_subagent,"p/m");
+    assert_eq!(subagent("")?["changed"],json!(true));
+    assert!(crabforge_core::config::load(root)?.agy_subagent.is_empty());
+    assert_eq!(fs::read(root.join("agy-gateway.json"))?,saved);
     let grok = |level: &str| {
         rpc(
             "set_agent_model",

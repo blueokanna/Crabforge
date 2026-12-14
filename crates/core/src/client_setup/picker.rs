@@ -54,6 +54,11 @@ pub(crate) fn agents(
             if let Some(effort) = &current.effort {
                 fields.push(json!({"key":"effort","value":effort,"settable":true}));
             }
+            if client == Client::Agy {
+                let subagent = catalog.get(&cfg.agy_subagent).filter(|p| p.text)
+                    .map_or("", |_| cfg.agy_subagent.as_str());
+                fields.push(json!({"key":"subagent","value":subagent,"settable":true}));
+            }
         }
         agents.push(json!({"id":id,"name":name,"connected":current.is_some(),"fields":fields}));
     }
@@ -70,6 +75,19 @@ pub(crate) fn set(
 ) -> Result<Value> {
     let client = Client::parse(agent)?;
     let (listed, catalog) = listed_models(cfg, &cfg.resolved_groups())?;
+    if client == Client::Agy && field == "subagent" {
+        let current = inspect(root, cfg, &catalog, client, None)?;
+        connected(listed.contains(&current.model) && (requested.is_empty() || listed.iter().any(|id| id == requested)))?;
+        let changed = cfg.agy_subagent != requested;
+        if changed {
+            let mut updated = cfg.clone();
+            updated.agy_subagent = requested.to_owned();
+            updated.validate()?;
+            ensure!(active(), "cancelled");
+            config::write_settings(root, &updated)?;
+        }
+        return Ok(json!({"agent":agent,"field":field,"value":requested,"changed":changed,"restart":false}));
+    }
     let (model, effort) = match field {
         "model" => (requested.to_owned(), None),
         "effort" if effort_field(client) => {

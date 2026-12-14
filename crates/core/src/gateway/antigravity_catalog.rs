@@ -182,6 +182,14 @@ pub(super) fn agy_subagent<'a>(
     // Check the gateway's own qualified ID directly. Never reinterpret it as
     // a client alias. Admission and metering still run on the selected route.
     let (id, &route) = gw.resolve(target)?;
+    if let Route::Model(t) = route {
+        let p = &gw.config.providers[t.provider];
+        // A disappeared qualified ID must not resolve to a bare model of
+        // the same spelling on an unrelated provider.
+        if id.split_once('/') != Some((p.id.as_str(), p.models[t.model].as_str())) {
+            return None;
+        }
+    }
     (caller.access.allows(gw, route) && caller.access.conversational(gw, route)).then_some(id)
 }
 

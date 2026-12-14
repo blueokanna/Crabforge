@@ -471,6 +471,14 @@ enum SessionAgent {
 
 #[derive(clap::Subcommand)]
 enum AgentsCommand {
+    /// Show or set the gateway model or group for built-in Antigravity CLI subagents.
+    AgySubagent {
+        #[arg(conflicts_with = "clear")]
+        model: Option<String>,
+        /// Keep the model requested by agy.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Preview or merge current model selections for connected gateway clients.
     Sync(Box<backup_sync::Sync>),
     /// Preview or merge supported preferences in existing Claude Code, Codex and Pi settings.
@@ -2230,6 +2238,21 @@ async fn dispatch(args: Args) -> Result<()> {
                     profiles::save(&dir, &snapshot()?, &name, None)?;
                 }
             }
+        }
+        Command::Agents {
+            command: Some(AgentsCommand::AgySubagent { model, clear }),
+        } => {
+            let previous = config::snapshot(&dir)?;
+            let mut cfg = config::Config::parse(&previous)?;
+            if let Some(id) = model.or_else(|| clear.then(String::new)) {
+                ensure!(clear || crabforge_core::client_setup::available_models(&cfg)?.contains(&id),
+                    "choose a listed model or group for agy subagents");
+                if cfg.agy_subagent != id {
+                    cfg.agy_subagent = id;
+                    config::save(&dir, &previous, &cfg.to_json()?)?;
+                }
+            }
+            println!("{}", json!({"agy.subagent":cfg.agy_subagent}));
         }
         Command::Agents {
             command: Some(AgentsCommand::Sync(sync)),
