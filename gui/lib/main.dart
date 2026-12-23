@@ -90,6 +90,18 @@ bool accountSubscription(JsonMap provider) =>
     provider['antigravity_subscription'] == true ||
     provider['subscription_plugin'] != null;
 
+typedef _ProviderPreset = ({JsonMap provider, String? host, String searchText});
+
+const _directApiPresetIds = {
+  'openai',
+  'deepseek',
+  'zhipu-api',
+  'perplexity',
+  'volcengine-api',
+  'qwen-cn',
+  'tencent-hunyuan',
+};
+
 class CrabforgeApp extends StatefulWidget {
   const CrabforgeApp({super.key});
   @override
@@ -276,7 +288,12 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   Set<int> routePending = const {};
   Set<int> routeArrivals = const {};
   String? statusSnapshot;
-  List<JsonMap> presets = [];
+  List<_ProviderPreset> presetCatalog = const [];
+  List<_ProviderPreset> directApiPresets = const [];
+
+  List<JsonMap> get presets => [
+    for (final entry in presetCatalog) entry.provider,
+  ];
   List<(String, String)> agents = [];
   Set<String> projectAgents = const {};
   String selectedAgent = 'claude';
@@ -441,6 +458,20 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         api.uiLayout(),
         api.uiFont(),
       ]);
+      final catalog = (jsonDecode(values[1]) as List)
+          .cast<JsonMap>()
+          .map((p) {
+            final host = providerHost(p);
+            return (
+              provider: p,
+              host: host,
+              searchText: '${p['name']} ${p['id']} ${host ?? ''}'.toLowerCase(),
+            );
+          })
+          .toList(growable: false);
+      final direct = catalog
+          .where((entry) => _directApiPresetIds.contains(entry.provider['id']))
+          .toList(growable: false);
       final details = await configurationDetails(values[0]);
       final instructionAgents = await api.projectInstructionAgents();
       if (!mounted) return;
@@ -451,7 +482,8 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         if (revision == configurationRevision) {
           applyConfiguration(values[0], details);
         }
-        presets = (jsonDecode(values[1]) as List).cast<JsonMap>();
+        presetCatalog = catalog;
+        directApiPresets = direct;
         applyStatus(values[2]);
         peerId = values[3];
         agents = [
@@ -930,11 +962,15 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     final revision = webStateRevision[site];
     try {
       final connected = await api.webLoginState(site: site);
-      if (mounted && revision == webStateRevision[site]) {
+      if (mounted &&
+          revision == webStateRevision[site] &&
+          webConnected[site] != connected) {
         setState(() => webConnected[site] = connected);
       }
     } catch (_) {
-      if (mounted && revision == webStateRevision[site]) {
+      if (mounted &&
+          revision == webStateRevision[site] &&
+          webConnected.containsKey(site)) {
         setState(() => webConnected.remove(site));
       }
     } finally {
@@ -1534,7 +1570,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                               : pages[page].$1,
                           detail: switch (page) {
                             0 when adding => context.strings.presetCount(
-                              presets.length,
+                              presetCatalog.length,
                             ),
                             0 => context.strings.providerCount(
                               providers.length,
@@ -1847,13 +1883,11 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
   List<Widget> addProviderPage() {
     final strings = context.strings;
     final query = presetSearch.text.trim().toLowerCase();
-    final matches = presets
-        .where(
-          (p) => '${p['name']} ${p['id']} ${providerHost(p) ?? ''}'
-              .toLowerCase()
-              .contains(query),
-        )
-        .toList(growable: false);
+    final matches = query.isEmpty
+        ? presetCatalog
+        : presetCatalog
+              .where((entry) => entry.searchText.contains(query))
+              .toList(growable: false);
     return [
       SliverToBoxAdapter(
         child: providerSearchBar(presetSearch, strings.searchPresets),
@@ -1952,8 +1986,7 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
         height: 48,
         itemCount: matches.length,
         itemBuilder: (context, index) {
-          final preset = matches[index];
-          final host = providerHost(preset);
+          final (provider: preset, :host, searchText: _) = matches[index];
           return CollectionTile(
             grid: true,
             title: collectionTitle(preset['name'] ?? preset['id']),
@@ -2221,21 +2254,47 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
     (context.strings.yuanbaoBrand, 'yuanbao'),
   ];
 
+  Future<void> chooseDirectApiProvider() async {
+    final selected = await showDialog<JsonMap>(
+      context: context,
+      builder: (dialogContext) {
+        final strings = dialogContext.strings;
+        return AlertDialog(
+          key: const ValueKey('direct-api-providers'),
+          title: Text(strings.directApi),
+          scrollable: true,
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final entry in directApiPresets)
+                  ListTile(
+                    leading: IntegrationIcon.configuredProvider(entry.provider),
+                    title: Text(entry.provider['name'] as String),
+                    subtitle: entry.host == null ? null : Text(entry.host!),
+                    onTap: () => Navigator.pop(dialogContext, entry.provider),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(strings.cancel),
+            ),
+          ],
+        );
+      },
+    );
+    if (mounted && !busy && selected != null) {
+      await provider(null, selected);
+    }
+  }
+
   Widget webTransportPanel() {
     final theme = Theme.of(context);
     final strings = context.strings;
-    final direct = [
-      for (final id in [
-        'openai',
-        'deepseek',
-        'zhipu-api',
-        'perplexity',
-        'volcengine-api',
-        'qwen-cn',
-        'tencent-hunyuan',
-      ])
-        ?presets.where((preset) => preset['id'] == id).firstOrNull,
-    ];
     final apiPanel = Card.filled(
       color: colors.secondaryContainer,
       shape: RoundedRectangleBorder(
@@ -2273,29 +2332,13 @@ class _ConsoleState extends State<Console> with WidgetsBindingObserver {
                 color: colors.onSecondaryContainer,
               ),
             ),
-            if (direct.isNotEmpty)
-              MenuAnchor(
-                builder: (context, controller, _) => FilledButton.tonalIcon(
-                  icon: const Icon(CrabforgeSymbols.arrowDropDown),
-                  iconAlignment: IconAlignment.end,
-                  onPressed: busy
-                      ? null
-                      : () => controller.isOpen
-                            ? controller.close()
-                            : controller.open(),
-                  label: Text(strings.providerPresets),
-                ),
-                menuChildren: [
-                  for (final preset in direct)
-                    MenuItemButton(
-                      onPressed: busy ? null : () => provider(null, preset),
-                      leadingIcon: IntegrationIcon.configuredProvider(
-                        preset,
-                        size: 18,
-                      ),
-                      child: Text(preset['name'] as String),
-                    ),
-                ],
+            if (directApiPresets.isNotEmpty)
+              FilledButton.tonalIcon(
+                key: const ValueKey('choose-direct-api'),
+                icon: const Icon(CrabforgeSymbols.chevronRight),
+                iconAlignment: IconAlignment.end,
+                onPressed: busy ? null : chooseDirectApiProvider,
+                label: Text(strings.providerPresets),
               ),
           ],
         ),

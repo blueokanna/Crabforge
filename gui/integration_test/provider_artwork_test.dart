@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crabforge/collection_view.dart';
-import 'package:crabforge/editors.dart' show protocolLabels;
+import 'package:crabforge/editors.dart' show ProviderEditor, protocolLabels;
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/main.dart';
 import 'package:crabforge/material_symbols.dart';
@@ -35,6 +35,7 @@ void main() {
 
       final dispatcher = tester.binding.platformDispatcher;
       addTearDown(dispatcher.clearLocalesTestValue);
+      addTearDown(dispatcher.clearTextScaleFactorTestValue);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       dispatcher.localesTestValue = [const Locale('en')];
@@ -48,6 +49,15 @@ void main() {
           await tester.pump(const Duration(milliseconds: 80));
         }
         expect(target, findsOneWidget);
+      }
+
+      Future<void> tapVisible(Finder target) async {
+        await waitFor(target);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target.hitTestable());
+        await tester.pumpAndSettle();
       }
 
       AssetImage artwork(Finder parent) {
@@ -91,11 +101,9 @@ void main() {
       final providerScroll = find
           .descendant(of: providerPage, matching: find.byType(Scrollable))
           .first;
+      final addPage = find.byKey(const PageStorageKey('add-provider'));
       final addScroll = find
-          .descendant(
-            of: find.byKey(const PageStorageKey('add-provider')),
-            matching: find.byType(Scrollable),
-          )
+          .descendant(of: addPage, matching: find.byType(Scrollable))
           .first;
       Future<void> checkWebActions(AppLocalizations strings) async {
         Finder action(String label) =>
@@ -112,36 +120,61 @@ void main() {
         );
       }
 
-      for (final (width, code) in [(1200.0, 'en'), (420.0, 'zh')]) {
+      for (final (size, scale, code) in [
+        (const Size(1200, 800), 1.0, 'en'),
+        (const Size(420, 680), 1.4, 'zh'),
+      ]) {
         final locale = Locale(code);
         final strings = lookupAppLocalizations(locale);
         dispatcher.localesTestValue = [locale];
-        tester.view.physicalSize = Size(width, 800);
+        dispatcher.textScaleFactorTestValue = scale;
+        tester.view.physicalSize = size;
         await tester.pumpAndSettle();
-        await tester.tap(
+        await tapVisible(
           find.widgetWithText(FilledButton, strings.addProvider),
         );
-        await tester.pumpAndSettle();
+        if (code == 'en') {
+          final search = find.descendant(
+            of: addPage,
+            matching: find.byType(SearchBar),
+          );
+          await tester.enterText(search, 'api.perplexity.ai');
+          await tester.pumpAndSettle();
+          expect(
+            find.widgetWithText(CollectionTile, 'Perplexity / Sonar'),
+            findsOneWidget,
+          );
+          expect(find.text(strings.webProviders), findsNothing);
+          await tester.enterText(search, '');
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.pumpAndSettle();
+        }
         final relay = find.widgetWithText(
           OutlinedButton,
           strings.webSite('Perplexity'),
         );
-        final directApi = find.text(strings.directApi);
-        await tester.scrollUntilVisible(directApi, 200, scrollable: addScroll);
-        final directMenu = find.descendant(
-          of: find.ancestor(of: directApi, matching: find.byType(Card)).first,
-          matching: find.widgetWithText(FilledButton, strings.providerPresets),
+        final directApi = find.byKey(const ValueKey('choose-direct-api'));
+        await tester.scrollUntilVisible(directApi, 160, scrollable: addScroll);
+        await tapVisible(directApi);
+        final chooser = find.byKey(const ValueKey('direct-api-providers'));
+        await waitFor(chooser);
+        await tapVisible(
+          find.descendant(
+            of: chooser,
+            matching: find.widgetWithText(ListTile, 'Perplexity / Sonar'),
+          ),
         );
-        await tester.ensureVisible(directMenu);
-        await tester.pumpAndSettle();
-        await tester.tap(directMenu.hitTestable());
-        await tester.pumpAndSettle();
-        expect(
-          find.widgetWithText(MenuItemButton, 'Perplexity / Sonar'),
-          findsOneWidget,
+        final editor = find.byType(ProviderEditor);
+        await waitFor(editor);
+        final preset = tester.widget<ProviderEditor>(editor).initialPreset;
+        expect(preset?['id'], 'perplexity');
+        expect(preset?['endpoints']?['chat'], 'https://api.perplexity.ai');
+        await tapVisible(
+          find.descendant(
+            of: editor,
+            matching: find.widgetWithText(TextButton, strings.cancel),
+          ),
         );
-        await tester.tap(directMenu.hitTestable());
-        await tester.pumpAndSettle();
         await tester.scrollUntilVisible(relay, 200, scrollable: addScroll);
         for (final (site, id) in [
           (strings.doubaoBrand, 'doubao'),
@@ -169,9 +202,7 @@ void main() {
         expect(artwork(chatglm).assetName, 'brands/chatglm.png');
 
         if (code == 'zh') {
-          await tester.ensureVisible(relay);
-          await tester.pumpAndSettle();
-          await tester.tap(relay.hitTestable());
+          await tapVisible(relay);
           await waitFor(providerPage);
           await tester.pumpAndSettle();
           await tester.scrollUntilVisible(
@@ -187,13 +218,12 @@ void main() {
         } else {
           final back = find.widgetWithText(TextButton, strings.providers);
           await tester.scrollUntilVisible(back, -220, scrollable: addScroll);
-          await tester.ensureVisible(back);
-          await tester.tap(back.hitTestable());
-          await tester.pumpAndSettle();
+          await tapVisible(back);
         }
       }
 
       dispatcher.localesTestValue = [const Locale('en')];
+      dispatcher.clearTextScaleFactorTestValue();
       tester.view.physicalSize = const Size(1200, 800);
       final strings = lookupAppLocalizations(const Locale('en'));
       await tester.pumpAndSettle();
@@ -294,6 +324,7 @@ void main() {
       await navigate(strings.gateway);
       await tester.tap(find.widgetWithText(FilledButton, strings.start));
       await waitFor(find.widgetWithText(FilledButton, strings.stop));
+      addTearDown(() => native.setRunning(on_: false));
       final address = jsonDecode(await native.status())['address'];
       final key = await native.gatewayKey();
       final client = HttpClient();
@@ -340,7 +371,6 @@ void main() {
       );
       expect(find.byTooltip(strings.copyWebApiBase), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await native.setRunning(on_: false);
     },
   );
 }

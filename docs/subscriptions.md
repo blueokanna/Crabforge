@@ -42,7 +42,7 @@ Kimi Code CLI’s own `/login` uses device authorization. Its standalone executa
 
 ### Direct API and browser routing
 
-In **Providers → Add provider → Direct API**, choose OpenAI, DeepSeek, Zhipu GLM, Perplexity Sonar, Volcengine Ark, Qwen or Tencent Hunyuan. Enter the API key and select the models available to that key. Perplexity Sonar uses the supported legacy Chat Completions endpoint and a bundled model list. Each API provider has its own credentials, model IDs and billing. Normal API requests use the gateway’s network transport without starting Chrome. [Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
+Open **Providers → Add provider → Direct API → API providers**. The picker shows the API hostname for OpenAI, DeepSeek, Zhipu GLM, Perplexity Sonar, Volcengine Ark, Qwen and Tencent Hunyuan. Select a preset, enter its API key and select the models available to that key. Perplexity Sonar uses the supported legacy Chat Completions endpoint and a bundled model list. Each API provider has its own credentials, model IDs and billing. Normal API requests use the gateway’s network transport without starting Chrome. [Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
 
 Browser routing starts a dedicated Chrome session for sign-in, site model discovery or an explicitly selected browser model. Reusable headless sessions close after 60 seconds of inactivity. The next request reopens the saved profile and can reconstruct the conversation from the message history. Doubao retains its verified tab while the browser session is active because its login can be scoped to that tab. To switch from an API model to a browser model, select the corresponding qualified ID in the client.
 
@@ -197,7 +197,7 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 ### 官方 API 与网页路由
 
-在「供应商 → 添加供应商 → 官方 API 直连」选择 OpenAI、DeepSeek、智谱 GLM、Perplexity Sonar、火山方舟、千问或腾讯混元。填写 API 密钥，并选用该密钥可调用的模型。Perplexity Sonar 使用仍受支持的旧版 Chat Completions 接口和内置模型列表。各厂商独立管理 API 凭据、模型 ID 和计费。常规 API 请求由网关直接转发，无需启动 Chrome。[Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
+打开「供应商 → 添加供应商 → 官方 API 直连」卡片上的「API 供应商」。列表显示 OpenAI、DeepSeek、智谱 GLM、Perplexity Sonar、火山方舟、千问和腾讯混元的 API 主机名。选定预设后，填写 API 密钥并选择该密钥可调用的模型。Perplexity Sonar 使用仍受支持的旧版 Chat Completions 接口和内置模型列表。各厂商独立管理 API 凭据、模型 ID 和计费。常规 API 请求由网关直接转发，无需启动 Chrome。[Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
 
 网页登录、读取站点模型目录或显式调用网页模型时，Crabforge 按需启动专用 Chrome 会话。可复用的无头会话空闲 60 秒后关闭。下一次请求会重新打开已保存的配置，并可根据客户端发送的消息历史重建对话。豆包可能将登录限定在当前标签页，因此会话期间会保留已验证的标签页。从 API 切换到网页接入时，请在客户端选择对应的完整网页模型 ID。
 

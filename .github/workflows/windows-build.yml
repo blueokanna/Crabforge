@@ -173,7 +173,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:CRABFORGE_HOME = Join-Path $env:RUNNER_TEMP 'crabforge-gui-test-web'
-          flutter test -d windows integration_test/provider_artwork_test.dart --no-pub
+          $env:NO_PROXY = 'localhost,127.0.0.1'
+          flutter test -d windows integration_test/provider_artwork_test.dart --no-pub --reporter expanded
 
       - name: Build the Windows release desktop
         working-directory: gui
