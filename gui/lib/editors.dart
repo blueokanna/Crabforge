@@ -335,15 +335,16 @@ class _ProviderEditorState extends State<ProviderEditor> {
       p: TextEditingController(text: widget.provider?['endpoints'][p]),
   };
   late bool custom = widget.provider == null && widget.initialPreset == null;
+  bool initialized = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (initialized) return;
+    initialized = true;
     metadataSource = source;
     if (widget.initialPreset case final preset?) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) select(preset);
-      });
+      applyPreset(preset);
     }
   }
 
@@ -373,7 +374,10 @@ class _ProviderEditorState extends State<ProviderEditor> {
   }
 
   void select(JsonMap? p) {
-    if (p == null) return;
+    if (p != null) setState(() => applyPreset(p));
+  }
+
+  void applyPreset(JsonMap p) {
     freeModels.clear();
     catalogSpecs.clear();
     modelVariants.clear();
@@ -389,21 +393,19 @@ class _ProviderEditorState extends State<ProviderEditor> {
         models.text.isEmpty || models.text == presetModelText;
     presetModelText = presetModels.join('\n');
     if (usePresetModels) models.text = presetModelText;
-    setState(() {
-      selectedPreset = p;
-      custom = false;
-      resource = p['resource'];
-      remoteGateway = p['remote_gateway'] == true;
-      searches = p['searches'] == true;
-      nativeFetch = p['native_fetch'] == true;
-      authHeader = p['endpoints']['auth_header'] ?? '';
-      vertexPreset = p['id'] == 'google-vertex';
-      vertexProject = false;
-      resourceUrl.clear();
-      discoveryMessage = usePresetModels && presetModels.isNotEmpty
-          ? context.strings.presetLoaded
-          : null;
-    });
+    selectedPreset = p;
+    custom = false;
+    resource = p['resource'];
+    remoteGateway = p['remote_gateway'] == true;
+    searches = p['searches'] == true;
+    nativeFetch = p['native_fetch'] == true;
+    authHeader = p['endpoints']['auth_header'] ?? '';
+    vertexPreset = p['id'] == 'google-vertex';
+    vertexProject = false;
+    resourceUrl.clear();
+    discoveryMessage = usePresetModels && presetModels.isNotEmpty
+        ? context.strings.presetLoaded
+        : null;
     keyEnv.text =
         resource == null &&
             (p['endpoints'].values as Iterable).every(
@@ -438,6 +440,8 @@ class _ProviderEditorState extends State<ProviderEditor> {
       modelsUrl.clear();
       freeModels.clear();
       catalogSpecs.clear();
+      modelVariants.clear();
+      directory = null;
       modelProtocols.clear();
       reasoningLevels.clear();
       for (final url in urls.values) {

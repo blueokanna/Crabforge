@@ -1744,10 +1744,41 @@ pub fn data_dir() -> Result<PathBuf> {
 }
 
 pub(crate) fn read_limited(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    read_open_file(File::open(path)?, limit)
+}
+
+pub(crate) fn open_regular_file(path: &Path) -> std::io::Result<(File, fs::Metadata)> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || crate::skills::tree::is_link(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    Ok((file, metadata))
+}
+
+pub(crate) fn read_regular_limited(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    let (file, _) = open_regular_file(path)?;
+    read_open_file(file, limit)
+}
+
+fn read_open_file(file: File, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1960,7 +1991,7 @@ pub fn provider_key(dir: &Path, name: &str) -> Result<Option<String>> {
     if name.strip_prefix("CRABFORGE_KEY_").is_some_and(|suffix| {
         suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) {
-        match read_limited(&dir.join(name), 4096) {
+        match read_regular_limited(&dir.join(name), 4096) {
             Ok(bytes) => {
                 let value =
                     String::from_utf8(bytes).context("invalid local provider credential")?;
@@ -2157,6 +2188,28 @@ pub(crate) fn kimi_code(url: &url::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_provider_keys_require_regular_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let name = "CRABFORGE_KEY_0123456789ABCDEF0123456789ABCDEF";
+        let path = dir.path().join(name);
+        fs::create_dir(&path)?;
+        assert!(provider_key(dir.path(), name).is_err());
+        fs::remove_dir(&path)?;
+        fs::write(&path, b"fixture-key")?;
+        assert_eq!(
+            provider_key(dir.path(), name)?.as_deref(),
+            Some("fixture-key")
+        );
+        #[cfg(unix)]
+        {
+            let alias = "CRABFORGE_KEY_FEDCBA9876543210FEDCBA9876543210";
+            std::os::unix::fs::symlink(&path, dir.path().join(alias))?;
+            assert!(provider_key(dir.path(), alias).is_err());
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn learned_auth_respects_concurrent_credential_and_editor_changes() -> Result<()> {

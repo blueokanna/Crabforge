@@ -39,24 +39,8 @@ struct SourceVersion {
 }
 
 fn open_source(path: &Path) -> Result<(File, SourceVersion)> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && !crate::skills::tree::is_link(&meta),
-        "expected a regular instruction source"
-    );
+    let (file, meta) =
+        crate::config::open_regular_file(path).context("open regular instruction source")?;
     #[cfg(unix)]
     let id = {
         use std::os::unix::fs::MetadataExt;

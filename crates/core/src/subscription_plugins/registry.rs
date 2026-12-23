@@ -166,12 +166,8 @@ pub fn install_from_registry(
         .parent()
         .context("registry has no parent directory")?
         .join(&artifact.file);
-    let metadata = fs::symlink_metadata(&source)?;
-    ensure!(
-        metadata.is_file() && !is_link(&metadata),
-        "the plugin artifact must be a regular file beside the registry"
-    );
-    let bytes = config::read_limited(&source, MAX_EXECUTABLE)?;
+    let bytes = config::read_regular_limited(&source, MAX_EXECUTABLE)
+        .context("read regular plugin artifact beside the registry")?;
     let hash = hex::encode(Sha256::digest(&bytes));
     ensure!(
         hash.eq_ignore_ascii_case(sha256),
@@ -274,14 +270,10 @@ impl InstallArtifact<'_> {
                 Err(error) => return Err(error.into()),
             }
         }
-        match fs::symlink_metadata(self.path) {
-            Ok(metadata) => {
+        match config::read_regular_limited(self.path, MAX_EXECUTABLE) {
+            Ok(installed) => {
                 ensure!(
-                    metadata.is_file() && !is_link(&metadata),
-                    "native plugin destination must be a regular file"
-                );
-                ensure!(
-                    config::read_limited(self.path, MAX_EXECUTABLE)? == self.bytes,
+                    installed == self.bytes,
                     "installed plugin bytes differ from the verified artifact"
                 );
                 return Ok(());

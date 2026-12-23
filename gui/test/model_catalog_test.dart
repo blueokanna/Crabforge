@@ -30,6 +30,34 @@ Finder artwork(String file) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('Provider presets are populated on the first frame', (
+    tester,
+  ) async {
+    const preset = {
+      'id': 'perplexity',
+      'name': 'Perplexity / Sonar',
+      'endpoints': {'chat': 'https://api.perplexity.ai'},
+      'models': ['sonar', 'sonar-pro'],
+    };
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: ProviderEditor(presets: [preset], initialPreset: preset),
+      ),
+    );
+    final strings = lookupAppLocalizations(const Locale('en'));
+    expect(find.text(strings.presetLoaded), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextFormField &&
+            widget.controller?.text == 'sonar\nsonar-pro',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets(
     'DeepSeek page reading is opt-in and follows the Messages endpoint',
     (tester) async {

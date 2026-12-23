@@ -10,7 +10,7 @@
   <a href="README.md">English</a>
 </p>
 
-Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户端通过 `供应商/模型` 指定上游，也可以通过固定的 `group/组名` 使用一组路由策略。Flutter 桌面端与命令行工具共用 Rust 网关、模型目录和配置目录。
+Crabforge 通过统一的鉴权 HTTP 网关接入模型 API、订阅账号和本地 GGUF 推理。客户端可用 `供应商/模型` 指定上游，或用 `group/组名` 应用路由策略。桌面控制台与 CLI 共用 Rust 网关、模型目录和配置目录。
 
 网关支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini Developer API，优先转发原生协议请求，并为支持的生成请求提供协议转换。工具调用、推理控制、媒体生成和用量统计的可用性取决于上游模型与接口。
 
@@ -20,7 +20,7 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 ## 安装
 
-从[同一发行版](https://github.com/blueokanna/Crabforge/releases)下载软件包及其 `.sha256` 校验文件。本文档对应当前源码。使用历史版本时，请查阅对应 Git 标签下的说明。
+当前源码中的 Rust 工作区与桌面资源包版本为 `0.1.9`，Flutter 应用版本为 `0.1.9+1`。安装已发布的版本时，请从同一发行版下载软件包和对应的 `.sha256` 文件，并查阅该版本 Git 标签下的文档。[发行记录](https://github.com/blueokanna/Crabforge/releases)
 
 | 平台 | 软件包或启动入口 |
 | --- | --- |
@@ -38,7 +38,7 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 ## 连接客户端
 
-1. 打开「供应商 → 添加供应商」，选择预设或填写兼容的 API 基址。可直接填写上游 API 密钥，或在「高级设置」中指定密钥环境变量。
+1. 打开「供应商 → 添加供应商」。按名称、ID 或主机名检索 API 目录，选择预设或填写兼容的 API 基址。在「API 密钥」中填写上游凭据，或在「高级设置」中指定其环境变量。
 2. 点击「读取模型目录」，也可手动填写供应商公布的模型 ID，然后保存。
 3. 在「网关」页点击「启动网关」和「复制客户端密钥」。从网关菜单打开「模型」，复制完整模型 ID。
 4. 在客户端填写网关地址、客户端密钥和模型 ID。兼容 OpenAI 的接口默认使用 `http://127.0.0.1:3330/v1`，已有配置沿用保存的端口。
@@ -276,7 +276,7 @@ crabforge-cli quota-history --shared
 
 插件可以上报模型目录、账号额度和模型专属额度。账号窗口和 `subscription-plugin configure` 支持分别设置各账号的用量上限、排除模型和同分顺序，也可调整整个账号池的路由与会话策略。插件可在提交请求前明确允许故障转移。提交后发生错误时，网关结束本次请求。[账号策略](docs/subscription-plugins.md#账号策略) · [订阅配置](docs/subscriptions.md#订阅与客户端) · [Antigravity 指南](docs/antigravity.md#简体中文)
 
-日常网关流量可在「供应商 → 添加供应商 → 官方 API 直连」配置厂商 API 凭据，由网关直接建立 HTTP 连接。需要使用网页会话且账号获准时，请显式选择对应的网页模型。API 与网页接入分别管理模型 ID、凭据和计费。[API 预设与浏览器会话](docs/subscriptions.md#官方-api-与网页路由)
+在「供应商 → 添加供应商 → 官方 API 直连」中配置厂商公开的 API。例如，选择「Perplexity / Sonar」并填写 Perplexity API 密钥。需要通过浏览器发送请求时，使用对应的网页模型 ID。API 与网页接入各自使用独立的模型 ID、凭据和计费。[API 预设与浏览器会话](docs/subscriptions.md#官方-api-与网页路由)
 
 「网页反代」使用 Chrome 和兼容的 ChromeDriver。将解压后的驱动放入 Crabforge 数据目录下的 `tools` 文件夹。Windows 默认数据目录为 `%LOCALAPPDATA%\com.blue.crabforge`。如需指定驱动，将 `CRABFORGE_CHROMEDRIVER` 设为驱动可执行文件的路径，然后重启 Crabforge。Chrome 按需启动。可复用的无头会话空闲 60 秒后关闭。豆包可保留已验证的标签页，以维持该页面的登录会话。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
 

@@ -10,7 +10,7 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Crabforge exposes a single authenticated HTTP endpoint on the local machine. Clients select an upstream model by its `provider/model` ID or use a stable `group/name` ID for a routing policy. The Flutter desktop application and the CLI share a Rust gateway, model catalog and settings directory.
+Crabforge serves model APIs, subscription accounts and local GGUF inference through one authenticated HTTP gateway. Address an upstream as `provider/model` or use `group/name` to apply a routing policy. The desktop console and CLI share the Rust gateway, model catalog and settings directory.
 
 The gateway accepts OpenAI Chat Completions and Responses, Anthropic Messages, and Gemini Developer API requests. It forwards native calls and translates supported generation requests between protocols. Tool calls, reasoning controls, media generation and usage data depend on the upstream model and endpoint.
 
@@ -20,7 +20,7 @@ The gateway accepts OpenAI Chat Completions and Responses, Anthropic Messages, a
 
 ## Installation
 
-Download the package and its `.sha256` file from the [same release](https://github.com/blueokanna/Crabforge/releases). This README describes the source tree. For an older release, use the documentation at its Git tag.
+This source tree builds the Rust workspace and desktop assets at `0.1.9`. The Flutter application uses `0.1.9+1`. For a published build, download the package and its `.sha256` file from the same release and use the documentation at that release’s Git tag. [Releases](https://github.com/blueokanna/Crabforge/releases)
 
 | Platform | Package or entry point |
 | --- | --- |
@@ -38,7 +38,7 @@ This route accepts the local owner key only. An API key login does not qualify. 
 
 ## Connect a client
 
-1. Open **Providers → Add provider**. Choose a preset or enter a compatible base URL. Supply the upstream key in **API key** or specify its environment variable under **Advanced settings**.
+1. Open **Providers → Add provider**. Search the API catalog by name, ID or hostname. Choose a preset or enter a compatible base URL. Enter the upstream key in **API key** or specify its environment variable under **Advanced settings**.
 2. Select **Load model catalog** or enter the model IDs published by the provider. Save the provider.
 3. In **Gateway**, select **Start gateway** and **Copy client key**. Open **Models** from the gateway menu and copy a full ID.
 4. In the client, enter the gateway address, the client key and the model ID. The default OpenAI-compatible base URL is `http://127.0.0.1:3330/v1`. Existing installations retain their saved port.
@@ -274,7 +274,7 @@ The [Zig adapters](plugins/subscriptions/README.md) use WorkBuddy Code, Qoder, T
 
 Plugins can report a model directory and account-wide or model-specific allowances. The account dialog and `subscription-plugin configure` control the usage cap, excluded models and tie order for each account, plus routing and session affinity for the pool. A plugin may authorize failover before submitting a turn. A failure after submission ends that request. [Account policies](docs/subscription-plugins.md#account-policies) · [Subscription setup](docs/subscriptions.md) · [Antigravity](docs/antigravity.md)
 
-For routine gateway traffic, open **Providers → Add provider → Direct API** and configure a provider’s API credentials. Requests to those models use the gateway’s HTTP transport. Select a qualified web model explicitly when you need the browser route and your account permits that use. API and browser routes have separate model IDs, credentials and billing. [API presets and browser operation](docs/subscriptions.md#direct-api-and-browser-routing)
+Open **Providers → Add provider → Direct API** to configure a provider’s published API. For example, choose **Perplexity / Sonar** and enter a Perplexity API key. To send a request through the browser, select the corresponding web model ID. The API and browser routes use separate model IDs, credentials and billing. [API presets and browser operation](docs/subscriptions.md#direct-api-and-browser-routing)
 
 **Browser proxy** uses Chrome and a compatible ChromeDriver. Place the extracted driver in the `tools` folder under Crabforge’s data directory (`%LOCALAPPDATA%\com.blue.crabforge` on Windows by default). To use a specific driver, set `CRABFORGE_CHROMEDRIVER` to its executable path and restart Crabforge. Chrome starts on demand. Reusable headless sessions close after 60 seconds of idle time, and Doubao can retain its verified tab for page-scoped login. [ChromeDriver version selection](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
 
