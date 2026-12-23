@@ -143,6 +143,13 @@ class AppLocalizationsKo extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI 열기';
 
   @override
+  String get agyManualSignIn => '인증 코드로 로그인';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'CLI에서 브라우저를 열 수 없으면 표시된 Google 주소를 브라우저에서 열고 인증 코드를 CLI에 입력하세요. 로그인할 수 있는 계정과 지역은 Google에서 결정합니다.';
+
+  @override
   String get agySignInRequired =>
       'Antigravity CLI를 열어 로그인한 다음 여기에서 사용량을 새로고침하세요.';
 
@@ -2412,10 +2419,39 @@ class AppLocalizationsKo extends AppLocalizations {
   String get providerHelp => '클라이언트 요청을 받으려면 업스트림 URL과 모델 ID를 추가하세요.';
 
   @override
+  String get providerPresets => 'API 공급업체';
+
+  @override
+  String get searchProviders => '구성된 공급업체 검색';
+
+  @override
+  String get noMatchingProviders => '검색 조건에 맞는 공급업체가 없습니다.';
+
+  @override
+  String providerModelCount(int count) {
+    return '모델 $count개';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return '$id를 통해 요청 보내기';
+  }
+
+  @override
+  String get webVerifiedStatus => '로그인 확인됨';
+
+  @override
   String get removeProvider => '공급자 삭제';
 
   @override
   String get webProviders => '브라우저 프록시';
+
+  @override
+  String get directApi => '공식 API 연결';
+
+  @override
+  String get directApiHelp =>
+      '일반 게이트웨이 요청에는 공급업체에서 공개한 API를 사용하세요. API 자격 증명과 결제는 웹 계정과 별도로 관리됩니다.';
 
   @override
   String get webHelp =>
@@ -2654,6 +2690,18 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => '검색 조건에 맞는 요청이 없습니다.';
+
+  @override
+  String get routeRequests => '기록된 요청';
+
+  @override
+  String get routeInProgress => '진행 중';
+
+  @override
+  String get routeAdditionalAttempts => '추가 시도';
+
+  @override
+  String get routeFailedRequests => '실패한 요청';
 
   @override
   String get agentRoot => '에이전트 API 루트 URL';

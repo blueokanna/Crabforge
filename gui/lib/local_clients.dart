@@ -1081,7 +1081,11 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     }
   }
 
-  Future<void> _launch(String executable) async {
+  Future<void> _launch(String executable, {bool manualSignIn = false}) async {
+    if (_launching || _reading != null) return;
+    final arguments = manualSignIn
+        ? const ['login', '--no-browser']
+        : const <String>[];
     setState(() {
       _launching = true;
       _failed = false;
@@ -1089,7 +1093,7 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
     });
     try {
       _sharedGateway = await api.agySharedGateway();
-      if (!mounted || _sharedGateway) return;
+      if (!mounted || (_sharedGateway && !manualSignIn)) return;
       final system = Platform.environment['SystemRoot'];
       if (Platform.isWindows && system != null) {
         final outcome = await Process.run(
@@ -1101,19 +1105,22 @@ class _AntigravityQuotaState extends State<AntigravityQuota> {
             r'''
 $ErrorActionPreference = 'Stop'
 $settings = '"' + $env:CRABFORGE_AGY_SETTINGS.Replace('"', '\"') + '"'
-Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USERPROFILE -ArgumentList '--settings', $settings
+$arguments = @('--settings', $settings)
+if ($env:CRABFORGE_AGY_MANUAL_LOGIN -eq '1') { $arguments += @('login', '--no-browser') }
+Start-Process -FilePath $env:CRABFORGE_AGY_EXECUTABLE -WorkingDirectory $env:USERPROFILE -ArgumentList $arguments
 ''',
           ],
           environment: {
             ..._accountEnvironment,
             'CRABFORGE_AGY_EXECUTABLE': executable,
             'CRABFORGE_AGY_SETTINGS': _accountSettings,
+            if (manualSignIn) 'CRABFORGE_AGY_MANUAL_LOGIN': '1',
           },
           includeParentEnvironment: false,
         ).timeout(const Duration(seconds: 10));
         if (outcome.exitCode != 0) throw const ProcessException('agy', []);
       } else if (Platform.isLinux) {
-        await _launchLinuxTerminal(executable);
+        await _launchLinuxTerminal(executable, arguments);
       } else if (Platform.isMacOS) {
         final outcome = await Process.run(
           '/usr/bin/osascript',
@@ -1131,7 +1138,7 @@ on run argv
   end tell
 end run
 ''',
-            ...AgyUsage.terminalCommand(executable),
+            ...AgyUsage.terminalCommand(executable, arguments),
           ],
           environment: _accountEnvironment,
           includeParentEnvironment: false,
@@ -1145,7 +1152,10 @@ end run
     }
   }
 
-  Future<void> _launchLinuxTerminal(String executable) async {
+  Future<void> _launchLinuxTerminal(
+    String executable,
+    List<String> command,
+  ) async {
     for (final (terminal, arguments) in [
       ('xdg-terminal-exec', <String>[]),
       ('x-terminal-emulator', ['-e']),
@@ -1156,7 +1166,7 @@ end run
       try {
         await Process.start(
           terminal,
-          [...arguments, ...AgyUsage.terminalCommand(executable)],
+          [...arguments, ...AgyUsage.terminalCommand(executable, command)],
           mode: ProcessStartMode.detached,
           environment: _accountEnvironment,
           includeParentEnvironment: false,
@@ -1190,6 +1200,7 @@ end run
                 !snapshot.hasData)
               Text(context.strings.clientNotDetected),
             Text(context.strings.agyUsageHelp),
+            if (snapshot.hasData) Text(context.strings.agyAuthorizationHelp),
             if (_failed)
               Text(context.strings.agyLaunchFailed)
             else if (_sharedGateway)
@@ -1259,6 +1270,13 @@ end run
             child: Text(context.strings.clientInstallGuide),
           ),
         if (snapshot.data case final executable?) ...[
+          OutlinedButton.icon(
+            onPressed: _reading != null || _launching
+                ? null
+                : () => _launch(executable, manualSignIn: true),
+            icon: const Icon(CrabforgeSymbols.login),
+            label: Text(context.strings.agyManualSignIn),
+          ),
           FilledButton.tonalIcon(
             onPressed: _reading != null || _launching
                 ? null

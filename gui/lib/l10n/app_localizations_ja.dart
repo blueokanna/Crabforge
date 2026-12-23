@@ -143,6 +143,13 @@ class AppLocalizationsJa extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI を開く';
 
   @override
+  String get agyManualSignIn => '認証コードでログイン';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'CLI からブラウザーを開けない場合は、表示された Google の URL を開き、認証コードを CLI に入力してください。ログインできるアカウントと地域は Google が決定します。';
+
+  @override
   String get agySignInRequired =>
       'Antigravity CLI を開いてログインしてから、ここで使用量を更新してください。';
 
@@ -2412,10 +2419,39 @@ class AppLocalizationsJa extends AppLocalizations {
   String get providerHelp => '接続先の URL とモデル ID を追加すると、クライアントから利用できます。';
 
   @override
+  String get providerPresets => 'API プロバイダー';
+
+  @override
+  String get searchProviders => '設定済みのプロバイダーを検索';
+
+  @override
+  String get noMatchingProviders => '検索条件に一致するプロバイダーがありません。';
+
+  @override
+  String providerModelCount(int count) {
+    return 'モデル $count 件';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return '$id 経由でリクエストを送信';
+  }
+
+  @override
+  String get webVerifiedStatus => 'ログイン確認済み';
+
+  @override
   String get removeProvider => 'プロバイダーを削除';
 
   @override
   String get webProviders => 'ブラウザープロキシ';
+
+  @override
+  String get directApi => '公式 API に接続';
+
+  @override
+  String get directApiHelp =>
+      '通常のゲートウェイリクエストにはプロバイダーの公開 API を使用します。API の認証情報と請求は、ウェブアカウントとは別に管理します。';
 
   @override
   String get webHelp =>
@@ -2654,6 +2690,18 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => '検索条件に一致するリクエストはありません。';
+
+  @override
+  String get routeRequests => '記録済みリクエスト';
+
+  @override
+  String get routeInProgress => '処理中';
+
+  @override
+  String get routeAdditionalAttempts => '追加の試行';
+
+  @override
+  String get routeFailedRequests => '失敗したリクエスト';
 
   @override
   String get agentRoot => 'エージェントの API ルート URL';

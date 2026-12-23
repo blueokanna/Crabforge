@@ -13,6 +13,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _LocalCodex implements RustLibApi {
+  String pendingAuthorization = '{"idle":true}';
+  Future<String>? authorizationResult;
+
+  @override
+  Future<String> crateApiPollChatgptLogin() =>
+      authorizationResult ?? Future.value(pendingAuthorization);
   bool linked = false;
   bool available = true;
   String? executable = 'codex.exe';
@@ -301,6 +307,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(local.linked, isFalse);
     expect(find.text('Disconnect'), findsNothing);
+  });
+
+  testWidgets('Codex restores an in-progress device authorization', (
+    tester,
+  ) async {
+    final local = _LocalCodex()
+      ..pendingAuthorization =
+          '{"url":"https://auth.openai.com/device","code":"ABCD-1234"}';
+    RustLib.initMock(api: local);
+    addTearDown(RustLib.dispose);
+    var connected = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: SubscriptionConnection(
+            configured: false,
+            onConnected: () async => connected++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ABCD-1234'), findsOneWidget);
+    expect(connected, 0);
+    local.pendingAuthorization = '{}';
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('ABCD-1234'), findsNothing);
+    expect(connected, 1);
+  });
+
+  testWidgets('Codex publishes a completed login after leaving the catalog', (
+    tester,
+  ) async {
+    final authorization = Completer<String>();
+    RustLib.initMock(
+      api: _LocalCodex()..authorizationResult = authorization.future,
+    );
+    addTearDown(RustLib.dispose);
+    var connected = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: SubscriptionConnection(
+            configured: false,
+            onConnected: () async => connected++,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    authorization.complete('{}');
+    await tester.pumpAndSettle();
+    expect(connected, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

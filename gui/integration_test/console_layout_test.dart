@@ -164,6 +164,9 @@ void main() {
     }
 
     final strings = lookupAppLocalizations(const Locale('en'));
+    final openCatalog = find.widgetWithText(FilledButton, strings.addProvider);
+    await tester.tap(openCatalog);
+    await tester.pumpAndSettle();
     for (final (client, isAntigravity, connect) in [
       ('codex', false, strings.chatgptConnect),
       ('agy', true, strings.accountUsage),
@@ -187,6 +190,8 @@ void main() {
       }
       expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
     }
+    await tester.tap(find.widgetWithText(TextButton, strings.providers));
+    await tester.pumpAndSettle();
     Finder artwork(String name) => find.byWidgetPredicate(
       (widget) =>
           widget is SvgPicture &&
@@ -305,6 +310,8 @@ void main() {
           disableAnimations: true,
         );
     accessibility.textScaleFactorTestValue = 1.4;
+    await tester.pumpAndSettle();
+    await tester.tap(openCatalog);
     await tester.pumpAndSettle();
     final cards = find.byType(SubscriptionConnection);
     expect(
@@ -496,6 +503,28 @@ void main() {
       await tester.pumpAndSettle();
       await openPage(navigation(width), strings.providers);
       await tester.tap(find.widgetWithText(FilledButton, strings.addProvider));
+      await tester.pumpAndSettle();
+      final presetSearch = find.widgetWithText(
+        SearchBar,
+        strings.searchPresets,
+      );
+      await tester.enterText(presetSearch, 'Gemini Express');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(CollectionTile, 'Azure OpenAI'), findsNothing);
+      final expressTile = find.widgetWithText(
+        CollectionTile,
+        'Google Vertex AI / Gemini Express',
+      );
+      expect(
+        find.descendant(
+          of: expressTile,
+          matching: artwork('vertexai-color.svg'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.widgetWithText(FilledButton, strings.customProvider),
+      );
       await tester.pumpAndSettle();
       final dropdown = find.byWidgetPredicate(
         (widget) =>
@@ -749,14 +778,21 @@ void main() {
       final refreshDirectory = find.byTooltip(strings.readModels);
       await tester.ensureVisible(refreshDirectory);
       await tester.tap(refreshDirectory.hitTestable());
-      final refreshedModelLabel = find.textContaining(refreshedModel);
       final refreshDeadline = DateTime.now().add(const Duration(seconds: 10));
-      while (refreshedModelLabel.evaluate().isEmpty &&
+      Future<List<dynamic>> savedModels() async =>
+          (jsonDecode(await native.configuration())['providers'] as List)
+                  .singleWhere(
+                    (provider) => provider['id'] == 'openai',
+                  )['models']
+              as List;
+      var modelsAfterRefresh = await savedModels();
+      while (!modelsAfterRefresh.contains(refreshedModel) &&
           DateTime.now().isBefore(refreshDeadline)) {
         await tester.pump(const Duration(milliseconds: 50));
+        modelsAfterRefresh = await savedModels();
       }
-      expect(refreshedModelLabel, findsOneWidget);
-      expect(find.textContaining('unmatched'), findsNothing);
+      expect(modelsAfterRefresh, contains(refreshedModel));
+      expect(modelsAfterRefresh, isNot(contains('unmatched')));
       await openPage(nav, strings.groups);
       final templates = find.widgetWithText(
         TextButton,

@@ -14,6 +14,7 @@
   {"id": "openai", "name": "OpenAI", "endpoints": {"chat": "https://api.openai.com/v1", "responses": "https://api.openai.com/v1"}},
   {"id": "google", "name": "Google Gemini", "endpoints": {"chat": "https://generativelanguage.googleapis.com/v1beta/openai", "gemini": "https://generativelanguage.googleapis.com/v1beta"}},
   {"id": "deepseek", "name": "DeepSeek", "endpoints": {"chat": "https://api.deepseek.com/v1", "anthropic": "https://api.deepseek.com/anthropic", "responses": "https://api.deepseek.com/v1"}},
+  {"id": "perplexity", "name": "Perplexity / Sonar", "endpoints": {"chat": "https://api.perplexity.ai"}},
   {"id": "xai", "name": "xAI", "endpoints": {"chat": "https://api.x.ai/v1", "anthropic": "https://api.x.ai", "responses": "https://api.x.ai/v1"}},
   {"id": "moonshot", "name": "Kimi", "endpoints": {"chat": "https://api.moonshot.ai/v1", "anthropic": "https://api.moonshot.ai/anthropic"}},
   {"id": "moonshot-cn", "name": "Kimi (China)", "endpoints": {"chat": "https://api.moonshot.cn/v1", "anthropic": "https://api.moonshot.cn/anthropic"}},

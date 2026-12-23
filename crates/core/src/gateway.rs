@@ -1978,8 +1978,6 @@ async fn dispatch_logged(
     if classifier {
         request_id.budget = parent_budget;
     } else if caller.access.named() {
-        // A policy, key or budget may have changed while the client uploaded
-        // the request. Check even callers that had no limits at authentication.
         use keys::budget::Admission;
         loop {
             if let Some(ticket) = &request_id.ticket
@@ -2256,8 +2254,6 @@ async fn dispatch_logged(
         } else {
             tier::decide(policy, native_tier, asked, p, &candidate)
         };
-        // Native bodies keep byte offsets. Translated bodies apply the same
-        // policy to the destination map once, just before serialization.
         let native_body = matches!(
             &candidate.destination,
             Destination::Upstream(_, _, None)
@@ -2628,17 +2624,36 @@ async fn dispatch_logged(
                     };
                 match conversation {
                     Conversation::Web(site) => {
-                        if let Err(reason) = scope.revalidate().await.and_then(move |_| submit()) {
+                        if let Err(reason) = scope.revalidate().await {
                             let response = reason.response(api);
                             attempt.record(response.status.as_u16());
                             return response;
                         }
+                        let before_submit = async move {
+                            scope.revalidate().await?;
+                            submit()?;
+                            Ok(())
+                        };
                         let browser = match gw
                             .browsers
-                            .start_turn(&gw.root, site, &p.id, model, session, &prompt)
+                            .start_turn(
+                                &gw.root,
+                                site,
+                                &p.id,
+                                model,
+                                session,
+                                &prompt,
+                                before_submit,
+                            )
                             .await
                         {
                             Ok(browser) => browser,
+                            Err(error) if error.is::<lanes::Refusal>() => {
+                                let reason = error.downcast::<lanes::Refusal>().unwrap();
+                                let response = reason.response(api);
+                                attempt.record(response.status.as_u16());
+                                return response;
+                            }
                             Err(error) => {
                                 attempt.record(crate::webchat::error_status(&error).as_u16());
                                 if crate::webchat::can_fallback(&error)
@@ -2692,7 +2707,7 @@ async fn dispatch_logged(
                             .await;
                         if response
                             .as_ref()
-                            .is_err_and(|error| error.is::<crate::codex_subscription::Busy>())
+                            .is_err_and(crate::codex_subscription::can_fallback)
                             && candidates.fallback(&mut lane).await
                         {
                             continue;
@@ -3309,8 +3324,7 @@ async fn dispatch_logged(
         } else {
             send.await
         };
-        // A generation may already be billable when a transport drops or
-        // its reply cannot be decoded. Only fall back on a clear refusal.
+
         let upstream = match result {
             Ok(resp) => resp,
             Err(error) if error.is::<keys::budget::Refusal>() => {

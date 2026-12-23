@@ -1,7 +1,8 @@
-//! Each enabled module has one lazy worker. Its JS state stays on that thread
-//! across calls. No module loader, host functions or I/O bindings are installed.
-use super::{Counts, Job, LIMIT, Plugin, valid_name};
+//! Each enabled module has one lazy worker. JavaScript state stays on that
+//! thread across calls. No module loader, host functions or I/O bindings are installed.
+use super::{Counts, Job, LIMIT, Plugin, STANDARD, valid_name, wasm};
 use anyhow::{Context as _, Result, ensure};
+use base64::Engine as _;
 use rquickjs::{Context, Ctx, Function, Module, Runtime, Value};
 use std::{
     cell::RefCell,
@@ -206,7 +207,13 @@ impl Worker {
         };
         let worker = thread::Builder::new()
             .name("crabforge-routing".into())
-            .spawn(move || inbox.serve(&plugin.source, &options, &counts))?;
+            .spawn(move || {
+                if plugin.wasm {
+                    inbox.serve_wasm(&plugin);
+                } else {
+                    inbox.serve(&plugin.source, &options, &counts);
+                }
+            })?;
         Ok(Self {
             jobs,
             rows,
@@ -279,6 +286,24 @@ impl Inbox {
             thread::park();
         }
         None
+    }
+
+    fn serve_wasm(mut self, plugin: &Plugin) {
+        let Ok(bytes) = STANDARD.decode(&plugin.source) else {
+            return;
+        };
+        let Ok(program) = wasm::Program::load(&bytes) else {
+            return;
+        };
+        while let Some(task) = self.next() {
+            let limit = task.limit(&self.stop);
+            if let Task::Order(job) = task {
+                let order = program.order(&job, &plugin.options).ok();
+                if !limit.expired() && !self.stop.is_cancelled() {
+                    let _ = job.reply.send(order);
+                }
+            }
+        }
     }
 
     fn serve(mut self, source: &str, options: &[u8], counts: &Counts) {

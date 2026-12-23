@@ -72,6 +72,10 @@ void main() {
     }
 
     final zh = lookupAppLocalizations(const Locale('zh'));
+    final addProvider = find.widgetWithText(FilledButton, zh.addProvider);
+    await waitFor(addProvider);
+    expect(find.byType(SubscriptionConnection), findsNothing);
+    await tester.tap(addProvider);
     await waitFor(find.text(zh.nativePluginRegistry));
     if (Platform.environment['CRABFORGE_TEST_CODEX'] == '1') {
       await waitFor(find.text(zh.codexLocalAdd));

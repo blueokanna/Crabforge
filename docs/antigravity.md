@@ -1,12 +1,14 @@
 # Connect Antigravity
 
-[简体中文](#简体中文) · [Official CLI](https://github.com/google-antigravity/antigravity-cli) · [Installation](https://antigravity.google/docs/install/)
+[简体中文](#简体中文) · [Official CLI](https://github.com/google-antigravity/antigravity-cli) · [Installation](https://antigravity.google/docs/getting-started/?tab=cli)
 
 Install `agy` using [Google’s instructions](https://antigravity.google/docs/getting-started/). Run `agy --version` to check the installation. Crabforge prefers `%LOCALAPPDATA%\agy\bin` on Windows and `~/.local/bin` on macOS and Linux before searching `PATH`. Automatic detection skips known IDE launchers and checks the CLI version. Set `CRABFORGE_AGY` to the full CLI executable path for a custom installation.
 
 ## Use a Google account in the official CLI
 
-Run `crabforge-cli agent agy` in your project or open **Providers → Antigravity CLI → Accounts and balances** and launch the CLI. Sign in through Google when prompted. This mode uses the official client’s own profile and works with the gateway stopped. The CLI and desktop launchers pass through a limited set of system, terminal, display, profile, proxy and certificate variables. Gateway overrides, API keys and Google application credentials stay out of the child environment. The `modelProvider` override applies only to this session.
+Run `crabforge-cli agent agy` in your project or open **Providers → Add provider → Antigravity CLI → Accounts and balances** and launch the CLI. Sign in through Google when prompted. This mode uses the official client’s own profile and works with the gateway stopped. The CLI and desktop launchers pass through a limited set of system, terminal, display, profile, proxy and certificate variables. Gateway overrides, API keys and Google application credentials stay out of the child environment. The `modelProvider` override applies only to this session.
+
+If the terminal cannot open a browser, select **Sign in with an authorization code** or run `crabforge-cli agent agy -- login --no-browser`. Open the URL printed by `agy`, authenticate with Google and enter the authorization code in the same terminal. `crabforge-cli agent agy -- login --status` checks the resulting session. Google determines account and regional eligibility. [CLI authorization](https://antigravity.google/docs/install/#signing-in-and-checking-status-from-the-shell) · [Regional availability](https://antigravity.google/docs/faq/#what-is-google-antigravitys-geographical-availability)
 
 Run `login`, `logout`, `usage` and `remote-control` in account mode. For example, `crabforge-cli agent agy -- remote-control status` checks the connection. A gateway launch with a model ID or `--saved` rejects these commands before passing a key to the client.
 
@@ -71,6 +73,8 @@ Project instructions use `AGENTS.md`. Project MCP servers, hooks and subagents u
 
 Windows tests with the official `agy` 1.5.30 and a local Gemini-compatible endpoint covered streaming, upstream rejection, recovery in a new session and project HTTP MCP discovery. The tests checked that native settings, project instructions and MCP files retained their original contents. The account-mode check used a fresh, signed-out profile.
 
+On Windows, official `agy` 1.6.2 passed the gateway regression for real tool results through local Chat Completions, Responses and Messages fixtures. The CLI help listed `login --no-browser`, and `login --status` returned exit code 1 for a fresh profile.
+
 ## Connect Antigravity desktop
 
 Run `crabforge-cli client-setup antigravity --model group/review:high` with your own listed model or group. The suffix selects a reasoning level. With no suffix, the gateway defaults to medium or the lowest displayed level if medium is unavailable. It fits an explicit request to the nearest supported level. Exact IDs and key aliases take precedence over suffixes.
@@ -85,7 +89,9 @@ Set `AGY_LLM_GATEWAY_API_KEY` in the desktop process environment and restart Ant
 
 ### 在官方 CLI 中使用 Google 账号
 
-在项目目录运行 `crabforge-cli agent agy`，或从「供应商 → Antigravity CLI → 账号与余额」打开官方客户端，按提示完成 Google 登录。此模式使用官方 CLI 自己的账号配置，无需启动网关。CLI 和桌面启动器只向子进程传递指定的系统、终端、显示、用户目录、代理与证书变量，排除网关覆盖项、API 密钥和 Google 应用凭据。`modelProvider` 设置仅在本次会话生效。
+在项目目录运行 `crabforge-cli agent agy`，或从「供应商 → 添加供应商 → Antigravity CLI → 账号与余额」打开官方客户端，按提示完成 Google 登录。此模式使用官方 CLI 自己的账号配置，无需启动网关。CLI 和桌面启动器只向子进程传递指定的系统、终端、显示、用户目录、代理与证书变量，排除网关覆盖项、API 密钥和 Google 应用凭据。`modelProvider` 设置仅在本次会话生效。
+
+终端无法打开浏览器时，可选择「使用授权码登录」或运行 `crabforge-cli agent agy -- login --no-browser`。打开 `agy` 显示的 Google 授权地址，并将授权码输入原终端。可运行 `crabforge-cli agent agy -- login --status` 检查登录状态。账号及地区资格由 Google 判定。[CLI 授权文档](https://antigravity.google/docs/install/#signing-in-and-checking-status-from-the-shell) · [地区可用性](https://antigravity.google/docs/faq/#what-is-google-antigravitys-geographical-availability)
 
 请在账号模式下使用 `login`、`logout`、`usage` 和 `remote-control`。例如，可用 `crabforge-cli agent agy -- remote-control status` 查看连接状态。指定模型 ID 或 `--saved` 时，启动器会在传递网关密钥前拒绝这些命令。
 
@@ -145,6 +151,8 @@ Antigravity 和 `agy` 共用 `~/.gemini/config/GEMINI.md`。在「客户端连�
 项目指令使用 `AGENTS.md`，项目 MCP、钩子和子代理使用 `.agents`，全局钩子、技能和子代理使用 `~/.gemini/config`。新建 MCP 条目可选 stdio 或使用 `serverUrl` 的 Streamable HTTP。[配置发现规则](https://antigravity.google/docs/customization-discovery) · [MCP](https://antigravity.google/docs/mcp)
 
 Windows 测试使用官方 `agy` 1.5.30 和本机 Gemini 兼容端点，验证了流式回复、上游拒绝、下一次会话恢复和项目 HTTP MCP 发现，并核对了原生设置、项目指令和 MCP 配置文件的内容。账号模式使用全新的未登录配置验证。
+
+Windows 上的官方 `agy` 1.6.2 通过了本机 Chat Completions、Responses 和 Messages 工具结果回归测试。CLI 帮助列出 `login --no-browser` 选项，`login --status` 在全新配置中返回退出码 1。
 
 ### 连接 Antigravity 桌面端
 

@@ -67,7 +67,7 @@ Recent traffic uses a one-hour half-life. A measured attempt starts at one unit 
 
 ## Local routing plugins
 
-Install a self-contained ES module on each gateway that needs it. Installation validates its exports, copies its source and enables the module. Reinstall the same ID to replace it. The optional options file must contain a JSON object of at most 64 KiB.
+Install a self-contained JavaScript or WebAssembly module on each gateway that needs it. Installation validates its exports, stores a local copy and enables the module. Reinstall the same ID to replace it. The optional options file must contain a JSON object of at most 64 KiB.
 
 ```sh
 crabforge-cli routing-plugin install local ./routes.mjs --options ./options.json
@@ -80,7 +80,7 @@ crabforge-cli routing-plugin on local
 crabforge-cli routing-plugin remove local
 ```
 
-Export `strategies`, `onUsage`, or both as named exports or properties of a default object. A strategy entry can be a function or an object with an `order` method. Module IDs and strategy names accept up to 128 ASCII letters, digits, dots, underscores or hyphens. Strategy names start with a letter or digit. Case matters. The local `routing-plugins.json` registry holds up to eight modules and 1 MiB in total. Shared group definitions retain only `module/strategy`.
+JavaScript modules export `strategies`, `onUsage`, or both as named exports or properties of a default object. A strategy entry can be a function or an object with an `order` method. Module IDs and strategy names accept up to 128 ASCII letters, digits, dots, underscores or hyphens. Strategy names start with a letter or digit. Case matters. The local `routing-plugins.json` registry holds up to eight modules and 1 MiB in total. Shared group definitions retain only `module/strategy`.
 
 `order(pool, seats, options)` returns a zero-based permutation containing each seat exactly once. For a group, `pool` is `group/<id>` and each seat describes the first eligible route in one branch. For a subscription policy, `pool` is the provider ID and seats describe eligible accounts. The gateway keeps control of grants, account pins, session bindings, cooldowns, context fit and fallback. A missing or disabled strategy, invalid order, exception, full queue or timeout preserves the input order.
 
@@ -95,7 +95,22 @@ Export `strategies`, `onUsage`, or both as named exports or properties of a defa
 
 `onUsage(row, options)` receives completed upstream attempts even when `usage_history` is off. Rows include Unix time in milliseconds, operation, agent, provider, requested and routed model IDs, available account and key IDs, token counts, elapsed time, first-token latency, HTTP status, attempt number and estimated USD cost (`null` if unknown). An upstream model ID and error category can also be present. Prompts, replies, credentials, session IDs, request IDs and error text are excluded. An observer can run without exporting a strategy.
 
-Both hooks can return promises. They share one serialized JavaScript runtime per active module. Each invocation gets fresh inputs. The runtime has an 8 MiB JavaScript memory limit and a 256 KiB stack limit. It provides no module loader, environment access, filesystem or network bindings. Ordering has a five-second deadline and a 16-entry queue. Usage delivery is asynchronous with a one-second execution deadline and a separate 1,024-row queue. Orders have priority. A full usage queue drops incoming rows. Replacing or disabling a module retires its state. Interrupted runtimes restart on the next call.
+Both JavaScript hooks can return promises. They share one serialized runtime per active module. Each invocation gets fresh inputs. The runtime has an 8 MiB JavaScript memory limit and a 256 KiB stack limit. It provides no module loader, environment access, filesystem or network bindings. Ordering has a five-second deadline and a 16-entry queue. Usage delivery is asynchronous with a one-second execution deadline and a separate 1,024-row queue. Orders have priority. A full usage queue drops incoming rows. Replacing or disabling a module retires its state. Interrupted runtimes restart on the next call.
+
+### WebAssembly routing ABI
+
+Install a binary module with `crabforge-cli routing-plugin install local ./routes.wasm --options ./options.json`. Compile Zig, Rust, C or C++ for freestanding WebAssembly and export the ABI symbols. Use `local/<name>` wherever a routing strategy can be selected. Wasmi runs the module in-process without an external runtime or WASI imports.
+
+| Export | Signature and behavior |
+| --- | --- |
+| `memory` | One linear memory containing the input and output buffers. |
+| `crabforge_abi_version` | `() -> i32`. Returns `1`. |
+| `crabforge_alloc` | `(size: i32) -> i32`. Returns the byte offset of a writable region of at least `size` bytes. A negative offset fails the call. |
+| `crabforge_order_<name>` | `(input_ptr: i32, input_len: i32, output_ptr: i32, output_capacity: i32) -> i32`. Writes the result and returns its byte length. A zero or negative length fails the call. |
+
+The host calls `crabforge_alloc` once with the combined size of the input and output buffers. It writes UTF-8 JSON with `pool`, `seats` and `options` fields at `input_ptr` and places the output buffer directly after those bytes. Read exactly `input_len` bytes. Write a JSON array with the complete zero-based permutation to `output_ptr`, within `output_capacity`. Neither buffer requires a terminator. Strategy names follow the same rules as JavaScript exports.
+
+The worker compiles the module on first use and starts a fresh instance for every decision. The module limit is 512 KiB within the registry’s 1 MiB total. Each decision has limits of 8 MiB of linear memory, 4,096 table elements, four million fuel units, 256 KiB of input and 16 KiB of output. The host grants no filesystem, network or environment access. Traps, invalid results, expired requests and full queues preserve the gateway’s candidate order. Usage observation is available through the JavaScript `onUsage` hook.
 
 ## Group affinity
 
@@ -544,7 +559,7 @@ An allowed peer with the gateway owner key can list and use shared models. ChatG
 | Method and path | Operation |
 | --- | --- |
 | `GET providers`, `GET accounts`, `GET login/usage` | Inspect provider metadata, selectable accounts and quotas. Provider credentials are omitted. |
-| `GET routing-plugins` | Inspect module IDs, enabled state, qualified strategy names, `onUsage` support and per-module `orders`, `rows`, `failures` and `dropped` counters. Source and options stay local. |
+| `GET routing-plugins` | Inspect module IDs, runtime, enabled state, qualified strategy names, `onUsage` support and per-module `orders`, `rows`, `failures` and `dropped` counters. Source and options stay local. |
 | `POST provider/{action}` | `save`, `delete`, `name`, `on`, `off`, `arrange`, `models`, `list`, `efforts`, `route` and `refresh`. `save` can create an HTTP provider or edit its endpoints and settings. `refresh` accepts `id` and reads an HTTP model directory using the configured credential. |
 | `POST provider/model-id` | `{"id":"relay","model":"vendor-model","name":"daily"}` changes the listed ID. Pass the current local ID and `name` set to `null` to reset it. |
 | `POST provider/model-api` | `{"id":"relay","model":"daily","api":"responses"}` selects an API. `auto` restores discovery. |

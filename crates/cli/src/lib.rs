@@ -827,7 +827,7 @@ fn parse_provider_setting(input: &str) -> Result<ProviderSetting, String> {
 
 #[derive(Subcommand)]
 enum RoutingPluginCommand {
-    /// Validate and install or replace a self-contained ES module.
+    /// Validate and install or replace a self-contained ES or WebAssembly module.
     Install {
         id: String,
         file: PathBuf,

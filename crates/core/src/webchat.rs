@@ -558,7 +558,12 @@ mod tests {
             (&allowed, "invalid".into(), json!([401, null])),
             (&denied, config::token(other.path())?, json!("blocked")),
         ] {
-            let script = "const [url,key,done]=arguments; fetch(url,{headers:{Authorization:'Bearer '+key,'X-Crabforge-Session':'browser-turn'}}).then(r=>done([r.status,r.request.headers.get('X-Crabforge-Session')])).catch(()=>done('blocked'))";
+            let script = r#"
+                const [url, key, done] = arguments;
+                fetch(url, {headers: {Authorization: 'Bearer ' + key, 'X-Crabforge-Session': 'browser-turn'}})
+                    .then(response => done([response.status, response.headers.get('X-Crabforge-Session')]),
+                          () => done('blocked'));
+            "#;
             let result = browser.command(Method::POST, "/execute/async", Some(json!({"script":script,"args":[format!("http://{}/agent/pi/v1/models",svc.addr),key]}))).await?;
             assert_eq!(result, expected);
         }

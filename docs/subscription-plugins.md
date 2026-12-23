@@ -4,9 +4,11 @@
 
 Crabforge runs subscription adapters as native executables. C, C++, Zig, Rust and assembly use the same stdin/stdout protocol. Each account has its own working directory. The executable inherits the desktop user’s permissions, so review the adapter before registering it.
 
+The bundled native adapters require no separate Bun installation. Local route ordering uses a separate plugin interface with an embedded Rust WebAssembly interpreter. [WebAssembly routing ABI](gateway-behavior.md#webassembly-routing-abi)
+
 ## Native registry
 
-Open **Providers → Native plugin registry**. Windows, Linux and macOS packages include [six Zig adapters](../plugins/subscriptions/README.md). Windows also ships the Antigravity profile and GitHub Copilot adapters. The registry sits next to the desktop executable on Windows and Linux, and next to `Crabforge.app` on macOS.
+Open **Providers → Add provider → Native plugin registry**. Windows, Linux and macOS packages include [six Zig adapters](../plugins/subscriptions/README.md). Windows also ships the Antigravity profile and GitHub Copilot adapters. The registry sits next to the desktop executable on Windows and Linux, and next to `Crabforge.app` on macOS.
 
 WorkBuddy, Qoder, Trae, Kiro and OpenCode Zen Free use an official native CLI over ACP. The Zig adapters restrict the child environment, reject tool requests and check the selected model. ZCode uses the issuer’s standard HTTPS API with separate billing. An interrupted stream or uncertain submission ends the turn. Model discovery alone cannot establish available quota or permission to run inference.
 
@@ -152,9 +154,11 @@ Use `text_prompt: true` for text-only adapters. Crabforge passes the client hist
 
 Crabforge 以原生可执行文件运行订阅适配器。C、C++、Zig、Rust 和汇编共用标准输入输出协议。每个账号有独立的工作目录。适配器以桌面用户权限运行，注册前请审核程序来源。
 
+随发行包提供的原生适配器无需 Bun。路由排序使用独立的插件接口，可由内嵌的 Rust WebAssembly 解释器执行。[WebAssembly 路由 ABI](gateway-behavior.md#webassembly-routing-abi)
+
 ### 原生插件目录
 
-打开「供应商 → 原生插件目录」。Windows、Linux 与 macOS 发行包包含[六个 Zig 适配器](../plugins/subscriptions/README.md)。Windows 另含 Antigravity 账号管理和 GitHub Copilot 适配器。Windows、Linux 的目录文件与桌面可执行程序同级，macOS 的目录文件与 `Crabforge.app` 同级。
+打开「供应商 → 添加供应商 → 原生插件目录」。Windows、Linux 与 macOS 发行包包含[六个 Zig 适配器](../plugins/subscriptions/README.md)。Windows 另含 Antigravity 账号管理和 GitHub Copilot 适配器。Windows、Linux 的目录文件与桌面可执行程序同级，macOS 的目录文件与 `Crabforge.app` 同级。
 
 WorkBuddy、Qoder、Trae、Kiro 和 OpenCode Zen Free 通过 ACP 连接官方原生 CLI。Zig 适配器限制子进程环境，拒绝工具请求并核对所选模型。ZCode 使用厂商标准 HTTPS API，费用单独结算。流意外中断或提交状态不明时，本轮请求结束。成功读取模型目录无法证明剩余额度或推理权限。
 

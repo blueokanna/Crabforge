@@ -23,8 +23,6 @@ class AgyUsage {
   final AgyProcessStart start;
   static const accountSettings = '{"modelProvider":""}';
   static const _unavailable = (signedOut: false, text: '');
-  // Pass only runtime, native profile, trust store and network settings. The
-  // desktop can inherit arbitrary provider keys, including user-defined names.
   static const _allowed = {
     'PATH',
     'PATHEXT',
@@ -93,7 +91,10 @@ class AgyUsage {
   // Filter again inside the terminal. Only variable names and fixed arguments
   // enter command history. Send values (including authenticated proxies) over
   // a pipe and restore the terminal's stdin for the interactive CLI.
-  static List<String> terminalCommand(String executable) {
+  static List<String> terminalCommand(
+    String executable, [
+    List<String> arguments = const [],
+  ]) {
     final names = {
       ..._allowed,
       ..._terminal,
@@ -103,8 +104,6 @@ class AgyUsage {
       'no_proxy',
     }..remove('PROGRAMFILES(X86)');
     final fields = names.map((name) => '\${$name+"$name=\$$name"}').join(' ');
-    // A blank line commits a complete environment. Reject multiline values
-    // before writing them so they cannot introduce another assignment.
     final script =
         r'''exec 3<&0; { nl=$(printf '\nx'); nl=${nl%x}; '''
         'for pair in $fields; do '
@@ -121,6 +120,7 @@ class AgyUsage {
       executable,
       '--settings',
       accountSettings,
+      ...arguments,
     ];
   }
 
@@ -182,8 +182,7 @@ class AgyUsage {
     );
     _child = child;
     if (_cancelled) cancel();
-    // Drain both pipes concurrently and stop immediately if either exceeds
-    // its limit, even if the other one is still waiting for the process.
+
     final result = await Future.wait<Object?>([
       child.exitCode,
       _readPipe(child.stdout),

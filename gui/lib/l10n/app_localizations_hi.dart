@@ -149,6 +149,13 @@ class AppLocalizationsHi extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI खोलें';
 
   @override
+  String get agyManualSignIn => 'प्राधिकरण कोड से साइन इन करें';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'यदि CLI ब्राउज़र नहीं खोल पाती है, तो उसके दिखाए गए Google पते को ब्राउज़र में खोलें और प्राधिकरण कोड CLI में दर्ज करें। Google तय करता है कि किन खातों और क्षेत्रों में साइन इन उपलब्ध है।';
+
+  @override
   String get agySignInRequired =>
       'Antigravity CLI खोलकर साइन इन करें, फिर यहाँ इस्तेमाल की जानकारी रीफ़्रेश करें।';
 
@@ -2465,10 +2472,40 @@ class AppLocalizationsHi extends AppLocalizations {
       'क्लाइंट अनुरोध चालू करने के लिए अपस्ट्रीम URL और मॉडल आईडी जोड़ें।';
 
   @override
+  String get providerPresets => 'API प्रदाता';
+
+  @override
+  String get searchProviders => 'कॉन्फ़िगर किए गए प्रदाता खोजें';
+
+  @override
+  String get noMatchingProviders =>
+      'खोज से मेल खाने वाला कोई प्रदाता नहीं मिला।';
+
+  @override
+  String providerModelCount(int count) {
+    return '$count मॉडल';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'अनुरोधों को $id के ज़रिए भेजें';
+  }
+
+  @override
+  String get webVerifiedStatus => 'साइन इन सत्यापित';
+
+  @override
   String get removeProvider => 'प्रदाता हटाएँ';
 
   @override
   String get webProviders => 'ब्राउज़र प्रॉक्सी';
+
+  @override
+  String get directApi => 'सीधा API एक्सेस';
+
+  @override
+  String get directApiHelp =>
+      'सामान्य गेटवे अनुरोधों के लिए प्रदाता के प्रकाशित API का उपयोग करें। API क्रेडेंशियल और बिलिंग वेब खाते से अलग प्रबंधित होते हैं।';
 
   @override
   String get webHelp =>
@@ -2713,6 +2750,18 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => 'आपकी खोज से कोई अनुरोध मेल नहीं खाता।';
+
+  @override
+  String get routeRequests => 'दर्ज अनुरोध';
+
+  @override
+  String get routeInProgress => 'जारी';
+
+  @override
+  String get routeAdditionalAttempts => 'अतिरिक्त प्रयास';
+
+  @override
+  String get routeFailedRequests => 'विफल अनुरोध';
 
   @override
   String get agentRoot => 'एजेंट API का रूट URL';

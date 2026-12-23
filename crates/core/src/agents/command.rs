@@ -38,9 +38,7 @@ impl DesktopClient {
     pub fn open_installation(self) -> Result<()> {
         let url = match self {
             Self::Codex => "https://developers.openai.com/codex/cli",
-            Self::Antigravity => {
-                "https://antigravity.google/docs/getting-started/?tab=cli#download-and-install"
-            }
+            Self::Antigravity => "https://antigravity.google/docs/getting-started/?tab=cli#setup",
             Self::Gemini => "https://geminicli.com/docs/get-started/installation/",
             Self::Claude => "https://code.claude.com/docs/en/setup",
             Self::Copilot => {

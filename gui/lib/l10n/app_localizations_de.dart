@@ -148,6 +148,13 @@ class AppLocalizationsDe extends AppLocalizations {
   String get agyOpenCli => 'Antigravity CLI öffnen';
 
   @override
+  String get agyManualSignIn => 'Mit Autorisierungscode anmelden';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'Wenn die CLI keinen Browser öffnen kann, rufen Sie die angezeigte Google-Adresse im Browser auf und geben Sie den Autorisierungscode in der CLI ein. Google bestimmt, welche Konten und Regionen unterstützt werden.';
+
+  @override
   String get agySignInRequired =>
       'Öffne die Antigravity CLI und melde dich an. Aktualisiere dann hier die Nutzung.';
 
@@ -2480,10 +2487,45 @@ class AppLocalizationsDe extends AppLocalizations {
       'Eine Upstream-URL und Modell-ID hinzufügen, um Anfragen zu ermöglichen.';
 
   @override
+  String get providerPresets => 'API-Anbieter';
+
+  @override
+  String get searchProviders => 'Konfigurierte Anbieter suchen';
+
+  @override
+  String get noMatchingProviders => 'Keine passenden Anbieter gefunden.';
+
+  @override
+  String providerModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count Modelle',
+      one: '1 Modell',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'Anfragen über $id leiten';
+  }
+
+  @override
+  String get webVerifiedStatus => 'Anmeldung bestätigt';
+
+  @override
   String get removeProvider => 'Anbieter entfernen';
 
   @override
   String get webProviders => 'Browser-Proxy';
+
+  @override
+  String get directApi => 'Direkte API-Anbindung';
+
+  @override
+  String get directApiHelp =>
+      'Verwenden Sie für reguläre Gateway-Anfragen die veröffentlichte API des Anbieters. API-Zugangsdaten und Abrechnung werden separat vom Webkonto verwaltet.';
 
   @override
   String get webHelp =>
@@ -2729,6 +2771,18 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => 'Keine Anfragen entsprechen Ihrer Suche.';
+
+  @override
+  String get routeRequests => 'Erfasste Anfragen';
+
+  @override
+  String get routeInProgress => 'In Bearbeitung';
+
+  @override
+  String get routeAdditionalAttempts => 'Weitere Versuche';
+
+  @override
+  String get routeFailedRequests => 'Fehlgeschlagene Anfragen';
 
   @override
   String get agentRoot => 'API-Stammadresse des Agenten';

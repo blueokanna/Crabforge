@@ -13,6 +13,124 @@ import 'workspace_motion.dart';
 
 part 'route_motion.dart';
 
+class RouteOverview extends StatelessWidget {
+  const RouteOverview({
+    super.key,
+    required this.attempts,
+    required this.running,
+  });
+
+  final List<RouteAttempt> attempts;
+  final bool running;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final strings = context.strings;
+    final latest = <int, RouteAttempt>{};
+    for (final attempt in attempts) {
+      final previous = latest[attempt.requestId];
+      if (previous == null || attempt.id > previous.id) {
+        latest[attempt.requestId] = attempt;
+      }
+    }
+    final metrics = [
+      (strings.routeRequests, latest.length),
+      (
+        strings.routeInProgress,
+        latest.values.where((attempt) => attempt.pending).length,
+      ),
+      (strings.routeAdditionalAttempts, attempts.length - latest.length),
+      (
+        strings.routeFailedRequests,
+        latest.values
+            .where(
+              (attempt) =>
+                  !attempt.pending && !attempt.answered && !attempt.cancelled,
+            )
+            .length,
+      ),
+    ];
+    return Card.filled(
+      color: colors.primaryContainer,
+      shape: const RoundedRectangleBorder(
+        borderRadius: MaterialShape.extraLarge,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(MaterialSpacing.inset),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: MaterialSpacing.large,
+          children: [
+            Row(
+              spacing: MaterialSpacing.medium,
+              children: [
+                Icon(
+                  CrabforgeSymbols.altRoute,
+                  color: colors.onPrimaryContainer,
+                ),
+                Expanded(
+                  child: Text(
+                    running ? strings.running : strings.stopped,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: colors.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            LayoutBuilder(
+              builder: (context, bounds) {
+                const gap = MaterialSpacing.small;
+                final preferred = MediaQuery.textScalerOf(context).scale(140);
+                final available = ((bounds.maxWidth + gap) / (preferred + gap))
+                    .floor();
+                final columns = available >= 4 ? 4 : (available >= 2 ? 2 : 1);
+                final width = (bounds.maxWidth - gap * (columns - 1)) / columns;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final (label, value) in metrics)
+                      SizedBox(
+                        width: width,
+                        child: Card.filled(
+                          color: colors.surfaceContainerLowest,
+                          child: Padding(
+                            padding: const EdgeInsets.all(
+                              MaterialSpacing.medium,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '$value',
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                ),
+                                Text(label, style: theme.textTheme.labelMedium),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 String formatCredits(num value) {
   if (value == 0) return '0';
   final text = value.toStringAsPrecision(9);
@@ -446,8 +564,12 @@ class _RouteActivityState extends State<RouteActivity> {
 
   @override
   Widget build(BuildContext context) {
-    final pendingIds = widget.pendingIds ??
-        {for (final a in widget.attempts) if (a.pending) a.id};
+    final pendingIds =
+        widget.pendingIds ??
+        {
+          for (final a in widget.attempts)
+            if (a.pending) a.id,
+        };
     if (widget.attempts.isEmpty) {
       _playback.update(const [], widget.arrivals, pendingIds);
       _geometry = null;
@@ -466,7 +588,7 @@ class _RouteActivityState extends State<RouteActivity> {
           radius: 1.05,
           colors: [
             Color.alphaBlend(
-              colors.primary.withValues(alpha: .10),
+              colors.primary.withValues(alpha: .18),
               colors.surfaceContainerLow,
             ),
             colors.surfaceContainerLow,
@@ -641,19 +763,27 @@ class _RouteHub extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     const icon = CrabforgeMark(size: 56);
-    final mark = SizedBox.square(
-      dimension: _RouteGeometry.radius * 2,
-      child: Center(
-        child: playback.enabled
-            ? SizedBox.square(
-                dimension: icon.size,
-                child: Flow(
-                  clipBehavior: Clip.none,
-                  delegate: _RouteMarkMotion(playback),
-                  children: const [icon],
-                ),
-              )
-            : icon,
+    final mark = DecoratedBox(
+      decoration: ShapeDecoration(
+        color: theme.colorScheme.primaryContainer,
+        shape: const RoundedRectangleBorder(
+          borderRadius: MaterialShape.extraLarge,
+        ),
+      ),
+      child: SizedBox.square(
+        dimension: _RouteGeometry.radius * 2,
+        child: Center(
+          child: playback.enabled
+              ? SizedBox.square(
+                  dimension: icon.size,
+                  child: Flow(
+                    clipBehavior: Clip.none,
+                    delegate: _RouteMarkMotion(playback),
+                    children: const [icon],
+                  ),
+                )
+              : icon,
+        ),
       ),
     );
     final name = Text(

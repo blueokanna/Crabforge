@@ -18,7 +18,7 @@ import 'desktop_widgets.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testDesktopWidgets(
-    'Desktop providers show branded relays and spaced import',
+    'Provider catalog keeps branded relays separate from configured routes',
     (tester) async {
       final home = Directory(Platform.environment['CRABFORGE_HOME'] ?? '');
       if (!home.uri.pathSegments.any(
@@ -29,6 +29,9 @@ void main() {
           'Use a new isolated crabforge-gui-test-* data directory',
         );
       }
+      home.createSync(recursive: true);
+      File('${home.path}/settings.json')
+          .writeAsStringSync('{"listen":"127.0.0.1:0"}');
 
       final dispatcher = tester.binding.platformDispatcher;
       addTearDown(dispatcher.clearLocalesTestValue);
@@ -57,9 +60,9 @@ void main() {
             as AssetImage;
       }
 
-      await waitFor(
-        find.text(lookupAppLocalizations(const Locale('en')).webProviders),
-      );
+      final en = lookupAppLocalizations(const Locale('en'));
+      await waitFor(find.widgetWithText(FilledButton, en.addProvider));
+      expect(find.text(en.webProviders), findsNothing);
       expect(
         artwork(find.byType(WorkspaceBrand)).keyName,
         'packages/crabforge_assets/crabforge-mark.png',
@@ -84,9 +87,13 @@ void main() {
             widget.title is Text &&
             (widget.title as Text).data == 'perplexity-web',
       );
+      final providerPage = find.byKey(const PageStorageKey(0));
       final providerScroll = find
+          .descendant(of: providerPage, matching: find.byType(Scrollable))
+          .first;
+      final addScroll = find
           .descendant(
-            of: find.byKey(const PageStorageKey(0)),
+            of: find.byKey(const PageStorageKey('add-provider')),
             matching: find.byType(Scrollable),
           )
           .first;
@@ -110,33 +117,32 @@ void main() {
         final strings = lookupAppLocalizations(locale);
         dispatcher.localesTestValue = [locale];
         tester.view.physicalSize = Size(width, 800);
-        final note = find.widgetWithText(Card, strings.providerHelp);
-        final import = find.widgetWithText(
-          OutlinedButton,
-          strings.importOfflineModel,
-        );
-        tester.state<ScrollableState>(providerScroll).position.jumpTo(0);
         await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(note, 120, scrollable: providerScroll);
-        await tester.scrollUntilVisible(
-          import,
-          120,
-          scrollable: providerScroll,
+        await tester.tap(
+          find.widgetWithText(FilledButton, strings.addProvider),
         );
         await tester.pumpAndSettle();
-        expect(
-          tester.getTopLeft(import).dy - tester.getBottomLeft(note).dy,
-          greaterThanOrEqualTo(16),
-        );
         final relay = find.widgetWithText(
           OutlinedButton,
           strings.webSite('Perplexity'),
         );
-        await tester.scrollUntilVisible(
-          relay,
-          -240,
-          scrollable: providerScroll,
+        final directApi = find.text(strings.directApi);
+        await tester.scrollUntilVisible(directApi, 200, scrollable: addScroll);
+        final directMenu = find.descendant(
+          of: find.ancestor(of: directApi, matching: find.byType(Card)).first,
+          matching: find.widgetWithText(FilledButton, strings.providerPresets),
         );
+        await tester.ensureVisible(directMenu);
+        await tester.pumpAndSettle();
+        await tester.tap(directMenu.hitTestable());
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(MenuItemButton, 'Perplexity / Sonar'),
+          findsOneWidget,
+        );
+        await tester.tap(directMenu.hitTestable());
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(relay, 200, scrollable: addScroll);
         for (final (site, id) in [
           (strings.doubaoBrand, 'doubao'),
           (strings.qwenBrand, 'qwen'),
@@ -163,7 +169,10 @@ void main() {
         expect(artwork(chatglm).assetName, 'brands/chatglm.png');
 
         if (code == 'zh') {
-          await tester.tap(relay);
+          await tester.ensureVisible(relay);
+          await tester.pumpAndSettle();
+          await tester.tap(relay.hitTestable());
+          await waitFor(providerPage);
           await tester.pumpAndSettle();
           await tester.scrollUntilVisible(
             webCard,
@@ -175,6 +184,12 @@ void main() {
             findsOneWidget,
           );
           await checkWebActions(strings);
+        } else {
+          final back = find.widgetWithText(TextButton, strings.providers);
+          await tester.scrollUntilVisible(back, -220, scrollable: addScroll);
+          await tester.ensureVisible(back);
+          await tester.tap(back.hitTestable());
+          await tester.pumpAndSettle();
         }
       }
 
@@ -221,6 +236,10 @@ void main() {
       expect(add.hitTestable(), findsOneWidget);
       await tester.tap(add);
       await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(FilledButton, strings.customProvider),
+      );
+      await tester.pumpAndSettle();
       Finder input(String label) => find.byWidgetPredicate(
         (widget) =>
             widget is TextField && widget.decoration?.labelText == label,
@@ -244,6 +263,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(save.hitTestable(), findsOneWidget);
       await tester.tap(save);
+      await waitFor(providerPage);
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.widgetWithText(CollectionTile, 'fixture'),
@@ -264,10 +284,48 @@ void main() {
       expect(provider['models'], ['test-model']);
       expect(await native.configuration(), contains('test-model'));
 
-      await tester.tap(
-        find.widgetWithText(NavigationDrawerDestination, strings.gateway),
-      );
-      await tester.pumpAndSettle();
+      Future<void> navigate(String label) async {
+        await tester.tap(
+          find.widgetWithText(NavigationDrawerDestination, label),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await navigate(strings.gateway);
+      await tester.tap(find.widgetWithText(FilledButton, strings.start));
+      await waitFor(find.widgetWithText(FilledButton, strings.stop));
+      final address = jsonDecode(await native.status())['address'];
+      final key = await native.gatewayKey();
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<String> gatewayModels() async {
+        final request = await client.getUrl(
+          Uri.parse('http://$address/v1/models'),
+        );
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
+        final response = await request.close();
+        expect(response.statusCode, HttpStatus.ok);
+        return utf8.decoder.bind(response).join();
+      }
+
+      expect(await gatewayModels(), contains('fixture/test-model'));
+      await navigate(strings.providers);
+      final routing = find.byKey(const ValueKey('provider-routing-fixture'));
+      await tester.scrollUntilVisible(routing, 120, scrollable: providerScroll);
+      await tester.ensureVisible(routing);
+      await tester.tap(routing.hitTestable());
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (tester.widget<Switch>(routing).value &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.widget<Switch>(routing).value, isFalse);
+      expect(jsonDecode(await native.configuration())['disabled_providers'], [
+        'fixture',
+      ]);
+      expect(await gatewayModels(), isNot(contains('fixture/test-model')));
+
+      await navigate(strings.gateway);
       final webBase = find.widgetWithText(ListTile, strings.webApiBase);
       await waitFor(webBase);
       expect(
@@ -282,6 +340,7 @@ void main() {
       );
       expect(find.byTooltip(strings.copyWebApiBase), findsOneWidget);
       expect(tester.takeException(), isNull);
+      await native.setRunning(on_: false);
     },
   );
 }

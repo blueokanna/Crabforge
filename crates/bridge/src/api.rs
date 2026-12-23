@@ -159,6 +159,9 @@ pub fn open_client_installation(client: String) -> Result<()> {
 
 pub async fn poll_chatgpt_login() -> Result<String> {
     let mut login = SUBSCRIPTION_LOGIN.lock().await;
+    if login.is_none() {
+        return Ok(r#"{"idle":true}"#.to_owned());
+    }
     chatgpt_login_result(&mut login).await
 }
 
@@ -307,8 +310,6 @@ pub async fn disconnect_peer() {
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
-    // FRB's default console logger enables Trace even in release builds.
-    // Keep HTTP headers and bodies out of system logs.
     flutter_rust_bridge::setup_backtrace();
 }
 
@@ -2388,6 +2389,9 @@ fn validate_live_save(service: Option<&Service>, previous: &str, text: &str) -> 
         let mut allowed = config::Config::parse(previous)?;
         let updated = allowed.parse_edit(text)?;
         allowed.providers.clone_from(&updated.providers);
+        allowed
+            .disabled_providers
+            .clone_from(&updated.disabled_providers);
         allowed.agy_subagent.clone_from(&updated.agy_subagent);
         for (group, pick) in &updated.group_picks {
             if allowed.group_picks.get(group) != Some(pick) {

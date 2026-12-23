@@ -5,6 +5,7 @@ import 'package:crabforge/main.dart' as app;
 import 'package:crabforge/language.dart';
 import 'package:crabforge/l10n/app_localizations.dart';
 import 'package:crabforge/material_symbols.dart';
+import 'package:crabforge/model_picker.dart';
 import 'package:crabforge/src/rust/api.dart' as native;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -46,10 +47,12 @@ void main() {
     }
 
     Future<void> revealProviderHeader() async {
-      final scrollable = find.descendant(
-        of: find.byKey(const PageStorageKey(0)),
-        matching: find.byType(Scrollable),
-      );
+      final scrollable = find
+          .descendant(
+            of: find.byKey(const PageStorageKey(0)),
+            matching: find.byType(Scrollable),
+          )
+          .first;
       final position = tester.state<ScrollableState>(scrollable).position;
       position.jumpTo(position.minScrollExtent);
       await tester.pumpAndSettle();
@@ -212,6 +215,20 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> tapGateway(String label) async {
+      final scroll = find
+          .descendant(
+            of: find.byKey(const PageStorageKey(3)),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(position.minScrollExtent);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, label).hitTestable());
+      await tester.pumpAndSettle();
+    }
+
     app.main();
     await waitFor(find.text('local'));
     await waitFor(find.text('Add provider'));
@@ -282,7 +299,12 @@ void main() {
     await tapText('读取模型目录');
     await waitFor(find.textContaining('已读取 1 个模型'));
     await tapText('保存');
-    await waitFor(find.text('desktop-model · account-model'));
+    await waitFor(
+      find.descendant(
+        of: find.byKey(const ValueKey('provider-local')),
+        matching: find.textContaining(zh.providerModelCount(2)),
+      ),
+    );
     final saved = jsonDecode(settings.readAsStringSync())['providers'][0];
     expect(saved['endpoints']['models_url'], catalogUrl);
     expect(saved['endpoints']['auth_header'], 'bearer');
@@ -295,6 +317,7 @@ void main() {
       'native_endpoints': ['/v1/messages'],
       'preferred_endpoint': '/v1/messages',
     });
+    await tapText(zh.addProvider);
     await tapText('DeepSeek 网页');
     await waitFor(find.text('deepseek-web'));
     expect(
@@ -570,7 +593,29 @@ void main() {
     await tapText(zh.listedOrder);
     await tapText(zh.manualRouting);
     await tapText(zh.save);
-    await waitFor(find.byType(DropdownButton<String>));
+    final selector = find.descendant(
+      of: parentCard,
+      matching: find.byType(ModelPickerField),
+    );
+    Finder pickedMember(String value) => find.descendant(
+      of: parentCard,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ModelPickerField && widget.value == value,
+      ),
+    );
+    Future<void> selectRenamedMember() async {
+      await tester.ensureVisible(selector);
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+      final member = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.text('group/renamed'),
+      );
+      await tester.tap(member.hitTestable());
+      await waitFor(pickedMember('group/renamed'));
+    }
+
+    await waitFor(selector);
     expect(
       jsonDecode(settings.readAsStringSync())['group_picks']['parent'],
       'local/desktop-model',
@@ -585,22 +630,10 @@ void main() {
     expect(jsonDecode(settings.readAsStringSync())['cors_origins'], [
       'https://client.example',
     ]);
-    await tapText('启动网关');
+    await tapGateway(zh.start);
     await waitFor(find.text('停止网关'));
     await openPage(zh.groups);
-    final selector = find.descendant(
-      of: parentCard,
-      matching: find.byType(DropdownButton<String>),
-    );
-    await tester.ensureVisible(selector);
-    await tester.tap(selector);
-    await tester.pumpAndSettle();
-    await tapText('group/renamed');
-    await waitFor(
-      find.byWidgetPredicate(
-        (w) => w is DropdownButton<String> && w.value == 'group/renamed',
-      ),
-    );
+    await selectRenamedMember();
     expect(
       jsonDecode(settings.readAsStringSync())['group_picks']['parent'],
       'group/renamed',
@@ -626,19 +659,8 @@ void main() {
       native.saveConfiguration(previous: current, text: current),
       throwsA(anything),
     );
-    await waitFor(
-      find.byWidgetPredicate(
-        (w) => w is DropdownButton<String> && w.value == 'local/desktop-model',
-      ),
-    );
-    await tester.tap(selector);
-    await tester.pumpAndSettle();
-    await tapText('group/renamed');
-    await waitFor(
-      find.byWidgetPredicate(
-        (w) => w is DropdownButton<String> && w.value == 'group/renamed',
-      ),
-    );
+    await waitFor(pickedMember('local/desktop-model'));
+    await selectRenamedMember();
     final http = HttpClient();
     addTearDown(() => http.close(force: true));
     final catalog = await http.getUrl(
@@ -695,7 +717,7 @@ void main() {
     await requestParent(status['address'] as String, 'desktop-test-session');
     await checkParentRoute('desktop-test-session');
     await openPage(zh.gateway);
-    await tapText('停止网关');
+    await tapGateway(zh.stop);
     await waitFor(find.text('启动网关'));
     await openPage(zh.groups);
     await tester.ensureVisible(parentCard);
@@ -734,13 +756,9 @@ void main() {
     await tapText(zh.rotateMembers);
     await tapText(zh.manualRouting);
     await tapText(zh.save);
-    await waitFor(
-      find.byWidgetPredicate(
-        (w) => w is DropdownButton<String> && w.value == 'group/renamed',
-      ),
-    );
+    await waitFor(pickedMember('group/renamed'));
     await openPage(zh.gateway);
-    await tapText('启动网关');
+    await tapGateway(zh.start);
     await waitFor(find.text('停止网关'));
     final restarted = jsonDecode(await native.status());
     await requestParent(
@@ -749,7 +767,7 @@ void main() {
     );
     await checkParentRoute('desktop-restored-pick');
     await openPage(zh.gateway);
-    await tapText('停止网关');
+    await tapGateway(zh.stop);
     await waitFor(find.text('启动网关'));
 
     final remote = Directory('$path/peer')..createSync();

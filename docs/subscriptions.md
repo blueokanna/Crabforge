@@ -8,7 +8,7 @@ For GitHub Copilot setup, native C, Zig, assembly or Rust adapters, and the stat
 
 ### Connect a ChatGPT subscription
 
-1. Open **Providers → ChatGPT subscription · Codex**. Crabforge checks `CRABFORGE_CODEX`, then `PATH` and common install locations, including the OpenAI VS Code extension and the Microsoft Store Codex app. Hover over the status to see the executable. For a custom installation set `CRABFORGE_CODEX` to the official CLI, then restart Crabforge. The App Server integration has been tested with Codex `0.177.4`.
+1. Open **Providers → Add provider → ChatGPT subscription · Codex**. Crabforge checks `CRABFORGE_CODEX`, then `PATH` and common install locations, including the OpenAI VS Code extension and the Microsoft Store Codex app. Hover over the status to see the executable. For a custom installation set `CRABFORGE_CODEX` to the official CLI, then restart Crabforge. The App Server integration has been tested with Codex `0.177.4`.
 2. If Codex is signed in with ChatGPT, select **Add existing subscription**. Crabforge checks the login type in `CODEX_HOME` (default `~/.codex`). The official App Server identifies the active user and selected workspace from the local session without refreshing remote workspace metadata. Older clients fall back to the account lookup. API-key logins are ineligible. Crabforge rechecks the linked identity after reading the model list and discards the result if the account or workspace changed. It stores a fingerprint locally and leaves credentials with Codex. **Disconnect** removes the link and preserves the Codex login. After switching accounts or workspaces, disconnect and add the subscription again.
 3. For a separate login, select **Connect ChatGPT** or **Use a device code**. For device authorization, enable it in ChatGPT security settings if allowed and enter the code on OpenAI’s verification page. This mode uses `CRABFORGE_HOME/codex-subscription` or the OS credential store. **Sign out** clears this separate login.
 4. After connection, check **Subscription usage** and copy a model ID from **Models**. Both modes use the `chatgpt-subscription` provider. The saved model configuration remains available for reconnection. The subscription route streams final-answer deltas over SSE and emits client-side function calls once their arguments can be validated.
@@ -27,7 +27,7 @@ Hosted search defaults to off. Declare a Chat `web_search_options` object, a Res
 
 Peer tunnels can use shared models, including shared members of mixed groups. A peer presenting the owner key still cannot list or invoke personal ChatGPT routes.
 
-For streaming requests, Crabforge forwards Codex output when the App Server identifies it as the final answer. Thread cleanup does not wait for acknowledgment. A request queued behind another turn can wait up to two seconds. After that, the gateway can try a configured fallback or return `503`. Use the model’s advertised reasoning levels and service tiers to control latency and quota use. Generation time depends on the upstream account, network and workload.
+For streaming requests, Crabforge forwards Codex output when the App Server identifies it as the final answer. A request queued behind another turn can wait up to two seconds. If that wait expires or the App Server cannot start or open a thread, the gateway can try a configured fallback before submitting the prompt. After submission, an upstream failure ends the request. Use the model’s advertised reasoning levels and service tiers to control latency and quota use.
 
 ### Connect Google Antigravity
 
@@ -39,6 +39,12 @@ Run `crabforge-cli agent agy` for the official Google account flow. Omit the mod
 - For GLM Coding Plan, choose **Z.ai / Coding Plan** or **Zhipu GLM / Coding Plan** according to the key issuer. Create a personal or team plan key in the corresponding console and select a model for your plan, such as `glm-5.4` where available. Use the provider’s supported tools and scenarios. [Z.ai key management](https://docs.z.ai/devpack/notice/api-key-management) · [Supported tools](https://docs.z.ai/devpack/tool/others)
 
 Kimi Code CLI’s own `/login` uses device authorization. Its standalone executable bundles Node.js, so Crabforge uses the official Kimi Code plan API for native upstream access. ZCode documents account sign-in within ZCode and plan keys for external API access. [Kimi Code login](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/slash-commands.html#account-configuration) · [Kimi Code binary build](https://github.com/MoonshotAI/kimi-code/blob/main/apps/kimi-code/scripts/native/03-inject.mjs) · [ZCode model setup](https://zcode.z.ai/en/docs/configuration)
+
+### Direct API and browser routing
+
+In **Providers → Add provider → Direct API**, choose OpenAI, DeepSeek, Zhipu GLM, Perplexity Sonar, Volcengine Ark, Qwen or Tencent Hunyuan. Enter the API key and select the models available to that key. Perplexity Sonar uses the supported legacy Chat Completions endpoint and a bundled model list. Each API provider has its own credentials, model IDs and billing. Normal API requests use the gateway’s network transport without starting Chrome. [Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
+
+Browser routing starts a dedicated Chrome session for sign-in, site model discovery or an explicitly selected browser model. Reusable headless sessions close after 60 seconds of inactivity. The next request reopens the saved profile and can reconstruct the conversation from the message history. Doubao retains its verified tab while the browser session is active because its login can be scoped to that tab. To switch from an API model to a browser model, select the corresponding qualified ID in the client.
 
 ### Verify web sign-in
 
@@ -54,7 +60,7 @@ Account restrictions, verification pages and rate limits pause automated access 
 
 Perplexity sign-in and model discovery have separate outcomes. If sign-in succeeds and the model menu cannot be read, use **Read models** on the provider card to retry discovery with the saved session. Before pressing Send, Crabforge records that the turn is in flight. It clears the record after a confirmed reply. If a cancellation, restart or connection failure leaves the outcome unknown, the profile reports `submission_unconfirmed` and new requests return `409`. Review the previous turn in the provider window and verify sign-in before using the profile again.
 
-Browser profiles use Chrome’s system proxy settings by default. Set `CRABFORGE_WEB_PROXY` in the gateway environment to use a single HTTP, HTTPS, SOCKS4 or SOCKS5 proxy URL without credentials. The setting applies to sign-in, model discovery and chat after restarting Crabforge. Chrome continues to validate the site’s TLS certificate. In an ordered route group, web sign-in, browser connection and other failures before submission can use a configured backup. A failure during or after sending the prompt ends the current request.
+Browser profiles use Chrome’s system proxy settings by default. Set `CRABFORGE_WEB_PROXY` in the gateway environment to use a single HTTP, HTTPS, SOCKS4 or SOCKS5 proxy URL without credentials. The setting applies to sign-in, model discovery and chat after restarting Crabforge. Chrome validates the site’s TLS certificate. A failure during or after sending the prompt ends the current request.
 
 Crabforge checks the page, conversation and composer before entering and submitting a prompt. A full navigation during a reply or a change to a conversation URL already bound to an active reply ends the turn and closes its tab. After successful recovery, a request can rebuild the conversation from the history supplied by the client.
 
@@ -62,7 +68,7 @@ Each site uses its own Chrome profile directory. Only one Crabforge process can 
 
 For an agent session, copy the exact model ID from **Models**, then choose the client in **Quick client setup**. OpenCode and other Chat Completions clients use `/agent/<client>/v1`, Codex uses Responses, and Claude Code uses Messages. Each client executes its own function calls. Browser providers support text and client function tools, and the selected web model must follow the function-call instructions. The Codex launcher defaults to disabled search on translated routes. Use `--web-run live` to enable [Codex web.run](gateway-behavior.md#codex-webrun).
 
-On desktop, **Providers → Browser proxy** lists the supported sites. After verifying sign-in, copy the browser proxy base URL and key from **Gateway**. Use `GET /v1/web/models` for qualified IDs and persisted sign-in status. The default browser base URL is `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
+On desktop, **Providers → Add provider → Browser proxy** lists the supported sites. After verifying sign-in, copy the browser proxy base URL and key from **Gateway**. Use `GET /v1/web/models` for qualified IDs and persisted sign-in status. The default browser base URL is `http://127.0.0.1:3330/v1/web`. The namespace provides `POST /v1/web/chat/completions`, `/v1/web/responses` and `/v1/web/messages`. Authenticate with the Crabforge gateway key. Requests accept qualified browser models and preserve browser-specific errors. To configure the default provider from a terminal, run `crabforge-cli web deepseek --register`, then `crabforge-cli web deepseek --login` and confirm sign-in. The same commands accept `chatglm`, `perplexity` or `chatgpt`.
 
 For Doubao, Qwen and Tencent Yuanbao, add the corresponding website in **Browser proxy** or use `web <site> --register` followed by `web <site> --login` with `doubao`, `qwen` or `yuanbao`. The default qualified IDs are `doubao-web/doubao-web`, `qwen-web/qwen-web` and `yuanbao-web/yuanbao-web`. These adapters use the text chat and model selected by the website. Provider availability and automation permissions depend on the account and the provider’s rules. [Doubao terms](https://www.doubao.com/legal/terms) · [Qwen terms, §7.1.2](https://terms.alicdn.com/legal-agreement/terms/c_end_product_protocol/20231011201348415/20231011201348415.html) · [Tencent Yuanbao terms](https://rule.tencent.com/rule/202403110001)
 
@@ -151,7 +157,7 @@ GitHub Copilot 接入、Gemini CLI 支持状态，以及 C、Zig、汇编或 Rus
 
 ### 连接 ChatGPT 订阅
 
-1. 打开「供应商 → ChatGPT 订阅 · Codex」。Crabforge 优先使用 `CRABFORGE_CODEX`，再查找 `PATH` 和常见安装位置，包括 VS Code 的 OpenAI 扩展和微软商店版 Codex。将鼠标悬停在状态文字上可查看可执行文件路径。自定义安装时，可用 `CRABFORGE_CODEX` 指向官方 CLI 后重启。App Server 集成已使用 Codex `0.177.4` 测试。
+1. 打开「供应商 → 添加供应商 → ChatGPT 订阅 · Codex」。Crabforge 优先使用 `CRABFORGE_CODEX`，再查找 `PATH` 和常见安装位置，包括 VS Code 的 OpenAI 扩展和微软商店版 Codex。将鼠标悬停在状态文字上可查看可执行文件路径。自定义安装时，可用 `CRABFORGE_CODEX` 指向官方 CLI 后重启。App Server 集成已使用 Codex `0.177.4` 测试。
 2. 如果 Codex 已使用 ChatGPT 登录，点击「添加已有订阅」。Crabforge 检查 `CODEX_HOME`（默认 `~/.codex`）中的登录方式，通过官方 App Server 的本机会话核验当前用户和所选工作区，无需刷新远程工作区信息。旧版客户端使用账号查询接口。API 密钥登录不适用。读取模型列表后会再次核验身份，若账号或工作区已切换，本次结果会被丢弃。Crabforge 在本机保存账号指纹，凭据由 Codex 管理。「断开」会保留 Codex 登录。更换账号或工作区后，先断开再重新添加。
 3. 如需单独登录，选择「连接 ChatGPT」或「使用设备码」。使用设备码时，在 ChatGPT 安全设置中启用组织允许的设备授权，再到 OpenAI 验证页输入一次性设备码。独立登录使用 `CRABFORGE_HOME/codex-subscription` 目录或系统凭据存储。「退出登录」会清除这个独立登录。
 4. 连接后点击「订阅用量」查看额度，在「模型」页复制模型 ID。两种方式都使用 `chatgpt-subscription` 供应商，断开后保留模型配置。订阅路由通过 SSE 逐段转发最终答案，在参数校验完成后发送由客户端执行的函数调用。
@@ -170,7 +176,7 @@ Codex 路由使用模型目录公布的推理级别。如果登录账号公布�
 
 ChatGPT 供应商的「订阅用量」按钮通过官方 Codex App Server 的 `account/rateLimits/read` 读取已连接账号的额度窗口、重置时间和可用的数值积分余额。若 Codex 报告请求发送失败，Crabforge 会重新核验账号，并在原有的 60 秒超时范围内重试一次。读取失败时保留账号关联，可在当前窗口点击「刷新用量」重试。查询额度不会触发模型推理。
 
-流式请求在 App Server 标记最终答案后即可转发，线程清理无需等待上游确认。已有一轮运行时，后续请求最多排队 2 秒，之后可切换到已配置的备用上游。没有可用备用上游时返回 `503`。可按模型公布的推理级别和服务档位调节延迟与额度消耗。模型生成时间取决于上游账号、网络和负载。
+流式请求在 App Server 标记最终答案后即可转发。已有一轮运行时，后续请求最多排队 2 秒。排队超时、App Server 无法启动或无法打开线程时，网关可在提交提示词前切换到已配置的备用上游。提示词提交后遇到上游故障，本次请求结束。可按模型公布的推理级别和服务档位调节延迟与额度消耗。
 
 ### 连接 Google Antigravity
 
@@ -189,6 +195,12 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 已经获得豆包工作应用权限的用户可以使用官方 OpenAPI 适配器。混元直连接入使用「Tencent Hunyuan API」，填写腾讯混元控制台签发的 API 密钥及模型 ID。[豆包工作适配器](subscription-plugins.md#豆包工作-openapi) · [腾讯混元兼容接口](https://cloud.tencent.com/document/product/1729/111007)
 
+### 官方 API 与网页路由
+
+在「供应商 → 添加供应商 → 官方 API 直连」选择 OpenAI、DeepSeek、智谱 GLM、Perplexity Sonar、火山方舟、千问或腾讯混元。填写 API 密钥，并选用该密钥可调用的模型。Perplexity Sonar 使用仍受支持的旧版 Chat Completions 接口和内置模型列表。各厂商独立管理 API 凭据、模型 ID 和计费。常规 API 请求由网关直接转发，无需启动 Chrome。[Perplexity Sonar API](https://docs.perplexity.ai/api-reference/legacy/sonar-post)
+
+网页登录、读取站点模型目录或显式调用网页模型时，Crabforge 按需启动专用 Chrome 会话。可复用的无头会话空闲 60 秒后关闭。下一次请求会重新打开已保存的配置，并可根据客户端发送的消息历史重建对话。豆包可能将登录限定在当前标签页，因此会话期间会保留已验证的标签页。从 API 切换到网页接入时，请在客户端选择对应的完整网页模型 ID。
+
 ### 验证网页登录
 
 低频规划与审阅可使用[手动网页审阅](harness.md#手动网页审阅)，核对脱敏预览后自行提交并粘贴回复。以下步骤适用于托管浏览器反代。同一浏览器管理器内，每站点仅允许一轮活动请求，连续提交至少间隔两秒。站点要求验证、触发限流或提交状态不明时需要人工核验。反代不会根据页面文案推测 `Retry-After`，也不会自动重发状态不明的请求。
@@ -199,7 +211,7 @@ Kimi Code CLI 自身的 `/login` 使用设备授权。其独立可执行文件�
 
 在 Chrome 的 `chrome://settings/help` 查看版本号，按 `主版本.次版本.构建号` 选择相应的 ChromeDriver。解压驱动后，放入 Crabforge 数据目录的 `tools` 文件夹。Windows 默认位置为 `%LOCALAPPDATA%\com.blue.crabforge\tools\chromedriver.exe`。驱动的查找顺序依次为 `CRABFORGE_CHROMEDRIVER`、程序所在目录、数据目录下的 `tools`、`PATH`。修改环境变量后须重启 Crabforge。Chrome 更新后若提示版本不兼容，按新构建号更新驱动。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
 
-在桌面端的「供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
+在桌面端的「供应商 → 添加供应商 → 网页反代」添加网站并验证登录，在「网关」复制网页反代基址和密钥。也可在终端用以下命令添加 DeepSeek 网页配置。登录后按提示回到终端按 Enter，再启动网关。已有运行中的桌面网关可以直接使用。
 
 豆包验证成功后，桌面端会保留登录标签页，并在后台处理客户端和本地 Harness 请求。Windows 会隐藏专用 Chrome 窗口，其他桌面系统会将它最小化。需要操作网页时，可使用「网页登录」或「切换账号」。关闭浏览器会话后可能需要重新登录。新的客户端会话从聊天入口开始，并使用客户端提供的历史重建上下文。
 
@@ -226,7 +238,7 @@ Invoke-RestMethod -Uri "$base/chat/completions" -Headers $headers `
   -Body ([Text.Encoding]::UTF8.GetBytes($request))
 ```
 
-`POST /v1/web/chat/completions`、`POST /v1/web/responses` 和 `POST /v1/web/messages` 只走请求中指定的网页供应商。未登录验证返回 `401`，账号限制或需要平台验证返回 `403`，上一轮提交结果不明返回 `409`，配置繁忙或平台限流返回 `429`。可以设置 `stream: true` 获取 SSE。多轮请求继续发送完整消息历史，并使用固定的 `X-Crabforge-Session`。当前入口覆盖已集成的 DeepSeek、ChatGLM、Perplexity 和 ChatGPT 网页配置。
+`POST /v1/web/chat/completions`、`POST /v1/web/responses` 和 `POST /v1/web/messages` 只走请求中指定的网页供应商。未登录验证返回 `401`，账号限制或需要平台验证返回 `403`，上一轮提交结果不明返回 `409`，配置繁忙或平台限流返回 `429`。可以设置 `stream: true` 获取 SSE。多轮请求继续发送完整消息历史，并使用固定的 `X-Crabforge-Session`。当前入口支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。
 
 #### 浏览器账号管理
 
@@ -236,7 +248,7 @@ Invoke-RestMethod -Uri "$base/chat/completions" -Headers $headers `
 
 Perplexity 单独报告登录验证和模型读取的结果。登录成功但模型菜单读取失败时，可从供应商卡片点击「读取模型」，用现有登录会话重试。Crabforge 在按下发送前记录提交状态，确认回复完成后清除。若取消、重启或连接中断导致结果不明，模型状态为 `submission_unconfirmed`，后续请求返回 `409`。请先在供应商窗口核对上一轮，再执行「验证登录」。
 
-网页配置默认使用 Chrome 的系统代理。在网关环境中设置 `CRABFORGE_WEB_PROXY`，可为网页登录、读取模型和对话指定一个不含凭据的 HTTP、HTTPS、SOCKS4 或 SOCKS5 代理 URL。重启 Crabforge 后生效，站点的 TLS 证书仍由 Chrome 校验。有序路由组可以在网页未登录、连接失败等提交前故障时切换到已配置的备用上游。发送过程中或发送后发生故障，本次请求结束。
+网页配置默认使用 Chrome 的系统代理。在网关环境中设置 `CRABFORGE_WEB_PROXY`，可为网页登录、读取模型和对话指定一个不含凭据的 HTTP、HTTPS、SOCKS4 或 SOCKS5 代理 URL。重启 Crabforge 后生效。Chrome 负责校验站点的 TLS 证书。发送过程中或发送后发生故障，本次请求结束。
 
 Crabforge 在输入和提交前都核对页面、会话和输入框。回复期间如果发生整页跳转，或已绑定的会话地址发生变化，本轮结束并关闭对应的标签页。确认恢复后，后续请求可用客户端提供的历史重建会话。
 

@@ -85,8 +85,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -94,9 +93,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -351,6 +348,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open Antigravity CLI'**
   String get agyOpenCli;
+
+  /// No description provided for @agyManualSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with an authorization code'**
+  String get agyManualSignIn;
+
+  /// No description provided for @agyAuthorizationHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'If the CLI cannot open a browser, open the Google URL it prints and enter the authorization code in the CLI. Google determines which accounts and regions can sign in.'**
+  String get agyAuthorizationHelp;
 
   /// No description provided for @agySignInRequired.
   ///
@@ -4485,6 +4494,42 @@ abstract class AppLocalizations {
   /// **'Add an upstream URL and model ID to enable client requests.'**
   String get providerHelp;
 
+  /// No description provided for @providerPresets.
+  ///
+  /// In en, this message translates to:
+  /// **'API providers'**
+  String get providerPresets;
+
+  /// No description provided for @searchProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'Search configured providers'**
+  String get searchProviders;
+
+  /// No description provided for @noMatchingProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'No providers match your search.'**
+  String get noMatchingProviders;
+
+  /// No description provided for @providerModelCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 model} other{{count} models}}'**
+  String providerModelCount(int count);
+
+  /// No description provided for @providerRouting.
+  ///
+  /// In en, this message translates to:
+  /// **'Route requests through {id}'**
+  String providerRouting(String id);
+
+  /// No description provided for @webVerifiedStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in verified'**
+  String get webVerifiedStatus;
+
   /// No description provided for @removeProvider.
   ///
   /// In en, this message translates to:
@@ -4496,6 +4541,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Browser proxy'**
   String get webProviders;
+
+  /// No description provided for @directApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct API'**
+  String get directApi;
+
+  /// No description provided for @directApiHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a provider’s published API for routine gateway traffic. Set up its API credentials and billing separately from a website account.'**
+  String get directApiHelp;
 
   /// No description provided for @webHelp.
   ///
@@ -4946,6 +5003,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No requests match your search.'**
   String get noMatchingAttempts;
+
+  /// No description provided for @routeRequests.
+  ///
+  /// In en, this message translates to:
+  /// **'Requests recorded'**
+  String get routeRequests;
+
+  /// No description provided for @routeInProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get routeInProgress;
+
+  /// No description provided for @routeAdditionalAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional attempts'**
+  String get routeAdditionalAttempts;
+
+  /// No description provided for @routeFailedRequests.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed requests'**
+  String get routeFailedRequests;
 
   /// No description provided for @agentRoot.
   ///

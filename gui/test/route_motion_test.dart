@@ -73,6 +73,58 @@ Future<void> _advance(WidgetTester tester, int milliseconds) async {
 }
 
 void main() {
+  testWidgets('Overview counts request outcomes once at 200% text scale', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 280,
+              child: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SingleChildScrollView(
+                  child: RouteOverview(
+                    running: true,
+                    attempts: [
+                      _attempt(1, {'request_id': 1, 'status': 503}),
+                      _attempt(2, {'request_id': 1}),
+                      _attempt(3, {'request_id': 3, 'finished': false}),
+                      _attempt(4, {'request_id': 4, 'status': 502}),
+                      _attempt(5, {
+                        'request_id': 5,
+                        'status': 0,
+                        'reason': 'Cancelled',
+                        'finished': true,
+                      }),
+                      _attempt(6, {'request_id': 6, 'body_error': 'cancelled'}),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    for (final (label, value) in [
+      ('Requests recorded', 5),
+      ('In progress', 1),
+      ('Additional attempts', 1),
+      ('Failed requests', 1),
+    ]) {
+      final metric = find.widgetWithText(Card, label).first;
+      expect(
+        find.descendant(of: metric, matching: find.text('$value')),
+        findsOneWidget,
+      );
+    }
+  });
+
   testWidgets(
     'Slow first paints retain the departure without replaying stale traffic',
     (tester) async {

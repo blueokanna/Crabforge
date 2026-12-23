@@ -148,6 +148,13 @@ class AppLocalizationsFr extends AppLocalizations {
   String get agyOpenCli => 'Ouvrir Antigravity CLI';
 
   @override
+  String get agyManualSignIn => 'Se connecter avec un code d’autorisation';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'Si la CLI ne peut pas ouvrir de navigateur, ouvrez l’adresse Google qu’elle affiche et saisissez le code d’autorisation dans la CLI. Google détermine les comptes et les régions autorisés à se connecter.';
+
+  @override
   String get agySignInRequired =>
       'Ouvrez Antigravity CLI et connectez-vous, puis actualisez votre consommation ici.';
 
@@ -2486,10 +2493,46 @@ class AppLocalizationsFr extends AppLocalizations {
       'Ajoutez une URL en amont et un ID de modèle pour accepter les requêtes.';
 
   @override
+  String get providerPresets => 'Fournisseurs d’API';
+
+  @override
+  String get searchProviders => 'Rechercher les fournisseurs configurés';
+
+  @override
+  String get noMatchingProviders =>
+      'Aucun fournisseur ne correspond à la recherche.';
+
+  @override
+  String providerModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count modèles',
+      one: '1 modèle',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'Acheminer les requêtes via $id';
+  }
+
+  @override
+  String get webVerifiedStatus => 'Connexion vérifiée';
+
+  @override
   String get removeProvider => 'Supprimer le fournisseur';
 
   @override
   String get webProviders => 'Proxy de navigateur';
+
+  @override
+  String get directApi => 'Accès direct par API';
+
+  @override
+  String get directApiHelp =>
+      'Utilisez l’API publiée par le fournisseur pour les requêtes courantes de la passerelle. Les identifiants d’API et la facturation sont gérés séparément du compte web.';
 
   @override
   String get webHelp =>
@@ -2737,6 +2780,18 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get noMatchingAttempts =>
       'Aucune requête ne correspond à votre recherche.';
+
+  @override
+  String get routeRequests => 'Requêtes enregistrées';
+
+  @override
+  String get routeInProgress => 'En cours';
+
+  @override
+  String get routeAdditionalAttempts => 'Tentatives supplémentaires';
+
+  @override
+  String get routeFailedRequests => 'Requêtes en échec';
 
   @override
   String get agentRoot => 'URL racine de l’API de l’agent';

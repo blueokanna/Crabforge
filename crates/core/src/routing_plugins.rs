@@ -1,7 +1,8 @@
-//! Local ES modules can reorder eligible routes. Only the name of a strategy
+//! Local ES and WebAssembly modules can reorder eligible routes. Only a strategy name
 //! travels with a key, subscription policy or portable group.
 use crate::{config, quota::Allowance};
 use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nextjson::{NsonDeserialize, NsonSerialize, Value};
 use std::{
     collections::BTreeMap,
@@ -17,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 mod runtime;
+mod wasm;
 
 const FILE: &str = "routing-plugins.json";
 const LIMIT: Duration = Duration::from_secs(5);
@@ -102,6 +104,8 @@ impl<'de, T: FromStr<Err = String>> NsonDeserialize<'de> for Strategy<T> {
 #[njson(deny_unknown_fields)]
 struct Plugin {
     source: String,
+    #[njson(default, skip_serializing_if = "std::ops::Not::not")]
+    wasm: bool,
     options: Value,
     strategies: Vec<String>,
     #[njson(default)]
@@ -118,7 +122,8 @@ impl Plugin {
             .iter()
             .map(|name| format!("{id}/{name}"))
             .collect::<Vec<_>>();
-        nextjson::json!({"id":id,"enabled":self.enabled,"strategies":strategies,"onUsage":self.on_usage})
+        nextjson::json!({"id":id,"enabled":self.enabled,"strategies":strategies,"onUsage":self.on_usage,
+            "runtime":if self.wasm { "wasm" } else { "javascript" }})
     }
 }
 
@@ -139,6 +144,7 @@ fn read(root: &Path) -> Result<Registry> {
     ensure!(
         registry.len() <= MAX_MODULES
             && registry.iter().all(|(id, p)| valid_part(id)
+                && (!p.wasm || !p.on_usage)
                 && p.options.is_object()
                 && p.strategies.len() <= 128
                 && p.strategies.iter().all(|n| valid_name(n))),
@@ -165,19 +171,32 @@ fn update(root: &Path, edit: impl FnOnce(&mut Registry) -> Result<()>) -> Result
 
 pub fn install(root: &Path, id: &str, file: &Path, options: Option<&Path>) -> Result<()> {
     ensure!(valid_part(id), "invalid routing plugin ID");
-    let source = String::from_utf8(config::read_limited(file, config::MAX_CONFIG)?)?;
+    let bytes = config::read_limited(file, config::MAX_CONFIG)?;
+    let wasm = bytes.starts_with(b"\0asm")
+        || file
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("wasm"));
     let options: Value = match options {
         Some(path) => nextjson::from_slice(&config::read_limited(path, 64 * 1024)?)
             .map_err(anyhow::Error::msg)?,
         None => nextjson::json!({}),
     };
     ensure!(options.is_object(), "expected a JSON options object");
-    let (strategies, on_usage) = runtime::inspect(&source)?;
+    let (source, strategies, on_usage) = if wasm {
+        let strategies = wasm::Program::load(&bytes)?.inspect()?;
+        (STANDARD.encode(bytes), strategies, false)
+    } else {
+        let source = String::from_utf8(bytes)?;
+        let (strategies, on_usage) = runtime::inspect(&source)?;
+        (source, strategies, on_usage)
+    };
     update(root, |plugins| {
         plugins.insert(
             id.into(),
             Plugin {
                 source,
+                wasm,
                 options,
                 strategies,
                 on_usage,
@@ -633,6 +652,51 @@ mod tests {
             .find(dir.path(), "mod/pick")
             .await
             .context("missing strategy")
+    }
+
+    #[tokio::test]
+    async fn wasm_routes_only_eligible_candidates_and_survives_a_trap() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("router.wasm");
+        let bytes = wat::parse_str(
+            r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 0) "[1,0][0,0]")
+            (func (export "crabforge_abi_version") (result i32) i32.const 1)
+            (func (export "crabforge_alloc") (param i32) (result i32) i32.const 32)
+            (func (export "crabforge_order_reverse") (param i32 i32 i32 i32) (result i32)
+                local.get 2 i32.const 0 i32.const 5 memory.copy i32.const 5)
+            (func (export "crabforge_order_duplicate") (param i32 i32 i32 i32) (result i32)
+                local.get 2 i32.const 5 i32.const 5 memory.copy i32.const 5)
+            (func (export "crabforge_order_bad_length") (param i32 i32 i32 i32) (result i32) i32.const 2147483647)
+            (func (export "crabforge_order_spin") (param i32 i32 i32 i32) (result i32)
+                (loop $forever br $forever) unreachable))"#,
+        )?;
+        std::fs::write(&path, bytes)?;
+        install(dir.path(), "w", &path, None)?;
+        assert_eq!(inventory(dir.path())?[0]["runtime"].as_str(), Some("wasm"));
+        let engine = Arc::new(Engine::default());
+        let hook = engine
+            .find(dir.path(), "w/reverse")
+            .await
+            .context("missing Wasm strategy")?;
+        for invalid in ["duplicate", "bad_length", "spin"] {
+            let invalid = engine
+                .find(dir.path(), &format!("w/{invalid}"))
+                .await
+                .context("missing fixture strategy")?;
+            assert_eq!(invalid.order("pool", seats()).await, None);
+            assert_eq!(hook.order("pool", seats()).await, Some(vec![1, 0]));
+        }
+        std::fs::write(
+            &path,
+            wat::parse_str(r#"(module (import "wasi_snapshot_preview1" "fd_write" (func)))"#)?,
+        )?;
+        assert!(install(dir.path(), "w", &path, None).is_err());
+        assert_eq!(hook.order("pool", seats()).await, Some(vec![1, 0]));
+        change(dir.path(), "w", Some(false))?;
+        assert!(engine.find(dir.path(), "w/reverse").await.is_none());
+        Ok(())
     }
 
     #[tokio::test]

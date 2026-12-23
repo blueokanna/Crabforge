@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use url::Url;
 
 const MAX_TABS: usize = 12;
+const BROWSER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn record_login(root: &Path, site: Site, connected: bool) -> Result<()> {
     crate::config::replace_contents(
@@ -54,6 +55,7 @@ struct Profile {
     retained_tab: Option<RetainedTab>,
     pause: Option<Pause>,
     next_submission: Option<tokio::time::Instant>,
+    idle: Option<tokio::task::AbortHandle>,
 }
 
 struct RetainedTab {
@@ -265,6 +267,7 @@ impl Browsers {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_turn(
         &self,
         root: &Path,
@@ -273,14 +276,25 @@ impl Browsers {
         model: &str,
         session: Option<(&str, &str)>,
         prompt: &WebPrompt,
+        before_submit: impl Future<Output = Result<()>> + Send,
     ) -> Result<Turn> {
         let url = site.url();
         #[cfg(test)]
         let url = self.fixture_url.as_deref().unwrap_or(url);
-        self.start_at(root, site, provider, model, session, prompt, url)
-            .await
+        self.start_at_with(
+            root,
+            site,
+            provider,
+            model,
+            session,
+            prompt,
+            url,
+            before_submit,
+        )
+        .await
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn start_at(
         &self,
@@ -291,6 +305,24 @@ impl Browsers {
         session: Option<(&str, &str)>,
         prompt: &WebPrompt,
         url: &str,
+    ) -> Result<Turn> {
+        self.start_at_with(root, site, provider, model, session, prompt, url, async {
+            Ok(())
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_at_with(
+        &self,
+        root: &Path,
+        site: Site,
+        provider: &str,
+        model: &str,
+        session: Option<(&str, &str)>,
+        prompt: &WebPrompt,
+        url: &str,
+        before_submit: impl Future<Output = Result<()>> + Send,
     ) -> Result<Turn> {
         let expected = Url::parse(url)?;
         let session = session.map(|(agent, id)| {
@@ -351,6 +383,7 @@ impl Browsers {
                 .browser()
                 .prepare_turn(&expected, &text, selection, start)
                 .await?;
+            before_submit.await?;
             protection::mark_submission(root, site)?;
             lease.profile().next_submission =
                 Some(tokio::time::Instant::now() + Duration::from_secs(2));
@@ -389,11 +422,38 @@ impl Profile {
     }
 
     async fn close(&mut self) {
+        self.cancel_idle();
         self.tabs.clear();
         self.retained_tab = None;
         if let Some(browser) = self.browser.take() {
             browser.close().await;
         }
+    }
+
+    fn cancel_idle(&mut self) {
+        if let Some(idle) = self.idle.take() {
+            idle.abort();
+        }
+    }
+
+    fn park(mut profile: OwnedMutexGuard<Self>, idle_timeout: Duration) {
+        // The retained site keeps its page-scoped credentials in this tab.
+        if profile.browser.is_none() || profile.retained_tab.is_some() {
+            return;
+        }
+        profile.cancel_idle();
+        let weak = Arc::downgrade(OwnedMutexGuard::mutex(&profile));
+        profile.idle = Some(
+            tokio::spawn(async move {
+                tokio::time::sleep(idle_timeout).await;
+                if let Some(profile) = weak.upgrade() {
+                    let mut profile = profile.lock_owned().await;
+                    profile.idle.take();
+                    profile.close().await;
+                }
+            })
+            .abort_handle(),
+        );
     }
 
     fn browser(&self) -> &Browser {
@@ -403,7 +463,7 @@ impl Profile {
     async fn ensure_browser(&mut self, root: &Path, site: Site) -> Result<()> {
         if let Some(browser) = &self.browser {
             if let Ok(handles) = browser.command(Method::GET, "/window/handles", None).await {
-                let handles = handles.as_array().context("invalid browser window list")?;
+                let handles = handles.as_array().map(Vec::as_slice).unwrap_or_default();
                 let available =
                     |tab: &str| handles.iter().any(|handle| handle.as_str() == Some(tab));
                 if !handles.is_empty()
@@ -490,6 +550,12 @@ impl Profile {
     }
 }
 
+impl Drop for Profile {
+    fn drop(&mut self) {
+        self.cancel_idle();
+    }
+}
+
 // Hold the profile lock through cleanup, including when an HTTP body is dropped.
 // Without a known handle (for example a cancelled new-window command), reset
 // the driver so an untracked tab cannot survive into the next turn.
@@ -499,7 +565,8 @@ struct BrowserLease {
 }
 
 impl BrowserLease {
-    fn new(profile: OwnedMutexGuard<Profile>) -> Self {
+    fn new(mut profile: OwnedMutexGuard<Profile>) -> Self {
+        profile.cancel_idle();
         Self {
             profile: Some(profile),
             handle: None,
@@ -550,6 +617,7 @@ impl BrowserLease {
                 Some(handle) => profile.close_tab(&handle).await,
                 None => profile.close().await,
             }
+            Profile::park(profile, BROWSER_IDLE_TIMEOUT);
         }))
     }
 
@@ -722,7 +790,10 @@ impl Turn {
         let tab = self.lease.profile().tabs.back_mut().expect("active tab");
         if let Some(page) = self.finished_on.take().filter(|_| tab.session.is_some()) {
             tab.continuation = Some((prompt.prefix(reply)?, page));
-            self.lease.profile.take();
+            Profile::park(
+                self.lease.profile.take().expect("active profile"),
+                BROWSER_IDLE_TIMEOUT,
+            );
         } else if let Some(cleanup) = self.lease.cleanup() {
             let _ = cleanup.await;
         }
@@ -1432,16 +1503,26 @@ mod tests {
         login.close().await;
         assert_eq!(restarted.login_status(root.path(), site)?, "verified");
 
-        let turn = restarted
-            .start_at(
+        let turn_url = format!("{origin}/turn");
+        let refused = restarted
+            .start_at_with(
                 root.path(),
                 site,
                 "p",
                 "m",
                 None,
                 &prompt,
-                &format!("{origin}/turn"),
+                &turn_url,
+                async { anyhow::bail!("test admission refused") },
             )
+            .await
+            .err()
+            .context("web turn submitted after admission was refused")?;
+        assert!(refused.to_string().contains("test admission refused"));
+        assert_eq!(restarted.login_status(root.path(), site)?, "verified");
+
+        let turn = restarted
+            .start_at(root.path(), site, "p", "m", None, &prompt, &turn_url)
             .await?;
         drop(turn);
         restarted.release(site).await;
@@ -1609,6 +1690,33 @@ mod tests {
             recovered.starts_with("1: Respond to the last user message")
                 && recovered.contains("opening turn"),
             "{recovered}"
+        );
+        let profile = browsers.profile(Site::DeepSeek).clone().lock_owned().await;
+        assert!(
+            profile.idle.is_some(),
+            "completed turns must arm idle cleanup"
+        );
+        Profile::park(profile, Duration::ZERO);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let profile = browsers.profile(Site::DeepSeek).lock().await;
+                if profile.browser.is_none() {
+                    assert!(profile.tabs.is_empty());
+                    break;
+                }
+                drop(profile);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert_eq!(
+            browsers.login_status(root.path(), Site::DeepSeek)?,
+            "verified"
+        );
+        let awake = run("ses_b", json!([opening]), Value::Null).await?;
+        assert_eq!(
+            awake.pointer("/choices/0/message/content"),
+            Some(&json!("1: opening turn"))
         );
         browsers.release(Site::DeepSeek).await;
         server.abort();

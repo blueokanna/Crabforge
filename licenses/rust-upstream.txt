@@ -5,11 +5,20 @@ Source links identify the Cargo package publication commits.
 Packages
 nextjson-0.1.6
 nextjson-derive-0.1.6
+wasmi-2.0.6
+wasmi_collections-2.0.6
+wasmi_core-2.0.6
+wasmi_ir-2.0.6
+wasmparser-0.228.0
 yamux-0.14.1
 
 Sources
 https://github.com/blueokanna/NextJson/blob/e30b0f4dcef81a0aecec5fc806bf6988243eed5a/LICENSE
+https://github.com/wasmi-labs/wasmi/blob/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-APACHE
+https://github.com/bytecodealliance/wasm-tools/blob/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-APACHE
 https://github.com/paritytech/yamux/blob/cc3d0e89f615ef4f329f7a246c95a8ff1e8cc12d/LICENSE-APACHE
+
+Wasmi copyright (c) 2018-2024 Robin Freyler
 
                                  Apache License
                            Version 2.0, January 2004

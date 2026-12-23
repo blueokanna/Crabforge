@@ -147,6 +147,13 @@ class AppLocalizationsPt extends AppLocalizations {
   String get agyOpenCli => 'Abrir Antigravity CLI';
 
   @override
+  String get agyManualSignIn => 'Iniciar sessão com código de autorização';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'Se a CLI não puder abrir um navegador, abra o endereço do Google que ela exibe e digite o código de autorização na CLI. O Google determina quais contas e regiões podem iniciar sessão.';
+
+  @override
   String get agySignInRequired =>
       'Abra a Antigravity CLI e entre na sua conta. Depois, atualize o uso aqui.';
 
@@ -2473,10 +2480,45 @@ class AppLocalizationsPt extends AppLocalizations {
       'Adicione uma URL de origem e um ID de modelo para aceitar solicitações.';
 
   @override
+  String get providerPresets => 'Provedores de API';
+
+  @override
+  String get searchProviders => 'Pesquisar provedores configurados';
+
+  @override
+  String get noMatchingProviders => 'Nenhum provedor corresponde à pesquisa.';
+
+  @override
+  String providerModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count modelos',
+      one: '1 modelo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'Rotear solicitações por $id';
+  }
+
+  @override
+  String get webVerifiedStatus => 'Login verificado';
+
+  @override
   String get removeProvider => 'Remover provedor';
 
   @override
   String get webProviders => 'Proxy do navegador';
+
+  @override
+  String get directApi => 'Acesso direto por API';
+
+  @override
+  String get directApiHelp =>
+      'Use a API publicada pelo provedor para o tráfego habitual do gateway. As credenciais da API e a cobrança são gerenciadas separadamente da conta web.';
 
   @override
   String get webHelp =>
@@ -2723,6 +2765,18 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get noMatchingAttempts =>
       'Nenhuma solicitação corresponde à pesquisa.';
+
+  @override
+  String get routeRequests => 'Solicitações registradas';
+
+  @override
+  String get routeInProgress => 'Em andamento';
+
+  @override
+  String get routeAdditionalAttempts => 'Tentativas adicionais';
+
+  @override
+  String get routeFailedRequests => 'Solicitações com falha';
 
   @override
   String get agentRoot => 'URL raiz da API do agente';

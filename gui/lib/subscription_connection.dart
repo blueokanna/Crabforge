@@ -74,6 +74,13 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
           cliAvailable = path != null;
           checkingAccount = true;
         });
+        if (await read(api.pollChatgptLogin, expected)) {
+          if (mounted && revision == expected) {
+            setState(() => checkingAccount = false);
+            schedulePoll();
+          }
+          return;
+        }
       }
       final local = checkProfile
           ? jsonDecode(await api.localChatgptStatus()) as Map<String, dynamic>
@@ -108,19 +115,34 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
     super.dispose();
   }
 
-  Future<void> read(Future<String> Function() request, int expected) async {
+  Future<bool> read(Future<String> Function() request, int expected) async {
+    final refresh = widget.onConnected;
     final result = jsonDecode(await request()) as Map<String, dynamic>;
-    if (!mounted || revision != expected) return;
+    if (!mounted || revision != expected) {
+      if (result.isEmpty) await refresh();
+      return false;
+    }
+    if (result['idle'] == true) {
+      if (waiting) setState(clearAuthorization);
+      return false;
+    }
     final deviceCode = result['code'] as String?;
-    if (result['browser'] == true || deviceCode != null) {
+    final authorization = result['browser'] == true || deviceCode != null;
+    if (authorization) {
+      final verification = result['url'] as String?;
+      if (deviceCode != null && verification == null) {
+        await api.cancelChatgptLogin();
+        throw StateError('Codex did not supply a verification address');
+      }
       setState(() {
         browser = result['browser'] == true;
-        url = result['url'] as String?;
+        url = verification;
         code = deviceCode;
       });
-      return;
+      return true;
     }
     await finish();
+    return false;
   }
 
   Future<void> finish() async {
@@ -311,7 +333,7 @@ class _SubscriptionConnectionState extends State<SubscriptionConnection> {
                 Text(strings.chatgptDeviceHelp),
                 Row(
                   children: [
-                    Expanded(child: SelectableText(url!)),
+                    Expanded(child: SelectableText(url ?? '')),
                     IconButton(
                       tooltip: strings.chatgptCopyUrl,
                       onPressed: () =>

@@ -94,6 +94,7 @@ ColorScheme _workspaceColors(
   return ColorScheme.fromSeed(
     seedColor: const Color(0xff38466c),
     brightness: brightness,
+    dynamicSchemeVariant: DynamicSchemeVariant.expressive,
     contrastLevel: contrast,
     primary: copper.primary,
     onPrimary: copper.onPrimary,
@@ -137,9 +138,8 @@ ThemeData workspaceTheme(
     borderRadius: desktop ? MaterialShape.medium : MaterialShape.extraSmall,
   );
   final buttonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
-    (states) => states.contains(WidgetState.pressed)
-        ? const RoundedRectangleBorder(borderRadius: MaterialShape.small)
-        : cardShape,
+    (states) =>
+        states.contains(WidgetState.pressed) ? cardShape : MaterialShape.full,
   );
   final roundButtonShape = WidgetStateProperty.resolveWith<OutlinedBorder>(
     (states) => states.contains(WidgetState.pressed)

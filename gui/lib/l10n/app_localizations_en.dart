@@ -146,6 +146,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agyOpenCli => 'Open Antigravity CLI';
 
   @override
+  String get agyManualSignIn => 'Sign in with an authorization code';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'If the CLI cannot open a browser, open the Google URL it prints and enter the authorization code in the CLI. Google determines which accounts and regions can sign in.';
+
+  @override
   String get agySignInRequired =>
       'Open Antigravity CLI and sign in, then refresh usage here.';
 
@@ -2461,10 +2468,45 @@ class AppLocalizationsEn extends AppLocalizations {
       'Add an upstream URL and model ID to enable client requests.';
 
   @override
+  String get providerPresets => 'API providers';
+
+  @override
+  String get searchProviders => 'Search configured providers';
+
+  @override
+  String get noMatchingProviders => 'No providers match your search.';
+
+  @override
+  String providerModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count models',
+      one: '1 model',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'Route requests through $id';
+  }
+
+  @override
+  String get webVerifiedStatus => 'Sign-in verified';
+
+  @override
   String get removeProvider => 'Remove provider';
 
   @override
   String get webProviders => 'Browser proxy';
+
+  @override
+  String get directApi => 'Direct API';
+
+  @override
+  String get directApiHelp =>
+      'Use a provider’s published API for routine gateway traffic. Set up its API credentials and billing separately from a website account.';
 
   @override
   String get webHelp =>
@@ -2710,6 +2752,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => 'No requests match your search.';
+
+  @override
+  String get routeRequests => 'Requests recorded';
+
+  @override
+  String get routeInProgress => 'In progress';
+
+  @override
+  String get routeAdditionalAttempts => 'Additional attempts';
+
+  @override
+  String get routeFailedRequests => 'Failed requests';
 
   @override
   String get agentRoot => 'Client API root URL';

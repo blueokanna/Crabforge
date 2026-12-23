@@ -178,6 +178,12 @@ pub fn fixed_models(bases: &Endpoints) -> Option<&'static [&'static str]> {
     let chat = bases.chat.trim_end_matches('/');
     match chat {
         "https://api.voyageai.com/v1" => Some(VOYAGE),
+        "https://api.perplexity.ai" => Some(&[
+            "sonar",
+            "sonar-pro",
+            "sonar-reasoning-pro",
+            "sonar-deep-research",
+        ]),
         "https://tokenhub.tencentmaas.com/plan/v3" => Some(TOKENHUB_CHINA),
         "https://tokenhub-intl.tencentmaas.com/plan/v3" => Some(TOKENHUB_GLOBAL),
         "https://ark.cn-beijing.volces.com/api/coding/v3"

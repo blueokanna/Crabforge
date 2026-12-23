@@ -185,9 +185,13 @@ void main() {
     tester.view.physicalSize = const Size(560, 760);
     await tester.pumpAndSettle();
     await screenshot('provider-limits-narrow');
+    FocusManager.instance.primaryFocus?.unfocus();
     tester.view.physicalSize = const Size(1280, 880);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(strings.save));
+    final saveLimits = find.widgetWithText(FilledButton, strings.save);
+    await tester.ensureVisible(saveLimits);
+    await tester.pumpAndSettle();
+    await tester.tap(saveLimits.hitTestable());
     await waitForDismissal(concurrency);
     final savedProvider = jsonDecode(
       await File('${home.path}/settings.json').readAsString(),
@@ -498,7 +502,8 @@ void main() {
 
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
-    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures();
+    dispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures();
     final routed = send(client, 'group/review');
     routed.ignore();
     await tester.tap(
@@ -769,7 +774,6 @@ void main() {
       await cancelled;
       await waitFor(inGraph(strings.routeCancelled));
     }
-    expect(find.text(strings.recentAttempts(4)), findsOneWidget);
     expect(inGraph('deepseek'), findsOneWidget);
     expect(inGraph('google'), findsOneWidget);
     expect(antigravityIcons, findsNWidgets(2));
@@ -781,6 +785,14 @@ void main() {
     await tester.tap(inGraph('deepseek'));
     await tester.pumpAndSettle();
     expect(inGraph('google'), findsOneWidget);
+    final recent = find.text(strings.recentAttempts(4));
+    final routeScroll = Scrollable.of(tester.element(graph));
+    await tester.scrollUntilVisible(
+      recent,
+      160,
+      scrollable: find.byWidget(routeScroll.widget),
+    );
+    expect(recent.hitTestable(), findsOneWidget);
     await gatewayAction(strings.stop);
     await waitFor(find.text(strings.stopped));
     expect(tester.takeException(), isNull);

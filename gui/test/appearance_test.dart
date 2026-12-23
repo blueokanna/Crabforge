@@ -219,11 +219,11 @@ void main() {
       theme.filledButtonTheme.style!,
       theme.outlinedButtonTheme.style!,
     ]) {
-      final rest = style.shape!.resolve({}) as RoundedRectangleBorder;
-      final pressed =
-          style.shape!.resolve({WidgetState.pressed}) as RoundedRectangleBorder;
-      expect(rest.borderRadius, BorderRadius.circular(12));
-      expect(pressed.borderRadius, BorderRadius.circular(8));
+      expect(style.shape!.resolve({}), MaterialShape.full);
+      expect(
+        style.shape!.resolve({WidgetState.pressed}),
+        const RoundedRectangleBorder(borderRadius: MaterialShape.medium),
+      );
     }
     for (final style in [
       theme.iconButtonTheme.style!,

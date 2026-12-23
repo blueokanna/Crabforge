@@ -44,7 +44,7 @@ xml-rs = "1.0.0"
 tar = { version = "0.4.46", default-features = false }
 open = "5"
 futures-util = "0.3"
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 jiff = { version = "1.0.3", default-features = false, features = [
     "tz-system",
     "tzdb-bundle-always",
@@ -65,6 +65,12 @@ tzcraft.workspace = true
 
 cap-std = "4.0.3"
 rquickjs.workspace = true
+wasmi = { version = "2.0.6", default-features = false, features = [
+    "stable",
+    "std",
+    "validate",
+    "auto-dispatch",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -89,6 +95,8 @@ tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = [
     "ring",
 ] }
+
+wat = "1"
 
 [build-dependencies]
 flate2 = "1"

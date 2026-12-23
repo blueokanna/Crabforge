@@ -16,7 +16,7 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 ![Windows 路由页中的一次请求与两次上游尝试](docs/screenshots/windows-0.1.8/routes-zh.png)
 
-*Windows 集成测试使用本地模拟上游。首个上游返回 HTTP 503，第二个上游成功返回流式响应。选择路径可查看同一请求的各次尝试。*
+*Crabforge 0.1.8 在 Windows 上的本地集成测试。首个上游返回 HTTP 503，第二个上游返回流式响应。*
 
 ## 安装
 
@@ -30,7 +30,7 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 
 ## 接入已有的 ChatGPT 订阅
 
-使用 ChatGPT 账号登录 Codex。在「供应商 → ChatGPT 订阅 · Codex」中选择「添加已有订阅」。Crabforge 通过官方 App Server 核验账号并加载可用模型。「订阅用量」显示 OpenAI 返回的额度窗口。「断开」只解除关联，Codex 保持登录。
+使用 ChatGPT 账号登录 Codex。在「供应商 → 添加供应商 → ChatGPT 订阅 · Codex」中选择「添加已有订阅」。Crabforge 通过官方 App Server 核验账号并加载可用模型。「订阅用量」显示 OpenAI 返回的额度窗口。「断开」只解除关联，Codex 保持登录。独立授权可选择「连接 ChatGPT」或「使用设备码」。
 
 该路由仅允许本机所有者密钥访问。使用 API 密钥登录的 Codex 账号无法接入个人订阅。若自动识别失败，将 `CRABFORGE_CODEX` 指向官方 CLI 可执行文件并重启 Crabforge。[识别路径与授权机制](docs/subscriptions.md#连接-chatgpt-订阅)
 
@@ -42,6 +42,8 @@ Crabforge 在本机提供统一的 HTTP 接口和客户端身份验证。客户�
 2. 点击「读取模型目录」，也可手动填写供应商公布的模型 ID，然后保存。
 3. 在「网关」页点击「启动网关」和「复制客户端密钥」。从网关菜单打开「模型」，复制完整模型 ID。
 4. 在客户端填写网关地址、客户端密钥和模型 ID。兼容 OpenAI 的接口默认使用 `http://127.0.0.1:3330/v1`，已有配置沿用保存的端口。
+
+「供应商」列出已配置的上游，可按供应商 ID、主机或模型 ID 检索。关闭某个供应商的路由开关后，新请求会跳过该上游。「添加供应商」集中提供 API 目录、订阅接入和网页反代配置。
 
 桌面网关启动后，可在软件包目录用 PowerShell 查询客户端可用的模型。仅使用命令行时，先在另一终端运行 `./crabforge-cli.exe serve`。
 
@@ -64,6 +66,8 @@ Invoke-RestMethod 'http://127.0.0.1:3330/v1/models' `
 ## 路由与故障转移
 
 路由组可以包含模型和其他路由组，通过模型 ID、目录匹配模式和请求规则选择成员。网关在转发前检查协议兼容性、成员启用状态及限流窗口。默认按列表顺序尝试。
+
+「路由」显示当前网关进程最近的最多 128 条尝试记录。选择条目可查看客户端、上游、请求结果及已上报的用量。概览按请求去重，并单独统计额外尝试。启用本地用量历史后，可在「用量历史」中查看持久化统计。
 
 ### 供应商请求上限
 
@@ -115,7 +119,7 @@ crabforge-cli group show review
 crabforge-cli group share review
 ```
 
-使用 `crabforge-cli routing-plugin install local ./routes.mjs` 安装无外部依赖的 JavaScript 模块。`crabforge-cli routing-plugin list` 列出导出的策略名称和用量回调。路由组、网关密钥和订阅账号策略可引用区分大小写的策略名称。共享路由组时仅携带名称，源码和选项由各网关在本地保存。
+使用 `crabforge-cli routing-plugin install local ./routes.wasm` 安装编译后的 WebAssembly 路由模块。Crabforge 使用内嵌的 Rust 解释器执行模块，并限制内存和执行量。已有的独立 JavaScript 模块可通过同一命令安装，文件参数使用 `.mjs`。两种运行时均已内置，无需 Bun。`crabforge-cli routing-plugin list` 可查看运行时、策略名称和用量回调。路由组、网关密钥和订阅账号策略可引用区分大小写的策略名称。共享路由组时仅携带名称，模块和选项由各网关在本地保存。[WebAssembly 路由 ABI](docs/gateway-behavior.md#webassembly-routing-abi)
 
 存在兼容的后备成员时，`--first-content` 限制等待首段有效流式内容的时间。心跳不会结束等待，显式结束事件和上游错误会保留。启用 `--patience` 后，普通 API 临时故障按 `Retry-After` 指定的有效时长等待。缺少有效等待时间时，从 2 秒开始指数退避，单次最多 30 秒。HTTP 429 携带有效等待时间时，后续请求也会避开该供应商下处于冷却期的模型。订阅插件独立维护账号级与模型级冷却状态。
 
@@ -263,18 +267,20 @@ crabforge-cli quota-history --shared
 | --- | --- |
 | ChatGPT 订阅 | 自动识别本机 Codex 登录，也可通过「连接 ChatGPT」单独完成网页或设备授权。仅供本机所有者使用。 |
 | GitHub Copilot | 选择「连接 GitHub Copilot」，指定 Rust 适配器和官方运行时，再完成浏览器授权。 |
-| Antigravity CLI | [安装官方 CLI](https://antigravity.google/docs/install/)，运行 `crabforge-cli agent agy` 登录 Google。个人权益仅在官方客户端中使用。 |
+| Antigravity CLI | 在「供应商 → 添加供应商 → Antigravity CLI」打开官方安装指南、检测客户端或管理账号。个人权益仅在官方 CLI 中使用。[官方安装说明](https://antigravity.google/docs/getting-started/?tab=cli) |
 | OpenAI、Anthropic 与 Gemini API | 使用对应平台签发的 API 密钥。客户端的订阅登录不会签发 API 密钥。 |
 | Kimi Code 与 GLM Coding Plan | 使用套餐密钥及与服务、地区匹配的预设。 |
-| 原生订阅插件 | 「供应商 → 原生插件目录」自动查找支持的 CLI。复用本机登录需明确授权。[安装与协议](docs/subscription-plugins.md#原生插件目录) |
+| 原生订阅插件 | 「供应商 → 添加供应商 → 原生插件目录」自动查找支持的 CLI。复用本机登录需明确授权。[安装与协议](docs/subscription-plugins.md#原生插件目录) |
 
 [Zig 适配器](plugins/subscriptions/README.md)通过官方 CLI 接入 WorkBuddy Code、Qoder、TraeCode 和 Kiro。OpenCode Zen Free 仅列出当前 CLI 可用的零价格对话模型。ZCode 使用 Z.ai 或智谱标准 API，单独计费，无法导入 Coding Plan 订阅权益。
 
 插件可以上报模型目录、账号额度和模型专属额度。账号窗口和 `subscription-plugin configure` 支持分别设置各账号的用量上限、排除模型和同分顺序，也可调整整个账号池的路由与会话策略。插件可在提交请求前明确允许故障转移。提交后发生错误时，网关结束本次请求。[账号策略](docs/subscription-plugins.md#账号策略) · [订阅配置](docs/subscriptions.md#订阅与客户端) · [Antigravity 指南](docs/antigravity.md#简体中文)
 
-「供应商 → 网页反代」需要 Chrome 和兼容的 ChromeDriver。按 Chrome 构建号下载驱动，并将解压后的可执行文件放入 Crabforge 数据目录下的 `tools` 文件夹。Windows 默认数据目录为 `%LOCALAPPDATA%\com.blue.crabforge`。应用也会检查程序所在目录和 `PATH`。如需指定驱动，将 `CRABFORGE_CHROMEDRIVER` 设为驱动可执行文件的路径，然后重启 Crabforge。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+日常网关流量可在「供应商 → 添加供应商 → 官方 API 直连」配置厂商 API 凭据，由网关直接建立 HTTP 连接。需要使用网页会话且账号获准时，请显式选择对应的网页模型。API 与网页接入分别管理模型 ID、凭据和计费。[API 预设与浏览器会话](docs/subscriptions.md#官方-api-与网页路由)
 
-支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。网页模型须通过完整 ID 调用，每个站点同时处理一轮请求，自动回退会跳过网页通道。检测到站点限制或验证要求后，自动请求暂停，重新验证登录后方可恢复。
+「网页反代」使用 Chrome 和兼容的 ChromeDriver。将解压后的驱动放入 Crabforge 数据目录下的 `tools` 文件夹。Windows 默认数据目录为 `%LOCALAPPDATA%\com.blue.crabforge`。如需指定驱动，将 `CRABFORGE_CHROMEDRIVER` 设为驱动可执行文件的路径，然后重启 Crabforge。Chrome 按需启动。可复用的无头会话空闲 60 秒后关闭。豆包可保留已验证的标签页，以维持该页面的登录会话。[ChromeDriver 版本选择](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+
+支持 DeepSeek、智谱清言、Perplexity、ChatGPT、豆包、千问和腾讯元宝。在供应商卡片验证登录后，通过 `GET /v1/web/models` 查询完整模型 ID 与登录状态。每个站点同时处理一轮请求。检测到验证要求、限流或提交结果不明时，自动请求会暂停，待操作者确认会话后恢复。[网页反代接口与恢复流程](docs/subscriptions.md#验证网页登录)
 
 ## 客户端配置
 
@@ -285,6 +291,8 @@ crabforge-cli quota-history --shared
 为本机网关设置固定端口后，运行 `crabforge-cli agent gemini <模型 ID>`。要复用选择，先执行 `crabforge-cli client-setup gemini --model <模型 ID>`，之后用 `crabforge-cli agent gemini --saved` 启动。网关会话使用独立配置目录 `agents/gemini`。启动器会拒绝可能覆盖模型或凭据的 ACP 模式和额外模型参数。直接运行 `gemini` 可继续使用原来的 Google 账号和设置。
 
 运行 `crabforge-cli agent agy` 使用 [Antigravity CLI](docs/antigravity.md#简体中文) 的 Google 账号。运行 `crabforge-cli agent agy <模型 ID>` 可为本次会话指定网关模型。要复用选择，先执行 `crabforge-cli client-setup agy --model <模型 ID>`，之后用 `crabforge-cli agent agy --saved` 启动。模型支持高推理强度时，保存命令可加 `--effort high`。用 `crabforge-cli client-setup antigravity --model group/review:high` 单独配置 [Antigravity 桌面端](docs/antigravity.md#连接-antigravity-桌面端)，启动时通过环境变量 `AGY_LLM_GATEWAY_API_KEY` 传入密钥。
+
+CLI 无法打开浏览器时，可运行 `crabforge-cli agent agy -- login --no-browser`，通过终端提供的 Google 授权地址完成登录。账号及地区资格由 Google 判定。[Google CLI 授权文档](https://antigravity.google/docs/install/#signing-in-and-checking-status-from-the-shell)
 
 在「快速连接客户端 → Antigravity CLI」中，「子代理模型」可指定内置 Gemini 请求的网关目标。子代理、协作任务和手动切回内置模型的主会话都会使用该目标。也可用 `crabforge-cli agents agy-subagent group/review` 指定已上架的分组，用 `--clear` 恢复请求中的模型。「[工作区批量工具](docs/antigravity.md#工作区批量工具)」由 CLI 和桌面端共用，可编辑文件和执行终端命令，默认关闭，适合可信项目。
 

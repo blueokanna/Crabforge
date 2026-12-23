@@ -137,6 +137,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agyOpenCli => '打开 Antigravity CLI';
 
   @override
+  String get agyManualSignIn => '使用授权码登录';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'CLI 无法打开浏览器时，可在浏览器中访问终端显示的 Google 授权地址，然后将授权码输入 CLI。账号和地区的可用性由 Google 判定。';
+
+  @override
   String get agySignInRequired => '请先打开 Antigravity CLI 登录，再回到这里刷新用量。';
 
   @override
@@ -2363,10 +2370,38 @@ class AppLocalizationsZh extends AppLocalizations {
   String get providerHelp => '添加上游地址和模型 ID 后，客户端即可通过网关调用。';
 
   @override
+  String get providerPresets => 'API 供应商';
+
+  @override
+  String get searchProviders => '搜索已配置的供应商';
+
+  @override
+  String get noMatchingProviders => '没有符合条件的供应商。';
+
+  @override
+  String providerModelCount(int count) {
+    return '$count 个模型';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return '允许请求通过 $id 路由';
+  }
+
+  @override
+  String get webVerifiedStatus => '登录已验证';
+
+  @override
   String get removeProvider => '移除供应商';
 
   @override
   String get webProviders => '网页反代';
+
+  @override
+  String get directApi => '官方 API 直连';
+
+  @override
+  String get directApiHelp => '日常网关请求优先使用厂商公开 API。API 凭据和计费由对应的平台单独管理。';
 
   @override
   String get webHelp =>
@@ -2601,6 +2636,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get noMatchingAttempts => '没有符合搜索条件的请求记录。';
+
+  @override
+  String get routeRequests => '已记录请求';
+
+  @override
+  String get routeInProgress => '进行中';
+
+  @override
+  String get routeAdditionalAttempts => '额外尝试';
+
+  @override
+  String get routeFailedRequests => '失败请求';
 
   @override
   String get agentRoot => '客户端 API 根地址';

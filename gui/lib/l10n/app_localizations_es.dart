@@ -151,6 +151,13 @@ class AppLocalizationsEs extends AppLocalizations {
   String get agyOpenCli => 'Abrir Antigravity CLI';
 
   @override
+  String get agyManualSignIn => 'Iniciar sesión con un código de autorización';
+
+  @override
+  String get agyAuthorizationHelp =>
+      'Si la CLI no puede abrir un navegador, abre la dirección de Google que muestra e introduce el código de autorización en la CLI. Google determina qué cuentas y regiones admiten el inicio de sesión.';
+
+  @override
   String get agySignInRequired =>
       'Abre Antigravity CLI e inicia sesión. Después, actualiza el uso aquí.';
 
@@ -2486,10 +2493,46 @@ class AppLocalizationsEs extends AppLocalizations {
       'Añade una URL de origen y un ID de modelo para admitir solicitudes.';
 
   @override
+  String get providerPresets => 'Proveedores de API';
+
+  @override
+  String get searchProviders => 'Buscar proveedores configurados';
+
+  @override
+  String get noMatchingProviders =>
+      'No hay proveedores que coincidan con la búsqueda.';
+
+  @override
+  String providerModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count modelos',
+      one: '1 modelo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String providerRouting(String id) {
+    return 'Enrutar solicitudes mediante $id';
+  }
+
+  @override
+  String get webVerifiedStatus => 'Inicio de sesión verificado';
+
+  @override
   String get removeProvider => 'Quitar proveedor';
 
   @override
   String get webProviders => 'Proxy del navegador';
+
+  @override
+  String get directApi => 'API directa';
+
+  @override
+  String get directApiHelp =>
+      'Usa la API publicada por el proveedor para las solicitudes habituales de la pasarela. Las credenciales de API y la facturación se gestionan por separado de la cuenta web.';
 
   @override
   String get webHelp =>
@@ -2736,6 +2779,18 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get noMatchingAttempts =>
       'Ninguna solicitud coincide con la búsqueda.';
+
+  @override
+  String get routeRequests => 'Solicitudes registradas';
+
+  @override
+  String get routeInProgress => 'En curso';
+
+  @override
+  String get routeAdditionalAttempts => 'Intentos adicionales';
+
+  @override
+  String get routeFailedRequests => 'Solicitudes fallidas';
 
   @override
   String get agentRoot => 'URL raíz de la API del agente';

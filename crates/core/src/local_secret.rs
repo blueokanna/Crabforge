@@ -28,8 +28,7 @@ pub(crate) fn transform(
     let input = blob(data);
     let entropy = blob(context.as_bytes());
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // The inputs are borrowed, bounded buffers. DPAPI allocates the output
-    // with LocalAlloc and scopes it to this user (no machine-wide flag).
+
     unsafe {
         let ok = if seal {
             CryptProtectData(

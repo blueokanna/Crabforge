@@ -111,15 +111,20 @@ pub(super) fn app_server() -> Result<()> {
             }
             "config/read" => json!({"config":{"mcp_servers":{"local":{"command":"fixture"}}}}),
             "thread/start" => {
+                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+                if home.join("fixture-fail-thread").exists() {
+                    println!(
+                        "{}",
+                        json!({"id":frame["id"],"error":{"code":-32603,"message":"thread unavailable"}})
+                    );
+                    continue;
+                }
                 assert_eq!(params["sandbox"], json!("read-only"));
                 assert_eq!(params["approvalPolicy"], json!("never"));
                 assert_eq!(params["ephemeral"], json!(true));
                 assert_eq!(params["model"], json!("gpt-5.4"));
                 let mut scoped = params["config"].clone();
-                if std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap())
-                    .join("fixture-account")
-                    .exists()
-                {
+                if home.join("fixture-account").exists() {
                     assert_eq!(
                         scoped.as_object_mut().unwrap().remove("mcp_servers"),
                         Some(json!({"local":{"enabled":false}}))
@@ -137,7 +142,6 @@ pub(super) fn app_server() -> Result<()> {
                 );
                 let id = format!("{mode}-{}", threads.len());
                 threads.insert(id.clone(), config.clone());
-                let home = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
                 if home.join("fixture-switch-during-open").exists() {
                     fs::write(home.join("fixture-workspace"), "other")?;
                 }
@@ -192,6 +196,8 @@ pub(super) fn app_server() -> Result<()> {
 }
 
 pub(super) async fn exercise() -> Result<()> {
+    use crabforge_test_support::server::{Json, Router, post, serve};
+
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut initial = catalog::ModelCatalog::default();
@@ -214,6 +220,22 @@ pub(super) async fn exercise() -> Result<()> {
         "mixed".into(),
         vec!["first/m".into(), "chatgpt-subscription/gpt-5.4".into()],
     );
+    let backup_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    cfg.providers.push(
+        nextjson::from_value(json!({
+            "id":"backup", "models":["m"],
+            "endpoints":{"chat":format!("http://{}/v1", backup_listener.local_addr()?)}
+        }))
+        .map_err(anyhow::Error::msg)?,
+    );
+    cfg.groups.insert(
+        "failover".into(),
+        vec!["chatgpt-subscription/gpt-5.4".into(), "backup/m".into()],
+    );
+    let backup = tokio::spawn(serve(backup_listener, Router::new().route(
+        "/v1/chat/completions",
+        post(|_| async { Json(json!({"choices":[{"message":{"role":"assistant","content":"fallback reply"},"finish_reason":"stop"}]})) }),
+    )));
     config::save(root, &config::snapshot(root)?, &cfg.to_json()?)?;
     let server = Service::start(root).await?;
     let token = config::token(root)?;
@@ -454,6 +476,22 @@ pub(super) async fn exercise() -> Result<()> {
     let switch = account.with_file_name("fixture-switch-during-open");
     let log = root.join("codex-subscription/workspace/turns");
     let before = fs::read(&log)?;
+    let open_failure = account.with_file_name("fixture-fail-thread");
+    fs::write(&open_failure, "")?;
+    let fallback = send(
+        "v1/chat/completions",
+        json!({
+            "model":"group/failover", "messages":[{"role":"user","content":"preflight failure"}]
+        })
+        .to_string(),
+    )
+    .await?;
+    let fallback_status = fallback.status().as_u16();
+    let fallback_body = fallback.text().await?;
+    assert_eq!(fallback_status, 200, "{fallback_body}");
+    assert!(fallback_body.contains("fallback reply"), "{fallback_body}");
+    assert_eq!(fs::read(&log)?, before);
+    fs::remove_file(&open_failure)?;
     fs::write(&switch, "")?;
     for stream in [false, true] {
         let request = json!({"model":model,"input":"changed workspace", "stream":stream});
@@ -479,5 +517,6 @@ pub(super) async fn exercise() -> Result<()> {
     assert!(status.disconnected && !status.linked && status.available);
     assert!(models(root).await.is_err());
     server.stop().await;
+    backup.abort();
     Ok(())
 }

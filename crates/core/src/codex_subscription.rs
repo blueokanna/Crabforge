@@ -74,6 +74,19 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+#[derive(Debug)]
+struct BeforeTurn;
+
+impl std::fmt::Display for BeforeTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Codex could not prepare the turn")
+    }
+}
+
+pub(crate) fn can_fallback(error: &anyhow::Error) -> bool {
+    error.is::<Busy>() || error.is::<BeforeTurn>()
+}
+
 pub(crate) fn status(error: &anyhow::Error) -> StatusCode {
     if let Some(reason) = error.downcast_ref::<Refusal>() {
         return match reason {
@@ -844,8 +857,6 @@ pub async fn logout(root: &Path) -> Result<()> {
 #[derive(Default)]
 pub(crate) struct Threads {
     runtime: Mutex<Option<Runtime>>,
-    // One managed profile serves all of its models and aliases. Traffic scores
-    // are model-specific and decay indefinitely, so cannot time a quota probe.
     last_answer: std::sync::Mutex<Option<Instant>>,
 }
 
@@ -1071,7 +1082,7 @@ impl Threads {
             let mut runtime = match state.take().filter(|rt| rt.identity == expected) {
                 Some(rt) => rt,
                 None => {
-                    let mut server = Server::start(&root).await?;
+                    let mut server = Server::start(&root).await.context(BeforeTurn)?;
                     if !server.signed_in().await? {
                         return Err(TurnFailure(
                             StatusCode::UNAUTHORIZED,
@@ -1112,7 +1123,10 @@ impl Threads {
             };
             let (id, default_effort) = match previous {
                 Some(thread) => (thread.id, thread.default_effort),
-                None => runtime.open_thread(&model, search).await?,
+                None => runtime
+                    .open_thread(&model, search)
+                    .await
+                    .context(BeforeTurn)?,
             };
             // The native client can switch accounts or workspaces while a
             // gateway permission check is pending, outside our profile lock.
@@ -1268,8 +1282,6 @@ impl Runtime {
                         && params.pointer("/item/phase").and_then(Value::as_str)
                             == Some("final_answer") =>
                 {
-                    // Unclassified messages can be legacy commentary. Keep their
-                    // completed text as a fallback until the terminal answer is known.
                     active_item = params
                         .pointer("/item/id")
                         .and_then(Value::as_str)
